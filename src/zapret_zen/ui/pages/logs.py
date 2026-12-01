@@ -119,10 +119,10 @@ class LogsPage(BasePage):
         elif theme == "dark":
             background = "#15171a"
         elif dark:
-            background = "#0d1320"
+            background = "#101215"
         else:
-            background = "#f4f7fc"
-        border = "rgba(90, 122, 186, 0.95)" if dark else "rgba(131, 159, 212, 0.95)"
+            background = "#ffffff"
+        border = "#2f333a" if dark else "#d5d9de"
         self._source_combo.setStyleSheet(
             "QComboBox {"
             f"background: {background};"

@@ -275,36 +275,35 @@ class _UiSignals(QObject):
 class SidebarPanel(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._border_color = QColor("#24304a")
+        self._border_color = QColor("#2a2e34")
         self._cut_size = 18
         self._highlight_rect = QRect(0, 0, 0, 0)
         self._highlight_fill = QColor(69, 81, 109, 72)
-        self._highlight_border = QColor("#4f73b3")
+        self._highlight_border = QColor("#3f454e")
         self._highlight_animation: QPropertyAnimation | None = None
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor("#2f6fd0")
 
     def set_accent_color(self, color: QColor) -> None:
         self._accent_color = QColor(color)
         self._recalc_highlight_colors()
 
     def _recalc_highlight_colors(self) -> None:
-        accent = self._accent_color
         light = is_light_theme(self._theme_name) if hasattr(self, '_theme_name') else False
         if light:
-            self._highlight_fill = QColor(accent.red(), accent.green(), accent.blue(), 118)
-            self._highlight_border = QColor(accent.red(), accent.green(), accent.blue(), 200)
+            self._highlight_fill = QColor(15, 23, 42, 12)
+            self._highlight_border = QColor(15, 23, 42, 22)
         else:
-            self._highlight_fill = QColor(accent.red(), accent.green(), accent.blue(), 68)
-            self._highlight_border = QColor(accent.red(), accent.green(), accent.blue(), 180)
+            self._highlight_fill = QColor(255, 255, 255, 16)
+            self._highlight_border = QColor(255, 255, 255, 26)
         self.update()
 
     def set_theme(self, theme: str) -> None:
         self._theme_name = theme
         light = is_light_theme(theme)
         if light:
-            self._border_color = QColor("#d2ddeb")
+            self._border_color = QColor("#e2e4e8")
         elif theme == "night":
-            self._border_color = QColor("#24304a")
+            self._border_color = QColor("#2a2e34")
         else:
             self._border_color = QColor("#2f333a")
         self._recalc_highlight_colors()
@@ -364,7 +363,7 @@ class AnimatedNavButton(QToolButton):
         self._icon_scale = 1.0
         self._light_theme = False
         self._theme_name = "night"
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor("#2f6fd0")
         self._anims: list[QPropertyAnimation] = []
         self._tilt_x = 0.0
         self._tilt_y = 0.0
@@ -545,7 +544,7 @@ class GitHubSidebarButton(QToolButton):
         super().__init__(parent)
         self._hover_progress = 0.0
         self._theme_name = "dark"
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor("#2f6fd0")
         self._hover_anim: QPropertyAnimation | None = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
@@ -643,7 +642,7 @@ class SpinnerBadge(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._angle = 0.0
-        self._color = QColor("#7380ff")
+        self._color = QColor("#2f6fd0")
         self._light = None
         self._timer = QTimer(self)
         self._timer.setInterval(30)
@@ -654,7 +653,7 @@ class SpinnerBadge(QWidget):
         try:
             self._color = QColor(color)
         except Exception:
-            self._color = QColor("#7380ff")
+            self._color = QColor("#2f6fd0")
         self.update()
 
     def set_theme(self, light: bool) -> None:
@@ -694,7 +693,7 @@ class LoadingActionButton(QPushButton):
         super().__init__(parent)
         self._loading = False
         self._angle = 0.0
-        self._color = QColor("#7380ff")
+        self._color = QColor("#2f6fd0")
         self._light = None
         self._restore_text = ""
         self._timer = QTimer(self)
@@ -705,7 +704,7 @@ class LoadingActionButton(QPushButton):
         try:
             self._color = QColor(color)
         except Exception:
-            self._color = QColor("#7380ff")
+            self._color = QColor("#2f6fd0")
         self.update()
 
     def set_theme(self, light: bool) -> None:
@@ -877,10 +876,10 @@ class ServiceCardFrame(BaseServiceCard):
         accent = QColor(self.preset.accent)
         selected = bool(self._selected)
         light = is_light_theme(self._theme)
-        text_color = "#142033" if light else ("#f2f6ff" if selected else "#d2d9e5")
-        muted_color = "#5f6f86" if light else ("#c0ccdc" if selected else "#8d99aa")
+        text_color = "#16181c" if light else "#f2f4f6"
+        muted_color = "#6b7280" if light else "#9ba2ab"
         if self._selected:
-            muted_color = "#334154" if light else "#d5def0"
+            muted_color = "#2f3339" if light else "#dbe0e7"
         title_size = 15 if self._visual_scope == "onboarding" else 15
         desc_size = 13 if self._visual_scope == "onboarding" else 13
         self._title_label.setStyleSheet(f"color: {text_color}; background: transparent; font-size: {title_size}px; font-weight: 700;")
@@ -927,7 +926,7 @@ class ProfileCardFrame(BaseServiceCard):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(110)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._accent_hex = str((profile.settings_snapshot or {}).get("accent_color") or "#7380ff")
+        self._accent_hex = str((profile.settings_snapshot or {}).get("accent_color") or "#2f6fd0")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -989,7 +988,7 @@ class ProfileCardFrame(BaseServiceCard):
         self.update()
 
     def set_app_accent(self, hex_color: str) -> None:
-        hex_color = str(hex_color or "#7380ff")
+        hex_color = str(hex_color or "#2f6fd0")
         if hex_color == self._accent_hex:
             return
         self._accent_hex = hex_color
@@ -1052,10 +1051,10 @@ class ProfileCardFrame(BaseServiceCard):
         selected = self._selected
         theme = self._theme
         light = is_light_theme(theme)
-        text_color = "#142033" if light else ("#f2f6ff" if selected else "#d2d9e5")
-        muted_color = "#5f6f86" if light else ("#c0ccdc" if selected else "#8d99aa")
+        text_color = "#16181c" if light else "#f2f4f6"
+        muted_color = "#6b7280" if light else "#9ba2ab"
         if selected:
-            muted_color = "#334154" if light else "#d5def0"
+            muted_color = "#2f3339" if light else "#dbe0e7"
         btn_color = accent.name(QColor.NameFormat.HexArgb) if selected else muted_color
         self._name_label.setStyleSheet(f"color: {text_color}; background: transparent; font-size: 15px; font-weight: 700;")
         self._strategy_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 12px;")
@@ -1091,7 +1090,7 @@ class ServiceToggleCard(QFrame):
         self._selected = False
         self._pixmap = QPixmap()
         self._hovered = False
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor("#2f6fd0")
         self._theme_name = "night"
 
         self.setFixedHeight(42)
@@ -1162,7 +1161,7 @@ class ServiceToggleCard(QFrame):
         if self._selected:
             text_color = accent
         else:
-            text_color = "#3a4a62" if light else "#a0b0c8"
+            text_color = "#3d424a" if light else "#9ba2ab"
 
         self._name_label.setStyleSheet(
             f"color: {text_color}; background: transparent; font-size: 13px; font-weight: 500;"
@@ -1235,17 +1234,6 @@ class ServiceToggleCard(QFrame):
         painter.setPen(QPen(border_color, 1.5 if self._selected else 1.0))
         painter.setBrush(fill_color)
         painter.drawRoundedRect(rect, radius, radius)
-
-        if self._selected:
-            glow = QRadialGradient(rect.center(), max(rect.width(), rect.height()) * 0.6)
-            glow_color = QColor(self._accent_color)
-            glow_color.setAlpha(12)
-            glow.setColorAt(0.0, glow_color)
-            glow_color.setAlpha(0)
-            glow.setColorAt(1.0, glow_color)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(glow)
-            painter.drawRoundedRect(rect, radius, radius)
 
         super().paintEvent(event)
 
@@ -1390,7 +1378,7 @@ class ServiceCategoryCard(BaseServiceCard):
     toggled = Signal(str, bool)
     service_toggled = Signal(str, bool)
 
-    _current_accent: str = "#7380ff"
+    _current_accent: str = "#2f6fd0"
 
     @staticmethod
     def get_category_accents(accent: str) -> dict[str, str]:
@@ -1410,7 +1398,7 @@ class ServiceCategoryCard(BaseServiceCard):
 
         self._expanded = False
         self._expand_anim: QPropertyAnimation | None = None
-        self._headers_font_family = "Headers"
+        self._display_font_family = "Medeo Sans"
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
@@ -1528,8 +1516,8 @@ class ServiceCategoryCard(BaseServiceCard):
         self._title_label.setText(title)
         self._desc_label.setText(description)
 
-    def set_headers_font(self, family: str) -> None:
-        self._headers_font_family = family
+    def set_display_font(self, family: str) -> None:
+        self._display_font_family = family
         self._sync_style()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -1657,13 +1645,13 @@ class ServiceCategoryCard(BaseServiceCard):
         accent = self._card_accent()
         selected = bool(self._selected)
         light = is_light_theme(self._theme)
-        text_color = "#142033" if light else ("#f2f6ff" if selected else "#d2d9e5")
-        muted_color = "#5f6f86" if light else ("#c0ccdc" if selected else "#8d99aa")
-        desc_color = "#3a4a62" if light else ("#a0b0c8" if selected else "#6f7f95")
+        text_color = "#16181c" if light else "#f2f4f6"
+        muted_color = "#6b7280" if light else "#9ba2ab"
+        desc_color = "#3d424a" if light else ("#9ba2ab" if selected else "#767d87")
         if self._selected:
-            muted_color = "#334154" if light else "#d5def0"
-        self._title_label.setStyleSheet(f"color: {text_color}; background: transparent; font-family: '{self._headers_font_family}'; font-size: 22px; font-weight: 400;")
-        self._desc_label.setStyleSheet(f"color: {desc_color}; background: transparent; font-size: 14px; font-weight: 500;")
+            muted_color = "#2f3339" if light else "#dbe0e7"
+        self._title_label.setStyleSheet(f"color: {text_color}; background: transparent; font-family: '{self._display_font_family}'; font-size: 16px; font-weight: 500;")
+        self._desc_label.setStyleSheet(f"color: {desc_color}; background: transparent; font-size: 13px; font-weight: 400;")
         if self._selected:
             self._selected_label.setText("")
             if not self._check_pixmap.isNull():
@@ -1796,7 +1784,7 @@ class AnimatedPowerButton(QToolButton):
         self._wave_outward = True
         self._glint_progress = 0.0
         self._burst_progress = 0.0
-        self._on_top = QColor("#7380ff")
+        self._on_top = QColor("#2f6fd0")
         self._on_bottom = QColor("#4551cb")
         self._on_border = QColor("#7b87ff")
         self._scale_anim: QPropertyAnimation | None = None
@@ -1814,7 +1802,7 @@ class AnimatedPowerButton(QToolButton):
         self._partial_timer.setInterval(42)
         self._partial_timer.timeout.connect(self._advance_partial_pulse)
 
-    def set_power_theme(self, mode: str, accent_color: str = "#7380ff") -> None:
+    def set_power_theme(self, mode: str, accent_color: str = "#2f6fd0") -> None:
         self._theme_name = mode
         self._light_theme = is_light_theme(mode)
         palette = generate_palette(accent_color, mode)
@@ -2065,12 +2053,8 @@ class AnimatedPowerButton(QToolButton):
         )
         n = 8
         span = 360.0 / n
-        if self._light_theme:
-            lit_color = QColor("#c77908")
-            dim_color = QColor("#c77908")
-        else:
-            lit_color = QColor("#f0a020")
-            dim_color = QColor("#f0a020")
+        lit_color = QColor(self._on_border)
+        dim_color = QColor(self._on_border)
         dim_color.setAlpha(30)
         phase_deg = self._partial_phase * 360.0
         painter.save()
@@ -2103,56 +2087,37 @@ class AnimatedPowerButton(QToolButton):
         radius = base_radius * self._visual_scale
 
         if self._light_theme:
-            off_top = QColor("#f7f9ff")
-            off_bottom = QColor("#dfe8f7")
-            off_border = QColor("#bfd2f0")
-            loading_top = QColor("#c7d3e6")
-            loading_bottom = QColor("#9ba8bd")
-            loading_border = QColor("#b9c6db")
+            off_fill = QColor("#eceef1")
+            off_border = QColor("#e2e4e8")
+            loading_fill = QColor("#eceef1")
+            loading_border = QColor("#d5d8de")
         else:
-            off_top = QColor("#5a5f67")
-            off_bottom = QColor("#3c4148")
-            off_border = QColor("#70757d")
-            loading_top = QColor("#707785")
-            loading_bottom = QColor("#565d69")
-            loading_border = QColor("#8b94a3")
-            if self._theme_name == "night":
-                off_top = QColor("#45506a")
-                off_bottom = QColor("#313a4d")
-                off_border = QColor("#56627d")
-            elif self._theme_name == "oled":
-                off_top = QColor("#2a2d33")
-                off_bottom = QColor("#181b20")
-                off_border = QColor("#3d424b")
-                loading_top = QColor("#4f535b")
-                loading_bottom = QColor("#353941")
-                loading_border = QColor("#5b626d")
+            off_fill = QColor("#23272d")
+            off_border = QColor("#343941")
+            loading_fill = QColor("#23272d")
+            loading_border = QColor("#4b525c")
+            if self._theme_name == "oled":
+                off_fill = QColor("#101215")
+                off_border = QColor("#232529")
+                loading_fill = QColor("#1c1e21")
+                loading_border = QColor("#2e3035")
 
-        gradient = QRadialGradient(center.x(), center.y() - radius * 0.36, radius * 1.3)
         if self._visual_mode == "loading":
-            gradient.setColorAt(0.0, loading_top)
-            gradient.setColorAt(1.0, loading_bottom)
+            fill = loading_fill
             border = loading_border
         elif self._active:
-            gradient.setColorAt(0.0, self._on_top)
-            gradient.setColorAt(1.0, self._on_bottom)
-            border = self._on_border
+            fill = QColor(self._on_bottom)
+            border = QColor(self._on_border)
         else:
-            gradient.setColorAt(0.0, off_top)
-            gradient.setColorAt(1.0, off_bottom)
+            fill = off_fill
             border = off_border
         if self._diagnostic_inactive:
-            dim_top = QColor(off_top)
-            dim_top.setAlpha(120)
-            dim_bottom = QColor(off_bottom)
-            dim_bottom.setAlpha(120)
+            dim_fill = QColor(off_fill)
+            dim_fill.setAlpha(120)
             dim_border = QColor(off_border)
             dim_border.setAlpha(90)
-            dim_gradient = QRadialGradient(center.x(), center.y() - radius * 0.36, radius * 1.3)
-            dim_gradient.setColorAt(0.0, dim_top)
-            dim_gradient.setColorAt(1.0, dim_bottom)
-            painter.setPen(QPen(dim_border, 2))
-            painter.setBrush(dim_gradient)
+            painter.setPen(QPen(dim_border, 1))
+            painter.setBrush(dim_fill)
             painter.drawEllipse(center, radius, radius)
             icon_size = 50
             pixmap = self.icon().pixmap(icon_size, icon_size)
@@ -2162,42 +2127,11 @@ class AnimatedPowerButton(QToolButton):
             painter.drawPixmap(icon_rect, pixmap, QRectF(0, 0, pixmap.width(), pixmap.height()))
             painter.restore()
             self._paint_spinner_arc(painter, center, radius)
-            self._paint_glint(painter, center, radius)
-            self._paint_burst(painter, center, dim_border)
             return
 
-        painter.setPen(QPen(border, 2))
-        painter.setBrush(gradient)
+        painter.setPen(QPen(border, 1))
+        painter.setBrush(fill)
         painter.drawEllipse(center, radius, radius)
-
-        if self._hover_progress > 0.001:
-            if self._light_theme:
-                if self._active or self._visual_mode in ("loading", "partial"):
-                    glow_color = QColor(232, 243, 255, int(62 * self._hover_progress))
-                else:
-                    glow_color = QColor(109, 154, 255, int(34 * self._hover_progress))
-            else:
-                glow_color = QColor(148, 206, 255, int(34 * self._hover_progress))
-            dx = self._glow_pos.x() - center.x()
-            dy = self._glow_pos.y() - center.y()
-            distance = max(1.0, (dx * dx + dy * dy) ** 0.5)
-            max_offset = radius * 0.34
-            focus = QPointF(
-                center.x() + dx / distance * min(distance, max_offset),
-                center.y() + dy / distance * min(distance, max_offset),
-            )
-            button_path = QPainterPath()
-            button_path.addEllipse(center, radius, radius)
-            painter.save()
-            painter.setClipPath(button_path)
-            glow = QRadialGradient(focus, radius * (1.08 if self._light_theme else 0.98))
-            glow.setColorAt(0.0, glow_color)
-            glow.setColorAt(0.65, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), max(0, glow_color.alpha() // 2)))
-            glow.setColorAt(1.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 0))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(glow)
-            painter.drawEllipse(center, radius, radius)
-            painter.restore()
 
         icon_size = 54 if self._active else 50
         if self._visual_mode == "loading":
@@ -2208,9 +2142,13 @@ class AnimatedPowerButton(QToolButton):
         target = QRectF(center.x() - icon_size / 2.0, center.y() - icon_size / 2.0, icon_size, icon_size)
         painter.drawPixmap(target, pixmap, QRectF(0, 0, pixmap.width(), pixmap.height()))
 
-        on_color = self._on_top if self._active else off_top
-        self._paint_glint(painter, center, radius)
-        self._paint_burst(painter, center, on_color)
+        on_color = self._on_top if self._active else off_fill
+        if self._hover_progress > 0.001:
+            hover_tint = QColor("#ffffff" if not self._light_theme else "#000000")
+            hover_tint.setAlpha(int((26 if not self._light_theme else 12) * self._hover_progress))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(hover_tint)
+            painter.drawEllipse(center, radius, radius)
         if self._visual_mode == "loading":
             self._paint_spinner_arc(painter, center, radius)
         elif self._visual_mode == "partial":
@@ -2293,9 +2231,9 @@ class PowerAuraWidget(QWidget):
         self._wave_progress_anim: QPropertyAnimation | None = None
         self._wave_strength_anim: QPropertyAnimation | None = None
         self._status_glow_presence_anim: QPropertyAnimation | None = None
-        self._accent_color = "#7380ff"
+        self._accent_color = "#2f6fd0"
 
-    def set_power_theme(self, mode: str, accent_color: str = "#7380ff") -> None:
+    def set_power_theme(self, mode: str, accent_color: str = "#2f6fd0") -> None:
         self._theme_name = mode
         self._light_theme = is_light_theme(mode)
         self._accent_color = accent_color
@@ -2306,56 +2244,22 @@ class PowerAuraWidget(QWidget):
         self.update()
 
     def set_idle_pulse_enabled(self, enabled: bool) -> None:
-        self._idle_enabled = enabled
-        if enabled:
-            if not self._idle_pulse_timer.isActive():
-                self._idle_pulse_timer.start()
-            if self._wave_strength <= 0.02:
-                self._play_idle_pulse()
-        else:
-            self._idle_pulse_timer.stop()
+        # A control panel that keeps pulsing at rest is noise, not status.
+        self._idle_enabled = False
+        self._idle_pulse_timer.stop()
 
     def set_status_glow_enabled(self, enabled: bool) -> None:
-        if self._status_glow_enabled == bool(enabled):
-            return
-        self._status_glow_enabled = bool(enabled)
-        if self._status_glow_enabled:
-            if not self._status_glow_timer.isActive():
-                self._status_glow_timer.start()
-        else:
-            if not self._status_glow_timer.isActive():
-                self._status_glow_timer.start()
-        if self._status_glow_presence_anim is not None:
-            self._status_glow_presence_anim.stop()
-        anim = QPropertyAnimation(self, b"statusGlowPresence", self)
-        anim.setDuration(360 if enabled else 520)
-        anim.setStartValue(self._status_glow_presence)
-        anim.setEndValue(1.0 if enabled else 0.0)
-        anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        if not enabled:
-            def _finish_off() -> None:
-                if not self._status_glow_enabled:
-                    self._status_glow_timer.stop()
-                    self._status_glow_breath = 0.0
-            anim.finished.connect(_finish_off)
-        self._status_glow_presence_anim = anim
-        anim.start()
+        self._status_glow_enabled = False
+        self._status_glow_timer.stop()
+        self._status_glow_breath = 0.0
+        self._status_glow_presence = 0.0
         self.update()
 
     def _advance_status_glow_breath(self) -> None:
-        if not self._status_glow_enabled:
-            return
-        # Irregular "campfire" breathing: slow overall motion with small phase drift.
-        wobble = 0.5 + 0.5 * math.sin(self._status_glow_phase * 0.71 + 0.8)
-        self._status_glow_phase = (self._status_glow_phase + 0.026 + 0.018 * wobble) % (math.pi * 2.0)
-        wave = math.sin(self._status_glow_phase + 0.28 * math.sin(self._status_glow_phase * 1.9))
-        self._status_glow_breath = 0.5 + 0.5 * wave
-        self.update()
+        return
 
     def _play_idle_pulse(self) -> None:
-        if not self._idle_enabled or self._wave_strength > 0.08:
-            return
-        self._play_wave_internal(outward=True, strength=0.30, duration=1450, base_radius=96.0, travel_radius=96.0)
+        return
 
     def _play_wave_internal(self, *, outward: bool, strength: float, duration: int, base_radius: float, travel_radius: float) -> None:
         self._wave_outward = outward
@@ -2397,22 +2301,6 @@ class PowerAuraWidget(QWidget):
         center = self._center_point if not self._center_point.isNull() else QRectF(self.rect()).center()
         if self.width() <= 0 or self.height() <= 0 or center.x() <= 1.0 or center.y() <= 1.0:
             return
-        if self._status_glow_presence > 0.001:
-            accent = QColor(self._accent_color)
-            if self._light_theme:
-                aura_color = QColor(accent.red(), accent.green(), accent.blue(), 66)
-            else:
-                aura_color = QColor(accent.red(), accent.green(), accent.blue(), 74)
-            breath = 0.36 + 0.64 * self._status_glow_breath
-            presence = max(0.0, min(1.0, self._status_glow_presence))
-            radius = 98.0 + 48.0 * breath
-            aura_color.setAlpha(int(aura_color.alpha() * presence * (0.44 + 0.56 * breath)))
-            aura = QRadialGradient(center, radius)
-            aura.setColorAt(0.0, aura_color)
-            aura.setColorAt(0.42, QColor(aura_color.red(), aura_color.green(), aura_color.blue(), max(12, aura_color.alpha() // 2)))
-            aura.setColorAt(1.0, QColor(aura_color.red(), aura_color.green(), aura_color.blue(), 0))
-            painter.setBrush(aura)
-            painter.drawEllipse(center, radius, radius)
         if self._theme_name == "oled":
             color = QColor(104, 118, 210, int(132 * self._wave_strength))
         else:
@@ -2421,14 +2309,11 @@ class PowerAuraWidget(QWidget):
             color = QColor(accent.red(), accent.green(), accent.blue(), alpha)
         base = self._wave_base_radius
         travel = self._wave_travel_radius * (self._wave_progress if self._wave_outward else (1.0 - self._wave_progress))
-        for factor, width, alpha_factor in ((1.0, 14.0, 1.0), (0.8, 9.0, 0.78), (0.62, 5.5, 0.52)):
-            radius = base * factor + travel
-            ring = QColor(color)
-            ring.setAlpha(int(color.alpha() * alpha_factor))
-            pen = QPen(ring, max(1.4, width * self._wave_strength))
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(center, radius, radius)
+        ring = QColor(color)
+        pen = QPen(ring, max(1.0, 1.6 * self._wave_strength))
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(center, base + travel, base + travel)
 
     def _get_wave_progress(self) -> float:
         return self._wave_progress
@@ -2800,16 +2685,16 @@ class ScrollFadeOverlay(QWidget):
         if self._surface_override is not None:
             return QColor(self._surface_override)
         if self._theme_name == "light":
-            return QColor("#f4f7fc")
+            return QColor("#ffffff")
         if self._theme_name == "light blue":
-            return QColor("#e4f0ff")
+            return QColor("#eff4fa")
         if self._theme_name == "oled":
             return QColor("#101215")
         if self._theme_name == "dark":
             return QColor("#15171a")
         if is_light_theme(self._theme_name):
-            return QColor("#f4f7fc")
-        return QColor("#0d1320")
+            return QColor("#ffffff")
+        return QColor("#101215")
 
     def _sync_geometry(self) -> None:
         viewport = self._scrollable.viewport()
@@ -2866,37 +2751,6 @@ class ScrollFadeOverlay(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.translate(-top_left)
         painter.fillRect(frame_rect, background)
-        light = background.lightnessF() > 0.6
-        glow_x = float(getattr(frame, "_glow_x", 0.5) or 0.5)
-        glow_y = float(getattr(frame, "_glow_y", 1.18) or 1.18)
-        glow = QRadialGradient(
-            frame_rect.left() + frame_rect.width() * glow_x,
-            frame_rect.top() + frame_rect.height() * glow_y,
-            max(frame_rect.width() * 0.96, frame_rect.height() * 1.2),
-        )
-        if light:
-            center = QColor(92, 140, 255, 60)
-            middle = QColor(92, 140, 255, 35)
-            far = QColor(92, 140, 255, 12)
-            edge = QColor(93, 139, 255, 0)
-        else:
-            center = QColor(76, 128, 235, 48)
-            middle = QColor(76, 128, 235, 25)
-            far = QColor(76, 128, 235, 7)
-            edge = QColor(88, 146, 255, 0)
-        glow.setColorAt(0.0, center)
-        glow.setColorAt(0.24, QColor(center.red(), center.green(), center.blue(), max(0, center.alpha() - 5)))
-        glow.setColorAt(0.48, middle)
-        glow.setColorAt(0.72, far)
-        glow.setColorAt(1.0, edge)
-        painter.fillRect(frame_rect, glow)
-        side = QLinearGradient(frame_rect.left(), 0, frame_rect.right(), 0)
-        side_color = QColor(70, 118, 210, 10 if not light else 8)
-        side.setColorAt(0.0, side_color)
-        side.setColorAt(0.34, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
-        side.setColorAt(0.66, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
-        side.setColorAt(1.0, side_color)
-        painter.fillRect(frame_rect, side)
         painter.end()
 
         mask = QPixmap(self.size())
@@ -3017,16 +2871,16 @@ class ScrollArrowOverlay(QWidget):
 
 def _content_surface_color(theme: str) -> QColor:
     if theme == "light":
-        return QColor("#f4f7fc")
+        return QColor("#ffffff")
     if theme == "light blue":
-        return QColor("#e4f0ff")
+        return QColor("#eff4fa")
     if theme == "oled":
         return QColor("#101215")
     if theme == "dark":
         return QColor("#15171a")
     if is_light_theme(theme):
-        return QColor("#f4f7fc")
-    return QColor("#0d1320")
+        return QColor("#ffffff")
+    return QColor("#101215")
 
 
 def _files_inner_surface_color(theme: str) -> QColor:
@@ -3037,7 +2891,7 @@ def _files_inner_surface_color(theme: str) -> QColor:
     if theme == "oled":
         return QColor("#13161a")
     if theme == "night":
-        return QColor("#19263f")
+        return QColor("#1e2126")
     if theme == "dark":
         return QColor("#1a1c20")
     if is_light_theme(theme):
@@ -3060,7 +2914,7 @@ def _dialog_surface_color(theme: str) -> QColor:
         return QColor("#181b1f")
     if is_light_theme(theme):
         return QColor("#ffffff")
-    return QColor("#151f33")
+    return QColor("#1a1d21")
 
 
 def _chrome_surface_color(theme: str) -> QColor:
@@ -3071,8 +2925,8 @@ def _chrome_surface_color(theme: str) -> QColor:
     if theme == "light blue":
         return QColor("#eef4ff")
     if is_light_theme(theme):
-        return QColor("#f3f6fd")
-    return QColor("#101726")
+        return QColor("#f4f5f7")
+    return QColor("#131518")
 
 
 def _load_ui_font_family(ui_assets_dir: Path) -> str:
@@ -3086,14 +2940,22 @@ def _load_ui_font_family(ui_assets_dir: Path) -> str:
     return family
 
 
-def _load_headers_font_family(ui_assets_dir: Path) -> str:
-    font_path = ui_assets_dir / "fonts" / "Headers.otf"
-    family = "Headers"
-    if font_path.exists():
+def _load_display_font_family(ui_assets_dir: Path) -> str:
+    """Loads Medeo Sans (OFL 1.1) for headings; falls back to the UI sans."""
+    font_dir = ui_assets_dir / "fonts"
+    family = "Medeo Sans"
+    loaded = False
+    for name in ("MedeoSans-Light.ttf", "MedeoSans-Regular.ttf", "MedeoSans-Medium.ttf", "MedeoSans-SemiBold.ttf"):
+        font_path = font_dir / name
+        if not font_path.exists():
+            continue
         font_id = QFontDatabase.addApplicationFont(str(font_path))
         families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
         if families:
             family = str(families[0])
+            loaded = True
+    if not loaded:
+        family = _load_ui_font_family(ui_assets_dir)
     return family
 
 
@@ -3232,38 +3094,6 @@ class OnboardingPageWidget(QWidget):
         path.lineTo(rect.left(), rect.top())
         path.closeSubpath()
         painter.fillPath(path, self._background_color)
-        painter.save()
-        painter.setClipPath(path)
-        light = self._background_color.lightnessF() > 0.6
-        glow = QRadialGradient(
-            rect.center().x(),
-            rect.bottom() + rect.height() * 0.18,
-            max(rect.width() * 0.96, rect.height() * 1.2),
-        )
-        if light:
-            center = QColor(92, 140, 255, 60)
-            middle = QColor(92, 140, 255, 35)
-            far = QColor(92, 140, 255, 12)
-            edge = QColor(93, 139, 255, 0)
-        else:
-            center = QColor(76, 128, 235, 48)
-            middle = QColor(76, 128, 235, 25)
-            far = QColor(76, 128, 235, 7)
-            edge = QColor(88, 146, 255, 0)
-        glow.setColorAt(0.0, center)
-        glow.setColorAt(0.24, QColor(center.red(), center.green(), center.blue(), max(0, center.alpha() - 5)))
-        glow.setColorAt(0.48, middle)
-        glow.setColorAt(0.72, far)
-        glow.setColorAt(1.0, edge)
-        painter.fillRect(rect, glow)
-        side = QLinearGradient(rect.left(), 0, rect.right(), 0)
-        side_color = QColor(70, 118, 210, 10 if not light else 8)
-        side.setColorAt(0.0, side_color)
-        side.setColorAt(0.34, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
-        side.setColorAt(0.66, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
-        side.setColorAt(1.0, side_color)
-        painter.fillRect(rect, side)
-        painter.restore()
 
 
 class SidebarHost(QWidget):
@@ -3311,7 +3141,7 @@ class ContentGlowWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor("#2f6fd0")
         self._theme = "dark"
         self._glow_x = 0.5
         self._glow_y = 0.5
@@ -3412,33 +3242,9 @@ class ContentGlowWidget(QWidget):
     glowIntensity = Property(float, _get_glow_intensity, _set_glow_intensity)
 
     def paintEvent(self, event: QEvent) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(self.rect())
-        if rect.width() <= 0 or rect.height() <= 0:
-            return
-        intensity = max(0.0, min(2.0, self._glow_intensity))
-        c = self._accent_color
-        light = c.lightnessF() > 0.5
-        base_alpha = 0.06 if light else 0.10
-        center_x = rect.left() + rect.width() * self._glow_x
-        center_y = rect.top() + rect.height() * self._glow_y
-
-        # Clip to the full window shape: the clip radius must match the
-        # native corner style (8px DWM rounding on Win11, 0 on Win10).
-        window_path = QPainterPath()
-        window_path.addRoundedRect(rect, self._corner_radius, self._corner_radius)
-
-        # Accent glow in content area
-        painter.setClipPath(window_path)
-        glow = QRadialGradient(center_x, center_y, max(rect.width() * 0.85, rect.height() * 1.0))
-        a = lambda factor: max(0, min(255, int(base_alpha * intensity * factor * 255)))
-        glow.setColorAt(0.0, QColor(c.red(), c.green(), c.blue(), a(3.0)))
-        glow.setColorAt(0.3, QColor(c.red(), c.green(), c.blue(), a(1.8)))
-        glow.setColorAt(0.6, QColor(c.red(), c.green(), c.blue(), a(0.8)))
-        glow.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0))
-        painter.fillRect(rect, glow)
-        painter.setClipping(False)
+        # The accent wash that used to tint the content area is gone: surfaces
+        # stay on the neutral ramp and the accent lives on the action itself.
+        return
 
 class OnboardingFrame(QFrame):
     glowChanged = Signal()
@@ -3517,37 +3323,8 @@ def paintEvent(self, event: QEvent) -> None:
         path = QPainterPath()
         path.addRoundedRect(rect, 16, 16)
         painter.fillPath(path, self._background_color)
-        painter.save()
-        painter.setClipPath(path)
         light = self._background_color.lightnessF() > 0.6
-        glow = QRadialGradient(
-            rect.left() + rect.width() * self._glow_x,
-            rect.top() + rect.height() * self._glow_y,
-            max(rect.width() * 0.96, rect.height() * 1.2),
-        )
-        if light:
-            center = QColor(92, 140, 255, 60)
-            middle = QColor(92, 140, 255, 35)
-            far = QColor(92, 140, 255, 12)
-        else:
-            center = QColor(76, 128, 235, 48)
-            middle = QColor(76, 128, 235, 25)
-            far = QColor(76, 128, 235, 7)
-        glow.setColorAt(0.0, center)
-        glow.setColorAt(0.24, QColor(center.red(), center.green(), center.blue(), max(0, center.alpha() - 5)))
-        glow.setColorAt(0.48, middle)
-        glow.setColorAt(0.72, far)
-        glow.setColorAt(1.0, QColor(88, 146, 255, 0))
-        painter.fillRect(rect, glow)
-        side = QLinearGradient(rect.left(), 0, rect.right(), 0)
-        side_color = QColor(70, 118, 210, 10 if not light else 8)
-        side.setColorAt(0.0, side_color)
-        side.setColorAt(0.34, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
-        side.setColorAt(0.66, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
-        side.setColorAt(1.0, side_color)
-        painter.fillRect(rect, side)
-        painter.restore()
-        border = QColor("#24304a" if not light else "#d2ddeb")
+        border = QColor("#2a2e34" if not light else "#e2e4e8")
         painter.setPen(QPen(border, 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, 16, 16)
@@ -3558,8 +3335,8 @@ class RoundedProgressBar(QProgressBar):
         super().__init__(parent)
         self._track_color = QColor(0, 0, 0, 0)
         self._border_color = QColor(0, 0, 0, 0)
-        self._chunk_start = QColor("#59c9ff")
-        self._chunk_end = QColor("#46f4ff")
+        self._chunk_start = QColor("#5b9ae0")
+        self._chunk_end = QColor("#5b9ae0")
         self.setTextVisible(False)
 
     def set_theme_colors(
@@ -3601,12 +3378,9 @@ class RoundedProgressBar(QProgressBar):
         fill_rect = QRectF(rect.left(), rect.top(), min(rect.width(), fill_width), rect.height())
         fill_path = QPainterPath()
         fill_path.addRoundedRect(fill_rect, radius, radius)
-        gradient = QLinearGradient(fill_rect.left(), fill_rect.top(), fill_rect.right(), fill_rect.top())
-        gradient.setColorAt(0.0, self._chunk_start)
-        gradient.setColorAt(1.0, self._chunk_end)
         painter.save()
         painter.setClipPath(track_path)
-        painter.fillPath(fill_path, gradient)
+        painter.fillPath(fill_path, self._chunk_start)
         painter.restore()
 
 
@@ -3694,8 +3468,8 @@ class OnboardingServiceProgressButton(QPushButton):
         painter.setBrush(shadow)
         painter.drawRoundedRect(rect.translated(0, 5), radius, radius)
 
-        track = QColor("#e5edf8" if light else "#202838")
-        border = QColor("#c9d6eb" if light else "#33415a")
+        track = QColor("#eceef1" if light else "#23272d")
+        border = QColor("#e2e4e8" if light else "#343941")
         painter.setBrush(track)
         painter.setPen(QPen(border, 1))
         painter.drawRoundedRect(rect, radius, radius)
@@ -3704,12 +3478,9 @@ class OnboardingServiceProgressButton(QPushButton):
             fill_rect = QRectF(rect.left(), rect.top(), rect.width() * fill_progress, rect.height())
             track_path = QPainterPath()
             track_path.addRoundedRect(rect, radius, radius)
-            gradient = QLinearGradient(fill_rect.left(), fill_rect.top(), fill_rect.right(), fill_rect.bottom())
-            gradient.setColorAt(0.0, QColor("#4f73d9" if light else "#5f8cff"))
-            gradient.setColorAt(1.0, QColor("#2f65d8" if light else "#55d7ff"))
             painter.save()
             painter.setClipPath(track_path)
-            painter.fillRect(fill_rect, gradient)
+            painter.fillRect(fill_rect, QColor("#2f6fd0" if light else "#5b9ae0"))
             painter.restore()
 
         if self._hover_progress > 0.0 and self._count >= self._required:
@@ -4099,7 +3870,7 @@ class _SettingsTabButton(QWidget):
         super().__init__(parent)
         self._text = text
         self._light_theme = light_theme
-        self._accent = accent or QColor('#7380ff')
+        self._accent = accent or QColor('#2f6fd0')
         self._checked = False
         self._hover_progress = 0.0
         self._hover_anim = QPropertyAnimation(self, b"hoverProgress", self)
@@ -4288,7 +4059,7 @@ class MainWindow(QMainWindow):
         base_font = QFont(_load_ui_font_family(context.paths.ui_assets_dir), 10)
         base_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
         base_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-        self._headers_font_family = _load_headers_font_family(context.paths.ui_assets_dir)
+        self._display_font_family = _load_display_font_family(context.paths.ui_assets_dir)
         app = QApplication.instance()
         if app is not None:
             app.setFont(base_font)
@@ -4743,9 +4514,11 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self._submit_backend_task("load_startup_snapshot", action_id="__startup_snapshot__"))
 
     def _themed_icon_color(self, filename: str) -> QColor | None:
+        theme = self.context.settings.get().theme
+        if filename in {"home.svg", "services.svg", "components.svg", "mods.svg", "settings.svg"}:
+            return QColor("#5a616b") if is_light_theme(theme) else QColor("#9ba2ab")
         if filename not in {"power.svg", "share.svg", "trash.svg", "search.svg", "refresh.svg", "external.svg", "vpn.svg", "vpn.png"}:
             return None
-        theme = self.context.settings.get().theme
         if is_light_theme(theme):
             return QColor("#2d3c57")
         return QColor("#f3f7ff")
@@ -7140,7 +6913,7 @@ class MainWindow(QMainWindow):
         for cat in SERVICE_CATEGORIES:
             card = ServiceCategoryCard(cat)
             card.set_visual_scope(scope)
-            card.set_headers_font(self._headers_font_family)
+            card.set_display_font(self._display_font_family)
             is_selected = any(sid in selected for sid in cat.member_ids)
             card.set_texts(cat.title_en, self._t(cat.description_ru, cat.description_en))
             card.set_icon_pixmap(self._category_card_icon_pixmap(cat, 28, selected=is_selected, onboarding=scope == "onboarding"))
@@ -7319,9 +7092,9 @@ class MainWindow(QMainWindow):
 
     def _service_icon_pixmap(self, preset: ServicePreset, size: int, *, selected: bool, onboarding: bool = False) -> QPixmap:
         settings = self.context.settings.get()
-        tint = QColor(str(settings.accent_color or "") or "#7380ff")
+        tint = QColor(str(settings.accent_color or "") or "#2f6fd0")
         if not tint.isValid():
-            tint = QColor("#7380ff")
+            tint = QColor("#2f6fd0")
         dpr = self._service_icon_device_ratio()
         cache_key = f"{preset.icon_file}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
         cached = self._service_icon_cache.get(cache_key)
@@ -7471,9 +7244,9 @@ class MainWindow(QMainWindow):
 
     def _fallback_service_icon_pixmap(self, preset: ServicePreset, size: int) -> QPixmap:
         settings = self.context.settings.get()
-        fill = QColor(str(settings.accent_color or "") or "#7380ff")
+        fill = QColor(str(settings.accent_color or "") or "#2f6fd0")
         if not fill.isValid():
-            fill = QColor("#7380ff")
+            fill = QColor("#2f6fd0")
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
@@ -8204,7 +7977,7 @@ class MainWindow(QMainWindow):
             strategy_name = self._resolve_general_display_name(str(general_id))
             card = ProfileCardFrame(p, p.id == active, translator=self._t)
             card.set_theme(self.context.settings.get().theme)
-            card.set_app_accent(str(self.context.settings.get().accent_color or "#7380ff"))
+            card.set_app_accent(str(self.context.settings.get().accent_color or "#2f6fd0"))
             card._strategy_label.setText(self._t("Стратегия:", "Strategy:") + " " + strategy_name)
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             card.selected.connect(self._settings_profile_card_selected)
@@ -8219,37 +7992,35 @@ class MainWindow(QMainWindow):
         if header is None:
             return
         settings = self.context.settings.get()
-        accent_hex = str(accent_hex or settings.accent_color or "#7380ff")
+        accent_hex = str(accent_hex or settings.accent_color or "#2f6fd0")
         theme = str(theme or settings.theme)
         accent = QColor(accent_hex)
         light = is_light_theme(theme)
-        accent_top = accent.lighter(118 if light else 116)
-        accent_bottom = accent.darker(100)
         ar, ag, ab = accent.red(), accent.green(), accent.blue()
         if light:
-            title_color = "#10233d"
-            sub_color = "rgba(16, 35, 61, 168)"
-            btn_bg = "rgba(16, 35, 61, 190)"
+            panel_bg = "#f4f5f7"
+            panel_border = "#e2e4e8"
+            title_color = "#1b1e23"
+            sub_color = "rgba(27, 30, 35, 150)"
+            btn_bg = f"rgb({ar}, {ag}, {ab})"
             btn_fg = "#ffffff"
-            btn_border = "rgba(16, 35, 61, 0)"
-            btn_hover = "rgba(16, 35, 61, 235)"
-            btn_pressed = "rgba(16, 35, 61, 255)"
-            top_a, bot_a, border_a = 44, 24, 64
+            btn_border = "rgba(0, 0, 0, 0)"
+            btn_hover = "rgba(0, 0, 0, 0.12)"
+            btn_pressed = "rgba(0, 0, 0, 0.18)"
         else:
-            title_color = "#ffffff"
-            sub_color = "rgba(255, 255, 255, 178)"
-            btn_bg = "rgba(255, 255, 255, 26)"
+            panel_bg = "#1e2126"
+            panel_border = "#2a2e34"
+            title_color = "#e4e7eb"
+            sub_color = "rgba(228, 231, 235, 150)"
+            btn_bg = f"rgb({ar}, {ag}, {ab})"
             btn_fg = "#ffffff"
-            btn_border = "rgba(255, 255, 255, 70)"
-            btn_hover = "rgba(255, 255, 255, 45)"
-            btn_pressed = "rgba(255, 255, 255, 58)"
-            top_a, bot_a, border_a = 54, 34, 70
+            btn_border = "rgba(255, 255, 255, 0)"
+            btn_hover = "rgba(255, 255, 255, 0.16)"
+            btn_pressed = "rgba(255, 255, 255, 0.22)"
         header.setStyleSheet(
             "QFrame#ProfilesHeader {"
-            " background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
-            f" stop:0 rgba({accent_top.red()}, {accent_top.green()}, {accent_top.blue()}, {top_a}),"
-            f" stop:1 rgba({accent_bottom.red()}, {accent_bottom.green()}, {accent_bottom.blue()}, {bot_a}));"
-            f" border: 1px solid rgba({ar}, {ag}, {ab}, {border_a});"
+            f" background: {panel_bg};"
+            f" border: 1px solid {panel_border};"
             " border-radius: 16px;"
             "}"
             f' QLabel#ProfilesTitle {{ color: {title_color}; font-size: 16px; font-weight: 700; background: transparent; }}'
@@ -8708,7 +8479,7 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         settings = self.context.settings.get()
-        accent_color = QColor(getattr(settings, 'accent_color', '#7380ff'))
+        accent_color = QColor(getattr(settings, 'accent_color', '#2f6fd0'))
         tab_bar = _SettingsTabBar(self._settings_tab_labels(), light_theme=self._light_theme, accent_color=accent_color)
         tab_bar.setObjectName("SettingsTabBar")
         self._settings_tab_bar = tab_bar
@@ -8753,7 +8524,7 @@ class MainWindow(QMainWindow):
             mode_grp = all_ctrl.get("theme_mode")
             pal_grp = all_ctrl.get("accent_palette")
             mode = ""
-            accent = "#7380ff"
+            accent = "#2f6fd0"
             if isinstance(mode_grp, QButtonGroup):
                 checked = mode_grp.checkedButton()
                 if checked is not None and hasattr(checked, "_seg_value"):
@@ -10883,8 +10654,8 @@ class MainWindow(QMainWindow):
         self._apply_onboarding_chrome(theme, onboarding_active)
         text_color = _onboarding_text_color(theme)
         muted_color = _onboarding_muted_color(theme)
-        accent = "#4f73d9"
-        accent_hover = "#5f83ea"
+        accent = "#2f6fd0"
+        accent_hover = "#3f7ada"
         chrome = _chrome_surface_color(theme).name()
         if onboarding_active:
             self._apply_titlebar_icons_onboard()
@@ -10951,9 +10722,9 @@ class MainWindow(QMainWindow):
             self._onboarding_progress_counter_label.setStyleSheet(f"color: {muted_color}; background: transparent; border: none;")
         if isinstance(self._onboarding_progress_bar, RoundedProgressBar):
             track = QColor(231, 238, 249, 210) if is_light_theme(theme) else QColor(166, 187, 222, 60)
-            border = QColor("#c7d4ea") if is_light_theme(theme) else QColor("#2f4467")
-            chunk_start = QColor("#4f73d9") if is_light_theme(theme) else QColor("#59c9ff")
-            chunk_end = QColor("#7ea5ff") if is_light_theme(theme) else QColor("#46f4ff")
+            border = QColor("#e2e4e8") if is_light_theme(theme) else QColor("#2c3138")
+            chunk_start = QColor("#2f6fd0") if is_light_theme(theme) else QColor("#5b9ae0")
+            chunk_end = QColor("#8fb2ea") if is_light_theme(theme) else QColor("#5b9ae0")
             self._onboarding_progress_bar.set_theme_colors(
                 track=track,
                 border=border,
@@ -11298,16 +11069,16 @@ class MainWindow(QMainWindow):
     def _emoji_popup_palette(self) -> tuple[str, str, str, str, str]:
         theme = self.context.settings.get().theme
         if theme == "light":
-            return "#f5f8fe", "#c8d7ee", "#152033", "#e6eefb", "#d6e4fa"
+            return "#f7f8fa", "#dfe2e7", "#1b1e23", "#eef0f3", "#e6e9ee"
         if theme == "light blue":
-            return "#edf6ff", "#bfd6f4", "#16324f", "#dcecff", "#d0e6fb"
+            return "#eff4fa", "#dfe8f5", "#1a2130", "#e4eefb", "#e6e9ee"
         if theme == "oled":
             return "#111317", "#2b3138", "#eef3ff", "#1b2028", "#263041"
         if theme == "dark":
-            return "#1a1d23", "#3d4655", "#eef2fb", "#242a34", "#2b3340"
+            return "#1a1d23", "#3d4655", "#eef1f4", "#242a34", "#2b3340"
         if is_light_theme(theme):
-            return "#f5f8fe", "#c8d7ee", "#152033", "#e6eefb", "#d6e4fa"
-        return "#141f32", "#304463", "#eef2fb", "#1d2740", "#273349"
+            return "#f7f8fa", "#dfe2e7", "#1b1e23", "#eef0f3", "#e6e9ee"
+        return "#1a1d21", "#2c3138", "#eef1f4", "#202329", "#262b32"
 
     def _open_mod_emoji_menu(self, mod_id: str, button: QToolButton) -> None:
         if self._active_emoji_popup is not None:
@@ -15431,7 +15202,7 @@ class MainWindow(QMainWindow):
                 )
             self._onboarding_services_count_label.setText(text)
             good = cat_count >= self._onboarding_services_minimum
-            color = "#4f73d9" if (good and is_light_theme(self.context.settings.get().theme)) else "#b86b4b" if is_light_theme(self.context.settings.get().theme) else "#7ea5ff" if good else "#d18a5e"
+            color = "#2f6fd0" if (good and is_light_theme(self.context.settings.get().theme)) else "#a8623f" if is_light_theme(self.context.settings.get().theme) else "#8fb2ea" if good else "#c98d61"
             self._onboarding_services_count_label.setStyleSheet(
                 f"color: {color}; background: transparent;"
             )
@@ -16555,13 +16326,13 @@ class MainWindow(QMainWindow):
     def _carousel_arrow_icon(self, direction: str, size: int) -> QIcon:
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-            '<path d="M10.48,19a1,1,0,0,1-.7-.29L5.19,14.12a3,3,0,0,1,0-4.24L9.78,5.29a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L6.6,11.29a1,1,0,0,0,0,1.42l4.59,4.58a1,1,0,0,1,0,1.42A1,1,0,0,1,10.48,19Z" fill="#90a1c2"/>'
-            '<path d="M17.48,19a1,1,0,0,1-.7-.29l-6-6a1,1,0,0,1,0-1.42l6-6a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L12.9,12l5.29,5.29a1,1,0,0,1,0,1.42A1,1,0,0,1,17.48,19Z" fill="#90a1c2"/>'
+            '<path d="M10.48,19a1,1,0,0,1-.7-.29L5.19,14.12a3,3,0,0,1,0-4.24L9.78,5.29a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L6.6,11.29a1,1,0,0,0,0,1.42l4.59,4.58a1,1,0,0,1,0,1.42A1,1,0,0,1,10.48,19Z" fill="#8c939c"/>'
+            '<path d="M17.48,19a1,1,0,0,1-.7-.29l-6-6a1,1,0,0,1,0-1.42l6-6a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L12.9,12l5.29,5.29a1,1,0,0,1,0,1.42A1,1,0,0,1,17.48,19Z" fill="#8c939c"/>'
             '</svg>'
         ) if direction == "left" else (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-            '<path d="M13.1,19a1,1,0,0,1-.7-1.71L17,12.71a1,1,0,0,0,0-1.42L12.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0L18.4,9.88a3,3,0,0,1,0,4.24l-4.59,4.59A1,1,0,0,1,13.1,19Z" fill="#90a1c2"/>'
-            '<path d="M6.1,19a1,1,0,0,1-.7-1.71L10.69,12,5.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0l6,6a1,1,0,0,1,0,1.42l-6,6A1,1,0,0,1,6.1,19Z" fill="#90a1c2"/>'
+            '<path d="M13.1,19a1,1,0,0,1-.7-1.71L17,12.71a1,1,0,0,0,0-1.42L12.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0L18.4,9.88a3,3,0,0,1,0,4.24l-4.59,4.59A1,1,0,0,1,13.1,19Z" fill="#8c939c"/>'
+            '<path d="M6.1,19a1,1,0,0,1-.7-1.71L10.69,12,5.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0l6,6a1,1,0,0,1,0,1.42l-6,6A1,1,0,0,1,6.1,19Z" fill="#8c939c"/>'
             '</svg>'
         )
         renderer = QSvgRenderer(QByteArray(svg.encode()))
@@ -16662,7 +16433,7 @@ class MainWindow(QMainWindow):
             if isinstance(w, ProfileCardFrame):
                 w.set_selected_state(w.profile.id == active)
                 w.set_theme(self.context.settings.get().theme)
-                w.set_app_accent(str(self.context.settings.get().accent_color or "#7380ff"))
+                w.set_app_accent(str(self.context.settings.get().accent_color or "#2f6fd0"))
 
     def _create_profile(self) -> None:
         name = self._ask_text_value(
@@ -16718,14 +16489,14 @@ class MainWindow(QMainWindow):
     def _theme_accent_hex(self) -> str:
         theme = self.context.settings.get().theme
         if is_light_theme(theme):
-            return "#5a67d6"
-        return "#7380ff"
+            return "#2f6fd0"
+        return "#2f6fd0"
 
     def _theme_muted_hex(self) -> str:
         theme = self.context.settings.get().theme
         if is_light_theme(theme):
             return "#6d7fa0"
-        return "#90a1c2"
+        return "#8c939c"
 
     def _prompt_tg_proxy_connect(self) -> None:
         try:
@@ -17259,23 +17030,23 @@ class MainWindow(QMainWindow):
     def _mod_circle_action_style(self, role: str, *, active: bool) -> str:
         theme = self.context.settings.get().theme
         if role == "power" and active:
-            border = "#2f8f5d"
-            fg = "#a8efc1" if not is_light_theme(theme) else "#1f6b45"
+            border = "#3f6f4f"
+            fg = "#9ed3ad" if not is_light_theme(theme) else "#24653f"
             fill = "rgba(44, 163, 93, 0.14)"
             hover = "rgba(44, 163, 93, 0.22)"
         elif role == "delete":
-            border = "#fb5e5e"
-            fg = "#ffd9dd" if not is_light_theme(theme) else "#bc4357"
+            border = "#b4464f"
+            fg = "#f2b8bd" if not is_light_theme(theme) else "#a3404c"
             fill = "rgba(239, 68, 68, 0.08)"
             hover = "rgba(239, 68, 68, 0.16)"
         else:
             if is_light_theme(theme):
-                border = "#bfd2f0"
+                border = "#e2e4e8"
                 fg = "#37507e"
                 fill = "rgba(191, 210, 240, 0.18)"
                 hover = "rgba(148, 170, 205, 0.28)"
             else:
-                border = "#35517f"
+                border = "#343941"
                 fg = "#dbe5fb"
                 fill = "rgba(53, 81, 127, 0.16)"
                 hover = "rgba(83, 108, 148, 0.26)"
@@ -17543,7 +17314,7 @@ class MainWindow(QMainWindow):
             scroll_bar.setValue(min(previous_scroll_value, scroll_bar.maximum()))
 
         enabled_count = sum(1 for mod in combined if bool(mod["enabled"]))
-        accent = str(self.context.settings.get().accent_color or "#7380ff")
+        accent = str(self.context.settings.get().accent_color or "#2f6fd0")
         if hasattr(self, "mods_summary_chip"):
             self.mods_summary_chip.setText(
                 self._t(
