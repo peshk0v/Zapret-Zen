@@ -38,15 +38,25 @@ from zapret_zen.services.github_recovery import GitHubRecovery
 from zapret_zen.services.tg_proxy_manager import TelegramProxyManager
 from zapret_zen.services.runtime_diagnostics import RuntimeDiagnostics
 from zapret_zen.services.runtime_updates import RuntimeUpdateManager
+from zapret_zen.services.zapret_probes import (
+    apply_youtube_ws_signal,
+    build_result,
+    evaluate_target_results,
+    probe_target,
+    youtube_ws_probe_status,
+)
 from zapret_zen.services.zapret_runtime import ZapretRuntimeBuilder
 from zapret_zen.services.zapret_v2_state import (
     YOUTUBE_WS_FILENAME,
     build_game_filter_text,
+    ensure_youtube_ws_mode_file,
     game_filter_vars,
     normalize_game_filter_mode,
+    normalize_youtube_ws_mode,
     parse_game_filter,
     read_youtube_ws_mode,
     resolve_youtube_ws_args,
+    youtube_ws_active,
 )
 
 _VPN_PROCESS_PATTERNS = (
@@ -184,6 +194,8 @@ class ProcessManager:
         self._log_streams: dict[str, Any] = {}
         self._telegram_proxy_launch_info: dict[str, Any] | None = None
         self._diagnostic_runtime_override = False
+        self._diagnostic_youtube_ws_mode = ""
+        self._youtube_ws_mode_explicit = False
         self._job = _WindowsJob() if sys.platform.startswith("win") else None
         self.github = GitHubNetworkClient(logging, recovery_runner=self.with_github_connectivity_recovery)
         self._creationflags = 0
@@ -218,6 +230,9 @@ class ProcessManager:
             run_batch_connectivity_check=self._run_batch_connectivity_check,
             reset_batch_state=self._reset_batch_state,
             set_diagnostic_override=self._set_diagnostic_runtime_override,
+            get_youtube_ws_mode=self.youtube_ws_mode,
+            begin_youtube_ws_session=self.begin_youtube_ws_session,
+            end_youtube_ws_session=self.end_youtube_ws_session,
         )
         self.updates = RuntimeUpdateManager(
             storage, logging, self.github,
@@ -227,6 +242,7 @@ class ProcessManager:
             rebuild_snapshot=self.rebuild_zapret_runtime_snapshot,
             tg_running=self._tg_worker_alive,
             probe_tgws_worker=self.probe_tg_ws_proxy_worker,
+            get_youtube_ws_mode=self.youtube_ws_mode,
         )
 
     def _tg_worker_alive(self) -> bool:
@@ -1084,11 +1100,26 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return game_filter_vars("disabled")
 
     def _apply_zapret_runtime_switches(self, runtime_root: Path) -> None:
+        """Привести переключатели runtime (ipset, game filter, Youtube WS) к настройкам.
+
+        Идемпотентна: повторный вызов с теми же настройками не меняет файлы
+        youtube_ws.enabled/game_filter.enabled, если содержимое уже верное.
+        Вызывается до разбора стратегии и старта winws2, поэтому активный
+        runtime всегда отражает выбор пользователя.
+        """
         settings = self.settings.get()
         lists_dir = runtime_root / "lists"
         utils_dir = runtime_root / "utils"
         lists_dir.mkdir(parents=True, exist_ok=True)
         utils_dir.mkdir(parents=True, exist_ok=True)
+
+        # Youtube WS: upstream читает mode=<...> из utils/youtube_ws.enabled.
+        # Выключение — не удаление файла, а mode=disabled (так же, как делает
+        # сам service.bat при выборе "disabled").
+        ensure_youtube_ws_mode_file(
+            utils_dir / YOUTUBE_WS_FILENAME,
+            self.youtube_ws_mode(),
+        )
 
         ipset_mode = (settings.zapret_ipset_mode or "loaded").strip().lower()
         if self._should_force_fortnite_runtime_modes():
@@ -1112,6 +1143,55 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             game_flag.write_text(build_game_filter_text(game_mode, tcp_range, udp_range), encoding="utf-8")
         elif game_flag.exists():
             game_flag.unlink(missing_ok=True)
+
+    def youtube_ws_mode(self) -> str:
+        """Текущий режим Youtube WS из настроек (нормализованный)."""
+        if self._youtube_ws_mode_explicit and self._diagnostic_youtube_ws_mode:
+            return self._diagnostic_youtube_ws_mode
+        return normalize_youtube_ws_mode(self.settings.get().youtube_ws_mode)
+
+    def begin_youtube_ws_session(self, mode: str | None = None) -> str:
+        """Зафиксировать режим WS на весь прогон диагностики/автовыбора.
+
+        Если mode передан — он же применяется в настройках (и, соответственно,
+        в utils/youtube_ws.enabled). Если нет — берётся текущий режим, чтобы
+        переключение WS во время прогона не смешивало наборы таргетов.
+        """
+        if mode is not None:
+            normalized = normalize_youtube_ws_mode(mode)
+            if normalized != self.settings.get().youtube_ws_mode:
+                self.settings.update(youtube_ws_mode=normalized)
+            self.apply_youtube_ws_mode()
+        else:
+            normalized = normalize_youtube_ws_mode(self.settings.get().youtube_ws_mode)
+        self._diagnostic_youtube_ws_mode = normalized
+        self._youtube_ws_mode_explicit = True
+        return normalized
+
+    def end_youtube_ws_session(self) -> None:
+        self._diagnostic_youtube_ws_mode = ""
+        self._youtube_ws_mode_explicit = False
+
+    def apply_youtube_ws_mode(self) -> str:
+        """Переписать utils/youtube_ws.enabled в уже материализованных runtime.
+
+        Нужен при смене режима без перезапуска: активный каталог (_active_N)
+        и видимый merged-снапшот обновляются сразу, остальные переключатели
+        (ipset/game filter) не трогаем.
+        """
+        mode = self.youtube_ws_mode()
+        targets: list[Path] = []
+        if self._current_zapret_runtime is not None:
+            targets.append(Path(self._current_zapret_runtime))
+        targets.append(self.storage.paths.merged_runtime_dir / "zapret")
+        for root in targets:
+            try:
+                if not root.exists():
+                    continue
+                ensure_youtube_ws_mode_file(root / "utils" / YOUTUBE_WS_FILENAME, mode)
+            except OSError as error:
+                self.logging.log("warning", "Failed to apply youtube ws mode", root=str(root), error=str(error))
+        return mode
 
     def _start_tg_ws_proxy(self, component_id: str) -> ComponentState:
         # всегда перезапускаем, чтобы не было конфликтов со сторонними процессами
@@ -1805,12 +1885,59 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     ) -> dict[str, object]:
         return self.diagnostics.run_settings_diagnostics(progress_callback=progress_callback, stop_callback=stop_callback)
 
+    def _evaluate_connectivity_targets(
+        self,
+        targets: list[dict[str, str]],
+        *,
+        stop_callback: Callable | None = None,
+        progress_callback: Callable | None = None,
+    ) -> dict[str, object] | None:
+        """Прогнать все таргеты параллельно и свести результат.
+
+        WS-режим определяет состав значимых таргетов ДО прогона, поэтому
+        сравнение стратегий всегда идёт на одном и том же наборе. Возвращает
+        None при отмене.
+        """
+        ws_mode = self.youtube_ws_mode()
+        ws_active = youtube_ws_active(ws_mode)
+        prepared = apply_youtube_ws_signal(targets, ws_mode=ws_mode)
+        ws_probe = lambda: youtube_ws_probe_status(run_quiet=self._run_quiet)  # noqa: E731
+        total = len(prepared)
+        results: dict[int, str] = {}
+        completed = 0
+        with ThreadPoolExecutor(max_workers=min(8, max(1, total))) as executor:
+            future_map: dict[Any, tuple[int, dict[str, str]]] = {}
+            for index, target in enumerate(prepared):
+                future = executor.submit(
+                    probe_target,
+                    target,
+                    check_target=self._check_target,
+                    ws_probe=ws_probe,
+                )
+                future_map[future] = (index, target)
+            for future in as_completed(future_map):
+                if stop_callback is not None and stop_callback():
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    return None
+                index, target = future_map[future]
+                try:
+                    raw_status = future.result()
+                except Exception:
+                    raw_status = "failed"
+                results[index] = raw_status
+                completed += 1
+                if progress_callback is not None:
+                    progress_callback(completed, total, _target_label(target))
+        entries = [(prepared[index], results.get(index, "failed")) for index in range(len(prepared))]
+        aggregated = evaluate_target_results(entries)
+        return build_result(aggregated, all_targets=prepared, ws_mode=ws_mode)
+
     def _run_general_connectivity_check(
         self,
         general_id: str,
-        stop_callback: callable | None = None,
+        stop_callback: Callable | None = None,
         targets: list[dict[str, str]] | None = None,
-        progress_callback: callable | None = None,
+        progress_callback: Callable | None = None,
     ) -> dict[str, object]:
         self.settings.update(selected_zapret_general=general_id)
         state = self._start_zapret("zapret")
@@ -1821,6 +1948,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "passed_targets": 0,
                 "total_targets": 0,
                 "failed_targets": [],
+                "blocked_targets": [],
+                "skipped_targets": [],
+                "informational_targets": [],
+                "youtube_ws_mode": self.youtube_ws_mode(),
+                "youtube_ws_active": youtube_ws_active(self.youtube_ws_mode()),
             }
 
         targets = list(targets or self._load_standard_test_targets())
@@ -1831,8 +1963,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "passed_targets": 0,
                 "total_targets": 0,
                 "failed_targets": [],
+                "blocked_targets": [],
+                "informational_targets": [],
+                "youtube_ws_mode": self.youtube_ws_mode(),
+                "youtube_ws_active": youtube_ws_active(self.youtube_ws_mode()),
             }
-
         if stop_callback is not None and stop_callback():
             return {
                 "status": "cancelled",
@@ -1840,62 +1975,23 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "passed_targets": 0,
                 "total_targets": len(targets),
                 "failed_targets": [str(target.get("name", "")) for target in targets],
+                "blocked_targets": [],
             }
-
-        passed_targets = 0
-        failed_names: list[str] = []
-        blocked_names: list[str] = []
-        completed_targets = 0
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as executor:
-            future_map = {executor.submit(self._check_target, target): target for target in targets}
-            for future in as_completed(future_map):
-                if stop_callback is not None and stop_callback():
-                    executor.shutdown(wait=False, cancel_futures=True)
-                    return {
-                        "status": "cancelled",
-                        "error": "cancelled",
-                        "passed_targets": 0,
-                        "total_targets": len(targets),
-                        "failed_targets": [str(target.get("name", "")) for target in targets],
-                        "blocked_targets": [],
-                    }
-                target = future_map[future]
-                try:
-                    result = future.result()
-                except Exception:
-                    result = "failed"
-                if result == "ok":
-                    passed_targets += 1
-                elif result == "blocked":
-                    blocked_names.append(str(target["name"]))
-                else:
-                    failed_names.append(str(target["name"]))
-                completed_targets += 1
-                if progress_callback is not None:
-                    progress_callback(completed_targets, len(targets), str(target.get("name", "")))
-
-        if failed_names or blocked_names:
-            error_parts: list[str] = []
-            if failed_names:
-                error_parts.append(f"failed targets: {', '.join(failed_names[:6])}")
-            if blocked_names:
-                error_parts.append(f"explicitly blocked (HTTP 451): {', '.join(blocked_names[:6])}")
+        outcome = self._evaluate_connectivity_targets(
+            targets,
+            stop_callback=stop_callback,
+            progress_callback=progress_callback,
+        )
+        if outcome is None:
             return {
-                "status": "error",
-                "error": "; ".join(error_parts),
-                "passed_targets": passed_targets,
+                "status": "cancelled",
+                "error": "cancelled",
+                "passed_targets": 0,
                 "total_targets": len(targets),
-                "failed_targets": failed_names,
-                "blocked_targets": blocked_names,
+                "failed_targets": [str(target.get("name", "")) for target in targets],
+                "blocked_targets": [],
             }
-        return {
-            "status": "ok",
-            "error": "",
-            "passed_targets": passed_targets,
-            "total_targets": len(targets),
-            "failed_targets": [],
-            "blocked_targets": [],
-        }
+        return outcome
 
     def _run_batch_connectivity_check(
         self,
@@ -1903,7 +1999,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         *,
         ipset_mode: str = "loaded",
         game_mode: str = "tcpudp",
-        stop_callback: callable | None = None,
+        stop_callback: Callable | None = None,
         targets: list[dict[str, str]] | None = None,
     ) -> dict[str, object]:
         self.settings.update(
@@ -1924,6 +2020,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "passed_targets": 0,
                 "total_targets": 0,
                 "failed_targets": [],
+                "blocked_targets": [],
+                "skipped_targets": [],
+                "informational_targets": [],
+                "youtube_ws_mode": self.youtube_ws_mode(),
+                "youtube_ws_active": youtube_ws_active(self.youtube_ws_mode()),
             }
         targets = list(targets or self._load_standard_test_targets())
         if not targets:
@@ -1933,6 +2034,10 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "passed_targets": 0,
                 "total_targets": 0,
                 "failed_targets": [],
+                "blocked_targets": [],
+                "informational_targets": [],
+                "youtube_ws_mode": self.youtube_ws_mode(),
+                "youtube_ws_active": youtube_ws_active(self.youtube_ws_mode()),
             }
         if stop_callback is not None and stop_callback():
             return {
@@ -1942,54 +2047,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "total_targets": len(targets),
                 "failed_targets": [str(t.get("name", "")) for t in targets],
             }
-        passed_targets = 0
-        failed_names: list[str] = []
-        blocked_names: list[str] = []
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(targets)))) as executor:
-            future_map = {executor.submit(self._check_target, target): target for target in targets}
-            for future in as_completed(future_map):
-                if stop_callback is not None and stop_callback():
-                    executor.shutdown(wait=False, cancel_futures=True)
-                    return {
-                        "status": "cancelled",
-                        "error": "cancelled",
-                        "passed_targets": 0,
-                        "total_targets": len(targets),
-                        "failed_targets": [str(t.get("name", "")) for t in targets],
-                    }
-                target = future_map[future]
-                try:
-                    result = future.result()
-                except Exception:
-                    result = "failed"
-                if result == "ok":
-                    passed_targets += 1
-                elif result == "blocked":
-                    blocked_names.append(str(target["name"]))
-                else:
-                    failed_names.append(str(target["name"]))
-        if failed_names or blocked_names:
-            error_parts: list[str] = []
-            if failed_names:
-                error_parts.append(f"failed targets: {', '.join(failed_names[:6])}")
-            if blocked_names:
-                error_parts.append(f"explicitly blocked (HTTP 451): {', '.join(blocked_names[:6])}")
+        outcome = self._evaluate_connectivity_targets(targets, stop_callback=stop_callback)
+        if outcome is None:
             return {
-                "status": "error",
-                "error": "; ".join(error_parts),
-                "passed_targets": passed_targets,
+                "status": "cancelled",
+                "error": "cancelled",
+                "passed_targets": 0,
                 "total_targets": len(targets),
-                "failed_targets": failed_names,
-                "blocked_targets": blocked_names,
+                "failed_targets": [str(t.get("name", "")) for t in targets],
             }
-        return {
-            "status": "ok",
-            "error": "",
-            "passed_targets": passed_targets,
-            "total_targets": len(targets),
-            "failed_targets": [],
-            "blocked_targets": [],
-        }
+        return outcome
 
     def _reset_batch_state(self) -> None:
         self._batch_current_bundle_id = None
@@ -2190,9 +2257,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return candidates
 
     def _load_standard_test_targets(self) -> list[dict[str, str]]:
-        targets_file = self.storage.paths.runtime_dir / "zapret-discord-youtube" / "utils" / "targets.txt"
+        targets_file = self._resolve_test_targets_file()
         targets: list[dict[str, str]] = []
-        if targets_file.exists():
+        if targets_file is not None and targets_file.exists():
             pattern = re.compile(r'^\s*(.+?)\s*=\s*"(.+)"\s*$')
             for raw in targets_file.read_text(encoding="utf-8", errors="ignore").splitlines():
                 match = pattern.match(raw.strip())
@@ -2209,6 +2276,23 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             ("Google DNS 8.8.8.8", "PING:8.8.8.8"),
         ]
         return self._append_selected_service_test_targets([self._convert_test_target(name, value) for name, value in defaults])
+
+    def _resolve_test_targets_file(self) -> Path | None:
+        """utils/targets.txt актуального runtime (v2), затем база, затем merged.
+
+        Список таргетов меняется между версиями zapret-discord-youtube, поэтому
+        выдумывать адреса нельзя: если файла нет — диагностика уходит на
+        встроенный минимум (google.com + пинг), а не на адреса v1.
+        """
+        candidates = [
+            (self._current_zapret_runtime / "utils" / "targets.txt") if self._current_zapret_runtime else None,
+            self.storage.paths.runtime_dir / "zapret-discord-youtube" / "utils" / "targets.txt",
+            self.storage.paths.merged_runtime_dir / "zapret" / "utils" / "targets.txt",
+        ]
+        for candidate in candidates:
+            if candidate is not None and candidate.exists():
+                return candidate
+        return None
 
     def _append_selected_service_test_targets(self, targets: list[dict[str, str]]) -> list[dict[str, str]]:
         result = self._filter_unselected_service_test_targets(targets)

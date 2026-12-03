@@ -59,6 +59,10 @@ class AppSettings:
     selected_runtime_mode: str = "zapret"
     zapret_ipset_mode: str = "loaded"
     zapret_game_filter_mode: str = "disabled"
+    # Youtube WS (zapret-discord-youtube 2.x): disabled | ws-fake | ws-disorder | ws-disorder2.
+    # По умолчанию включён (ws-disorder) — так же, как upstream при отсутствии
+    # utils/youtube_ws.enabled.
+    youtube_ws_mode: str = "ws-disorder"
     zapret_udp_exclude_ports: str = "51820"
     zapret_block_quic: bool = False
     selected_dns_preset: str = ""

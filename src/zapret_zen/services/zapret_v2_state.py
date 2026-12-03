@@ -45,6 +45,32 @@ WS_DISORDER2_ACTIONS: tuple[str, ...] = (
 )
 
 WS_FAKE_EXTRA: tuple[str, ...] = ("--blob=gz:0x00000000",)
+
+# Тест v1, который в upstream v2 с включённым Youtube WS может давать ложный
+# статус (так указано в релиз-нотах zapret-discord-youtube 2.0.0). Хост и имя
+# совпадают с utils/targets.txt; при активном WS этот результат считается
+# информационным и не участвует в ранжировании стратегий.
+YOUTUBE_REDIRECT_TARGET_NAME = "YouTubeVideoRedirect"
+YOUTUBE_REDIRECT_HOST = "redirector.googlevideo.com"
+
+
+def is_youtube_redirect_target(name: str | None, host: str | None = None) -> bool:
+    target_name = str(name or "").strip().lower()
+    target_host = str(host or "").strip().lower().lstrip(".")
+    if target_name == YOUTUBE_REDIRECT_TARGET_NAME.lower():
+        return True
+    return bool(target_host) and target_host == YOUTUBE_REDIRECT_HOST
+
+
+def youtube_ws_signature(mode: str | None) -> tuple[bool, str]:
+    """Пара (включён ли WS, нормализованный режим) для сравнения результатов.
+
+    Попадает в результаты диагностики как ``youtube_ws_mode``/``youtube_ws_active``,
+    чтобы UI мог показать режим, а автовыбор — пропустить несовместимые замеры.
+    """
+    normalized = normalize_youtube_ws_mode(mode)
+    return (normalized != "disabled", normalized)
+
 @dataclass(frozen=True, slots=True)
 class YoutubeWsModeSpec:
     actions: tuple[str, ...]
@@ -151,6 +177,43 @@ def parse_youtube_ws_mode(text: str | None) -> str:
     if requested in YOUTUBE_WS_MODES:
         return requested
     return DEFAULT_YOUTUBE_WS_MODE
+
+
+def normalize_youtube_ws_mode(mode: str | None) -> str:
+    """Привести значение режима Youtube WS к одному из поддерживаемых.
+
+    upstream (service.bat) понимает только ``disabled``/``ws-fake``/
+    ``ws-disorder``/``ws-disorder2``; всё остальное (пустое значение,
+    неизвестная строка, ``None``) трактуется как режим по умолчанию —
+    ``ws-disorder``, то есть Youtube WS включён.
+    """
+    normalized = str(mode or "").strip().lower()
+    if normalized in YOUTUBE_WS_MODES:
+        return normalized
+    return DEFAULT_YOUTUBE_WS_MODE
+
+
+def youtube_ws_active(mode: str | None) -> bool:
+    """True, если Youtube WS реально добавляет профиль GooglevideoWS."""
+    return normalize_youtube_ws_mode(mode) != "disabled"
+
+
+def ensure_youtube_ws_mode_file(path: Path, mode: str) -> bool:
+    """Идемпотентно записать ``mode=<mode>`` в utils/youtube_ws.enabled.
+
+    Возвращает True, если файл был создан или переписан. Повторный вызов с
+    тем же режимом ничего не трогает (не обновляет mtime), поэтому функцию
+    можно безопасно звать из любого места применения runtime-переключателей.
+    """
+    normalized = normalize_youtube_ws_mode(mode)
+    desired = f"mode={normalized}\n"
+    try:
+        if path.exists() and path.read_text(encoding="utf-8", errors="ignore") == desired:
+            return False
+    except OSError:
+        pass
+    write_youtube_ws_mode(path, normalized)
+    return True
 
 
 def read_youtube_ws_mode(path: Path) -> str:

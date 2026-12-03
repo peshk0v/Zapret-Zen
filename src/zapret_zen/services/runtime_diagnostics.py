@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.settings import SettingsManager
+from zapret_zen.services.zapret_v2_state import normalize_youtube_ws_mode, youtube_ws_active
 
 
 class RuntimeDiagnostics:
@@ -26,6 +27,9 @@ class RuntimeDiagnostics:
         run_batch_connectivity_check: Callable[..., dict[str, object]] | None = None,
         reset_batch_state: Callable[[], None] | None = None,
         set_diagnostic_override: Callable[[bool], None] | None = None,
+        get_youtube_ws_mode: Callable[[], str] | None = None,
+        begin_youtube_ws_session: Callable[[str | None], str] | None = None,
+        end_youtube_ws_session: Callable[[], None] | None = None,
     ) -> None:
         self.logging = logging
         self.settings = settings
@@ -38,7 +42,39 @@ class RuntimeDiagnostics:
         self._run_batch_connectivity_check = run_batch_connectivity_check
         self._reset_batch_state = reset_batch_state
         self._set_diagnostic_override = set_diagnostic_override
+        self._get_youtube_ws_mode = get_youtube_ws_mode
+        self._begin_youtube_ws_session = begin_youtube_ws_session
+        self._end_youtube_ws_session = end_youtube_ws_session
         self._diagnostic_runtime_override = False
+
+    # --- Youtube WS -------------------------------------------------------
+    # Режим WS фиксируется на весь прогон: YoutubeVideoRedirect становится
+    # информационным, а YouTube-сигналом служит видеопроба. Иначе стратегии
+    # сравнивались бы на разных наборах таргетов.
+    def current_youtube_ws_mode(self) -> str:
+        if self._get_youtube_ws_mode is None:
+            return normalize_youtube_ws_mode(getattr(self.settings.get(), "youtube_ws_mode", ""))
+        return str(self._get_youtube_ws_mode() or "")
+
+    def begin_youtube_ws_session(self, mode: str | None = None) -> str:
+        if self._begin_youtube_ws_session is None:
+            return self.current_youtube_ws_mode()
+        return str(self._begin_youtube_ws_session(mode) or "")
+
+    def end_youtube_ws_session(self) -> None:
+        if self._end_youtube_ws_session is not None:
+            self._end_youtube_ws_session()
+
+    def apply_youtube_ws_metadata(self, result: dict[str, object]) -> dict[str, object]:
+        mode = self.current_youtube_ws_mode()
+        result.setdefault("youtube_ws_mode", mode)
+        result.setdefault("youtube_ws_active", youtube_ws_active(mode))
+        result.setdefault("skipped_targets", list(result.get("skipped_targets", []) or []))
+        result.setdefault("informational_targets", list(result.get("informational_targets", []) or []))
+        return result
+
+    def is_youtube_ws_active(self) -> bool:
+        return youtube_ws_active(self.current_youtube_ws_mode())
 
     def _set_runtime_override(self, value: bool) -> None:
         self._diagnostic_runtime_override = value
@@ -77,26 +113,39 @@ class RuntimeDiagnostics:
         options = self._list_zapret_generals()
         if not options:
             return None
-        original = self.settings.get().selected_zapret_general
+        original = str(self.settings.get().selected_zapret_general or "")
+        # Режим WS фиксируется на весь автовыбор: иначе YouTubeVideoRedirect
+        # мог бы попасть в ранжирование по-разному у разных стратегий.
+        self.begin_youtube_ws_session()
+        try:
+            return self._auto_select_with_ws(options, original)
+        finally:
+            self.end_youtube_ws_session()
+
+    def _auto_select_with_ws(
+        self,
+        options: list[dict[str, str]],
+        original: str,
+    ) -> dict[str, object] | None:
         best_result: dict[str, object] | None = None
         for option in options:
             outcome = self._run_general_connectivity_check(option["id"])
             if best_result is None or int(outcome.get("passed_targets", 0)) > int(best_result.get("passed_targets", 0)):
-                best_result = {
+                best_result = self.apply_youtube_ws_metadata({
                     "id": option["id"],
                     "status": outcome["status"],
                     "passed_targets": outcome.get("passed_targets", 0),
                     "total_targets": outcome.get("total_targets", 0),
-                }
+                })
             if outcome["status"] == "ok":
                 self._stop_component("zapret")
                 self.logging.log("info", "Auto-selected zapret general", general=option["id"])
-                return {
+                return self.apply_youtube_ws_metadata({
                     "id": option["id"],
                     "status": "ok",
                     "passed_targets": outcome.get("passed_targets", 0),
                     "total_targets": outcome.get("total_targets", 0),
-                }
+                })
             self._stop_component("zapret")
         if best_result is not None and best_result.get("id"):
             self.settings.update(selected_zapret_general=str(best_result["id"]))
@@ -119,6 +168,7 @@ class RuntimeDiagnostics:
             return {"status": "error", "error": "general not found", "passed_targets": 0, "total_targets": 0}
         settings_snapshot = self.capture_diagnostic_settings()
         self._set_runtime_override(True)
+        self.begin_youtube_ws_session()
         original_running = self.prepare_diagnostic_runtime(
             general_id=general_id,
             ipset_mode=ipset_mode,
@@ -140,6 +190,10 @@ class RuntimeDiagnostics:
                 "passed_targets": int(outcome.get("passed_targets", 0)),
                 "total_targets": int(outcome.get("total_targets", 0)),
                 "failed_targets": list(outcome.get("failed_targets", []) or []),
+                "skipped_targets": list(outcome.get("skipped_targets", []) or []),
+                "informational_targets": list(outcome.get("informational_targets", []) or []),
+                "youtube_ws_mode": outcome.get("youtube_ws_mode", self.current_youtube_ws_mode()),
+                "youtube_ws_active": outcome.get("youtube_ws_active", self.is_youtube_ws_active()),
                 "ipset_mode": ipset_mode,
                 "game_mode": game_mode,
             }
@@ -147,6 +201,7 @@ class RuntimeDiagnostics:
             self._stop_component("zapret")
             self.restore_diagnostic_settings(settings_snapshot)
             self._set_runtime_override(False)
+            self.end_youtube_ws_session()
             if original_running and str(settings_snapshot.get("selected_zapret_general", "")):
                 self._start_component("zapret")
 
@@ -166,6 +221,7 @@ class RuntimeDiagnostics:
         targets = targets if targets else self._load_standard_test_targets()
         total = max(1, len(batch))
         check_fn = self._run_batch_connectivity_check or self._run_connectivity_check
+        self.begin_youtube_ws_session()
         try:
             self._set_runtime_override(True)
             if original_running:
@@ -187,6 +243,10 @@ class RuntimeDiagnostics:
                         "passed_targets": 0,
                         "total_targets": 0,
                         "failed_targets": [],
+                        "skipped_targets": [],
+                        "informational_targets": [],
+                        "youtube_ws_mode": self.current_youtube_ws_mode(),
+                        "youtube_ws_active": self.is_youtube_ws_active(),
                         "ipset_mode": ipset_mode,
                         "game_mode": game_mode,
                     }
@@ -214,6 +274,10 @@ class RuntimeDiagnostics:
                     "passed_targets": int(outcome.get("passed_targets", 0)),
                     "total_targets": int(outcome.get("total_targets", 0)),
                     "failed_targets": list(outcome.get("failed_targets", []) or []),
+                    "skipped_targets": list(outcome.get("skipped_targets", []) or []),
+                    "informational_targets": list(outcome.get("informational_targets", []) or []),
+                    "youtube_ws_mode": outcome.get("youtube_ws_mode", self.current_youtube_ws_mode()),
+                    "youtube_ws_active": outcome.get("youtube_ws_active", self.is_youtube_ws_active()),
                     "ipset_mode": ipset_mode,
                     "game_mode": game_mode,
                 }
@@ -226,6 +290,7 @@ class RuntimeDiagnostics:
             self._stop_component("zapret")
             self.restore_diagnostic_settings(settings_snapshot)
             self._set_runtime_override(False)
+            self.end_youtube_ws_session()
             if original_running and str(settings_snapshot.get("selected_zapret_general", "")):
                 self._start_component("zapret")
             if self._reset_batch_state is not None:
@@ -246,6 +311,7 @@ class RuntimeDiagnostics:
         targets = self._load_standard_test_targets()
         per_general_steps = max(2, len(targets) + 1)
         total_steps = len(options) * per_general_steps
+        self.begin_youtube_ws_session()
         try:
             self._set_runtime_override(True)
             if original_running:
@@ -289,6 +355,10 @@ class RuntimeDiagnostics:
                         "passed_targets": str(outcome.get("passed_targets", 0)),
                         "total_targets": str(outcome.get("total_targets", 0)),
                         "failed_targets": list(outcome.get("failed_targets", []) or []),
+                        "skipped_targets": list(outcome.get("skipped_targets", []) or []),
+                        "informational_targets": list(outcome.get("informational_targets", []) or []),
+                        "youtube_ws_mode": outcome.get("youtube_ws_mode", self.current_youtube_ws_mode()),
+                        "youtube_ws_active": outcome.get("youtube_ws_active", self.is_youtube_ws_active()),
                         "ipset_mode": str(option.get("ipset_mode", "loaded") or "loaded"),
                         "game_mode": str(option.get("game_mode", "tcpudp") or "tcpudp"),
                     }
@@ -296,6 +366,7 @@ class RuntimeDiagnostics:
                 self._stop_component("zapret")
         finally:
             self._set_runtime_override(False)
+            self.end_youtube_ws_session()
             self.restore_diagnostic_settings(settings_snapshot)
             if original_running and str(settings_snapshot.get("selected_zapret_general", "")):
                 self._start_component("zapret")
@@ -319,6 +390,7 @@ class RuntimeDiagnostics:
         settings_snapshot = self.capture_diagnostic_settings()
         targets = self._load_standard_test_targets()
         check_fn = self._run_batch_connectivity_check or self._run_connectivity_check
+        self.begin_youtube_ws_session()
         try:
             if original_running:
                 self._stop_component("zapret")
@@ -346,17 +418,24 @@ class RuntimeDiagnostics:
                     "passed_targets": str(outcome.get("passed_targets", 0)),
                     "total_targets": str(outcome.get("total_targets", 0)),
                     "failed_targets": list(outcome.get("failed_targets", []) or []),
+                    "skipped_targets": list(outcome.get("skipped_targets", []) or []),
+                    "informational_targets": list(outcome.get("informational_targets", []) or []),
+                    "youtube_ws_mode": outcome.get("youtube_ws_mode", self.current_youtube_ws_mode()),
+                    "youtube_ws_active": outcome.get("youtube_ws_active", self.is_youtube_ws_active()),
                 })
                 self._stop_component("zapret")
         finally:
             self._stop_component("zapret")
+            self.end_youtube_ws_session()
             self.restore_diagnostic_settings(settings_snapshot)
             if original_running and str(settings_snapshot.get("selected_zapret_general", "")):
                 self._start_component("zapret")
             if self._reset_batch_state is not None:
                 self._reset_batch_state()
         best = max(results, key=lambda r: int(r.get("passed_targets", 0))) if results else None
-        return {"results": results, "best": best, "status": "ok" if results else "error"}
+        return self.apply_youtube_ws_metadata(
+            {"results": results, "best": best, "status": "ok" if results else "error"}
+        )
 
     def _run_general_connectivity_check(
         self,

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import re
 import shutil
@@ -10,6 +10,11 @@ from typing import Any, Callable
 from zapret_zen.services.github_network import GitHubNetworkClient
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.storage import StorageManager
+from zapret_zen.services.zapret_v2_state import (
+    YOUTUBE_WS_FILENAME,
+    ensure_youtube_ws_mode_file,
+    read_youtube_ws_mode,
+)
 
 
 class RuntimeUpdateManager:
@@ -26,6 +31,7 @@ class RuntimeUpdateManager:
         rebuild_snapshot: Callable[[], None],
         tg_running: Callable[[], bool] | None = None,
         probe_tgws_worker: Callable[[Path], tuple[bool, str]] | None = None,
+        get_youtube_ws_mode: Callable[[], str] | None = None,
     ) -> None:
         self.storage = storage
         self.logging = logging
@@ -36,6 +42,7 @@ class RuntimeUpdateManager:
         self._rebuild_snapshot = rebuild_snapshot
         self._tg_running = tg_running
         self._probe_tgws_worker = probe_tgws_worker
+        self._get_youtube_ws_mode = get_youtube_ws_mode
 
     def fetch_latest_zapret_release(self) -> dict[str, str]:
         api_url = "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest"
@@ -236,6 +243,32 @@ class RuntimeUpdateManager:
             return {"status": "updated", "version": latest_version or current_version}
         finally:
             shutil.rmtree(temp_root, ignore_errors=True)
+
+    # --- Youtube WS across runtime rebuilds -------------------------------
+    # Архив обновления приносит свой (обычно отсутствующий) youtube_ws.enabled.
+    # Приложение — источник истины: режим из настроек, а если настройки его не
+    # задавали (старая установка) — тот, что был в runtime до замены дерева.
+    def _read_previous_youtube_ws_mode(self, runtime_root: Path) -> str | None:
+        path = runtime_root / "utils" / YOUTUBE_WS_FILENAME
+        if not path.exists():
+            return None
+        return read_youtube_ws_mode(path)
+
+    def _restore_youtube_ws_mode(self, runtime_root: Path, previous: str | None) -> None:
+        mode = ""
+        if self._get_youtube_ws_mode is not None:
+            try:
+                mode = str(self._get_youtube_ws_mode() or "")
+            except Exception:
+                mode = ""
+        if not mode:
+            mode = previous or ""
+        if not mode:
+            return
+        try:
+            ensure_youtube_ws_mode_file(runtime_root / "utils" / YOUTUBE_WS_FILENAME, mode)
+        except (OSError, ValueError) as error:
+            self.logging.log("warning", "Failed to preserve youtube ws mode after update", error=str(error))
 
     def _verify_tgws_runtime(self, runtime_root: Path) -> tuple[bool, str]:
         if self._probe_tgws_worker is None:

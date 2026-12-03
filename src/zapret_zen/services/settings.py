@@ -8,6 +8,10 @@ from dataclasses import asdict
 from zapret_zen.domain import AppSettings
 from zapret_zen.services.service_catalog import SERVICE_PRESET_IDS
 from zapret_zen.services.storage import StorageManager
+from zapret_zen.services.zapret_v2_state import (
+    DEFAULT_YOUTUBE_WS_MODE,
+    YOUTUBE_WS_MODES,
+)
 
 if sys.platform.startswith("win"):
     import winreg
@@ -115,6 +119,16 @@ class SettingsManager:
         if raw.get("selected_runtime_mode") not in {"zapret"}:
             settings.selected_runtime_mode = "zapret"
             changed = True
+
+        raw_ws_mode = raw.get("youtube_ws_mode")
+        normalized_ws_mode = str(raw_ws_mode or "").strip().lower()
+        if normalized_ws_mode not in YOUTUBE_WS_MODES:
+            # Ключа нет, значение пустое или неизвестно (старые settings.json,
+            # режим из будущей версии upstream) — режим upstream по умолчанию.
+            settings.youtube_ws_mode = DEFAULT_YOUTUBE_WS_MODE
+            changed = True
+        else:
+            settings.youtube_ws_mode = normalized_ws_mode
 
         # Миграция флага авто-обновки: ранее использовался check_updates_on_start.
         # При первом запуске с новой моделью переносим значение, дальше

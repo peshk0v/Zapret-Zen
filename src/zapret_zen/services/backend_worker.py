@@ -28,6 +28,11 @@ from zapret_zen.services.tg_proxy_tuner import (
     probe_bridges,
     probe_direct,
 )
+from zapret_zen.services.zapret_v2_state import (
+    DEFAULT_YOUTUBE_WS_MODE,
+    YOUTUBE_WS_MODES,
+)
+
 
 def _snapshot(context) -> dict[str, Any]:
     settings = context.settings.get()
@@ -42,6 +47,7 @@ def _snapshot(context) -> dict[str, Any]:
             "zapret_ipset_mode": settings.zapret_ipset_mode,
             "zapret_game_filter_mode": settings.zapret_game_filter_mode,
             "zapret_udp_exclude_ports": settings.zapret_udp_exclude_ports,
+            "youtube_ws_mode": getattr(settings, "youtube_ws_mode", "ws-disorder"),
             "selected_runtime_mode": getattr(settings, "selected_runtime_mode", "zapret"),
             "autostart_windows": bool(settings.autostart_windows),
             "apply_update_on_next_launch": bool(getattr(settings, "apply_update_on_next_launch", False)),
@@ -542,6 +548,7 @@ def _handle_apply_settings(context, payload, emit_progress):
         before.zapret_game_filter_mode,
         before.zapret_udp_exclude_ports,
         before.selected_zapret_general,
+        getattr(before, "youtube_ws_mode", "ws-disorder"),
     )
     theme_before = before.theme
     language_before = before.language
@@ -561,6 +568,7 @@ def _handle_apply_settings(context, payload, emit_progress):
         str(effective_payload.get("zapret_game_filter_mode", before.zapret_game_filter_mode)),
         str(effective_payload.get("zapret_udp_exclude_ports", before.zapret_udp_exclude_ports)),
         str(effective_payload.get("selected_zapret_general", before.selected_zapret_general)),
+        getattr(context.settings.get(), "youtube_ws_mode", before.youtube_ws_mode),
     )
     zapret_changed = zapret_before != requested_zapret
     zapret_was_running = _stop_zapret_for_reconfiguration(context) if zapret_changed else False
@@ -582,6 +590,7 @@ def _handle_apply_settings(context, payload, emit_progress):
         current.zapret_game_filter_mode,
         current.zapret_udp_exclude_ports,
         current.selected_zapret_general,
+        getattr(current, "youtube_ws_mode", "ws-disorder"),
     )
     states = {item.component_id: item for item in context.processes.list_states()}
     if tg_before != tg_after and states.get("tg-ws-proxy") and states["tg-ws-proxy"].status == "running":
@@ -606,6 +615,38 @@ def _handle_apply_settings(context, payload, emit_progress):
         "language_changed": language_before != context.settings.get().language,
         "autostart_changed": autostart_before != bool(context.settings.get().autostart_windows),
         "client_revision": client_revision,
+        "zapret_restarted": zapret_restarted,
+    }
+    result.update(_snapshot(context))
+    return result
+
+
+@_register_action("set_youtube_ws_mode")
+def _handle_set_youtube_ws_mode(context, payload, emit_progress):
+    requested = str((payload or {}).get("mode", "") or "").strip().lower()
+    if requested not in YOUTUBE_WS_MODES:
+        return {
+            "status": "error",
+            "error": f"Unsupported youtube ws mode: {requested!r}",
+            "allowed_modes": list(YOUTUBE_WS_MODES),
+        }
+    current = getattr(context.settings.get(), "youtube_ws_mode", DEFAULT_YOUTUBE_WS_MODE)
+    if requested == current:
+        # Идемпотентно: тот же режим не трогает запущенный winws2.
+        mode = context.processes.apply_youtube_ws_mode()
+        result = {"status": "ok", "youtube_ws_mode": mode, "zapret_restarted": False}
+        result.update(_snapshot(context))
+        return result
+    zapret_was_running = _stop_zapret_for_reconfiguration(context)
+    context.settings.update(youtube_ws_mode=requested)
+    # Переписываем utils/youtube_ws.enabled в активном и видимом runtime сразу,
+    # не дожидаясь полной пересборки.
+    context.processes.apply_youtube_ws_mode()
+    zapret_restarted = _finish_zapret_reconfiguration(context, restart=zapret_was_running)
+    context.logging.log("info", "Youtube WS mode changed", mode=requested, restarted=zapret_restarted)
+    result = {
+        "status": "ok",
+        "youtube_ws_mode": requested,
         "zapret_restarted": zapret_restarted,
     }
     result.update(_snapshot(context))
