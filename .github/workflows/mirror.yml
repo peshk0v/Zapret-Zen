@@ -48,8 +48,14 @@ jobs:
           ssh-keyscan -H -t rsa,ecdsa,ed25519 git.code.sf.net >> ~/.ssh/known_hosts
           cd mirror.git
           git remote add sourceforge "ssh://$SF_USERNAME@git.code.sf.net/p/$SF_PROJECT/code"
+          # website/base was the GitHub Pages branch (site redirect); it is served
+          # from /docs now. Never mirror it to SourceForge, which protects that
+          # ref server-side and rejects any (even forced) non-fast-forward push to
+          # it, which used to abort the whole mirror run.
+          refs=$(git for-each-ref --format='%(refname:short)' refs/heads | grep -v '^website/base$')
           GIT_SSH_COMMAND="ssh -i $HOME/.ssh/sf_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
-            git push --force --prune sourceforge "refs/heads/*:refs/heads/*" "refs/tags/*:refs/tags/*"
+            git push --force --prune sourceforge $(printf "refs/heads/%s:refs/heads/%s " $refs) "refs/tags/*:refs/tags/*"
+          echo "Pushed branches:"; echo "$refs"
 
       - name: Push mirror to Codeberg
         run: |
@@ -60,7 +66,10 @@ jobs:
           git config --global credential.helper '!f() { echo "username=$CODERBERG_USER"; echo "password=$CB_TOKEN"; }; f'
           cd mirror.git
           git remote add codeberg "https://codeberg.org/${CODERBERG_REPO}.git"
-          git push --force --prune codeberg "refs/heads/*:refs/heads/*" "refs/tags/*:refs/tags/*"
+          # Same exclusion as SourceForge: website/base is the GitHub Pages
+          # branch, never mirrored to hubs. It is served from /docs now.
+          refs=$(git for-each-ref --format='%(refname:short)' refs/heads | grep -v '^website/base$')
+          git push --force --prune codeberg $(printf "refs/heads/%s:refs/heads/%s " $refs) "refs/tags/*:refs/tags/*"
 
   upload-release:
     if: >-
