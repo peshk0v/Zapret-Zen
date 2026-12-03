@@ -95,7 +95,7 @@
 
 | Инструмент | Автор / Проект |
 | --- | --- |
-| **zapret-discord-youtube** | [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) |
+| **zapret-discord-youtube** 2.0.0 (ядро `winws2`) | [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) |
 | **tg-ws-proxy** | [Flowseal](https://github.com/Flowseal/tg-ws-proxy) |
 | **zapret ecosystem** | [bol-van](https://github.com/bol-van/zapret-win-bundle) |
 
