@@ -48,13 +48,13 @@ jobs:
           ssh-keyscan -H -t rsa,ecdsa,ed25519 git.code.sf.net >> ~/.ssh/known_hosts
           cd mirror.git
           git remote add sourceforge "ssh://$SF_USERNAME@git.code.sf.net/p/$SF_PROJECT/code"
-          # Mirror only the release branch(es) + tags. Pushing every branch is
+          # Mirror only the release branch + tags. Pushing every branch is
           # wrong: SourceForge protects refs like main and feature/* server-side
           # and rejects any (even forced) non-fast-forward push to them, which
           # aborted the whole run before anything landed.
           GIT_SSH_COMMAND="ssh -i $HOME/.ssh/sf_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
-            git push --force --prune sourceforge "refs/heads/main:refs/heads/main" "refs/heads/master:refs/heads/master" "refs/tags/*:refs/tags/*"
-          echo "Reason: mirroring only main/master + tags to SourceForge"
+            git push --force --prune sourceforge "refs/heads/main:refs/heads/main" "refs/tags/*:refs/tags/*"
+          echo "Reason: mirroring only main + tags to SourceForge"
 
       - name: Push mirror to Codeberg
         run: |
@@ -65,9 +65,9 @@ jobs:
           git config --global credential.helper '!f() { echo "username=$CODERBERG_USER"; echo "password=$CB_TOKEN"; }; f'
           cd mirror.git
           git remote add codeberg "https://codeberg.org/${CODERBERG_REPO}.git"
-          # Mirror only the release branch(es) + tags; the rest are dev branches
+          # Mirror only the release branch + tags; the rest are dev branches
           # that do not belong on a mirror hub.
-          git push --force --prune codeberg "refs/heads/main:refs/heads/main" "refs/heads/master:refs/heads/master" "refs/tags/*:refs/tags/*"
+          git push --force --prune codeberg "refs/heads/main:refs/heads/main" "refs/tags/*:refs/tags/*"
 
   upload-release:
     if: >-
