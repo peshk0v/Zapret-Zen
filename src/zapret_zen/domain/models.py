@@ -22,7 +22,7 @@ class AppSettings:
     start_in_tray: bool = False
     autostart_windows: bool = False
     auto_run_components: bool = False
-    check_updates_on_start: bool = True
+    check_updates_on_start: bool = False
     auto_update_enabled: bool = True
     update_backup_keep_count: int = 2
     update_branch: str = "release"

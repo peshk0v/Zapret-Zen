@@ -5411,6 +5411,8 @@ class MainWindow(QMainWindow):
     def _check_component_updates_background(self) -> None:
         if self._launch_hidden:
             return
+        if not self.context.settings.get().check_updates_on_start:
+            return
         self._submit_backend_task("check_component_updates")
 
     def _runtime_window_icon(self) -> QIcon:
@@ -8068,6 +8070,11 @@ class MainWindow(QMainWindow):
         ctrl["check_updates"] = check_upd_cb
         updates_section.addWidget(check_upd_cb)
 
+        check_startup_cb = QCheckBox(self._t("Check for updates"))
+        check_startup_cb.setChecked(settings.check_updates_on_start)
+        ctrl["check_updates_on_start"] = check_startup_cb
+        updates_section.addWidget(check_startup_cb)
+
         branch_items = [
             (self._t("Release"), "release"),
             (self._t("Pre-release"), "prerelease"),
@@ -8975,6 +8982,9 @@ class MainWindow(QMainWindow):
         cb = ctrl.get("check_updates")
         if isinstance(cb, QCheckBox):
             cb.setChecked(settings.auto_update_enabled)
+        cb = ctrl.get("check_updates_on_start")
+        if isinstance(cb, QCheckBox):
+            cb.setChecked(settings.check_updates_on_start)
         slider = ctrl.get("backup_keep")
         if isinstance(slider, QSlider):
             # Не блокируем сигналы: valueChanged обновляет live-подпись размера,
@@ -9096,6 +9106,9 @@ class MainWindow(QMainWindow):
         cb = ctrl.get("check_updates")
         if isinstance(cb, QCheckBox):
             payload["auto_update_enabled"] = cb.isChecked()
+        cb = ctrl.get("check_updates_on_start")
+        if isinstance(cb, QCheckBox):
+            payload["check_updates_on_start"] = cb.isChecked()
         slider = ctrl.get("backup_keep")
         if isinstance(slider, QSlider):
             payload["update_backup_keep_count"] = max(1, min(5, int(slider.value())))
@@ -12667,6 +12680,9 @@ class MainWindow(QMainWindow):
         _startup_trace("MainWindow: _check_updates_on_start")
         if self._launch_hidden:
             _startup_trace("MainWindow: _check_updates_on_start skipped (hidden)")
+            return
+        if not self.context.settings.get().check_updates_on_start:
+            _startup_trace("MainWindow: _check_updates_on_start skipped (check_updates_on_start=False)")
             return
         if not self.context.settings.get().auto_update_enabled:
             _startup_trace("MainWindow: _check_updates_on_start skipped (auto_update_enabled=False)")

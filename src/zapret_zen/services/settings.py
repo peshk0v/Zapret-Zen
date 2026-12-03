@@ -132,12 +132,12 @@ class SettingsManager:
         else:
             settings.youtube_ws_mode = normalized_ws_mode
 
-        # Миграция флага авто-обновки: ранее использовался check_updates_on_start.
-        # При первом запуске с новой моделью переносим значение, дальше
-        # auto_update_enabled — источник истины (он же гейтит silent-download).
-        if "auto_update_enabled" not in raw and "check_updates_on_start" in raw:
-            settings.auto_update_enabled = bool(settings.check_updates_on_start)
-            changed = True
+        # check_updates_on_start (проверка обновлений при старте) и
+        # auto_update_enabled (авто-загрузка/применение новой версии) — независимые
+        # флаги. auto_update_enabled — источник истины для silent-download и ручного
+        # apply; check_updates_on_start гейтит только стартовую проверку. Они не
+        # коллапсируются друг в друга; отсутствующий ключ получает дефолт модели
+        # (check_updates_on_start=False).
 
         # Зажим количества сохраняемых бэкапов в допустимый диапазон слайдера.
         try:
