@@ -1329,6 +1329,16 @@ def _handle_check_component_updates(context, payload, emit_progress):
     return {"updates": context.processes.check_component_updates()}
 
 
+@_register_action("check_mod_updates")
+def _handle_check_mod_updates(context, payload, emit_progress):
+    return {"mods": context.mods.check_mod_updates()}
+
+
+@_register_action("silent_update_mods")
+def _handle_silent_update_mods(context, payload, emit_progress):
+    return {"mods": context.mods.apply_silent_mod_updates()}
+
+
 class BackendWorkerClient(QObject):
     task_finished = Signal(dict)
     task_failed = Signal(dict)

@@ -1,7 +1,7 @@
 ﻿from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 import json
@@ -38,6 +38,36 @@ _MODS_CATALOG_FILE = "mods_catalog.json"
 _MODS_SKIP_DIRS = {".github", ".git"}
 _MODS_REPO_FILE_SUFFIXES = {".bat", ".txt", ".ps1", ".json", ".enabled", ".lua"}
 _REPO_CATALOG_TTL_SECONDS = 6 * 3600
+
+# Репозитории, которые нельзя рассматривать как источник авто-обновления модов:
+# общественный каталог Zapret-Mods и встроенный в приложение Flowseal/zapret-discord-youtube.
+# Ключи — (owner, repo) в нижнем регистре.
+_EXCLUDED_MOD_GITHUB_REPOS = frozenset({("peshk0v", "zapret-mods"), ("flowseal", "zapret-discord-youtube")})
+# Ограничение GitHub API на число релизов на страницу: берём только первач списка.
+_GITHUB_RELEASES_URL = "https://api.github.com/repos/{owner}/{repo}/releases"
+
+
+def _parse_github_datetime(value: object) -> datetime | None:
+    """Разобрать ISO-8601 строку (ч.з. GitHub ``published_at``) в aware UTC datetime.
+
+    Принимает строки как с таймзоной (``2024-01-01T00:00:00Z``), так и без неё
+    (naive). Naive-значения трактуем как UTC, чтобы сравнение с
+    ``installed_at`` (``datetime.utcnow().isoformat()``, тоже без tz) было
+    консистентным. Возвращает None, если строку разобрать нельзя.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        try:
+            parsed = datetime.strptime(text, "%Y-%m-%dT%H:%M:%S")
+        except (TypeError, ValueError):
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 _MOD_SETTING_ENUMS = {
     "zapret_ipset_mode": {"loaded", "none", "any"},
@@ -127,6 +157,9 @@ class ModsManager:
         self._repo_tree: list[object] | None = None
         self._repo_catalog: dict[str, dict[str, str]] = {}
         self._repo_discovered = False
+        # Внутрипроцессный кэш релизов по owner/repo: один и тот же репозиторий
+        # опрашиваем не чаще одного раза за проход проверки обновлений.
+        self._release_cache: dict[str, list[object]] = {}
         self._installed_path = self.storage.paths.data_dir / "installed_mods.json"
         if not self._installed_path.exists():
             self.storage.write_json(self._installed_path, [])
@@ -699,6 +732,254 @@ class ModsManager:
             shutil.rmtree(target_dir)
         self.merge.rebuild()
         self.logging.log("info", "Mod removed", mod_id=mod_id)
+
+    def _github_repo_for_mod(self, mod: InstalledMod) -> tuple[str, str, str] | None:
+        """Вернуть (owner, repo, api_url) для мода, если его source_url — независимый
+        GitHub-репозиторий, пригодный для авто-обновления, иначе None."""
+        url = str(mod.source_url or "").strip()
+        if not url or url.startswith("bundled://"):
+            return None
+        try:
+            owner, repo, api_url = self._normalize_github_repo(url)
+        except ValueError:
+            return None
+        if (owner.lower(), repo.lower()) in _EXCLUDED_MOD_GITHUB_REPOS:
+            return None
+        return owner, repo, api_url
+
+    def _latest_release_for_repo(self, owner: str, repo: str) -> tuple[object | None, str | None]:
+        """Скачать список релизов репозитория (с кэшем на один проход) и вернуть
+        (releases[0], причину ошибки/пропуска). Ошибки не пробрасываются."""
+        cache_key = f"{owner.lower()}/{repo.lower()}"
+        if cache_key not in self._release_cache:
+            try:
+                payload = self.github.github_json(
+                    _GITHUB_RELEASES_URL.format(owner=owner, repo=repo),
+                    timeout=20,
+                    purpose="zapret-mod-releases",
+                    retry=False,
+                )
+                self._release_cache[cache_key] = payload if isinstance(payload, list) else []
+            except Exception as error:
+                self.logging.log("warning", "Mod releases check failed", repo=cache_key, error=str(error))
+                return None, f"release-fetch-failed:{type(error).__name__}"
+        releases = self._release_cache[cache_key]
+        if not releases:
+            return None, "no-releases"
+        first = releases[0]
+        if not isinstance(first, dict):
+            return None, "invalid-release"
+        return first, None
+
+    def check_mod_updates(self) -> list[dict]:
+        """Тихая проверка доступности обновлений установленных модов.
+
+        Для каждого установленного мода с независимым GitHub-источником опрашивает
+        релизы репозитория (с кэшем на один проход) и сравнивает ``published_at``
+        последнего релиза с ``installed_at`` мода. Отдаёт список записей вида
+        ``{id, source_url, installed_at, latest_published_at, has_update, skip_reason?}``.
+        Ошибки сети/парсинга не роняют проход — такие моды помечаются skip_reason.
+        """
+        results: list[dict] = []
+        for mod in self.list_installed():
+            entry: dict[str, object] = {
+                "id": mod.id,
+                "source_url": mod.source_url,
+                "installed_at": mod.installed_at,
+                "latest_published_at": None,
+                "has_update": False,
+            }
+            source = self._github_repo_for_mod(mod)
+            if source is None:
+                entry["skip_reason"] = "no-independent-github-source"
+                results.append(entry)
+                continue
+            owner, repo, _api_url = source
+            release, reason = self._latest_release_for_repo(owner, repo)
+            if reason is not None:
+                entry["skip_reason"] = reason
+                results.append(entry)
+                continue
+            published = _parse_github_datetime(release.get("published_at") if isinstance(release, dict) else None)
+            installed = _parse_github_datetime(mod.installed_at)
+            if published is None or installed is None:
+                entry["skip_reason"] = "date-parse"
+                if published is not None:
+                    entry["latest_published_at"] = published.isoformat()
+                results.append(entry)
+                continue
+            entry["latest_published_at"] = published.isoformat()
+            if published > installed:
+                entry["has_update"] = True
+            results.append(entry)
+        return results
+
+    def _update_mod_zipball(self, mod_id: str, owner: str, repo: str) -> InstalledMod | None:
+        """Скачать свежий zipball репозитория и переустановить мод in-place."""
+        try:
+            repo_info = self.github.github_json(
+                f"https://api.github.com/repos/{owner}/{repo}",
+                timeout=20,
+                purpose="zapret-mod-update-metadata",
+                retry=False,
+            )
+            if not isinstance(repo_info, dict):
+                raise ValueError("GitHub repository metadata is invalid.")
+            zip_url = str(repo_info.get("zipball_url") or "").strip()
+            if not zip_url:
+                raise ValueError("GitHub repository metadata does not contain a zipball URL.")
+        except Exception as error:
+            self.logging.log("warning", "Mod update metadata fetch failed", mod_id=mod_id, repo=f"{owner}/{repo}", error=str(error))
+            return None
+
+        installed = self.list_installed()
+        entry = next((item for item in installed if item.id == mod_id), None)
+        if entry is None:
+            return None
+        target_dir = Path(entry.path)
+        if not target_dir.exists():
+            self.logging.log("warning", "Mod update target dir missing", mod_id=mod_id, path=str(target_dir))
+            return None
+        self.storage.create_backup(target_dir, "pre-update-mod")
+
+        with tempfile.TemporaryDirectory(prefix="zapret_zen_github_update_") as temp_dir:
+            zip_path = Path(temp_dir) / f"{repo}.zip"
+            try:
+                self.github.github_download(zip_url, zip_path, timeout=30, purpose="github-mod-update-download")
+            except Exception as error:
+                self.logging.log(
+                    "warning", "Mod update download failed, backup kept", mod_id=mod_id, repo=f"{owner}/{repo}", error=str(error)
+                )
+                return None
+            unstaged = Path(temp_dir) / "unzipped"
+            unstaged.mkdir(parents=True, exist_ok=True)
+            try:
+                self._extract_zip_filtered(zip_path, unstaged)
+                return self._reimport_bundle_in_place(entry, unstaged, repo, repo)
+            except Exception as error:
+                self.logging.log("warning", "Mod update import failed, backup kept", mod_id=mod_id, error=str(error))
+                return None
+
+    def _reimport_bundle_in_place(
+        self,
+        existing: InstalledMod,
+        staged_root: Path,
+        repo_name: str,
+        repo_url: str,
+    ) -> InstalledMod:
+        """Переустановить мод из staged_root в существующую директорию/запись.
+
+        Зеркалит логику ``_import_staged_bundle``, но пишет в тот же id/путь и
+        обновляет запись вместо создания новой: сохраняет enable-состояние,
+        перечитывает mod.json, пересобирает merge и применяет объявленные настройки.
+        """
+        metadata = self._read_staged_metadata(staged_root)
+        if metadata:
+            core = str(metadata.get("core", "zapret2") or "").strip().lower()
+            if core not in self.SUPPORTED_MOD_CORES:
+                raise ValueError(f"Модификация собрана для ядра {core!r}, а приложение работает на zapret2 (winws2.exe).")
+        general_sources, list_sources, bin_sources, utils_sources, lua_sources = self._collect_import_candidates(staged_root)
+        general_scripts = self._dedupe_general_names(sorted(general_sources))
+        if not general_scripts and not list_sources:
+            raise ValueError("Не найдено ни одного совместимого general-файла или списка. Добавьте .bat-конфиг или .txt-листы Zapret.")
+
+        target_dir = Path(existing.path)
+        self._materialize_mod_bundle(
+            target_dir=target_dir,
+            general_sources={name: general_sources[name] for name in general_scripts if name in general_sources},
+            list_sources=list_sources,
+            bin_sources=bin_sources,
+            utils_sources=utils_sources,
+            lua_sources=lua_sources,
+        )
+
+        name = str(metadata.get("name") or existing.name or repo_name).strip() or repo_name
+        author = str(metadata.get("author") or existing.author or self.UNKNOWN_AUTHOR).strip() or self.UNKNOWN_AUTHOR
+        description = str(metadata.get("description") or existing.description or self._build_bundle_description(general_scripts, list_sources)).strip()
+        source_url = str(metadata.get("source_url") or existing.source_url or repo_url).strip()
+        version = str(metadata.get("version") or datetime.utcnow().strftime("%Y.%m.%d")).strip()
+        now_iso = datetime.utcnow().isoformat()
+
+        updated = InstalledMod(
+            id=existing.id,
+            version=version,
+            path=str(target_dir),
+            name=name,
+            author=author,
+            description=description,
+            source_url=source_url,
+            enabled=existing.enabled,
+            source_type=existing.source_type or "zapret_bundle",
+            general_scripts=general_scripts,
+            emoji=existing.emoji,
+            installed_at=now_iso,
+        )
+
+        installed = self.list_installed()
+        replaced = False
+        new_list: list[InstalledMod] = []
+        for item in installed:
+            if item.id == existing.id:
+                new_list.append(updated)
+                replaced = True
+            else:
+                new_list.append(item)
+        if not replaced:
+            new_list.insert(0, updated)
+        self.storage.write_json(self._installed_path, [asdict(item) for item in new_list])
+        self._write_mod_metadata_file(updated, metadata)
+
+        enabled_ids = {item.id for item in new_list if item.enabled}
+        self.settings.update(enabled_mod_ids=sorted(enabled_ids))
+        self.merge.rebuild()
+        self.apply_declared_settings(updated.id)
+        self.logging.log("info", "Zapret bundle updated in place", mod_id=updated.id, version=version, source=source_url)
+        return updated
+
+    def update_mod(self, mod_id: str) -> dict[str, object]:
+        """Тихое обновление установленного мода из его GitHub-репозитория.
+
+        Возвращает ``{id, old_version, new_version, updated}`` (updated=False и
+        error в случае, если мод нельзя обновить). Безопасен для вызова отдельно.
+        """
+        installed = {item.id: item for item in self.list_installed()}
+        entry = installed.get(mod_id)
+        if entry is None:
+            return {"id": mod_id, "old_version": "", "new_version": "", "updated": False, "error": "mod-not-found"}
+        source = self._github_repo_for_mod(entry)
+        if source is None:
+            return {"id": mod_id, "old_version": entry.version, "new_version": "", "updated": False, "error": "no-independent-github-source"}
+        owner, repo, _api = source
+        release, reason = self._latest_release_for_repo(owner, repo)
+        if reason is not None or not isinstance(release, dict):
+            return {"id": mod_id, "old_version": entry.version, "new_version": "", "updated": False, "error": reason or "no-release"}
+        published = _parse_github_datetime(release.get("published_at"))
+        installed_dt = _parse_github_datetime(entry.installed_at)
+        if published is None or installed_dt is None:
+            return {"id": mod_id, "old_version": entry.version, "new_version": "", "updated": False, "error": "date-parse"}
+        new_version = str(release.get("tag_name") or release.get("name") or entry.version or "").strip()
+        if not (published > installed_dt):
+            return {"id": mod_id, "old_version": entry.version, "new_version": new_version, "updated": False, "error": "already-current"}
+        updated = self._update_mod_zipball(mod_id, owner, repo)
+        if updated is None:
+            return {"id": mod_id, "old_version": entry.version, "new_version": new_version, "updated": False, "error": "update-failed"}
+        return {"id": mod_id, "old_version": entry.version, "new_version": new_version, "updated": True}
+
+    def apply_silent_mod_updates(self) -> list[dict]:
+        """Один проход: проверить обновления всех модов и применить те, что есть.
+
+        Возвращает по-модный результат проверки с вложенными исходами обновления.
+        Не показывает диалоги; ошибки отдельных модов не останавливают проход.
+        """
+        outcomes: list[dict] = []
+        for check in self.check_mod_updates():
+            result: dict[str, object] = dict(check)
+            if check.get("has_update"):
+                result["update"] = self.update_mod(str(check["id"]))
+            else:
+                result["update"] = None
+            outcomes.append(result)
+        return outcomes
 
     def export_mod(self, mod_id: str, target_dir: str) -> Path:
         entry = next(item for item in self.list_installed() if item.id == mod_id)
