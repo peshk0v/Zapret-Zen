@@ -1,16 +1,16 @@
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
+# Ядро zapret2. v1-бинарник winws.exe сюда не входит намеренно: разбор стратегии
+# — это функциональный путь запуска, и v1 там больше не поддерживается. Остатки
+# старого ядра вычищаются только в очистке (uninstall/update/stop).
 WINWS2_EXE = "winws2.exe"
-LEGACY_WINWS_EXE = "winws.exe"
-STRATEGY_EXE_NAMES: tuple[str, ...] = (WINWS2_EXE, LEGACY_WINWS_EXE)
 
-_VAR_RE = re.compile(r"%~?[A-Za-z0-9_]+%")
+_VAR_RE = re.compile(r"%~dp0|%~n0|%~?[A-Za-z0-9_]+%")
 _QUOTED_TOKEN_RE = re.compile(r'(?:[^\s"]+|"[^"]*")+')
 
 
@@ -61,12 +61,23 @@ def iter_logical_lines(text: str) -> list[str]:
     return [line for line in logical if line]
 
 
-def find_strategy_argv(tokens: list[str]) -> tuple[int, str] | None:
+def find_strategy_argv(tokens: list[str]) -> int | None:
+    """Индекс токена с именем winws2.exe в строке запуска.
+
+    Токен — это раскрытый ``"%BIN%winws2.exe"``, поэтому он почти всегда
+    содержит полный путь (``C:\\...\\bin\\winws2.exe``) либо ещё нераскрытые
+    переменные (``%BIN%winws2.exe``). Сравниваем по базовому имени, а также
+    допускаем нераскрытый ``%BIN%``-префикс.
+    """
     for index, token in enumerate(tokens):
         lowered = token.lower()
-        for name in STRATEGY_EXE_NAMES:
-            if lowered == name or lowered.endswith(os.sep + name) or lowered.endswith("/" + name):
-                return index, name
+        if lowered == WINWS2_EXE:
+            return index
+        if lowered.endswith(f"{WINWS2_EXE}") and (
+            lowered[len(lowered) - len(WINWS2_EXE) - 1] in ("\\", "/")
+            or lowered.startswith("%")
+        ):
+            return index
     return None
 
 
@@ -85,15 +96,15 @@ def _expand(text: str, variables: Mapping[str, str]) -> str:
 
 
 def parse_strategy_text(text: str, variables: Mapping[str, str]) -> StrategyCommand | None:
+    """Найти в .bat строку запуска winws2 и вернуть её аргументы."""
     for line in iter_logical_lines(text):
-        if not any(name in line.lower() for name in STRATEGY_EXE_NAMES):
+        if WINWS2_EXE not in line.lower():
             continue
         expanded = _expand(line, variables)
         tokens = split_quoted(expanded)
-        located = find_strategy_argv(tokens)
-        if located is None:
+        exe_idx = find_strategy_argv(tokens)
+        if exe_idx is None:
             continue
-        exe_idx, exe_name = located
         tail = [token for token in tokens[exe_idx + 1 :] if token != "^"]
-        return StrategyCommand(argv=tail, exe_name=exe_name)
+        return StrategyCommand(argv=tail, exe_name=WINWS2_EXE)
     return None

@@ -78,7 +78,7 @@ from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
 
 from zapret_zen.services import translation as _tr
-from zapret_zen.services.zapret_v2_state import youtube_ws_active
+from zapret_zen.services.zapret_v2_state import settings_game_filter_mode, youtube_ws_active
 
 
 def _startup_trace(message: str) -> None:
@@ -17088,7 +17088,7 @@ class MainWindow(QMainWindow):
                 if key in {"ipset_mode", "zapret_ipset_mode"} and normalized in {"loaded", "none", "any"}:
                     snapshot["zapret_ipset_mode"] = normalized
                 elif key in {"game_mode", "game_filter_mode", "zapret_game_filter_mode"} and normalized in {"disabled", "tcp", "udp", "tcpudp", "all"}:
-                    snapshot["zapret_game_filter_mode"] = "tcpudp" if normalized == "all" else normalized
+                    snapshot["zapret_game_filter_mode"] = settings_game_filter_mode(normalized)
                 elif key in {"udp_exclude_ports", "zapret_udp_exclude_ports"}:
                     raw_ports = str(value).strip()
                     if raw_ports and re.fullmatch(r"[\d,\s]+", raw_ports):

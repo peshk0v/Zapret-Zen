@@ -1,8 +1,17 @@
 ﻿{
+  "schema": "zapret-zen-mod-v2",
+  "core": "zapret2",
+  "min_app_version": "2.1d",
   "id": "unified-by-peshk0v",
   "name": "Hub",
   "description": "Позволяет обойти блокировки самых популярных сервисов, включая игровые сервисы, социальные сети и другие платформы.",
   "author": "peshk0v",
-  "version": "1.9.9a-unified4",
-  "source_url": "bundled://unified-by-peshk0v"
+  "version": "2.0.0-unified-v2",
+  "category": "general",
+  "source_type": "zapret_bundle",
+  "source_url": "bundled://unified-by-peshk0v",
+  "settings": {
+    "ipset_mode": "any",
+    "game_mode": "tcpudp"
+  }
 }

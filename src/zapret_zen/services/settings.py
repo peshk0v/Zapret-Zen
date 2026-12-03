@@ -9,8 +9,10 @@ from zapret_zen.domain import AppSettings
 from zapret_zen.services.service_catalog import SERVICE_PRESET_IDS
 from zapret_zen.services.storage import StorageManager
 from zapret_zen.services.zapret_v2_state import (
+    APP_GAME_FILTER_MODES,
     DEFAULT_YOUTUBE_WS_MODE,
     YOUTUBE_WS_MODES,
+    settings_game_filter_mode,
 )
 
 if sys.platform.startswith("win"):
@@ -107,12 +109,12 @@ class SettingsManager:
             changed = True
 
         if raw.get("zapret_game_filter_mode") in {"all", "tcpudp"}:
-            settings.zapret_game_filter_mode = "tcpudp"
+            settings.zapret_game_filter_mode = settings_game_filter_mode(raw.get("zapret_game_filter_mode"))
             changed = True
         elif raw.get("zapret_game_filter_mode") == "auto":
             settings.zapret_game_filter_mode = "disabled"
             changed = True
-        elif raw.get("zapret_game_filter_mode") not in {"disabled", "tcp", "udp", "tcpudp"}:
+        elif raw.get("zapret_game_filter_mode") not in APP_GAME_FILTER_MODES:
             settings.zapret_game_filter_mode = "disabled"
             changed = True
 

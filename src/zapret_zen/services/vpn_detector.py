@@ -4,7 +4,6 @@ import json
 import re
 import subprocess
 import sys
-from typing import Any
 
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.process_compat import decode_process_output

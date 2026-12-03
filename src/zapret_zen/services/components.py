@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import ctypes
 import json
 import os
@@ -14,14 +13,10 @@ import time
 import webbrowser
 import shutil
 import tempfile
-import urllib.parse
-import urllib.request
-import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
-from urllib.error import HTTPError, URLError
 
 from zapret_zen.domain import ComponentDefinition, ComponentState
 from zapret_zen.runtime_env import is_packaged_runtime
@@ -33,7 +28,6 @@ from zapret_zen.services.service_rules import SERVICE_RULES
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
 from zapret_zen.services.strategy_parser import (
-    STRATEGY_EXE_NAMES,
     WINWS2_EXE,
     parse_strategy_text,
     read_strategy_text,
@@ -100,6 +94,10 @@ _VPN_ADAPTER_PATTERNS = (
 )
 
 _ZAPRET_DRIVER_SERVICE_NAMES = ("zapret", "WinDivert", "WinDivert14")
+# Единственное место, где приложение вспоминает v1-бинарник: остановка обязана
+# гасить процесс, оставшийся от прежней версии. Запуск и разбор стратегии на
+# него не опираются — там только WINWS2_EXE.
+LEGACY_V1_EXE = "winws.exe"
 _UDP_PORT_ARG_PREFIXES = ("--wf-udp-out=", "--wf-udp=", "--filter-udp=")
 _TORRENT_PROCESS_NAMES = (
     "qbittorrent.exe",
@@ -591,8 +589,8 @@ class ProcessManager:
             lists_dir = active_root / "lists"
             if not active_script.exists():
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
-            if not (bin_dir / "winws2.exe").exists() and not (bin_dir / "winws.exe").exists():
-                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / 'winws2.exe'}")
+            if not (bin_dir / WINWS2_EXE).exists():
+                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / WINWS2_EXE}")
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
@@ -723,8 +721,8 @@ class ProcessManager:
             lists_dir = active_root / "lists"
             if not active_script.exists():
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
-            if not (bin_dir / "winws2.exe").exists() and not (bin_dir / "winws.exe").exists():
-                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / 'winws2.exe'}")
+            if not (bin_dir / WINWS2_EXE).exists():
+                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / WINWS2_EXE}")
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
@@ -799,12 +797,9 @@ class ProcessManager:
         strategy = parse_strategy_text(read_strategy_text(script_path), variables)
         if strategy is None:
             return []
-        exe_name = strategy.exe_name.lower()
-        executable = bin_dir / exe_name
-        for candidate in (bin_dir / "winws2.exe", bin_dir / exe_name):
-            if candidate.exists():
-                executable = candidate
-                break
+        executable = bin_dir / WINWS2_EXE
+        if not executable.exists():
+            return []
         return [str(executable), *strategy.argv]
 
     def _strategy_variables(self, script_path: Path, *, bin_dir: Path, lists_dir: Path) -> dict[str, str]:
@@ -2518,13 +2513,13 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     def _is_image_running(self, image_name: str) -> bool:
         proc = self._run_quiet(["tasklist", "/FI", f"IMAGENAME eq {image_name}"])
         output = (proc.stdout or "").lower()
-        return image_name.lower() in output
+        # tasklist без подходящего процесса печатает «INFO: No tasks are running…»,
+        # поэтому одного поиска имени в выводе мало: фильтр по IMAGENAME eq вернёт
+        # строки только с нужным образом, но имя должно стоять отдельным полем.
+        return re.search(rf"\b{re.escape(image_name.lower())}\s+\d+\b", output) is not None
 
     def _zapret_process_running(self) -> bool:
-        """Ядро zapret: winws2.exe (v2), либо legacy winws.exe из старых runtime."""
-        if self._is_image_running(WINWS2_EXE):
-            return True
-        return any(self._is_image_running(name) for name in STRATEGY_EXE_NAMES if name != WINWS2_EXE)
+        return self._is_image_running(WINWS2_EXE)
 
     def _kill_image(self, image_name: str) -> None:
         self._run_quiet(["taskkill", "/IM", image_name, "/F", "/T"])
@@ -2544,8 +2539,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             self._run_quiet(["taskkill", "/PID", str(process.pid), "/F", "/T"])
         self._cleanup_zapret_driver_services(self._current_zapret_runtime)
         for _ in range(8):
-            self._kill_image("winws2.exe")
-            self._kill_image("winws.exe")
+            self._kill_image(WINWS2_EXE)
+            # Очистка остатков v1: winws.exe больше не запускается и не лежит в
+            # runtime, но процесс мог остаться от старой версии приложения.
+            # Убиваем его здесь же, чтобы «стоп» гарантированно освобождал WinDivert.
+            self._kill_image(LEGACY_V1_EXE)
             if not self._zapret_process_running():
                 break
             time.sleep(0.35)

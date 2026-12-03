@@ -26,7 +26,6 @@ _PRESERVED_RUNTIME_FILES: tuple[str, ...] = (
 _PRESERVED_LIST_GLOBS: tuple[str, ...] = ("*-user.txt",)
 _CORE_MARKERS: tuple[str, ...] = (
     "bin/winws2.exe",
-    "bin/winws.exe",
     "lua/zapret-lib.lua",
 )
 
@@ -405,10 +404,10 @@ class RuntimeUpdateManager:
     def _find_extracted_zapret_root(self, extract_root: Path) -> Path | None:
         """Найти корень распакованного zapret-discord-youtube.
 
-        Корнем считается каталог, где есть хотя бы один исполняемый файл ядра
-        (bin/winws2.exe, bin/winws.exe) или bin/lua-библиотека (lua/zapret-lib.lua).
-        Одного каталога bin/lists мало: в релиз может попасть похожий архив без
-        самого ядра, и замена runtime таким деревом ломает запуск.
+        Корнем считается каталог, где есть ядро zapret2 (bin/winws2.exe) или
+        lua-библиотека (lua/zapret-lib.lua). Архив только с v1-бинарником
+        (bin/winws.exe) корнем не признаётся: заменять им runtime нельзя, иначе
+        приложение останется без рабочего ядра.
         """
         if not extract_root.exists():
             return None

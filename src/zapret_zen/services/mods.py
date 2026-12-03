@@ -10,7 +10,6 @@ import random
 import shutil
 import tempfile
 import zipfile
-import random
 import ctypes
 import sys
 
@@ -21,6 +20,11 @@ from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.merge import MergeEngine
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
+from zapret_zen.services.zapret_v2_state import (
+    APP_GAME_FILTER_MODES,
+    YOUTUBE_WS_MODES,
+    settings_game_filter_mode,
+)
 
 _MODS_REPO_OWNER = "peshk0v"
 _MODS_REPO = "Zapret-Mods"
@@ -37,8 +41,20 @@ _REPO_CATALOG_TTL_SECONDS = 6 * 3600
 
 _MOD_SETTING_ENUMS = {
     "zapret_ipset_mode": {"loaded", "none", "any"},
-    "zapret_game_filter_mode": {"disabled", "tcp", "udp", "tcpudp"},
+    "zapret_game_filter_mode": set(APP_GAME_FILTER_MODES),
+    # youtube_ws_mode приходит и из манифестов v2, и из UI-настроек.
+    "youtube_ws_mode": set(YOUTUBE_WS_MODES),
     "tg_proxy_media_mode": {"default", "media_fix", "empty"},
+}
+# Схема zapret-zen-mod-v2 (Zapret-Mods) объявляет настройки короткими именами,
+# а AppSettings/SettingsManager живут на полных. Алиасы — единственная точка,
+# где короткая форма приводится к внутренней; без них settings из mod.json
+# молча отбрасывались как «неизвестный ключ».
+_MOD_SETTING_ALIASES = {
+    "ipset_mode": "zapret_ipset_mode",
+    "game_mode": "zapret_game_filter_mode",
+    "game_filter_mode": "zapret_game_filter_mode",
+    "udp_exclude_ports": "zapret_udp_exclude_ports",
 }
 _MOD_SETTING_STRINGS = {
     "zapret_udp_exclude_ports",
@@ -59,8 +75,12 @@ MOD_SETTING_KEYS = (
 def _normalize_mod_setting(key: str, value: object) -> object | None:
     if key in _MOD_SETTING_ENUMS:
         text = str(value).strip().lower()
-        if key == "zapret_game_filter_mode" and text == "all":
-            return "tcpudp"
+        if key == "zapret_game_filter_mode":
+            # Манифест мода может написать и app-level "tcpudp", и ядровое "all".
+            # Неизвестное значение по-прежнему отбрасываем, а не глушим в disabled.
+            if text not in APP_GAME_FILTER_MODES and text != "all":
+                return None
+            return settings_game_filter_mode(text)
         return text if text in _MOD_SETTING_ENUMS[key] else None
     if key in _MOD_SETTING_BOOLS:
         if isinstance(value, bool):
@@ -112,8 +132,20 @@ class ModsManager:
             self.storage.write_json(self._installed_path, [])
         self._cleanup_orphaned_installed()
         self._cleanup_installed_duplicate_generals()
+        # Подхватываем моды, уже лежащие в mods/ (например, после обновления или
+        # ручного копирования), чтобы новая установка ничего не теряла. Раньше это
+        # происходило при первом list_installed(), а тот теперь читает список без
+        # авторегистрации, иначе list_installed() ↔ _auto_register_mods() уходили
+        # в бесконечную рекурсию при любой неорфанной записи в installed_mods.json.
+        self._auto_register_mods()
 
     _STALE_INDEX_IDS = {"unified-by-peshk0v"}
+
+    # Манифесты v2 из Zapret-Mods; отсутствие core трактуется как этот же
+    # контракт (так вели себя самые первые v2-манифесты). Явное другое значение
+    # (например, "zapret" — v1) означает v1-стратегии и в runtime zapret2 не
+    # допускается: иначе --dpi-desync попал бы в winws2.
+    SUPPORTED_MOD_CORES = frozenset({"zapret2"})
 
     def fetch_index(self, *, refresh_remote: bool = False) -> list[ModIndexItem]:
         settings = self.settings.get()
@@ -316,10 +348,24 @@ class ModsManager:
             result.append(rel)
         return sorted(set(result))
 
+    def _read_installed(self) -> list[InstalledMod]:
+        """Прочитать installed_mods.json без авторегистрации (без побочных эффектов)."""
+        raw = self.storage.read_json(self._installed_path, default=[]) or []
+        if not isinstance(raw, list):
+            return []
+        result: list[InstalledMod] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                result.append(InstalledMod(**item))
+            except TypeError:
+                continue
+        return result
+
     def list_installed(self) -> list[InstalledMod]:
         self._auto_register_mods()
-        raw = self.storage.read_json(self._installed_path, default=[]) or []
-        return [InstalledMod(**item) for item in raw]
+        return self._read_installed()
 
     def _auto_register_mods(self) -> None:
         mods_dir = self.storage.paths.mods_dir
@@ -344,6 +390,14 @@ class ModsManager:
             except Exception:
                 continue
             if not isinstance(meta, dict):
+                continue
+            if str(meta.get("core", "zapret2") or "").strip().lower() not in self.SUPPORTED_MOD_CORES:
+                self.logging.log(
+                    "warning",
+                    "Skipping mod built for another zapret core",
+                    mod_id=mod_id,
+                    core=str(meta.get("core", "")),
+                )
                 continue
             general_scripts = sorted(
                 script.name for script in mod_dir.glob("*.bat") if script.is_file() and not script.name.lower().startswith("service")
@@ -601,6 +655,7 @@ class ModsManager:
         result: dict[str, object] = {}
         for raw_key, raw_value in raw.items():
             key = str(raw_key).strip()
+            key = _MOD_SETTING_ALIASES.get(key, key)
             normalized = _normalize_mod_setting(key, raw_value)
             if normalized is None:
                 reason = "unknown" if key not in MOD_SETTING_KEYS else "rejected"
@@ -751,6 +806,12 @@ class ModsManager:
     ) -> InstalledMod:
         metadata = self._read_staged_metadata(staged_root)
         if metadata:
+            core = str(metadata.get("core", "zapret2") or "").strip().lower()
+            if core not in self.SUPPORTED_MOD_CORES:
+                raise ValueError(
+                    f"Модификация собрана для ядра {core!r}, а приложение работает на zapret2 "
+                    "(winws2.exe). Нужен манифест с \"core\": \"zapret2\" и стратегии без --dpi-desync."
+                )
             suggested_name = str(metadata.get("name") or suggested_name)
             display_name = str(metadata.get("name") or display_name or suggested_name)
             author = str(metadata.get("author") or author or self.UNKNOWN_AUTHOR)
@@ -824,8 +885,6 @@ class ModsManager:
                 if key in payload or key in {"schema", "id"}:
                     continue
                 payload[key] = value
-        import json
-
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     def _write_mod_metadata_file(self, entry: InstalledMod, extra: dict[str, object] | None = None) -> None:
@@ -839,8 +898,6 @@ class ModsManager:
             if not candidate.is_file():
                 continue
             try:
-                import json
-
                 payload = json.loads(candidate.read_text(encoding="utf-8"))
                 return payload if isinstance(payload, dict) else {}
             except Exception:

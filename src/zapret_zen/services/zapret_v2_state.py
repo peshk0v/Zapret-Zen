@@ -8,6 +8,22 @@ GAME_FILTER_MODES: tuple[str, ...] = ("disabled", "tcp", "udp", "all")
 DEFAULT_GAME_FILTER_RANGE = "1024-65535"
 GAME_FILTER_PLACEHOLDER = "12"
 
+# Граница «app-level режим → ядро zapret2». В настройках и профилях живёт
+# историческое имя ``tcpudp`` (так он подписан в UI), а winws2 (``mode=`` в
+# utils/game_filter.enabled) понимает только ``all``. Преобразование делается
+# здесь и только здесь: normalize_game_filter_mode() приводит любое из двух
+# написаний к ядровому ``all``, settings_game_filter_mode() — обратно к
+# app-level, чтобы settings.json и сравнения снапшотов не считались изменением.
+CORE_GAME_FILTER_MODES: tuple[str, ...] = ("disabled", "tcp", "udp", "all")
+APP_GAME_FILTER_MODES: tuple[str, ...] = ("disabled", "tcp", "udp", "tcpudp")
+CORE_TO_APP_GAME_FILTER_MODE: dict[str, str] = {
+    "all": "tcpudp",
+    "tcpudp": "tcpudp",
+    "tcp": "tcp",
+    "udp": "udp",
+    "disabled": "disabled",
+}
+
 YOUTUBE_WS_MODES: tuple[str, ...] = ("disabled", "ws-fake", "ws-disorder", "ws-disorder2")
 DEFAULT_YOUTUBE_WS_MODE = "ws-disorder"
 YOUTUBE_WS_FILENAME = "youtube_ws.enabled"
@@ -85,12 +101,27 @@ YOUTUBE_WS_SPECS: dict[str, YoutubeWsModeSpec] = {
 
 
 def normalize_game_filter_mode(mode: str | None) -> str:
+    """Привести режим игрового фильтра к ядровому написанию zapret2.
+
+    ``tcpudp`` (app-level) и ``all`` (ядро) — одно и то же, результатом всегда
+    ``all``; неизвестное значение трактуется как ``disabled``.
+    """
     normalized = str(mode or "").strip().lower()
     if normalized in {"all", "tcpudp"}:
         return "all"
     if normalized in {"tcp", "udp"}:
         return normalized
     return "disabled"
+
+
+def settings_game_filter_mode(mode: str | None) -> str:
+    """Ядровый режим → app-level для settings.json/профилей (``all`` → ``tcpudp``).
+
+    Идемпотентна: ``settings_game_filter_mode(settings_game_filter_mode(x))`` даёт
+    тот же результат, поэтому её можно применять к значениям на любом слое.
+    """
+    normalized = str(mode or "").strip().lower()
+    return CORE_TO_APP_GAME_FILTER_MODE.get(normalized, "disabled")
 
 
 def validate_port_ranges(value: str | None) -> str | None:
