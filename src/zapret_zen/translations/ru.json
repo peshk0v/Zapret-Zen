@@ -289,5 +289,15 @@
   "Delete profile": "Удалить профиль",
   "Delete profile \"{name}\"? This action cannot be undone.": "Удалить профиль «{name}»? Это действие нельзя отменить.",
   "Switching profile...": "Переключение профиля...",
-  "Applying profile settings...": "Применяем настройки профиля..."
+  "Applying profile settings...": "Применяем настройки профиля...",
+  "Youtube WS": "Обход YouTube (WS)",
+  "WS Fake": "WS Fake",
+  "WS Disorder": "WS Disorder",
+  "WS Disorder 2": "WS Disorder 2",
+  "Trades a little speed for stable YouTube video buffering. Enabled by default upstream (zapret-discord-youtube 2.0.0); with it disabled some videos may stop loading.": "Немного жертвует скоростью ради стабильной буферизации видео YouTube. Включён по умолчанию в самом zapret-discord-youtube 2.0.0; без него часть видео может перестать загружаться.",
+  "(informational)": "(информационный)",
+  "(skipped)": "(пропущен)",
+  "Informational:": "Информационные:",
+  "Skipped:": "Пропущенные:",
+  "Youtube WS is on, so the YouTubeVideoRedirect status can be misleading — real video playback is the actual check.": "Youtube WS включён, поэтому статус YouTubeVideoRedirect может вводить в заблуждение — реальная проверка — загрузка видео."
 }

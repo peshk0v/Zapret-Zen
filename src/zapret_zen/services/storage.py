@@ -117,19 +117,29 @@ class StorageManager:
         self._ensure_icon_assets()
 
     def _detect_zapret_version(self) -> str:
-        service_bat = self.paths.runtime_dir / "zapret-discord-youtube" / "service.bat"
-        if not service_bat.exists():
-            return "unknown"
+        runtime_root = self.paths.runtime_dir / "zapret-discord-youtube"
+        service_bat = runtime_root / "service.bat"
+        if service_bat.exists():
+            try:
+                for line in service_bat.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if "LOCAL_VERSION" not in line:
+                        continue
+                    value = line.split("=", 1)[-1].strip().strip('"').strip()
+                    value = value.replace("set", "").replace("LOCAL_VERSION", "").replace("=", "").strip('" ').strip()
+                    if value:
+                        return value
+            except Exception:
+                pass
+        # zapret-discord-youtube 2.x дополнительно кладёт версию рядом с
+        # service.bat — используем её, только если LOCAL_VERSION не найден.
+        version_file = runtime_root / ".service" / "version.txt"
         try:
-            for line in service_bat.read_text(encoding="utf-8", errors="ignore").splitlines():
-                if "LOCAL_VERSION" not in line:
-                    continue
-                value = line.split("=", 1)[-1].strip().strip('"').strip()
-                value = value.replace("set", "").replace("LOCAL_VERSION", "").replace("=", "").strip('" ').strip()
+            if version_file.is_file():
+                value = version_file.read_text(encoding="utf-8", errors="ignore").strip().lstrip("v")
                 if value:
                     return value
         except Exception:
-            return "unknown"
+            pass
         return "unknown"
 
     def _detect_tgws_version(self) -> str:

@@ -16,6 +16,55 @@ from zapret_zen.services.zapret_v2_state import (
     read_youtube_ws_mode,
 )
 
+# Файлы состояния, которые пишет пользователь или само приложение, а не архив
+# обновления. После замены дерева runtime их значения возвращаем назад.
+_PRESERVED_RUNTIME_FILES: tuple[str, ...] = (
+    "utils/game_filter.enabled",
+    "utils/youtube_ws.enabled",
+    "utils/check_updates.enabled",
+)
+_PRESERVED_LIST_GLOBS: tuple[str, ...] = ("*-user.txt",)
+_CORE_MARKERS: tuple[str, ...] = (
+    "bin/winws2.exe",
+    "bin/winws.exe",
+    "lua/zapret-lib.lua",
+)
+
+
+def _asset_rank(name: str, version: str) -> int:
+    lowered = name.lower()
+    if not lowered.endswith(".zip"):
+        return -1
+    expected = f"zapret-discord-youtube-{version.lower()}.zip" if version else ""
+    if expected and lowered == expected:
+        return 0
+    if "-latest.zip" in lowered:
+        return 1
+    return 2
+
+
+def select_zapret_release_asset(assets: object, version: str = "") -> dict | None:
+    """Выбрать ассет релиза zapret-discord-youtube.
+
+    Приоритет: ``zapret-discord-youtube-<version>.zip``, затем любой
+    ``*-latest.zip``, затем любой ``*.zip``. Первый попавшийся .zip не берём:
+    в релизе могут лежать вспомогательные архивы. zipball — последний резерв,
+    он не ассет, а отдельное поле релиза.
+    """
+    ranked: list[tuple[int, int, dict]] = []
+    for index, item in enumerate(list(assets or [])):
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name", "") or "")
+        rank = _asset_rank(name, version)
+        if rank < 0:
+            continue
+        ranked.append((rank, index, item))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda entry: (entry[0], entry[1]))
+    return ranked[0][2]
+
 
 class RuntimeUpdateManager:
     """Download and install runtime updates (zapret, tg-ws-proxy)."""
@@ -59,14 +108,7 @@ class RuntimeUpdateManager:
                 "zipball_url": "https://codeload.github.com/Flowseal/zapret-discord-youtube/zip/refs/heads/main",
             }
         latest_version = str(payload.get("tag_name") or payload.get("name") or "").strip().lstrip("v")
-        asset = next(
-            (
-                item
-                for item in list(payload.get("assets") or [])
-                if isinstance(item, dict) and str(item.get("name", "")).lower().endswith(".zip")
-            ),
-            None,
-        )
+        asset = select_zapret_release_asset(list(payload.get("assets") or []), latest_version)
         return {
             "latest_version": latest_version,
             "asset_url": str((asset or {}).get("browser_download_url", "")),
@@ -143,10 +185,12 @@ class RuntimeUpdateManager:
                 return {"status": "error", "error": last_error or "Invalid zapret archive"}
             if was_running:
                 self._stop_component("zapret")
+            state = self._capture_user_runtime_state(runtime_root, temp_root / "prev_state")
             backup = self.storage.create_backup(runtime_root, "pre-update-zapret")
             if runtime_root.exists():
                 shutil.rmtree(runtime_root, ignore_errors=True)
             shutil.copytree(source_root, runtime_root, dirs_exist_ok=True)
+            self._restore_user_runtime_state(runtime_root, state)
             if version:
                 self._patch_zapret_local_version(runtime_root, version)
             self.storage.ensure_layout()
@@ -244,6 +288,65 @@ class RuntimeUpdateManager:
         finally:
             shutil.rmtree(temp_root, ignore_errors=True)
 
+    # --- Пользовательское состояние runtime поверх замены дерева ----------
+    # Архив обновления приносит свои (обычно дефолтные или отсутствующие) файлы.
+    # Настройки пользователя — источник истины; файлы, которых приложение не
+    # ведёт (check_updates, ручные правки модов), переносим как есть.
+    def _capture_user_runtime_state(self, runtime_root: Path, staging: Path) -> dict[str, Any]:
+        state: dict[str, Any] = {"files": [], "lists": [], "staging": staging}
+        if not runtime_root.exists():
+            return state
+        for rel in _PRESERVED_RUNTIME_FILES:
+            source = runtime_root / rel
+            if not source.is_file():
+                continue
+            try:
+                data = source.read_bytes()
+            except OSError as error:
+                self.logging.log("warning", "Failed to read runtime state file", file=rel, error=str(error))
+                continue
+            state["files"].append((rel, data))
+        lists_dir = runtime_root / "lists"
+        if lists_dir.is_dir():
+            staging_lists = staging / "lists"
+            for pattern in _PRESERVED_LIST_GLOBS:
+                for source in lists_dir.glob(pattern):
+                    if not source.is_file():
+                        continue
+                    try:
+                        staging_lists.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(source, staging_lists / source.name)
+                    except OSError as error:
+                        self.logging.log(
+                            "warning", "Failed to preserve runtime list", file=source.name, error=str(error)
+                        )
+                    else:
+                        state["lists"].append(source.name)
+        return state
+
+    def _restore_user_runtime_state(self, runtime_root: Path, state: dict[str, Any]) -> None:
+        for rel, data in state.get("files", []):
+            target = runtime_root / rel
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            except OSError as error:
+                self.logging.log("warning", "Failed to restore runtime state file", file=rel, error=str(error))
+        staging_lists = Path(state.get("staging", "")) / "lists"
+        for name in state.get("lists", []):
+            source = staging_lists / name
+            target = runtime_root / "lists" / name
+            try:
+                if not source.is_file():
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+            except OSError as error:
+                self.logging.log("warning", "Failed to restore runtime list", file=name, error=str(error))
+        # Флаг из настроек важнее того, что лежал на диске (например, старый
+        # файл после ручного копирования runtime).
+        self._restore_youtube_ws_mode(runtime_root, None)
+
     # --- Youtube WS across runtime rebuilds -------------------------------
     # Архив обновления приносит свой (обычно отсутствующий) youtube_ws.enabled.
     # Приложение — источник истины: режим из настроек, а если настройки его не
@@ -300,17 +403,42 @@ class RuntimeUpdateManager:
         self.github.github_download(url, destination, timeout=timeout, purpose=f"download:{Path(destination).name}", min_bytes=1024)
 
     def _find_extracted_zapret_root(self, extract_root: Path) -> Path | None:
+        """Найти корень распакованного zapret-discord-youtube.
+
+        Корнем считается каталог, где есть хотя бы один исполняемый файл ядра
+        (bin/winws2.exe, bin/winws.exe) или bin/lua-библиотека (lua/zapret-lib.lua).
+        Одного каталога bin/lists мало: в релиз может попасть похожий архив без
+        самого ядра, и замена runtime таким деревом ломает запуск.
+        """
+        if not extract_root.exists():
+            return None
         candidates = [extract_root]
         candidates.extend(path for path in extract_root.iterdir() if path.is_dir())
         for candidate in candidates:
-            if (candidate / "bin").exists() and (candidate / "lists").exists():
+            if self._looks_like_zapret_core(candidate):
                 return candidate
         for candidate in extract_root.rglob("*"):
-            if candidate.is_dir() and (candidate / "bin").exists() and (candidate / "lists").exists():
+            if candidate.is_dir() and self._looks_like_zapret_core(candidate):
                 return candidate
         return None
 
+    @staticmethod
+    def _looks_like_zapret_core(root: Path) -> bool:
+        if not (root / "bin").is_dir():
+            return False
+        for marker in _CORE_MARKERS:
+            if (root / marker).is_file():
+                return True
+        return False
+
     def _patch_zapret_local_version(self, runtime_root: Path, version: str) -> None:
+        version_file = runtime_root / ".service" / "version.txt"
+        if version_file.is_file():
+            # Файл версии главнее service.bat в _detect_zapret_version — пишем в оба.
+            try:
+                version_file.write_text(f"{version}\n", encoding="utf-8")
+            except OSError:
+                pass
         service_bat = runtime_root / "service.bat"
         if not service_bat.exists():
             return

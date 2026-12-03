@@ -32,7 +32,12 @@ from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
-from zapret_zen.services.strategy_parser import parse_strategy_text, read_strategy_text
+from zapret_zen.services.strategy_parser import (
+    STRATEGY_EXE_NAMES,
+    WINWS2_EXE,
+    parse_strategy_text,
+    read_strategy_text,
+)
 from zapret_zen.services.vpn_detector import VpnDetector
 from zapret_zen.services.github_recovery import GitHubRecovery
 from zapret_zen.services.tg_proxy_manager import TelegramProxyManager
@@ -355,7 +360,7 @@ class ProcessManager:
         for component in self.list_components():
             state = self._states.get(component.id, ComponentState(component_id=component.id))
             if component.id == "zapret":
-                was_running = self._is_image_running("winws2.exe")
+                was_running = self._zapret_process_running()
                 state.status = "running" if was_running else "stopped"
                 state.pid = None
             elif component.id == "tg-ws-proxy":
@@ -437,7 +442,7 @@ class ProcessManager:
             self._processes.pop(component_id, None)
             if active_runtime is not None:
                 self._reset_active_runtime_dir(active_runtime)
-            state.status = "stopped" if not self._is_image_running("winws2.exe") else "running"
+            state.status = "stopped" if not self._zapret_process_running() else "running"
             state.pid = None
             if state.status != "stopped":
                 state.last_error = "Failed to stop winws2.exe"
@@ -613,7 +618,7 @@ class ProcessManager:
             self._processes[component_id] = process
             running = False
             for _ in range(24):
-                if self._is_image_running("winws2.exe"):
+                if self._zapret_process_running():
                     running = True
                     break
                 time.sleep(0.25)
@@ -744,7 +749,7 @@ class ProcessManager:
             self._processes[component_id] = process
             running = False
             for _ in range(10):
-                if self._is_image_running("winws2.exe"):
+                if self._zapret_process_running():
                     running = True
                     break
                 time.sleep(0.2)
@@ -1833,7 +1838,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         )
 
     def _prepare_diagnostic_runtime(self, *, general_id: str, ipset_mode: str, game_mode: str) -> bool:
-        original_running = self._is_image_running("winws2.exe")
+        original_running = self._zapret_process_running()
         if original_running:
             self.stop_component("zapret")
         self.settings.update(
@@ -2194,7 +2199,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             "zapret_ipset_mode": settings.zapret_ipset_mode,
             "zapret_game_filter_mode": settings.zapret_game_filter_mode,
             "zapret_udp_exclude_ports": settings.zapret_udp_exclude_ports,
-            "was_running": self._is_image_running("winws2.exe"),
+            "was_running": self._zapret_process_running(),
         }
 
     def _restore_github_recovery_snapshot(self, snapshot: dict[str, object], *, restart: bool) -> None:
@@ -2515,6 +2520,12 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         output = (proc.stdout or "").lower()
         return image_name.lower() in output
 
+    def _zapret_process_running(self) -> bool:
+        """Ядро zapret: winws2.exe (v2), либо legacy winws.exe из старых runtime."""
+        if self._is_image_running(WINWS2_EXE):
+            return True
+        return any(self._is_image_running(name) for name in STRATEGY_EXE_NAMES if name != WINWS2_EXE)
+
     def _kill_image(self, image_name: str) -> None:
         self._run_quiet(["taskkill", "/IM", image_name, "/F", "/T"])
 
@@ -2535,7 +2546,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         for _ in range(8):
             self._kill_image("winws2.exe")
             self._kill_image("winws.exe")
-            if not self._is_image_running("winws2.exe") and not self._is_image_running("winws.exe"):
+            if not self._zapret_process_running():
                 break
             time.sleep(0.35)
         self._processes.pop("zapret", None)

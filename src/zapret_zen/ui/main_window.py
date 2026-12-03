@@ -78,6 +78,7 @@ from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
 
 from zapret_zen.services import translation as _tr
+from zapret_zen.services.zapret_v2_state import youtube_ws_active
 
 
 def _startup_trace(message: str) -> None:
@@ -8445,7 +8446,35 @@ class MainWindow(QMainWindow):
         quic_cb.setChecked(bool(self._current_settings_value(ctrl, "block_quic", settings.zapret_block_quic)))
         ctrl["block_quic"] = quic_cb
         layout.addWidget(quic_cb)
-        self._wire_component_settings_widgets(ctrl["ipset_mode"], ctrl["gaming_mode"], udp_excl, quic_cb)
+
+        ws_label = QLabel(self._t("Youtube WS"))
+        ws_hint_text = self._t(
+            "Trades a little speed for stable YouTube video buffering. "
+            "Enabled by default upstream (zapret-discord-youtube 2.0.0); "
+            "with it disabled some videos may stop loading."
+        )
+        ws_label.setToolTip(ws_hint_text)
+        ws_combo = ClickSelectComboBox()
+        ws_combo.setObjectName("YoutubeWsModeCombo")
+        for label, value in (
+            (self._t("Выключен", "Disabled"), "disabled"),
+            (self._t("WS Fake"), "ws-fake"),
+            (self._t("WS Disorder"), "ws-disorder"),
+            (self._t("WS Disorder 2"), "ws-disorder2"),
+        ):
+            ws_combo.addItem(label, value)
+        ws_current = str(self._current_settings_value(ctrl, "youtube_ws_mode", settings.youtube_ws_mode) or "")
+        ws_index = ws_combo.findData(ws_current)
+        ws_combo.setCurrentIndex(ws_index if ws_index >= 0 else ws_combo.findData("ws-disorder"))
+        ws_combo.setToolTip(ws_hint_text)
+        ctrl["youtube_ws_mode"] = ws_combo
+        layout.addWidget(ws_label)
+        layout.addWidget(ws_combo)
+        ws_hint = QLabel(ws_hint_text)
+        ws_hint.setProperty("class", "muted")
+        ws_hint.setWordWrap(True)
+        layout.addWidget(ws_hint)
+        self._wire_component_settings_widgets(ctrl["ipset_mode"], ctrl["gaming_mode"], udp_excl, quic_cb, ws_combo)
 
     def _build_tg_card_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
         settings = self.context.settings.get()
@@ -8964,6 +8993,13 @@ class MainWindow(QMainWindow):
         _set_seg("ipset_mode", settings.zapret_ipset_mode)
         _set_seg("gaming_mode", settings.zapret_game_filter_mode)
         _set_seg("tg_media_mode", settings.tg_proxy_media_mode)
+        combo = ctrl.get("youtube_ws_mode")
+        if isinstance(combo, QComboBox):
+            combo.blockSignals(True)
+            ws_index = combo.findData(str(settings.youtube_ws_mode or "ws-disorder"))
+            if ws_index >= 0:
+                combo.setCurrentIndex(ws_index)
+            combo.blockSignals(False)
         inp = ctrl.get("udp_exclude")
         if isinstance(inp, QLineEdit):
             inp.setText(settings.zapret_udp_exclude_ports or "")
@@ -9082,6 +9118,11 @@ class MainWindow(QMainWindow):
         cb = ctrl.get("block_quic")
         if isinstance(cb, QCheckBox):
             payload["zapret_block_quic"] = cb.isChecked()
+        combo = ctrl.get("youtube_ws_mode")
+        if isinstance(combo, QComboBox):
+            ws_mode = str(combo.currentData() or "").strip()
+            if ws_mode:
+                payload["youtube_ws_mode"] = ws_mode
 
         inp = ctrl.get("tg_host")
         if isinstance(inp, QLineEdit):
@@ -9996,6 +10037,15 @@ class MainWindow(QMainWindow):
         backend_payload = dict(effective_payload)
         backend_payload["client_revision"] = revision
         self._submit_backend_task("apply_settings", backend_payload, action_id="__settings__")
+        requested_ws_mode = str(effective_payload.get("youtube_ws_mode", "") or "").strip().lower()
+        if requested_ws_mode and requested_ws_mode != str(getattr(before, "youtube_ws_mode", "") or ""):
+            # Отдельное действие: apply_settings меняет режим и в настройках, и в
+            # utils/youtube_ws.enabled, но restart/лог остаются у set_youtube_ws_mode.
+            self._submit_backend_task(
+                "set_youtube_ws_mode",
+                {"mode": requested_ws_mode},
+                action_id="__youtube_ws__",
+            )
 
     def _animate_settings_saved(self) -> None:
         if self._pages_host is not None:
@@ -16038,6 +16088,12 @@ class MainWindow(QMainWindow):
         title = QLabel(self._t("Testing is complete."))
         title.setProperty("class", "title")
         dialog.body_layout.addWidget(title)
+        extra_lines = self._general_test_result_notes(checked)
+        if extra_lines:
+            extra = QLabel("\n".join(extra_lines))
+            extra.setProperty("class", "muted")
+            extra.setWordWrap(True)
+            dialog.body_layout.addWidget(extra)
         summary = QTextEdit()
         summary.setReadOnly(True)
         summary.setMinimumHeight(260)
@@ -16070,6 +16126,54 @@ class MainWindow(QMainWindow):
         dialog.body_layout.addLayout(row)
         dialog.prepare_and_center()
         dialog.exec()
+
+    def _ws_effectively_active(self, raw: dict) -> bool:
+        if "youtube_ws_active" in raw:
+            return bool(raw.get("youtube_ws_active"))
+        return youtube_ws_active(str(raw.get("youtube_ws_mode", "") or ""))
+
+    def _format_ws_target_entry(self, entry: object, suffix_key: str) -> str:
+        raw_name = entry.get("name") if isinstance(entry, dict) else entry
+        status = str(entry.get("status", "") or "") if isinstance(entry, dict) else ""
+        name = str(raw_name or "")
+        suffix = self._t("(informational)") if suffix_key == "informational" else self._t("(skipped)")
+        return f"{name} {suffix}" + (f" — {status}" if status else "")
+
+    def _general_test_result_notes(self, checked: list) -> list[str]:
+        """Пояснения к результатам: режим Youtube WS, информационные и пропущенные таргеты.
+
+        Статусы (passed/failed) уже посчитаны бэкендом — здесь только подписи.
+        """
+        informational = self._collect_ws_result_entries(checked, "informational_targets")
+        skipped = self._collect_ws_result_entries(checked, "skipped_targets")
+        notes: list[str] = []
+        if informational:
+            notes.append(f"{self._t('Informational:')} " + "; ".join(informational))
+        if skipped:
+            notes.append(f"{self._t('Skipped:')} " + "; ".join(skipped))
+        if any(self._ws_effectively_active(raw) for raw in checked if isinstance(raw, dict)):
+            notes.append(
+                self._t(
+                    "Youtube WS is on, so the YouTubeVideoRedirect status can be misleading — "
+                    "real video playback is the actual check."
+                )
+            )
+        return notes
+
+    def _collect_ws_result_entries(self, checked: list, key: str) -> list[str]:
+        found: list[str] = []
+        for raw in checked:
+            if not isinstance(raw, dict):
+                continue
+            entries = raw.get(key)
+            if not isinstance(entries, list):
+                continue
+            suffix_key = "informational" if key == "informational_targets" else "skipped"
+            for entry in entries:
+                text = self._format_ws_target_entry(entry, suffix_key)
+                if text and text not in found:
+                    found.append(text)
+        return found
 
     def _set_badge(self, key: str, text: str, icon_name: str) -> None:
         badge = self._status_badges.get(key)

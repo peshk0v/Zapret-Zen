@@ -9,19 +9,20 @@ description = "Windows desktop hub for managing external network utilities and c
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "PySide6>=6.7",
-    "certifi>=2024.0.0",
-    "cryptography>=46.0.0",
-    "httpx[http2]>=0.28.1",
-    "sniffio>=1.3",
-    "pydivert>=3.1.1",
-    "pypresence>=4.6",
+    "PySide6>=6.12.1,<6.13",
+    "certifi>=2026.11.20",
+    "cryptography>=51.0.0",
+    "httpx[http2]>=0.29.0,<0.30",
+    # sniffio явно: её использует воркер tg-ws-proxy, а Nuitka не трассирует его
+    # импорты (см. scripts/build_nuitka.ps1).
+    "sniffio>=1.3.1",
+    "pypresence>=4.6.2",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "nuitka>=2.7",
-    "Pillow>=10.0",
+    "nuitka>=4.4.1",
+    "Pillow>=13.0.0",
 ]
 
 [project.scripts]
