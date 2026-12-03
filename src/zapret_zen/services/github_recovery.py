@@ -86,7 +86,7 @@ class GitHubRecovery:
             "zapret_ipset_mode": settings.zapret_ipset_mode,
             "zapret_game_filter_mode": settings.zapret_game_filter_mode,
             "zapret_udp_exclude_ports": settings.zapret_udp_exclude_ports,
-            "was_running": self._is_image_running("winws.exe"),
+            "was_running": self._is_image_running("winws2.exe"),
         }
 
     def _restore_snapshot(self, snapshot: dict[str, object], *, restart: bool) -> None:

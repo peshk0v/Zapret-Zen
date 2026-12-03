@@ -13,7 +13,7 @@ class ServiceRule:
     hosts: tuple[str, ...] = field(default_factory=tuple)
     extra_lists: tuple[tuple[str, tuple[str, ...]], ...] = field(default_factory=tuple)
     extra_list_files: tuple[tuple[str, str], ...] = field(default_factory=tuple)
-    winws_args: tuple[str, ...] = field(default_factory=tuple)
+    zapret2_args: tuple[str, ...] = field(default_factory=tuple)
     test_targets: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
 
@@ -195,7 +195,15 @@ SERVICE_RULES: dict[str, ServiceRule] = {
         list_general=("leagueoflegends.com", "lolstatic.com", "lolesports.com", "riotcdn.net", "pvp.net"),
         ipset_all=("3.64.0.0/12", "18.156.0.0/14", "18.165.180.0/22", "35.156.0.0/14", "44.224.0.0/11", "99.83.128.0/20"),
         extra_lists=(("ipset-lol.txt", ("3.64.0.0/12", "18.156.0.0/14", "18.165.180.0/22", "35.156.0.0/14", "44.224.0.0/11", "99.83.128.0/20")),),
-        winws_args=("--new", "--filter-tcp=2099", "--ipset={lists}/ipset-lol.txt", "--dpi-desync=syndata"),
+        zapret2_args=(
+            "--new",
+            "--name=League of Legends",
+            "--filter-tcp=2099",
+            "--ipset={lists}/ipset-lol.txt",
+            "--payload=tls_client_hello",
+            "--lua-desync=fake:blob=tls_google:tcp_ts=-600000:repeats=6",
+            "--lua-desync=multisplit:pos=1",
+        ),
         test_targets=(("League of Legends", "https://www.leagueoflegends.com"),),
     ),
     "figma": ServiceRule(

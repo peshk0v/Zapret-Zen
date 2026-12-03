@@ -112,7 +112,7 @@ class RuntimeUpdateManager:
         if version and current_version == version:
             return {"status": "up-to-date", "version": current_version}
         runtime_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
-        was_running = self._is_image_running("winws.exe")
+        was_running = self._is_image_running("winws2.exe")
         temp_root = Path(tempfile.mkdtemp(prefix="zapret_zen_zapret_update_"))
         try:
             last_error = ""

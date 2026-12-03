@@ -121,8 +121,8 @@ class DiagnosticsManager:
             return None
 
         missing = []
-        if not (root / "bin" / "winws.exe").exists():
-            missing.append("bin/winws.exe")
+        if not (root / "bin" / "winws2.exe").exists():
+            missing.append("bin/winws2.exe")
         if not (root / "lists").exists():
             missing.append("lists")
         if not any(root.glob("general*.bat")):

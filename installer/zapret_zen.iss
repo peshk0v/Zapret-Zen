@@ -176,6 +176,7 @@ var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/F /T /IM zapret_zen.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /T /IM winws2.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /T /IM winws.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /T /IM TgWsProxy_windows.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /T /IM tg-ws-proxy.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);

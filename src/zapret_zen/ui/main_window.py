@@ -6245,20 +6245,20 @@ class MainWindow(QMainWindow):
                 "WinDivert не смог открыть фильтр: один из параметров фильтра некорректен.",
                 "WinDivert could not open the filter: one of the filter parameters is invalid.",
             )
-        if "winws did not start" in lowered:
+        if "winws2 did not start" in lowered:
             return self._t(
-                "winws не запустился. Запустите приложение от имени администратора и проверьте исключения антивируса для WinDivert.",
-                "winws did not start. Run the app as Administrator and check antivirus exclusions for WinDivert.",
+                "winws2 не запустился. Запустите приложение от имени администратора и проверьте исключения антивируса для WinDivert.",
+                "winws2 did not start. Run the app as Administrator and check antivirus exclusions for WinDivert.",
             )
         if "administrator rights are required" in lowered:
             return self._t(
-                "Для winws/WinDivert нужны права администратора.",
-                "Administrator rights are required for winws/WinDivert.",
+                "Для winws2/WinDivert нужны права администратора.",
+                "Administrator rights are required for winws2/WinDivert.",
             )
-        if "failed to parse winws command" in lowered:
+        if "failed to parse winws2 command" in lowered:
             return self._t(
-                "Не удалось разобрать команду winws из выбранной конфигурации.",
-                "Failed to parse the winws command from the selected configuration.",
+                "Не удалось разобрать команду winws2 из выбранной конфигурации.",
+                "Failed to parse the winws2 command from the selected configuration.",
             )
         if "no general script found" in lowered:
             return self._t("Zapret configuration was not found.")

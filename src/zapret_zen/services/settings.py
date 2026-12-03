@@ -102,7 +102,7 @@ class SettingsManager:
             settings.zapret_ipset_mode = "loaded"
             changed = True
 
-        if raw.get("zapret_game_filter_mode") == "all":
+        if raw.get("zapret_game_filter_mode") in {"all", "tcpudp"}:
             settings.zapret_game_filter_mode = "tcpudp"
             changed = True
         elif raw.get("zapret_game_filter_mode") == "auto":

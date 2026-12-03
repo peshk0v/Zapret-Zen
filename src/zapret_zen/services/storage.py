@@ -181,16 +181,27 @@ class StorageManager:
                 continue
             shutil.copy2(script, target_dir / script.name)
 
-        for folder in ("bin", "lists", "utils"):
+        for folder in ("bin", "lists", "lua", "utils"):
             (target_dir / folder).mkdir(parents=True, exist_ok=True)
 
-        bin_suffixes = {".exe", ".dll", ".bin", ".sys", ".cmd"}
+        bin_suffixes = {".exe", ".dll", ".bin", ".sys", ".cmd", ".lua"}
         for item in (source_root / "bin").glob("*"):
             if not item.is_file():
                 continue
             if item.suffix.lower() in bin_suffixes:
                 (target_dir / "bin").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(item, target_dir / "bin" / item.name)
+
+        for item in (source_root / "lua").glob("*.lua"):
+            (target_dir / "lua").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, target_dir / "lua" / item.name)
+
+        base_lua = self.paths.runtime_dir / "zapret-discord-youtube" / "lua"
+        if base_lua.exists():
+            for item in base_lua.glob("*.lua"):
+                destination = target_dir / "lua" / item.name
+                if not destination.exists():
+                    shutil.copy2(item, destination)
 
         for item in (source_root / "lists").glob("*.txt"):
             (target_dir / "lists").mkdir(parents=True, exist_ok=True)

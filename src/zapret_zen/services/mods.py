@@ -32,7 +32,7 @@ _MODS_CONTENTS_API = f"https://api.github.com/repos/{_MODS_REPO_OWNER}/{_MODS_RE
 _MODS_TREE_API = f"https://data.jsdelivr.com/v1/packages/gh/{_MODS_REPO_OWNER}/{_MODS_REPO}@{_MODS_REPO_BRANCH}"
 _MODS_CATALOG_FILE = "mods_catalog.json"
 _MODS_SKIP_DIRS = {".github", ".git"}
-_MODS_REPO_FILE_SUFFIXES = {".bat", ".txt", ".ps1", ".json", ".enabled"}
+_MODS_REPO_FILE_SUFFIXES = {".bat", ".txt", ".ps1", ".json", ".enabled", ".lua"}
 _REPO_CATALOG_TTL_SECONDS = 6 * 3600
 
 _MOD_SETTING_ENUMS = {
@@ -86,7 +86,7 @@ def _normalize_mod_setting(key: str, value: object) -> object | None:
 class ModsManager:
     METADATA_FILENAME = "mod.json"
     UNKNOWN_AUTHOR = "неизвестен"
-    ALLOWED_MOD_SUFFIXES = {".txt", ".ps1", ".bat", ".json"}
+    ALLOWED_MOD_SUFFIXES = {".txt", ".ps1", ".bat", ".json", ".lua"}
     _EMOJI_CHOICES = ["✨", "🪄", "🔥", "⚡", "🧩", "🎮", "🌐", "🛡️", "🚀", "💎", "📦", "🧪"]
     def __init__(
         self,
@@ -756,7 +756,7 @@ class ModsManager:
             author = str(metadata.get("author") or author or self.UNKNOWN_AUTHOR)
             description = str(metadata.get("description") or description)
             source_url = str(metadata.get("source_url") or source_url)
-        general_sources, list_sources, bin_sources, utils_sources = self._collect_import_candidates(staged_root)
+        general_sources, list_sources, bin_sources, utils_sources, lua_sources = self._collect_import_candidates(staged_root)
         general_scripts = self._dedupe_general_names(sorted(general_sources))
         if not general_scripts and not list_sources:
             raise ValueError(
@@ -771,6 +771,7 @@ class ModsManager:
             list_sources=list_sources,
             bin_sources=bin_sources,
             utils_sources=utils_sources,
+            lua_sources=lua_sources,
         )
 
         installed = self.list_installed()
@@ -868,7 +869,7 @@ class ModsManager:
         root = self._editable_mod_root(mod_id).resolve()
         rel = str(relative_path or "").strip().replace("\\", "/")
         if not self._is_supported_mod_path(rel):
-            raise ValueError("Modification files can only be .txt, .ps1, or .bat.")
+            raise ValueError("Modification files can only be .txt, .ps1, .bat, or .lua.")
         if not rel or rel.startswith("/") or ".." in Path(rel).parts:
             raise ValueError("Invalid modification file path.")
         target = (root / rel).resolve()
@@ -895,6 +896,7 @@ class ModsManager:
         list_sources: dict[str, list[Path]],
         bin_sources: dict[str, Path],
         utils_sources: dict[str, Path],
+        lua_sources: dict[str, Path],
     ) -> None:
         if target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=True)
@@ -902,12 +904,19 @@ class ModsManager:
 
         lists_target = target_dir / "lists"
         utils_target = target_dir / "utils"
+        lua_target = target_dir / "lua"
         lists_target.mkdir(parents=True, exist_ok=True)
         utils_target.mkdir(parents=True, exist_ok=True)
+        lua_target.mkdir(parents=True, exist_ok=True)
 
         for name, script in general_sources.items():
             dest = target_dir / name
             shutil.copy2(script, dest)
+            self._strip_zone_identifier(dest)
+
+        for name, source in lua_sources.items():
+            dest = lua_target / name
+            shutil.copy2(source, dest)
             self._strip_zone_identifier(dest)
 
         for name, source in utils_sources.items():
@@ -944,11 +953,14 @@ class ModsManager:
         if self._is_supported_mod_file(source):
             shutil.copy2(source, staged_root / source.name)
 
-    def _collect_import_candidates(self, root: Path) -> tuple[dict[str, Path], dict[str, list[Path]], dict[str, Path], dict[str, Path]]:
+    def _collect_import_candidates(
+        self, root: Path
+    ) -> tuple[dict[str, Path], dict[str, list[Path]], dict[str, Path], dict[str, Path], dict[str, Path]]:
         general_sources: dict[str, Path] = {}
         list_sources: dict[str, list[Path]] = {}
         bin_sources: dict[str, Path] = {}
         utils_sources: dict[str, Path] = {}
+        lua_sources: dict[str, Path] = {}
 
         for file_path in root.rglob("*"):
             if not file_path.is_file():
@@ -964,6 +976,10 @@ class ModsManager:
                     general_sources[file_path.name] = file_path
                 continue
 
+            if suffix == ".lua":
+                lua_sources.setdefault(file_path.name, file_path)
+                continue
+
             if suffix == ".txt":
                 if lowered.startswith(("readme", "license", "changelog")):
                     continue
@@ -977,7 +993,7 @@ class ModsManager:
             if suffix == ".ps1" or parent_lower == "utils":
                 utils_sources.setdefault(file_path.name, file_path)
 
-        return general_sources, list_sources, bin_sources, utils_sources
+        return general_sources, list_sources, bin_sources, utils_sources, lua_sources
 
     def _is_supported_mod_file(self, path: Path) -> bool:
         if path.name == self.METADATA_FILENAME:

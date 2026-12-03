@@ -14,6 +14,9 @@ from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
 
 
+RUNTIME_OVERLAY_FOLDERS: tuple[str, ...] = ("bin", "lua", "utils")
+
+
 def _strip_zone_identifier(path: Path) -> None:
     if sys.platform != "win32":
         return
@@ -84,9 +87,11 @@ class ZapretRuntimeBuilder:
 
         lists_target = active_root / "lists"
         bin_target = active_root / "bin"
+        lua_target = active_root / "lua"
         utils_target = active_root / "utils"
         lists_target.mkdir(parents=True, exist_ok=True)
         bin_target.mkdir(parents=True, exist_ok=True)
+        lua_target.mkdir(parents=True, exist_ok=True)
         utils_target.mkdir(parents=True, exist_ok=True)
 
         layered_bundles = self.get_zapret_bundles(enabled_only=True)
@@ -117,7 +122,7 @@ class ZapretRuntimeBuilder:
             dest = active_root / script.name
             shutil.copy2(script, dest)
             _strip_zone_identifier(dest)
-        for folder_name in ("bin", "utils"):
+        for folder_name in RUNTIME_OVERLAY_FOLDERS:
             source_dir = bundle_root / folder_name
             target_dir = active_root / folder_name
             if not source_dir.exists():
@@ -290,9 +295,9 @@ class ZapretRuntimeBuilder:
         seen_segments: set[tuple[str, ...]] = set()
         for service_id in selected_ids:
             rule = SERVICE_RULES.get(str(service_id))
-            if rule is None or not rule.winws_args:
+            if rule is None or not rule.zapret2_args:
                 continue
-            segment = tuple(rule.winws_args)
+            segment = tuple(rule.zapret2_args)
             if segment in seen_segments:
                 continue
             seen_segments.add(segment)

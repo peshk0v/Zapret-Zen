@@ -6,7 +6,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import socket
 import subprocess
 import sys
@@ -33,12 +32,22 @@ from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
+from zapret_zen.services.strategy_parser import parse_strategy_text, read_strategy_text
 from zapret_zen.services.vpn_detector import VpnDetector
 from zapret_zen.services.github_recovery import GitHubRecovery
 from zapret_zen.services.tg_proxy_manager import TelegramProxyManager
 from zapret_zen.services.runtime_diagnostics import RuntimeDiagnostics
 from zapret_zen.services.runtime_updates import RuntimeUpdateManager
 from zapret_zen.services.zapret_runtime import ZapretRuntimeBuilder
+from zapret_zen.services.zapret_v2_state import (
+    YOUTUBE_WS_FILENAME,
+    build_game_filter_text,
+    game_filter_vars,
+    normalize_game_filter_mode,
+    parse_game_filter,
+    read_youtube_ws_mode,
+    resolve_youtube_ws_args,
+)
 
 _VPN_PROCESS_PATTERNS = (
     "nekobox",
@@ -76,6 +85,7 @@ _VPN_ADAPTER_PATTERNS = (
 )
 
 _ZAPRET_DRIVER_SERVICE_NAMES = ("zapret", "WinDivert", "WinDivert14")
+_UDP_PORT_ARG_PREFIXES = ("--wf-udp-out=", "--wf-udp=", "--filter-udp=")
 _TORRENT_PROCESS_NAMES = (
     "qbittorrent.exe",
     "qbittorrent",
@@ -203,7 +213,6 @@ class ProcessManager:
             start_component=self.start_component,
             is_image_running=self._is_image_running,
             list_zapret_generals=self.list_zapret_generals,
-            build_zapret_args=self._build_zapret_args,
             load_standard_test_targets=self._load_standard_test_targets,
             run_connectivity_check=self._run_general_connectivity_check,
             run_batch_connectivity_check=self._run_batch_connectivity_check,
@@ -330,7 +339,7 @@ class ProcessManager:
         for component in self.list_components():
             state = self._states.get(component.id, ComponentState(component_id=component.id))
             if component.id == "zapret":
-                was_running = self._is_image_running("winws.exe")
+                was_running = self._is_image_running("winws2.exe")
                 state.status = "running" if was_running else "stopped"
                 state.pid = None
             elif component.id == "tg-ws-proxy":
@@ -412,10 +421,10 @@ class ProcessManager:
             self._processes.pop(component_id, None)
             if active_runtime is not None:
                 self._reset_active_runtime_dir(active_runtime)
-            state.status = "stopped" if not self._is_image_running("winws.exe") else "running"
+            state.status = "stopped" if not self._is_image_running("winws2.exe") else "running"
             state.pid = None
             if state.status != "stopped":
-                state.last_error = "Failed to stop winws.exe"
+                state.last_error = "Failed to stop winws2.exe"
             self._states[component_id] = state
             self.logging.log("info", "Zapret stopped")
             self._invalidate_state_cache()
@@ -561,22 +570,22 @@ class ProcessManager:
             lists_dir = active_root / "lists"
             if not active_script.exists():
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
-            if not (bin_dir / "winws.exe").exists():
-                raise FileNotFoundError(f"winws.exe was not materialized: {bin_dir / 'winws.exe'}")
-            winws_command = self._extract_winws_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
-            winws_command = self._apply_selected_service_command_extensions(winws_command, lists_dir=lists_dir)
-            winws_command = self._apply_vpn_priority_to_command(winws_command, lists_dir=lists_dir)
-            if not winws_command:
+            if not (bin_dir / "winws2.exe").exists() and not (bin_dir / "winws.exe").exists():
+                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / 'winws2.exe'}")
+            zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
+            zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
+            zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            if not zapret2_command:
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
-                    last_error="Failed to parse winws command from selected general file.",
+                    last_error="Failed to parse winws2 command from selected general file.",
                 )
                 self._states[component_id] = state
                 self.logging.log("error", "Zapret command parse failed", script=str(active_script))
                 return state
             process = subprocess.Popen(
-                winws_command,
+                zapret2_command,
                 cwd=str(bin_dir),
                 creationflags=self._creationflags,
                 startupinfo=self._startupinfo,
@@ -588,7 +597,7 @@ class ProcessManager:
             self._processes[component_id] = process
             running = False
             for _ in range(24):
-                if self._is_image_running("winws.exe"):
+                if self._is_image_running("winws2.exe"):
                     running = True
                     break
                 time.sleep(0.25)
@@ -599,15 +608,15 @@ class ProcessManager:
                     pass
                 self._track_active_driver_services()
                 state = ComponentState(component_id=component_id, status="running", pid=process.pid)
-                self.logging.log("info", "Zapret started", script=str(active_script), command=winws_command[0])
+                self.logging.log("info", "Zapret started", script=str(active_script), command=zapret2_command[0])
             else:
                 self._close_source_log_stream("zapret")
                 log_hint = self._recent_source_log_error("zapret")
-                error_message = log_hint or "winws did not start. Run app as Administrator and check antivirus exclusions for WinDivert."
+                error_message = log_hint or "winws2 did not start. Run app as Administrator and check antivirus exclusions for WinDivert."
                 if not log_hint:
                     started_then_exited = self._check_log_hint("zapret", ("windivert", "capture is started"))
                     if started_then_exited:
-                        error_message = "winws started but exited immediately. This script may not target the tested sites."
+                        error_message = "winws2 started but exited immediately. This script may not target the tested sites."
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
@@ -619,7 +628,7 @@ class ProcessManager:
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
-                    last_error="Administrator rights are required for winws/WinDivert.",
+                    last_error="Administrator rights are required for winws2/WinDivert.",
                 )
                 self.logging.log("error", "Zapret start failed: admin required")
             else:
@@ -693,21 +702,21 @@ class ProcessManager:
             lists_dir = active_root / "lists"
             if not active_script.exists():
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
-            if not (bin_dir / "winws.exe").exists():
-                raise FileNotFoundError(f"winws.exe was not materialized: {bin_dir / 'winws.exe'}")
-            winws_command = self._extract_winws_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
-            winws_command = self._apply_selected_service_command_extensions(winws_command, lists_dir=lists_dir)
-            winws_command = self._apply_vpn_priority_to_command(winws_command, lists_dir=lists_dir)
-            if not winws_command:
+            if not (bin_dir / "winws2.exe").exists() and not (bin_dir / "winws.exe").exists():
+                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / 'winws2.exe'}")
+            zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
+            zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
+            zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            if not zapret2_command:
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
-                    last_error="Failed to parse winws command from selected general file.",
+                    last_error="Failed to parse winws2 command from selected general file.",
                 )
                 self._states[component_id] = state
                 return state
             process = subprocess.Popen(
-                winws_command,
+                zapret2_command,
                 cwd=str(bin_dir),
                 creationflags=self._creationflags,
                 startupinfo=self._startupinfo,
@@ -719,7 +728,7 @@ class ProcessManager:
             self._processes[component_id] = process
             running = False
             for _ in range(10):
-                if self._is_image_running("winws.exe"):
+                if self._is_image_running("winws2.exe"):
                     running = True
                     break
                 time.sleep(0.2)
@@ -733,14 +742,14 @@ class ProcessManager:
             else:
                 self._close_source_log_stream("zapret")
                 log_hint = self._recent_source_log_error("zapret")
-                error_message = log_hint or "winws did not start."
+                error_message = log_hint or "winws2 did not start."
                 state = ComponentState(component_id=component_id, status="error", last_error=error_message)
         except OSError as error:
             if getattr(error, "winerror", 0) == 740:
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
-                    last_error="Administrator rights are required for winws/WinDivert.",
+                    last_error="Administrator rights are required for winws2/WinDivert.",
                 )
             else:
                 state = ComponentState(component_id=component_id, status="error", last_error=str(error))
@@ -764,64 +773,37 @@ class ProcessManager:
         self._states[component_id] = state
         return state
 
-    def _extract_winws_command(self, script_path: Path, bin_dir: Path, lists_dir: Path) -> list[str]:
-        game_filter, game_filter_tcp, game_filter_udp = self._get_game_filter_values(script_path.parent)
-        lines = self._read_batch_logical_lines(script_path)
-        for line in lines:
-            if "winws.exe" not in line.lower():
-                continue
-            try:
-                parts = shlex.split(line, posix=False)
-            except ValueError:
-                continue
-            if not parts:
-                continue
-            winws_idx = next((i for i, item in enumerate(parts) if "winws.exe" in item.lower()), -1)
-            if winws_idx < 0:
-                continue
+    def _extract_zapret2_command(self, script_path: Path, bin_dir: Path, lists_dir: Path) -> list[str]:
+        variables = self._strategy_variables(script_path, bin_dir=bin_dir, lists_dir=lists_dir)
+        strategy = parse_strategy_text(read_strategy_text(script_path), variables)
+        if strategy is None:
+            return []
+        exe_name = strategy.exe_name.lower()
+        executable = bin_dir / exe_name
+        for candidate in (bin_dir / "winws2.exe", bin_dir / exe_name):
+            if candidate.exists():
+                executable = candidate
+                break
+        return [str(executable), *strategy.argv]
 
-            executable = self._expand_batch_value(
-                parts[winws_idx],
-                script_dir=script_path.parent,
-                bin_dir=bin_dir,
-                lists_dir=lists_dir,
-                game_filter=game_filter,
-                game_filter_tcp=game_filter_tcp,
-                game_filter_udp=game_filter_udp,
-            ).strip().strip('"')
-            if not executable:
-                continue
-            exe_path = Path(executable)
-            if not exe_path.is_absolute():
-                script_relative = script_path.parent / executable
-                if script_relative.exists():
-                    exe_path = script_relative
-                elif exe_path.name.lower() == "winws.exe":
-                    exe_path = bin_dir / "winws.exe"
-                else:
-                    exe_path = bin_dir / exe_path.name
-            args: list[str] = []
-            for raw_arg in parts[winws_idx + 1 :]:
-                arg = self._expand_batch_value(
-                    raw_arg,
-                    script_dir=script_path.parent,
-                    bin_dir=bin_dir,
-                    lists_dir=lists_dir,
-                    game_filter=game_filter,
-                    game_filter_tcp=game_filter_tcp,
-                    game_filter_udp=game_filter_udp,
-                ).strip()
-                if not arg or arg == "^":
-                    continue
-                # убираем лишние кавычки из bat-синтаксиса
-                if arg.startswith('"') and arg.endswith('"') and len(arg) >= 2:
-                    arg = arg[1:-1]
-                if '="' in arg and arg.endswith('"'):
-                    key, value = arg.split('="', 1)
-                    arg = f"{key}={value[:-1]}"
-                args.append(arg)
-            return [str(exe_path), *args]
-        return []
+    def _strategy_variables(self, script_path: Path, *, bin_dir: Path, lists_dir: Path) -> dict[str, str]:
+        script_dir = script_path.parent
+        lua_dir = script_dir / "lua"
+        game_filter, game_filter_tcp, game_filter_udp = self._get_game_filter_values(script_dir)
+        youtube_mode = read_youtube_ws_mode(script_dir / "utils" / YOUTUBE_WS_FILENAME)
+        youtube_options, youtube_profile = resolve_youtube_ws_args(youtube_mode)
+        return {
+            "%~dp0": str(script_dir) + os.sep,
+            "%CD%": str(script_dir),
+            "%BIN%": str(bin_dir) + os.sep,
+            "%LISTS%": str(lists_dir) + os.sep,
+            "%LUA%": str(lua_dir) + os.sep,
+            "%GameFilter%": game_filter,
+            "%GameFilterTCP%": game_filter_tcp,
+            "%GameFilterUDP%": game_filter_udp,
+            "%YoutubeWSOptions%": " ".join(youtube_options),
+            "%YoutubeWSProfile%": " ".join(youtube_profile),
+        }
 
     def _apply_vpn_priority_to_command(self, command: list[str], *, lists_dir: Path) -> list[str]:
         if not command or not sys.platform.startswith("win"):
@@ -867,12 +849,12 @@ class ProcessManager:
     def _exclude_udp_ports_from_command(self, command: list[str], excluded_ranges: list[tuple[int, int]]) -> list[str]:
         updated: list[str] = []
         for arg in command:
-            if arg.startswith("--wf-udp=") or arg.startswith("--filter-udp="):
+            if arg.startswith(_UDP_PORT_ARG_PREFIXES):
                 key, value = arg.split("=", 1)
-                ranges = self.vpn_detector.parse_port_ranges(value)
+                ranges = self._parse_port_ranges(value)
                 if ranges:
-                    filtered = self.vpn_detector.subtract_port_ranges(ranges, excluded_ranges)
-                    value = self.vpn_detector.format_port_ranges(filtered) or "12"
+                    filtered = self._subtract_port_ranges(ranges, excluded_ranges)
+                    value = self._format_port_ranges(filtered) or "12"
                     arg = f"{key}={value}"
             updated.append(arg)
         return updated
@@ -1021,53 +1003,6 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return True
         return ":" in candidate and re.fullmatch(r"[0-9a-fA-F:]+", candidate) is not None
 
-    def _read_batch_logical_lines(self, script_path: Path) -> list[str]:
-        raw_lines = script_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        logical_lines: list[str] = []
-        current = ""
-        for raw in raw_lines:
-            line = raw.strip()
-            if not line or line.startswith("::") or line.lower().startswith("rem "):
-                continue
-            if current:
-                current = f"{current} {line}"
-            else:
-                current = line
-            if current.endswith("^"):
-                current = current[:-1].rstrip()
-                continue
-            logical_lines.append(current)
-            current = ""
-        if current:
-            logical_lines.append(current)
-        return logical_lines
-
-    def _expand_batch_value(
-        self,
-        value: str,
-        *,
-        script_dir: Path,
-        bin_dir: Path,
-        lists_dir: Path,
-        game_filter: str,
-        game_filter_tcp: str,
-        game_filter_udp: str,
-    ) -> str:
-        result = value
-        script_prefix = str(script_dir) + os.sep
-        replacements = {
-            "%~dp0": script_prefix,
-            "%CD%": str(script_dir),
-            "%BIN%": str(bin_dir) + os.sep,
-            "%LISTS%": str(lists_dir) + os.sep,
-            "%GameFilter%": game_filter,
-            "%GameFilterTCP%": game_filter_tcp,
-            "%GameFilterUDP%": game_filter_udp,
-        }
-        for key, replacement in replacements.items():
-            result = result.replace(key, replacement).replace(key.lower(), replacement).replace(key.upper(), replacement)
-        return result
-
     def _fortnite_service_selected(self) -> bool:
         return "fortnite" in {str(item) for item in list(self.settings.get().selected_service_ids or [])}
 
@@ -1125,31 +1060,28 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     def _should_force_fortnite_runtime_modes(self) -> bool:
         return self._fortnite_service_selected() and not self._diagnostic_runtime_override
 
-    def _get_game_filter_values(self, runtime_root: Path) -> tuple[str, str, str]:
-        mode_from_settings = (self.settings.get().zapret_game_filter_mode or "").strip().lower()
-        if self._should_force_fortnite_runtime_modes():
-            mode_from_settings = "tcpudp"
-        if mode_from_settings == "auto":
-            mode_from_settings = ""
-        if mode_from_settings in {"all", "tcpudp"}:
-            return ("1024-65535", "1024-65535", "1024-65535")
-        if mode_from_settings == "tcp":
-            return ("1024-65535", "1024-65535", "12")
-        if mode_from_settings == "udp":
-            return ("1024-65535", "12", "1024-65535")
-        if mode_from_settings == "disabled":
-            return ("12", "12", "12")
+    def _runtime_game_filter(self, runtime_root: Path) -> tuple[str, str, str]:
         mode_file = runtime_root / "utils" / "game_filter.enabled"
         if not mode_file.exists():
-            return ("12", "12", "12")
-        mode = mode_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
-        if mode in {"all", "tcpudp"}:
-            return ("1024-65535", "1024-65535", "1024-65535")
-        if mode == "tcp":
-            return ("1024-65535", "1024-65535", "12")
-        if mode == "udp":
-            return ("1024-65535", "12", "1024-65535")
-        return ("12", "12", "12")
+            return ("disabled", "", "")
+        try:
+            text = mode_file.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return ("disabled", "", "")
+        return parse_game_filter(text)
+
+    def _get_game_filter_values(self, runtime_root: Path) -> tuple[str, str, str]:
+        requested = normalize_game_filter_mode((self.settings.get().zapret_game_filter_mode or "").strip().lower())
+        if self._should_force_fortnite_runtime_modes():
+            requested = "all"
+        runtime_mode, tcp_range, udp_range = self._runtime_game_filter(runtime_root)
+        if requested != "disabled":
+            if runtime_mode == requested and tcp_range and udp_range:
+                return game_filter_vars(requested, tcp_range, udp_range)
+            return game_filter_vars(requested)
+        if runtime_mode != "disabled":
+            return game_filter_vars(runtime_mode, tcp_range, udp_range)
+        return game_filter_vars("disabled")
 
     def _apply_zapret_runtime_switches(self, runtime_root: Path) -> None:
         settings = self.settings.get()
@@ -1169,12 +1101,15 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         elif not ipset_all.exists():
             ipset_all.write_text("", encoding="utf-8")
 
-        game_mode = (settings.zapret_game_filter_mode or "disabled").strip().lower()
+        game_mode = normalize_game_filter_mode((settings.zapret_game_filter_mode or "disabled").strip().lower())
         if self._should_force_fortnite_runtime_modes():
-            game_mode = "tcpudp"
+            game_mode = "all"
         game_flag = utils_dir / "game_filter.enabled"
-        if game_mode in ("all", "tcp", "udp", "tcpudp"):
-            game_flag.write_text(game_mode, encoding="utf-8")
+        if game_mode != "disabled":
+            runtime_mode, tcp_range, udp_range = self._runtime_game_filter(runtime_root)
+            if runtime_mode != game_mode:
+                tcp_range, udp_range = "", ""
+            game_flag.write_text(build_game_filter_text(game_mode, tcp_range, udp_range), encoding="utf-8")
         elif game_flag.exists():
             game_flag.unlink(missing_ok=True)
 
@@ -1594,7 +1529,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 continue
             shutil.copy2(script, active_root / script.name)
 
-        for folder_name in ("bin", "utils"):
+        for folder_name in ("bin", "lua", "utils"):
             source_dir = bundle_root / folder_name
             target_dir = active_root / folder_name
             if not source_dir.exists():
@@ -1774,9 +1709,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         seen_segments: set[tuple[str, ...]] = set()
         for service_id in selected_ids:
             rule = SERVICE_RULES.get(str(service_id))
-            if rule is None or not rule.winws_args:
+            if rule is None or not rule.zapret2_args:
                 continue
-            segment = tuple(rule.winws_args)
+            segment = tuple(rule.zapret2_args)
             if segment in seen_segments:
                 continue
             seen_segments.add(segment)
@@ -1818,7 +1753,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         )
 
     def _prepare_diagnostic_runtime(self, *, general_id: str, ipset_mode: str, game_mode: str) -> bool:
-        original_running = self._is_image_running("winws.exe")
+        original_running = self._is_image_running("winws2.exe")
         if original_running:
             self.stop_component("zapret")
         self.settings.update(
@@ -2192,7 +2127,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             "zapret_ipset_mode": settings.zapret_ipset_mode,
             "zapret_game_filter_mode": settings.zapret_game_filter_mode,
             "zapret_udp_exclude_ports": settings.zapret_udp_exclude_ports,
-            "was_running": self._is_image_running("winws.exe"),
+            "was_running": self._is_image_running("winws2.exe"),
         }
 
     def _restore_github_recovery_snapshot(self, snapshot: dict[str, object], *, restart: bool) -> None:
@@ -2406,112 +2341,6 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         proc = self._run_quiet(["ping", "-n", "1", "-w", "1200", host])
         return proc.returncode == 0
 
-    def _build_zapret_args(self, bin_dir: Path, lists_dir: Path) -> list[str]:
-        tls_google = str(bin_dir / "tls_clienthello_www_google_com.bin")
-        tls_4pda = str(bin_dir / "tls_clienthello_4pda_to.bin")
-        quic_google = str(bin_dir / "quic_initial_www_google_com.bin")
-        list_general = str(lists_dir / "list-general.txt")
-        list_general_user = str(lists_dir / "list-general-user.txt")
-        list_exclude = str(lists_dir / "list-exclude.txt")
-        list_exclude_user = str(lists_dir / "list-exclude-user.txt")
-        ipset_all = str(lists_dir / "ipset-all.txt")
-        ipset_all_user = str(lists_dir / "ipset-all-user.txt")
-        ipset_exclude = str(lists_dir / "ipset-exclude.txt")
-        ipset_exclude_user = str(lists_dir / "ipset-exclude-user.txt")
-
-        return [
-            "--wf-tcp=80,443,2053,2083,2087,2096,8443",
-            "--wf-udp=443,19294-19344,50000-50100",
-            "--filter-udp=443",
-            f"--hostlist={list_general}",
-            f"--hostlist={list_general_user}",
-            f"--hostlist-exclude={list_exclude}",
-            f"--hostlist-exclude={list_exclude_user}",
-            f"--ipset-exclude={ipset_exclude}",
-            f"--ipset-exclude={ipset_exclude_user}",
-            "--dpi-desync=fake",
-            "--dpi-desync-repeats=6",
-            f"--dpi-desync-fake-quic={quic_google}",
-            "--new",
-            "--filter-udp=19294-19344,50000-50100",
-            "--filter-l7=discord,stun",
-            "--dpi-desync=fake",
-            "--dpi-desync-repeats=6",
-            "--new",
-            "--filter-tcp=2053,2083,2087,2096,8443",
-            "--hostlist-domains=discord.media",
-            "--dpi-desync=multisplit",
-            "--dpi-desync-split-seqovl=681",
-            "--dpi-desync-split-pos=1",
-            f"--dpi-desync-split-seqovl-pattern={tls_google}",
-            "--new",
-            "--filter-tcp=443",
-            f"--hostlist={str(lists_dir / 'list-google.txt')}",
-            "--ip-id=zero",
-            "--dpi-desync=multisplit",
-            "--dpi-desync-split-seqovl=681",
-            "--dpi-desync-split-pos=1",
-            f"--dpi-desync-split-seqovl-pattern={tls_google}",
-            "--new",
-            "--filter-tcp=80,443",
-            f"--hostlist={list_general}",
-            f"--hostlist={list_general_user}",
-            f"--hostlist-exclude={list_exclude}",
-            f"--hostlist-exclude={list_exclude_user}",
-            f"--ipset-exclude={ipset_exclude}",
-            f"--ipset-exclude={ipset_exclude_user}",
-            "--dpi-desync=multisplit",
-            "--dpi-desync-split-seqovl=568",
-            "--dpi-desync-split-pos=1",
-            f"--dpi-desync-split-seqovl-pattern={tls_4pda}",
-            "--new",
-            "--filter-udp=443",
-            f"--ipset={ipset_all}",
-            f"--ipset={ipset_all_user}",
-            f"--hostlist-exclude={list_exclude}",
-            f"--hostlist-exclude={list_exclude_user}",
-            f"--ipset-exclude={ipset_exclude}",
-            f"--ipset-exclude={ipset_exclude_user}",
-            "--dpi-desync=fake",
-            "--dpi-desync-repeats=6",
-            f"--dpi-desync-fake-quic={quic_google}",
-            "--new",
-            "--filter-tcp=80,443,8443",
-            f"--ipset={ipset_all}",
-            f"--ipset={ipset_all_user}",
-            f"--hostlist-exclude={list_exclude}",
-            f"--hostlist-exclude={list_exclude_user}",
-            f"--ipset-exclude={ipset_exclude}",
-            f"--ipset-exclude={ipset_exclude_user}",
-            "--dpi-desync=multisplit",
-            "--dpi-desync-split-seqovl=568",
-            "--dpi-desync-split-pos=1",
-            f"--dpi-desync-split-seqovl-pattern={tls_4pda}",
-            "--new",
-            "--filter-tcp=1024-65535",
-            f"--ipset={ipset_all}",
-            f"--ipset={ipset_all_user}",
-            f"--ipset-exclude={ipset_exclude}",
-            f"--ipset-exclude={ipset_exclude_user}",
-            "--dpi-desync=multisplit",
-            "--dpi-desync-any-protocol=1",
-            "--dpi-desync-cutoff=n3",
-            "--dpi-desync-split-seqovl=568",
-            "--dpi-desync-split-pos=1",
-            f"--dpi-desync-split-seqovl-pattern={tls_4pda}",
-            "--new",
-            "--filter-udp=1024-65535",
-            f"--ipset={ipset_all}",
-            f"--ipset={ipset_all_user}",
-            f"--ipset-exclude={ipset_exclude}",
-            f"--ipset-exclude={ipset_exclude_user}",
-            "--dpi-desync=fake",
-            "--dpi-desync-repeats=12",
-            "--dpi-desync-any-protocol=1",
-            f"--dpi-desync-fake-unknown-udp={quic_google}",
-            "--dpi-desync-cutoff=n2",
-        ]
-
     def fetch_latest_zapret_release(self) -> dict[str, str]:
         return self.updates.fetch_latest_zapret_release()
 
@@ -2620,8 +2449,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             self._run_quiet(["taskkill", "/PID", str(process.pid), "/F", "/T"])
         self._cleanup_zapret_driver_services(self._current_zapret_runtime)
         for _ in range(8):
+            self._kill_image("winws2.exe")
             self._kill_image("winws.exe")
-            if not self._is_image_running("winws.exe"):
+            if not self._is_image_running("winws2.exe") and not self._is_image_running("winws.exe"):
                 break
             time.sleep(0.35)
         self._processes.pop("zapret", None)
