@@ -1,9 +1,10 @@
 # Промпты для этапов миграции ядра на Rust
 
 Каждый блок рассчитан на **чистую сессию** ИИ-агента: скопируй его целиком.
-Блоки пронумерованы по этапам из `docs/rust-core-migration.md`. Этап 1 уже
-применён в ветке — его промпт оставлен, чтобы каркас можно было воспроизвести или
-дополнить.
+Блоки пронумерованы по этапам из `docs/rust-core-migration.md`. Этапы 1–2 уже
+применены в ветке — их промпты оставлены, чтобы каркас и настройки можно было
+воспроизвести или дополнить. Остальные блоки учитывают проверенные факты про
+`nfqws2`, лицензию референса и разделение `--wf-*` / `--filter-*`.
 
 ---
 
@@ -144,8 +145,9 @@ src/zapret_zen/services/zapret_runtime.py, src/zapret_zen/services/files.py,
 src/zapret_zen/services/service_rules.py, src/zapret_zen/services/service_catalog.py.
 
 КОНТЕКСТ
-- Python UI остаётся; ядро переносится в Rust (core-rs/). Windows сейчас, Linux
-  в перспективе.
+- Python UI остаётся; ядро переносится в Rust (core-rs/). Целевые ОС: Windows
+  (сейчас) и Linux (бэкенд — этап 6). Код этого этапа должен быть
+  платформенно-нейтральным и собираться под обе.
 - ОС-специфика (WinAPI, реестр, .bat, taskkill, sc, netsh, PowerShell) — только в
   crates/zen-platform. Копирование файлов и работа с путями — обычный std::fs,
   это допустимо в zen-core.
@@ -201,63 +203,90 @@ GIT
 
 ---
 
-## Этап 4. Стратегии, переменные и аргументы запуска
+## Этап 4. Компилятор стратегий zapret2: argv + план перехвата
 
 ```text
 Ты работаешь в репозитории Zapret-Zen, ветка feat/rust-core-migration (не создавай
-новую). Прочитай docs/rust-core-migration.md, core-rs/BUILD.md,
-src/zapret_zen/services/strategy_parser.py, src/zapret_zen/services/components.py
-(участки _extract_zapret2_command, _strategy_variables,
-_apply_vpn_priority_to_command, _exclude_udp_ports_from_command,
-_apply_selected_service_command_extensions), src/zapret_zen/services/zapret_v2_state.py.
+новую). Этапы 1–3 уже в ветке: workspace, PyO3-мост, настройки, runtime и
+коллекции. Не переделывай их.
+
+Прочитай: docs/rust-core-migration.md, core-rs/BUILD.md,
+src/zapret_zen/services/strategy_parser.py,
+src/zapret_zen/services/components.py (_extract_zapret2_command,
+_strategy_variables, _apply_vpn_priority_to_command, _exclude_udp_ports_from_command,
+_apply_selected_service_command_extensions),
+src/zapret_zen/services/zapret_v2_state.py,
+runtime/zapret-discord-youtube/general.bat (реальный синтаксис zapret2),
+README https://github.com/bol-van/zapret2 (разделы про nfqws2 и winws2).
+
+ФАКТЫ, ПРОВЕРЕННЫЕ ПО UPSTREAM (сверь с --help установленного движка)
+- zapret2 имеет два движка: winws2 (Windows, WinDivert) и nfqws2 (Linux,
+  iptables/nftables → NFQUEUE).
+- Перехват в Windows задаётся --wf-tcp-in/--wf-tcp-out/--wf-udp-in/--wf-udp-out
+  и --wf-raw-part. В Linux перехват задают правила nftables/iptables, а nfqws2
+  получает --qnum=N.
+- Общие для обоих движков: --filter-tcp/--filter-udp/--filter-l7, --hostlist,
+  --hostlist-exclude, --ipset, --ipset-exclude, --payload, --template, --import,
+  --new, --lua-init=@file, --lua-desync=..., --blob=..., --in-range/--out-range.
+- В наших .bat игровой фильтр и Youtube WS подставляются в --wf-tcp-out/--wf-udp-out;
+  на Linux эти порты должны попасть в firewall-правила, а не в argv.
+- Референс https://github.com/Sergeydigl3/zapret-discord-youtube-rust — только
+  идеи. У него НЕТ лицензии (проверено через GitHub API), поэтому копировать код
+  запрещено. Он на zapret v1 (--dpi-desync), его таблицы не применять.
 
 КОНТЕКСТ
-- Python UI остаётся; ядро переносится в Rust (core-rs/). Windows сейчас, Linux
-  в перспективе.
-- ОС-специфика — только в crates/zen-platform. Формирование argv — чистая логика,
-  ей место в zen-core.
-- Ядро обхода — zapret2 (winws2.exe). v1 (winws.exe) не поддерживается.
+- Python UI остаётся; ядро — Rust. Сборка под Windows и Linux.
+- ОС-специфика — только в crates/zen-platform. zen-core не содержит cfg(target_os).
 - runtime/tg-ws-proxy/ и ui/main_window.py не трогай.
 
 ЗАДАЧА
-1. В zen-core добавь command.rs: сборка полного argv для winws2.
-   - Переменные: %~dp0, %CD%, %BIN%, %LISTS%, %LUA%, %GameFilter%,
-     %GameFilterTCP%, %GameFilterUDP%, %YoutubeWSOptions%, %YoutubeWSProfile%
-     (правила — _strategy_variables).
-   - Значения game filter берутся из utils/game_filter.enabled с учётом
-     settings.zapret_game_filter_mode и форсирования для fortnite.
-   - Режим Youtube WS: utils/youtube_ws.enabled, значения disabled/ws-fake/
-     ws-disorder/ws-disorder2 (zapret_v2_state.py).
-   - Дополнение аргументов сервисными правилами: zapret2_args с подстановкой
-     {lists} (см. service_rules.rs).
-   - VPN-приоритет: --wf-raw-part="(ifIdx != N and subIfIdx != N) ..." по
-     индексам адаптеров, --ipset-exclude=<lists>/ipset-vpn-exclude.txt по
-     удалённым IP, вычитание UDP-портов из --wf-udp-out= / --wf-udp= /
-     --filter-udp= (ports.rs уже готов).
-   - Определение переменных окружения не требуется; вход — JSON с путями и
-     настройками.
-2. Экспортируй в zen-py: compose_command(paths_json, settings_json,
-   script_name, vpn_context_json) -> str (JSON: argv, executable, warnings).
-3. Python-фасад: ProcessManager._extract_zapret2_command и
-   _apply_selected_service_command_extensions используют Rust при
-   ZAPRET_ZEN_CORE=rust, с fallback на текущий код. Поведение при ошибке —
-   прежнее (лог + пустой список/исходная команда).
-4. Тесты: фикстуры general-скриптов (с продолжением строки через ^, кавычками,
-   комментариями, отсутствующей строкой winws2), табличные тесты на каждую
-   переменную, на fortnite-форсирование, на youtube-режимы и на вычитание портов.
-   Добавь tests/test_command_parity.py — сравнение argv Python и Rust на
-   фикстурах.
+1. zen-core/command.rs — компилятор стратегии:
+   - разбор .bat (уже есть в strategy.rs), раскрытие %~dp0, %CD%, %BIN%, %LISTS%,
+     %LUA%, %GameFilter%, %GameFilterTCP%, %GameFilterUDP%, %YoutubeWSOptions%,
+     %YoutubeWSProfile%;
+   - сборка argv zapret2 и сервисных расширений (zapret2_args с {lists});
+   - VPN-приоритет: --wf-raw-part по ifIdx, --ipset-exclude=.../ipset-vpn-exclude.txt,
+     вычитание UDP-портов из --wf-udp-out= / --wf-udp= / --filter-udp= (ports.rs);
+   - результат: CommandPlan { executable, argv, capture: CapturePlan, warnings }.
+2. zen-core/dialect.rs — трансляция плана:
+   - Dialect::Windows: argv как есть, capture остаётся в argv (--wf-*).
+   - Dialect::Linux:
+     * извлечь порты/направления из --wf-tcp-out/--wf-udp-out/--wf-tcp-in/
+       --wf-udp-in в CapturePlan, из argv эти аргументы убрать;
+     * --wf-raw-part: попытаться свести к портам, иначе warning и удалить
+       (Windows-only синтаксис WinDivert);
+     * добавить --qnum=N (номер приходит извне, не хардкодь 200);
+     * сохранить --filter-*, --filter-l7, --payload, --template, --import,
+       --new, --hostlist*, --ipset*, --blob, --lua-desync, --in-range/--out-range;
+     * для аргументов-путей (--lua-init=@..., --hostlist=..., --ipset*=...)
+       заменить '\' на '/' и проверить существование файла, warning при отсутствии;
+     * executable — nfqws2 из Linux-пака (путь передаётся снаружи).
+   - Таблица трансляции — данные, а не россыпь if-ов; каждый пункт покрыт тестом.
+3. Не интерпретируй семантику стратегии: --lua-desync, --template и т.п.
+   проходят насквозь. Неизвестные аргументы сохраняются с warning, а не теряются.
+4. Экспорт в zen-py: compose_command(paths_json, settings_json, script_name,
+   dialect, options_json) -> str; JSON содержит argv, executable, capture,
+   warnings. Python-фасад: ProcessManager._extract_zapret2_command и
+   _apply_selected_service_command_extensions делегируют при
+   ZAPRET_ZEN_CORE=rust, с fallback.
+5. Тесты: фикстуры .bat (перенос ^, кавычки, комментарии, нет winws2), тесты
+   переменных, fortnite, youtube-режимов, вычитания портов; отдельные тесты:
+   - Windows: argv побайтово совпадает с Python-путём (tests/test_command_parity.py);
+   - Linux: из general.bat получается CapturePlan с теми же портами, что были в
+     --wf-* (включая порты игрового фильтра), argv без --wf-*, с --qnum,
+     пути с '/', --lua-* и --filter-* на месте (golden-тесты).
 
 КРИТЕРИИ ПРИЁМКИ
 - cd core-rs; cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace.
+- cargo check --target x86_64-unknown-linux-gnu (если target установлен).
 - .venv\Scripts\python.exe tests\test_command_parity.py — OK.
-- Предыдущие тесты (test_rust_core, test_settings_parity, test_runtime_parity) — OK.
-- Ручная проверка: для реального general.bat из runtime argv совпадает с тем, что
-  печатает Python-путь (можно сравнить JSON-дампы).
+- Все прежние tests\test_*.py — OK.
+- Ручная проверка: сравнить JSON-план Windows с Python-путём на реальном
+  general.bat; для Linux распечатать CapturePlan и argv и приложить к отчёту.
 
 GIT
 Один коммит, например:
-  feat(core): compose winws2 command line in Rust with parity tests
+  feat(core): compile zapret2 strategies into argv and capture plan
 ```
 
 ---
@@ -326,7 +355,104 @@ GIT
 
 ---
 
-## Этап 6. Интеграция tg-ws-proxy-rs
+## Этап 6. Linux-бэкенд: nfqws2, nftables/iptables, права и кэш
+
+```text
+Ты работаешь в репозитории Zapret-Zen, ветка feat/rust-core-migration (не создавай
+новую). Этапы 1–5 уже в ветке. Не переделывай их.
+
+Прочитай: docs/rust-core-migration.md, core-rs/BUILD.md,
+crates/zen-platform/src/{traits.rs,unix.rs}, crates/zen-core/src/dialect.rs,
+crates/zen-supervisor/src/supervisor.rs,
+src/zapret_zen/services/components.py (firewall, права, пути),
+src/zapret_zen/services/zapret_runtime.py,
+README https://github.com/bol-van/zapret2 (раздел про nfqws2 и netfilter).
+
+ПРОВЕРЕННЫЕ ФАКТЫ (используй их, но сверяйся с установленной версией)
+- zapret2 поддерживает Linux: движок nfqws2, перехват через iptables/nftables в
+  NFQUEUE. Пример upstream: очередь num 200, mark 0x40000000, ct original packets
+  1-12, отдельные цепочки postrouting/prerouting/output, notrack для помеченных.
+- nfqws2 принимает --qnum, --filter-tcp/--filter-udp/--filter-l7, --hostlist*,
+  --ipset*, --payload, --template, --import, --new, --lua-init=@file,
+  --lua-desync, --blob, --in-range/--out-range.
+- Готовых бинарей в релизах нет (v1.0.8 — только исходники). nfqws2 нужно собрать
+  под целевую архитектуру; Lua-библиотеки (zapret-lib.lua, zapret-antidpi.lua,
+  blobs.lua) переносимы из нашего пака.
+- Наш runtime/zapret-discord-youtube — Windows-пак (winws2.exe, WinDivert).
+  Для Linux нужен отдельный пак, например runtime/zapret2-linux/ (bin/nfqws2,
+  lua/, lists/). Не подменяй nfqws2 бинарём v1.
+- Демон сбрасывает привилегии: после этого он теряет CAP_DAC_OVERRIDE и читает
+  файлы по обычным правам. Поэтому кэш в домашнем каталоге часто нечитаем;
+  системный путь — /var/cache/zapret, каждый каталог в пути должен быть o+x.
+- Референс https://github.com/Sergeydigl3/zapret-discord-youtube-rust — только
+  идеи (nftables/iptables, qnum, teardown, служба). Лицензии у него нет
+  (проверено), копировать код запрещено; он на zapret v1.
+
+КОНТЕКСТ
+- Python UI остаётся; ядро — Rust. Этот этап делает Linux полноценной платформой,
+  не ломая Windows.
+- ОС-специфика — только в crates/zen-platform. zen-core и zen-supervisor видят
+  только трейты и PlatformCapabilities.
+- runtime/tg-ws-proxy/ и ui/main_window.py не трогай.
+
+ЗАДАЧА
+1. Runtime pack: научи builder выбирать базовый runtime по платформе
+   (Windows — runtime/zapret-discord-youtube, Linux — runtime/zapret2-linux).
+   Добавь scripts/build_nfqws2.sh: сборка zapret2 из исходников (make),
+   копирование nfqws2 + lua в пак, печать версии. Если пака нет — понятная
+   ошибка Unsupported, без тихого запуска winws2.
+2. Раздели crates/zen-platform/src/unix.rs на linux/: mod.rs, firewall.rs,
+   nftables.rs, iptables.rs, process.rs, privileges.rs, cache.rs, service.rs.
+   Общие unix-хелперы (process group, kill, hosts) переиспользуй.
+3. Firewall: backend trait, nftables основной, iptables fallback. Вход — CapturePlan
+   из этапа 4 (tcp/udp, in/out, ports, raw_parts):
+   - таблица/цепочки для NFQUEUE, mark 0x40000000, очередь из qnum-аллокатора;
+   - ограничение по conntrack (ct original/reply packets) и bypass, чтобы не
+     гонять весь трафик через userspace;
+   - исключение loopback и локальных адресов;
+   - notrack для помеченных пакетов, sysctl nf_conntrack_tcp_be_liberal при
+     необходимости;
+   - геймфильтр — те же правила, порты из CapturePlan;
+   - идемпотентный apply, teardown при stop, Drop-guard при падении/SIGINT;
+   - выбор backend по наличию nft, затем iptables; иначе явная ошибка.
+4. nfqws2: запуск с --qnum, путями из Linux-пака, argv из Dialect::Linux;
+   readiness — процесс жив и в логе есть привязка очереди (или успешный
+   --check-listener, если поддерживается); stop — terminate (process group),
+   затем teardown правил. Права: проверка euid/CAP_NET_ADMIN, понятная ошибка
+   без попытки эскалации из ядра (pkexec — в Python-bootstrap).
+5. Кэш: /var/cache/zapret для системного режима, XDG_CACHE_HOME для
+   пользовательского; проверка o+x по всем родителям с внятной ошибкой;
+   права 0755 на каталоги, 0644 на списки; запрет путей внутри ~ для системного
+   режима без явного согласия.
+6. Служба и автозапуск: systemd unit zapret-zen.service (install/remove/status
+   через ServiceControl), XDG-autostart для пользовательского режима,
+   /etc/hosts через существующий трейт.
+7. Тесты без root: фиктивный CommandRunner для nft/iptables (проверяем
+   сгенерированные команды, идемпотентность, teardown), qnum-аллокатор,
+   проверка прав на путь кэша, тест Drop-guard. Ручной root-тест на Linux
+   (nft list ruleset до/после, отсутствие цепочек после stop и после kill -9)
+   опиши в отчёте.
+8. CI: джоба ubuntu-latest с cargo test/clippy и scripts/build_nfqws2.sh
+   (полная матрица — этап 8).
+
+КРИТЕРИИ ПРИЁМКИ
+- На Linux (WSL/VM/CI): cd core-rs; cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace.
+- На Windows: те же проверки + все tests\test_*.py — OK (Windows не сломан).
+- Ручной root-тест: start_component "zapret" поднимает nfqws2 и создаёт правила;
+  stop_component их удаляет; kill -9 sidecar не оставляет правил и процессов.
+- Путь кэша в домашнем каталоге даёт понятную ошибку про o+x; /var/cache/zapret
+  работает; списки читаются демоном после сброса привилегий.
+- В отчёте: версия zapret2, имя и путь nfqws2, вывод nfqws2 --help по
+  использованным флагам.
+
+GIT
+Один коммит, например:
+  feat(platform): add Linux nfqws2 backend with nftables/iptables capture
+```
+
+---
+
+## Этап 7. Интеграция tg-ws-proxy-rs
 
 ```text
 Ты работаешь в репозитории Zapret-Zen, ветка feat/rust-core-migration (не создавай
@@ -336,7 +462,8 @@ src/zapret_zen/services/workers.py, src/zapret_zen/services/tg_proxy_tuner.py,
 src/zapret_zen/domain/models.py (поля tg_proxy_*).
 
 КОНТЕКСТ
-- Python UI остаётся; ядро переносится в Rust. Windows сейчас, Linux в перспективе.
+- Python UI остаётся; ядро переносится в Rust. Windows и Linux — обе платформы
+  поддержаны ядром к этому этапу.
 - Целевой прокси — Rust-порт https://github.com/valnesfjord/tg-ws-proxy-rs
   (README, docs/Deployment.md). Флаги: --host, --port, --secret, --dc-ip,
   --cf-domain, --cf-worker-domain, --cf-balance, --socks-enabled, --socks-host,
@@ -392,7 +519,7 @@ GIT
 
 ---
 
-## Этап 7. Выкатка, CI и упаковка
+## Этап 8. Выкатка, CI и упаковка
 
 ```text
 Ты работаешь в репозитории Zapret-Zen, ветка feat/rust-core-migration (не создавай
@@ -402,7 +529,7 @@ scripts/build_nuitka.ps1, .github/workflows/.
 
 КОНТЕКСТ
 - Python UI остаётся; ядро — Rust (core-rs/): PyO3-модуль zapret_zen_core и
-  sidecar zapret-zen-core. Windows основной, Linux должен собираться в CI.
+  sidecar zapret-zen-core. Windows и Linux собираются в CI.
 - Публичный API BackendWorkerClient (submit/cancel/signals/task_finished/
   task_failed/task_progress) менять нельзя: на нём держится весь UI.
 - ОС-специфика — только в crates/zen-platform. runtime/tg-ws-proxy/ и
@@ -424,12 +551,14 @@ scripts/build_nuitka.ps1, .github/workflows/.
    уходить в выбранный транспорт до первого submit; при завершении приложения —
    shutdown и ожидание процесса.
 3. CI: .github/workflows/rust-core.yml — matrix windows-latest/ubuntu-latest:
-   cargo fmt --check, cargo clippy -D warnings, cargo test --workspace
-   (на ubuntu — исключая py-крейт или с установленным Python), maturin build.
-   Кэш cargo.
+   cargo fmt --check, cargo clippy -D warnings, cargo test --workspace,
+   maturin build; кэш cargo. На ubuntu отдельным шагом scripts/build_nfqws2.sh,
+   артефакт — sidecar + zapret_zen_core.so + nfqws2 + lua.
 4. Упаковка: scripts/build_nuitka.ps1 должен включать zapret_zen_core.pyd и
    zapret-zen-core.exe в standalone-сборку; проверь, что runtime-каталог и
-   data/-пути не конфликтуют. Добавь в docs короткий раздел про rollback.
+   data/-пути не конфликтуют. Для Linux собери минимальный артефакт (бинарь +
+   .so + nfqws2 + .desktop); полный установщик вне этого этапа. Добавь в docs
+   короткий раздел про rollback.
 5. Документация: обнови docs/rust-core-migration.md (статус этапов, какие
    Python-модули стали фасадами) и core-rs/BUILD.md (команды выкатки).
 6. Удали только те Python-ветки, которые больше не вызываются и покрыты тестами;
