@@ -1,25 +1,56 @@
 //! Component supervisor: owns the settings store, the platform object and the
 //! lifecycle of child processes.
 //!
-//! Stage 5 of the migration adds the zapret-specific start path (runtime build,
-//! strategy parse, `winws2` launch, WinDivert service cleanup). Until then it
-//! refuses with an explicit error rather than pretending to succeed.
+//! Stage 5 of the migration adds the zapret-specific start path: runtime build,
+//! strategy compile, `winws2` launch, readiness polling, WinDivert service
+//! tracking and a stop path that releases the driver before deleting the active
+//! runtime directory.
+//!
+//! Everything OS-specific goes through [`zen_platform::PlatformSystem`]; this
+//! module never calls `taskkill`, `sc`, `netsh` or any Win32 API directly.
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use zen_core::command::{self, CommandOptions, YOUTUBE_WS_FILENAME};
 use zen_core::components::{
-    ComponentDefinition, ComponentState, DNS_MANAGER, TG_WS_PROXY, ZAPRET, load_components,
+    ComponentDefinition, ComponentState, DNS_MANAGER, STATUS_RUNNING, STATUS_STOPPED, TG_WS_PROXY,
+    ZAPRET, load_components,
 };
+use zen_core::dialect::{self, Dialect, DialectOptions};
 use zen_core::paths::AppPaths;
-use zen_core::settings::SettingsStore;
-use zen_platform::{ChildHandle, PlatformSystem, SpawnSpec};
+use zen_core::runtime::{self, PrepareSelection};
+use zen_core::settings::{DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
+use zen_platform::{ChildHandle, FirewallRule, PlatformError, PlatformSystem, SpawnSpec};
 
 use crate::protocol::ActionError;
 
 pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(4);
+
+const WINWS2_IMAGE: &str = "winws2.exe";
+const LEGACY_WINWS2_IMAGE: &str = "winws.exe";
+const DRIVER_SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
+const QUIC_RULE_NAME: &str = "Zapret-Zen Block QUIC";
+const READINESS_ATTEMPTS: usize = 24;
+const READINESS_INTERVAL: Duration = Duration::from_millis(250);
+const DEFAULT_GAME_FILTER_RANGE: &str = "1024-65535";
+const USER_LIST_FILES: [&str; 4] = [
+    "ipset-all-user.txt",
+    "ipset-exclude-user.txt",
+    "list-general-user.txt",
+    "list-exclude-user.txt",
+];
+
+#[derive(Debug, Clone)]
+struct GeneralOption {
+    id: String,
+    name: String,
+    bundle_id: String,
+    path: PathBuf,
+}
 
 pub struct Supervisor {
     pub paths: AppPaths,
@@ -27,18 +58,31 @@ pub struct Supervisor {
     pub platform: Box<dyn PlatformSystem>,
     states: HashMap<String, ComponentState>,
     children: HashMap<String, ChildHandle>,
+    current_zapret_runtime: Option<PathBuf>,
+    app_started_services: HashSet<String>,
 }
 
 impl Supervisor {
     pub fn new(paths: AppPaths) -> Result<Self, ActionError> {
+        Self::with_platform(paths, zen_platform::system())
+    }
+
+    /// Inject the platform implementation. Production code uses [`Self::new`];
+    /// tests pass a fake to drive the state machine without touching the host.
+    pub fn with_platform(
+        paths: AppPaths,
+        platform: Box<dyn PlatformSystem>,
+    ) -> Result<Self, ActionError> {
         paths.ensure_layout()?;
         let settings = SettingsStore::open(paths.settings_path())?;
         Ok(Self {
             paths,
             settings,
-            platform: zen_platform::system(),
+            platform,
             states: HashMap::new(),
             children: HashMap::new(),
+            current_zapret_runtime: None,
+            app_started_services: HashSet::new(),
         })
     }
 
@@ -80,7 +124,7 @@ impl Supervisor {
                 .map(|child| self.platform.is_alive(child))
                 .unwrap_or(false);
             if !alive {
-                state.status = zen_core::components::STATUS_STOPPED.into();
+                state.status = STATUS_STOPPED.into();
                 state.pid = None;
             }
         }
@@ -110,29 +154,120 @@ impl Supervisor {
         })
     }
 
+    /// Enable/disable the zapret component the same way
+    /// `_set_zapret_enabled_from_components` does in the Python worker.
+    pub fn set_zapret_enabled(&mut self, enabled: bool) -> Result<(), ActionError> {
+        let mut ids = self.settings.get().enabled_component_ids.clone();
+        let was_enabled = ids.iter().any(|id| id == ZAPRET);
+        let changed = enabled != was_enabled;
+        if changed {
+            if enabled {
+                ids.push(ZAPRET.to_string());
+            } else {
+                ids.retain(|id| id != ZAPRET);
+            }
+            ids.sort();
+        }
+        let mode_changed = enabled && self.settings.get().selected_runtime_mode != "zapret";
+        if changed || mode_changed {
+            self.settings.update(|settings| {
+                settings.enabled_component_ids = ids.clone();
+                if enabled {
+                    settings.selected_runtime_mode = "zapret".to_string();
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn start(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
+        if component_id == ZAPRET {
+            return self.start_zapret(component_id);
+        }
         if self.state(component_id).is_running() {
             return Ok(self.state(component_id));
         }
         match component_id {
-            ZAPRET => {
-                return Err(ActionError::unsupported(
-                    "zapret runtime build and winws2 supervision (migration stage 5)",
-                ));
-            }
-            TG_WS_PROXY => {
-                return Err(ActionError::unsupported(
-                    "tg-ws-proxy supervisor (migration stage 6)",
-                ));
-            }
-            DNS_MANAGER => {
-                return Err(ActionError::unsupported(
-                    "DNS manager; still provided by the Python runtime",
-                ));
-            }
-            _ => {}
+            TG_WS_PROXY => Err(ActionError::unsupported(
+                "tg-ws-proxy supervisor (migration stage 6)",
+            )),
+            DNS_MANAGER => Err(ActionError::unsupported(
+                "DNS manager; still provided by the Python runtime",
+            )),
+            _ => self.start_generic(component_id),
         }
+    }
 
+    pub fn stop(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
+        if component_id == ZAPRET {
+            return Ok(self.stop_zapret());
+        }
+        if let Some(child) = self.children.remove(component_id) {
+            self.platform.terminate(&child, DEFAULT_STOP_GRACE)?;
+        }
+        let state = ComponentState::stopped(component_id);
+        self.states.insert(component_id.to_string(), state.clone());
+        Ok(state)
+    }
+
+    pub fn stop_all(&mut self) {
+        let ids: Vec<String> = self.children.keys().cloned().collect();
+        for id in ids {
+            let _ = self.stop(&id);
+        }
+        if self.current_zapret_runtime.is_some()
+            || self
+                .states
+                .get(ZAPRET)
+                .is_some_and(ComponentState::is_running)
+        {
+            let _ = self.stop(ZAPRET);
+        }
+    }
+
+    /// Rewrite `utils/youtube_ws.enabled` in the active and visible runtime
+    /// without restarting `winws2`.
+    pub fn apply_youtube_ws_mode(&self) -> String {
+        let mode = normalize_youtube_ws_mode(&self.settings.get().youtube_ws_mode);
+        let mut targets: Vec<PathBuf> = Vec::new();
+        if let Some(root) = &self.current_zapret_runtime {
+            targets.push(root.clone());
+        }
+        targets.push(self.paths.merged_runtime_dir.join("zapret"));
+        targets.sort();
+        targets.dedup();
+        for root in targets {
+            if !root.exists() {
+                continue;
+            }
+            let path = root.join("utils").join(YOUTUBE_WS_FILENAME);
+            let _ = ensure_youtube_ws_file(&path, &mode);
+        }
+        mode
+    }
+
+    /// `ProcessManager.set_quic_blocked`: the rule name and shape are the
+    /// Python contract with the firewall.
+    pub fn set_quic_blocked(&self, blocked: bool) -> bool {
+        let exists = self.platform.rule_exists(QUIC_RULE_NAME).unwrap_or(false);
+        if blocked == exists {
+            return true;
+        }
+        let rule = FirewallRule {
+            name: QUIC_RULE_NAME.to_string(),
+            direction: "out".to_string(),
+            action: "block".to_string(),
+            protocol: "udp".to_string(),
+            remote_ports: "443".to_string(),
+        };
+        if blocked {
+            self.platform.add_rule(&rule).is_ok()
+        } else {
+            self.platform.delete_rule(QUIC_RULE_NAME).is_ok()
+        }
+    }
+
+    fn start_generic(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
         let component = self
             .components()
             .into_iter()
@@ -158,31 +293,652 @@ impl Supervisor {
         Ok(state)
     }
 
-    pub fn stop(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
-        if let Some(child) = self.children.remove(component_id) {
-            self.platform.terminate(&child, DEFAULT_STOP_GRACE)?;
+    fn start_zapret(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
+        // Always restart: the Python path does the same to avoid conflicts with
+        // processes started outside the app.
+        self.stop(component_id)?;
+
+        let Some(option) = self.resolve_selected_general() else {
+            let state = ComponentState::error(component_id, "No general script found.");
+            self.states.insert(component_id.to_string(), state.clone());
+            return Ok(state);
+        };
+
+        let selection = PrepareSelection {
+            bundle_root: option
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.paths.base_zapret_runtime()),
+            bundle_id: option.bundle_id.clone(),
+            script_name: option.name.clone(),
+            service_ids: self.settings.get().selected_service_ids.clone(),
+        };
+        let plan = match runtime::prepare_runtime(&self.paths, &selection) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return Ok(self.fail_zapret_start(component_id, None, error.to_string()));
+            }
+        };
+        let active_root = plan.active_root;
+        self.current_zapret_runtime = Some(active_root.clone());
+
+        if let Err(error) = self.prepare_runtime_switches(&active_root) {
+            return Ok(self.fail_zapret_start(component_id, Some(&active_root), error.to_string()));
         }
-        let state = ComponentState::stopped(component_id);
+        if let Err(error) = self.ensure_zapret_user_lists(&active_root.join("lists")) {
+            return Ok(self.fail_zapret_start(component_id, Some(&active_root), error.to_string()));
+        }
+        if let Err(error) = self.materialize_visible_runtime(&active_root) {
+            return Ok(self.fail_zapret_start(component_id, Some(&active_root), error.to_string()));
+        }
+
+        let bin_dir = active_root.join("bin");
+        let lists_dir = active_root.join("lists");
+        let active_script = active_root.join(&option.name);
+        if !active_script.is_file() {
+            return Ok(self.fail_zapret_start(
+                component_id,
+                Some(&active_root),
+                format!(
+                    "Selected general was not materialized: {}",
+                    active_script.display()
+                ),
+            ));
+        }
+
+        let dialect = if self.platform.name() == "windows" {
+            Dialect::Windows
+        } else {
+            Dialect::Linux
+        };
+        if dialect == Dialect::Windows {
+            let winws2 = bin_dir.join(WINWS2_IMAGE);
+            if !winws2.is_file() {
+                return Ok(self.fail_zapret_start(
+                    component_id,
+                    Some(&active_root),
+                    format!("winws2.exe was not materialized: {}", winws2.display()),
+                ));
+            }
+        }
+
+        let settings_json = serde_json::to_string(self.settings.values())?;
+        let settings = self.settings.get();
+        let options = CommandOptions {
+            script_path: Some(active_script),
+            script_dir: Some(active_root.clone()),
+            bin_dir: Some(bin_dir.clone()),
+            lists_dir: Some(lists_dir),
+            lua_dir: Some(active_root.join("lua")),
+            youtube_ws_mode: Some(settings.youtube_ws_mode.clone()),
+            game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
+            ..CommandOptions::default()
+        };
+        let command_plan =
+            match command::compile(&self.paths, &settings_json, &option.name, dialect, &options) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    return Ok(self.fail_zapret_start(
+                        component_id,
+                        Some(&active_root),
+                        error.to_string(),
+                    ));
+                }
+            };
+        let command_plan = if dialect == Dialect::Linux {
+            let nfqws2 = bin_dir.join(zen_core::command::NFQWS2_EXE);
+            dialect::translate(
+                command_plan,
+                dialect,
+                &DialectOptions {
+                    qnum: Some(200),
+                    nfqws2_path: nfqws2.is_file().then_some(nfqws2),
+                    base_dir: Some(bin_dir.clone()),
+                    check_paths: true,
+                },
+            )
+        } else {
+            command_plan
+        };
+        if command_plan.argv.is_empty() {
+            return Ok(self.fail_zapret_start(
+                component_id,
+                Some(&active_root),
+                "Failed to parse winws2 command from selected general file.",
+            ));
+        }
+
+        let log_path = self.paths.logs_dir.join("zapret.log");
+        append_session_marker(&log_path);
+        let program = if command_plan.executable.is_absolute() {
+            command_plan.executable.clone()
+        } else {
+            let candidate = bin_dir.join(&command_plan.executable);
+            if candidate.exists() {
+                candidate
+            } else {
+                command_plan.executable.clone()
+            }
+        };
+        let spec = SpawnSpec {
+            program,
+            args: command_plan.argv.clone(),
+            cwd: Some(bin_dir.clone()),
+            env: Vec::new(),
+            stdout_log: Some(log_path.clone()),
+            new_process_group: true,
+        };
+        let handle = match self.platform.spawn(&spec) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let message = admin_required_message(&error).unwrap_or_else(|| error.to_string());
+                return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
+            }
+        };
+        self.children.insert(component_id.to_string(), handle);
+
+        let image = command_plan
+            .executable
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(WINWS2_IMAGE)
+            .to_string();
+        let mut ready = false;
+        for _ in 0..READINESS_ATTEMPTS {
+            if self.platform.image_running(&image).unwrap_or(false) {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(READINESS_INTERVAL);
+        }
+
+        if !ready {
+            let log_hint = recent_log_error(&log_path);
+            let message = if !log_hint.is_empty() {
+                log_hint
+            } else if log_contains_all(&log_path, &["windivert", "capture is started"]) {
+                "winws2 started but exited immediately. This script may not target the tested sites."
+                    .to_string()
+            } else {
+                "winws2 did not start. Run app as Administrator and check antivirus exclusions for WinDivert."
+                    .to_string()
+            };
+            return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
+        }
+
+        let _ = std::fs::write(
+            active_root.join(".driver_path_in_use"),
+            format!("{}\n", unix_timestamp()),
+        );
+        self.track_active_driver_services();
+
+        let state = ComponentState::running(component_id, handle.pid);
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
     }
 
-    pub fn stop_all(&mut self) {
-        let ids: Vec<String> = self.children.keys().cloned().collect();
-        for id in ids {
-            let _ = self.stop(&id);
+    fn fail_zapret_start(
+        &mut self,
+        component_id: &str,
+        active_root: Option<&Path>,
+        message: impl Into<String>,
+    ) -> ComponentState {
+        if let Some(child) = self.children.remove(component_id) {
+            let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
+        }
+        self.cleanup_zapret_driver_services(active_root);
+        let _ = self.platform.kill_image(WINWS2_IMAGE);
+        let _ = self.platform.kill_image(LEGACY_WINWS2_IMAGE);
+        if let Some(root) = active_root {
+            self.reset_active_runtime_dir(root);
+        }
+        self.current_zapret_runtime = None;
+        let state = ComponentState::error(component_id, message);
+        self.states.insert(component_id.to_string(), state.clone());
+        state
+    }
+
+    fn stop_zapret(&mut self) -> ComponentState {
+        let active_root = self.current_zapret_runtime.take();
+        if let Some(child) = self.children.remove(ZAPRET) {
+            let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
+        }
+        self.cleanup_zapret_driver_services(active_root.as_deref());
+        for _ in 0..8 {
+            let _ = self.platform.kill_image(WINWS2_IMAGE);
+            // Cleanup remnants of zapret v1: the app no longer starts it, but a
+            // process from an older build may still hold WinDivert.
+            let _ = self.platform.kill_image(LEGACY_WINWS2_IMAGE);
+            if !self.platform.image_running(WINWS2_IMAGE).unwrap_or(false) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(350));
+        }
+        if let Some(root) = &active_root {
+            self.reset_active_runtime_dir(root);
+        }
+
+        let running = self.platform.image_running(WINWS2_IMAGE).unwrap_or(false);
+        let mut state = ComponentState::stopped(ZAPRET);
+        if running {
+            state.status = STATUS_RUNNING.into();
+            state.last_error = "Failed to stop winws2.exe".to_string();
+        }
+        self.states.insert(ZAPRET.to_string(), state.clone());
+        state
+    }
+
+    fn general_options(&self) -> Vec<GeneralOption> {
+        let mut options = Vec::new();
+        for bundle in runtime::get_zapret_bundles(&self.paths, true) {
+            let Ok(entries) = std::fs::read_dir(&bundle.path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(name) = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let lowered = name.to_ascii_lowercase();
+                if !lowered.ends_with(".bat") || lowered.starts_with("service") {
+                    continue;
+                }
+                options.push(GeneralOption {
+                    id: format!("{}|{}", bundle.id, name),
+                    name,
+                    bundle_id: bundle.id.clone(),
+                    path,
+                });
+            }
+        }
+        options.sort_by_key(general_sort_key);
+        options
+    }
+
+    fn resolve_selected_general(&self) -> Option<GeneralOption> {
+        let options = self.general_options();
+        let selected = self.settings.get().selected_zapret_general.clone();
+        options
+            .iter()
+            .find(|option| option.id == selected)
+            .cloned()
+            .or_else(|| options.into_iter().next())
+    }
+
+    fn prepare_runtime_switches(&self, root: &Path) -> Result<(), ActionError> {
+        let settings = self.settings.get();
+        let fortnite = settings
+            .selected_service_ids
+            .iter()
+            .any(|id| id == "fortnite");
+        let utils_dir = root.join("utils");
+        let lists_dir = root.join("lists");
+        std::fs::create_dir_all(&utils_dir)?;
+        std::fs::create_dir_all(&lists_dir)?;
+
+        let youtube_mode = normalize_youtube_ws_mode(&settings.youtube_ws_mode);
+        ensure_youtube_ws_file(&utils_dir.join(YOUTUBE_WS_FILENAME), &youtube_mode)?;
+
+        let mut ipset_mode = settings.zapret_ipset_mode.trim().to_ascii_lowercase();
+        if fortnite {
+            ipset_mode = "any".to_string();
+        }
+        let ipset_all = lists_dir.join("ipset-all.txt");
+        match ipset_mode.as_str() {
+            "none" => std::fs::write(&ipset_all, "203.0.113.113/32\n")?,
+            "any" => std::fs::write(&ipset_all, "")?,
+            _ => {
+                if !ipset_all.exists() {
+                    std::fs::write(&ipset_all, "")?;
+                }
+            }
+        }
+
+        let mut game_mode =
+            normalize_game_filter_mode(&settings.zapret_game_filter_mode).to_string();
+        if fortnite {
+            game_mode = "all".to_string();
+        }
+        let game_flag = utils_dir.join("game_filter.enabled");
+        if game_mode != "disabled" {
+            let (runtime_mode, tcp_range, udp_range) = read_runtime_game_filter(root);
+            let (tcp_range, udp_range) = if runtime_mode == game_mode {
+                (tcp_range, udp_range)
+            } else {
+                (String::new(), String::new())
+            };
+            std::fs::write(
+                &game_flag,
+                build_game_filter_text(&game_mode, &tcp_range, &udp_range),
+            )?;
+        } else if game_flag.exists() {
+            std::fs::remove_file(&game_flag)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_zapret_user_lists(&self, lists_dir: &Path) -> Result<(), ActionError> {
+        std::fs::create_dir_all(lists_dir)?;
+        for filename in USER_LIST_FILES {
+            let source = self.paths.configs_dir.join(filename);
+            let target = lists_dir.join(filename);
+            if let Some(content) = read_text_lossy(&source) {
+                std::fs::write(&target, content)?;
+                continue;
+            }
+            if !target.exists() {
+                std::fs::write(&target, "")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn materialize_visible_runtime(&self, active_root: &Path) -> Result<(), ActionError> {
+        let target = self.paths.merged_runtime_dir.join("zapret");
+        if target.exists() {
+            let _ = std::fs::remove_dir_all(&target);
+        }
+        runtime::copy_tree_filtered(active_root, &target)
+            .map_err(|error| ActionError::new(error.to_string()))
+    }
+
+    fn track_active_driver_services(&mut self) {
+        for name in DRIVER_SERVICES {
+            if self.platform.service_exists(name) {
+                self.app_started_services.insert(name.to_string());
+            }
         }
     }
+
+    fn cleanup_zapret_driver_services(&mut self, runtime_root: Option<&Path>) {
+        let install_root = self.paths.install_root.clone();
+        let reference_root = runtime_root.unwrap_or(&install_root);
+        for name in DRIVER_SERVICES {
+            if !self.platform.service_exists(name) {
+                self.app_started_services.remove(name);
+                continue;
+            }
+            if !name.eq_ignore_ascii_case("zapret") {
+                let Ok(Some(image_path)) = self.platform.service_image_path(name) else {
+                    continue;
+                };
+                if image_path.is_empty() || !path_mentions_runtime(&image_path, reference_root) {
+                    continue;
+                }
+            }
+            let _ = self.platform.stop_service(name);
+            for _ in 0..10 {
+                let state = self.platform.service_state(name).unwrap_or_default();
+                if state.is_empty() || state.eq_ignore_ascii_case("STOPPED") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let _ = self.platform.delete_service(name);
+            self.app_started_services.remove(name);
+        }
+    }
+
+    fn driver_service_references_runtime(&self, runtime_root: &Path) -> bool {
+        for name in DRIVER_SERVICES {
+            if !self.platform.service_exists(name) {
+                continue;
+            }
+            if let Ok(Some(image_path)) = self.platform.service_image_path(name) {
+                if path_mentions_runtime(&image_path, runtime_root) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn reset_active_runtime_dir(&mut self, active_root: &Path) {
+        let marker = active_root.join(".driver_path_in_use");
+        if marker.exists() && active_root.join("bin").join("WinDivert64.sys").exists() {
+            self.cleanup_zapret_driver_services(Some(active_root));
+            if self.driver_service_references_runtime(active_root) {
+                return;
+            }
+        }
+        for _ in 0..6 {
+            match std::fs::remove_dir_all(active_root) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(Duration::from_millis(350)),
+            }
+        }
+        let _ = std::fs::remove_dir_all(active_root);
+    }
+}
+
+fn general_sort_key(option: &GeneralOption) -> (u8, i32, String) {
+    let lowered = option.name.to_ascii_lowercase();
+    let number = alt_number(&lowered)
+        .or_else(|| (lowered == "general.bat").then_some(0))
+        .unwrap_or(-1);
+    let modified_rank = if option.bundle_id == "base" { 2 } else { 0 };
+    (modified_rank, -number, lowered)
+}
+
+fn alt_number(lowered: &str) -> Option<i32> {
+    let index = lowered.find("alt")?;
+    let digits: String = lowered[index + 3..]
+        .trim_start()
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+fn normalize_youtube_ws_mode(mode: &str) -> String {
+    let normalized = mode.trim().to_ascii_lowercase();
+    if YOUTUBE_WS_MODES.contains(&normalized.as_str()) {
+        normalized
+    } else {
+        DEFAULT_YOUTUBE_WS_MODE.to_string()
+    }
+}
+
+fn ensure_youtube_ws_file(path: &Path, mode: &str) -> Result<bool, ActionError> {
+    let normalized = normalize_youtube_ws_mode(mode);
+    let desired = format!("mode={normalized}\n");
+    if read_text_lossy(path).is_some_and(|existing| existing == desired) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, desired)?;
+    Ok(true)
+}
+
+fn normalize_game_filter_mode(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "all" | "tcpudp" => "all",
+        "tcp" => "tcp",
+        "udp" => "udp",
+        _ => "disabled",
+    }
+}
+
+fn read_runtime_game_filter(root: &Path) -> (String, String, String) {
+    let path = root.join("utils").join("game_filter.enabled");
+    let Some(text) = read_text_lossy(&path) else {
+        return ("disabled".to_string(), String::new(), String::new());
+    };
+    parse_game_filter(&text)
+}
+
+fn parse_game_filter(text: &str) -> (String, String, String) {
+    let mut mode = "disabled".to_string();
+    let mut tcp_range = DEFAULT_GAME_FILTER_RANGE.to_string();
+    let mut udp_range = DEFAULT_GAME_FILTER_RANGE.to_string();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = match line.split_once('=') {
+            Some((key, value)) => (key.trim().to_ascii_lowercase(), value.trim()),
+            None => (line.to_ascii_lowercase(), ""),
+        };
+        match key.as_str() {
+            "mode" => mode = normalize_game_filter_mode(value).to_string(),
+            "all" | "tcpudp" => mode = "all".to_string(),
+            "tcp" => {
+                if value.is_empty() {
+                    mode = "tcp".to_string();
+                } else if let Some(validated) = validate_port_ranges(value) {
+                    tcp_range = validated;
+                }
+            }
+            "udp" => {
+                if value.is_empty() {
+                    mode = "udp".to_string();
+                } else if let Some(validated) = validate_port_ranges(value) {
+                    udp_range = validated;
+                }
+            }
+            _ => {}
+        }
+    }
+    (mode, tcp_range, udp_range)
+}
+
+fn validate_port_ranges(value: &str) -> Option<String> {
+    let text: String = value.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if text.is_empty() {
+        return None;
+    }
+    let text = text.replace(';', ",");
+    for item in text.split(',') {
+        let parts: Vec<&str> = item.split('-').collect();
+        if parts.len() > 2 {
+            return None;
+        }
+        for part in &parts {
+            if part.is_empty() || part.len() > 5 || !part.chars().all(|ch| ch.is_ascii_digit()) {
+                return None;
+            }
+        }
+        let start: u32 = parts[0].parse().ok()?;
+        let end: u32 = parts.get(1).copied().unwrap_or(parts[0]).parse().ok()?;
+        if start < 1 || end > 65535 || start > end {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+fn build_game_filter_text(mode: &str, tcp: &str, udp: &str) -> String {
+    let tcp = validate_port_ranges(tcp).unwrap_or_else(|| DEFAULT_GAME_FILTER_RANGE.to_string());
+    let udp = validate_port_ranges(udp).unwrap_or_else(|| DEFAULT_GAME_FILTER_RANGE.to_string());
+    format!("mode={mode}\ntcp={tcp}\nudp={udp}\n")
+}
+
+fn read_text_lossy(path: &Path) -> Option<String> {
+    std::fs::read(path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn recent_log_error(path: &Path) -> String {
+    let Some(text) = read_text_lossy(path) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    for line in lines.iter().rev().take(80) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        let lowered = line.to_ascii_lowercase();
+        if lowered.contains("windivert initialized") || lowered.contains("capture is started") {
+            continue;
+        }
+        if lowered.contains("error") || lowered.contains("failed") || lowered.contains("windivert")
+        {
+            return line.to_string();
+        }
+    }
+    String::new()
+}
+
+fn log_contains_all(path: &Path, phrases: &[&str]) -> bool {
+    let Some(text) = read_text_lossy(path) else {
+        return false;
+    };
+    let lowered = text.to_ascii_lowercase();
+    phrases
+        .iter()
+        .all(|phrase| lowered.contains(&phrase.to_ascii_lowercase()))
+}
+
+fn append_session_marker(path: &Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "[session-start {}]", unix_timestamp());
+    }
+}
+
+fn unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn admin_required_message(error: &PlatformError) -> Option<String> {
+    match error {
+        PlatformError::Io(error) if error.raw_os_error() == Some(740) => {
+            Some("Administrator rights are required for winws2/WinDivert.".to_string())
+        }
+        _ => None,
+    }
+}
+
+fn path_mentions_runtime(image_path: &str, runtime_root: &Path) -> bool {
+    let raw = image_path.trim().trim_matches('"').to_ascii_lowercase();
+    if raw.is_empty() {
+        return false;
+    }
+    let runtime =
+        std::fs::canonicalize(runtime_root).unwrap_or_else(|_| runtime_root.to_path_buf());
+    raw.contains(&runtime.to_string_lossy().to_ascii_lowercase())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+    use crate::testing::FakePlatform;
 
     fn temp_paths(tag: &str) -> AppPaths {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let root =
-            std::env::temp_dir().join(format!("zen-supervisor-{tag}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("zen-supervisor-{tag}-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         AppPaths::portable(root)
@@ -198,11 +954,32 @@ mod tests {
         .unwrap();
     }
 
+    fn write_runtime(paths: &AppPaths) {
+        let base = paths.base_zapret_runtime();
+        for folder in ["bin", "lists", "lua", "utils"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        std::fs::write(
+            base.join("general.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80 --new\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("bin").join(WINWS2_IMAGE), b"").unwrap();
+    }
+
+    fn supervisor(tag: &str) -> (Supervisor, FakePlatform) {
+        let paths = temp_paths(tag);
+        write_components(&paths);
+        write_runtime(&paths);
+        let fake = FakePlatform::new();
+        let supervisor =
+            Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
+        (supervisor, fake)
+    }
+
     #[test]
     fn snapshot_has_the_python_shape() {
-        let paths = temp_paths("snapshot");
-        write_components(&paths);
-        let supervisor = Supervisor::new(paths).unwrap();
+        let (supervisor, _) = supervisor("snapshot");
         let snapshot = supervisor.snapshot();
         assert!(snapshot.get("components").unwrap().is_array());
         assert!(snapshot.get("states").unwrap().is_array());
@@ -211,37 +988,121 @@ mod tests {
     }
 
     #[test]
-    fn zapret_start_is_explicitly_unsupported_until_stage_5() {
-        let paths = temp_paths("zapret");
-        write_components(&paths);
-        let mut supervisor = Supervisor::new(paths).unwrap();
-        let error = supervisor.start("zapret").unwrap_err();
-        assert!(error.message.contains("stage 5"));
+    fn zapret_start_transitions_to_running() {
+        let (mut supervisor, fake) = supervisor("start");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+        assert_eq!(state.pid, Some(4242));
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert_eq!(spawned.len(), 1);
+        assert!(spawned[0].program.ends_with(WINWS2_IMAGE));
+        assert!(spawned[0].cwd.as_ref().unwrap().ends_with("bin"));
+        assert_eq!(spawned[0].args, vec!["--wf-tcp-out=80", "--new"]);
+    }
+
+    #[test]
+    fn failed_readiness_uses_the_log_hint() {
+        let (mut supervisor, fake) = supervisor("readiness");
+        fake.state.ready_after_spawn.store(false, Ordering::SeqCst);
+        std::fs::write(
+            supervisor.paths.logs_dir.join("zapret.log"),
+            "windivert failed to open the filter\n",
+        )
+        .unwrap();
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(state.last_error.contains("windivert failed"));
+        assert!(fake.state.terminated.lock().unwrap().contains(&4242));
+    }
+
+    #[test]
+    fn stop_terminates_and_removes_the_active_runtime() {
+        let (mut supervisor, fake) = supervisor("stop");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let running = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(running.status, STATUS_RUNNING);
+
+        let state = supervisor.stop(ZAPRET).expect("stop");
+        assert_eq!(state.status, STATUS_STOPPED);
+        assert!(fake.state.terminated.lock().unwrap().contains(&4242));
+        assert!(
+            fake.state
+                .killed_images
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|image| image == WINWS2_IMAGE)
+        );
+        let leftovers: Vec<PathBuf> = std::fs::read_dir(&supervisor.paths.merged_runtime_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("_active_"))
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn state_reflects_a_process_that_died() {
+        let (mut supervisor, fake) = supervisor("dead");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let _ = supervisor.start(ZAPRET).expect("start");
+        fake.state.image_running.store(false, Ordering::SeqCst);
+        assert_eq!(supervisor.state(ZAPRET).status, STATUS_STOPPED);
+    }
+
+    #[test]
+    fn quic_rule_is_added_and_removed() {
+        let (supervisor, fake) = supervisor("quic");
+        assert!(supervisor.set_quic_blocked(true));
+        assert!(fake.state.rules.lock().unwrap().contains(QUIC_RULE_NAME));
+        assert!(supervisor.set_quic_blocked(false));
+        assert!(!fake.state.rules.lock().unwrap().contains(QUIC_RULE_NAME));
+    }
+
+    #[test]
+    fn apply_youtube_ws_mode_updates_the_visible_runtime() {
+        let (mut supervisor, fake) = supervisor("youtube");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let _ = supervisor.start(ZAPRET).expect("start");
+        let mode = supervisor.apply_youtube_ws_mode();
+        assert_eq!(mode, DEFAULT_YOUTUBE_WS_MODE);
+        let path = supervisor
+            .paths
+            .merged_runtime_dir
+            .join("zapret")
+            .join("utils")
+            .join(YOUTUBE_WS_FILENAME);
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            format!("mode={DEFAULT_YOUTUBE_WS_MODE}\n")
+        );
     }
 
     #[test]
     fn unknown_component_is_reported() {
-        let paths = temp_paths("unknown");
-        write_components(&paths);
-        let mut supervisor = Supervisor::new(paths).unwrap();
+        let (mut supervisor, _) = supervisor("unknown");
         let error = supervisor.start("nope").unwrap_err();
         assert!(error.message.contains("unknown component"));
     }
 
     #[test]
     fn stop_of_a_stopped_component_is_idempotent() {
-        let paths = temp_paths("stop");
-        write_components(&paths);
-        let mut supervisor = Supervisor::new(paths).unwrap();
-        let state = supervisor.stop("zapret").unwrap();
+        let (mut supervisor, _) = supervisor("stop-idempotent");
+        let state = supervisor.stop(ZAPRET).unwrap();
         assert_eq!(state.status, "stopped");
     }
 
     #[test]
     fn settings_file_is_not_written_on_open() {
         let paths = temp_paths("settings");
+        write_components(&paths);
         let expected: PathBuf = paths.settings_path();
-        let _ = Supervisor::new(paths).unwrap();
+        let _ = Supervisor::with_platform(paths, Box::new(FakePlatform::new())).unwrap();
         assert!(!expected.exists(), "settings are written lazily");
     }
 }

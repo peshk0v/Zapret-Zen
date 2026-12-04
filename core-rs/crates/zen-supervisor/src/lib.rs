@@ -8,6 +8,9 @@ pub mod actions;
 pub mod protocol;
 pub mod supervisor;
 
+#[cfg(test)]
+pub(crate) mod testing;
+
 pub use actions::Registry;
 pub use protocol::{ActionError, ActionReply, ActionRequest, action_error_source};
 pub use supervisor::Supervisor;

@@ -120,6 +120,18 @@ impl From<zen_platform::PlatformError> for ActionError {
     }
 }
 
+impl From<std::io::Error> for ActionError {
+    fn from(error: std::io::Error) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
+impl From<serde_json::Error> for ActionError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
 /// Which subsystem an action belongs to, used by the UI to attribute errors.
 /// Port of `backend_worker._action_error_source`.
 pub fn action_error_source(action: &str) -> &'static str {

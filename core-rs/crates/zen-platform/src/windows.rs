@@ -6,12 +6,19 @@
 //! implementation at a time, without touching the traits or callers.
 
 use std::collections::HashMap;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
 use zen_core::hosts;
 
 use crate::traits::{
@@ -25,14 +32,75 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const ZAPRET_DRIVER_SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
 const AUTOSTART_TASK: &str = "ZapretZen";
 
+/// Job Object that keeps every child process tied to this core process.
+///
+/// The handle is stored as an integer so [`WindowsSystem`] stays `Send + Sync`;
+/// it is only touched through Win32 calls. `KILL_ON_JOB_CLOSE` makes the OS
+/// terminate the whole tree when the sidecar exits or crashes, which is the
+/// behaviour `_WindowsJob` provides in `services/components.py`.
+struct JobObject {
+    handle: isize,
+}
+
+impl JobObject {
+    fn new() -> Self {
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Self { handle: 0 };
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+        }
+        Self {
+            handle: handle as isize,
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        self.handle != 0
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.handle as HANDLE
+    }
+
+    fn assign(&self, process: HANDLE) {
+        if !self.is_valid() {
+            return;
+        }
+        unsafe {
+            AssignProcessToJobObject(self.raw(), process);
+        }
+    }
+}
+
+impl Drop for JobObject {
+    fn drop(&mut self) {
+        if self.is_valid() {
+            unsafe {
+                CloseHandle(self.raw());
+            }
+        }
+    }
+}
+
 pub struct WindowsSystem {
     children: Mutex<HashMap<u32, Child>>,
+    job: JobObject,
 }
 
 impl WindowsSystem {
     pub fn new() -> Self {
         Self {
             children: Mutex::new(HashMap::new()),
+            job: JobObject::new(),
         }
     }
 
@@ -135,6 +203,7 @@ impl ProcessControl for WindowsSystem {
             }
         })?;
         let pid = child.id();
+        self.job.assign(child.as_raw_handle());
         self.children().insert(pid, child);
         Ok(ChildHandle { pid })
     }

@@ -183,7 +183,7 @@ impl ServiceControl for UnixSystem {
     }
 
     fn service_image_path(&self, _name: &str) -> Result<Option<String>> {
-        Ok(None)
+        Err(PlatformError::unsupported("service image path (systemd)"))
     }
 
     fn stop_service(&self, _name: &str) -> Result<()> {
@@ -197,7 +197,9 @@ impl ServiceControl for UnixSystem {
 
 impl Firewall for UnixSystem {
     fn rule_exists(&self, _name: &str) -> Result<bool> {
-        Ok(false)
+        Err(PlatformError::unsupported(
+            "firewall rule lookup (nftables)",
+        ))
     }
 
     fn add_rule(&self, _rule: &FirewallRule) -> Result<()> {
