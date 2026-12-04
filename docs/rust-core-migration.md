@@ -234,8 +234,41 @@ nft add rule inet ztest post meta mark and 0x40000000 == 0 \
     делает миграцию непроверяемой.
 11. **`runtime/tg-ws-proxy/` — вендоренный Python-прокси.** Его не редактируем;
     он остаётся запасным путём до этапа 7.
+12. **Лицензия zapret2 не задекларирована.** В upstream нет файла лицензии
+    (GitHub API `/license` → 404, в `nfqws.c` нет заголовка). Пак
+    `Flowseal/zapret-discord-youtube` называет бинарники bol-van «MIT», но это
+    не подтверждено автором zapret2. Нельзя писать «MIT» для zapret2: нужна
+    атрибуция, запрос автору и юридическая проверка до релиза.
+13. **Cygwin и WinDivert в Windows-поставке.** `cygwin1.dll` 3.4.10 — GPLv3
+    (с исключением для линковки), `WinDivert` — на выбор LGPLv3 или GPLv2.
+    Распространение обязывает приложить тексты лицензий и предложение исходников;
+    альтернатива — перейти на сборку без Cygwin.
 
-## 8. Этапы
+## 8. Лицензии и публичные материалы
+
+Проверено 2026-12-05. Наш код — MIT (`LICENSE`), но в поставку входят чужие
+бинарники, данные и Python-зависимости, и картина по ним неоднородная.
+
+| Компонент | Что поставляем | Лицензия (проверено) | Обязательства |
+| --- | --- | --- | --- |
+| Zapret Zen | `src/`, `core-rs/`, UI | MIT | сохранить `LICENSE` |
+| zapret2 (`winws2` / `nfqws2`, `lua/`, списки) | `runtime/.../bin`, `lua` | файла лицензии в upstream нет (`/license` → 404) | не называть MIT; атрибуция и ссылка; запрос условий у автора |
+| Flowseal/zapret-discord-youtube | пак стратегий | MIT (`LICENSE.txt` пака); текст пака утверждает MIT для бинарников bol-van | сохранить `LICENSE.txt`; отдельно пометить, что происхождение бинарников не подтверждено upstream |
+| WinDivert (`WinDivert.dll`, `.sys`) | Windows-runtime | LGPLv3 или GPLv2 (двойная; GitHub SPDX — `NOASSERTION`) | текст лицензии, ссылка на исходники, бинарник без изменений, без статической линковки |
+| Cygwin runtime (`cygwin1.dll`) | Windows-runtime | GPLv3 + исключение для линковки | при распространении DLL — текст GPL и предложение исходников; либо сборка без Cygwin |
+| tg-ws-proxy-rs | будущий бинарь прокси | MIT | copyright notice в `THIRD_PARTY_NOTICES.md` и в About |
+| Flowseal/tg-ws-proxy | `runtime/tg-ws-proxy` (Python, запасной путь) | MIT | сохранить `LICENSE` |
+| PySide6 / Qt | DLL в сборке Nuitka | LGPLv3 | динамическая линковка, текст, возможность замены библиотек |
+| Python-зависимости | cryptography, certifi, httpx, pypresence, sniffio | Apache-2.0/BSD-3, MPL-2.0, BSD-3, MIT, MIT/Apache | сгенерировать notices из установленного окружения |
+| Rust-крейты | serde, pyo3, thiserror и др. | MIT/Apache-2.0 | `cargo-about`/`cargo-deny` в CI |
+| Референс Sergeydigl3 | не поставляем | лицензии нет | код не используем, только идеи |
+
+Правила: новая зависимость без записи в `THIRD_PARTY_NOTICES.md` не принимается;
+каталог `LICENSES/` входит в дистрибутив и установщик; в приложении есть экран
+«О программе → Лицензии»; CI падает на неизвестной или запрещённой лицензии.
+Это инженерный чек-лист, а не юридическое заключение.
+
+## 9. Этапы
 
 | № | Этап | Результат | Критерий приёмки |
 | --- | --- | --- | --- |
@@ -247,10 +280,11 @@ nft add rule inet ztest post meta mark and 0x40000000 == 0 \
 | 6 | Linux-бэкенд | `nfqws2`, nftables/iptables, права, кэш, служба | ubuntu-CI, фиктивные раннеры, root-тест |
 | 7 | tg-ws-proxy-rs | прокси как компонент на обеих ОС | loopback-тест, корректный `tg://` |
 | 8 | Выкатка | sidecar в UI, CI-матрица, упаковка | приложение на Rust-ядре + rollback |
+| 9 | Публичные материалы и лицензии | README, сайт, About, `THIRD_PARTY_NOTICES.md`, `LICENSES/`, CI-проверка | лицензии в поставке, нет ложных claims, сайт обновлён или подготовлен |
 
-Промпты для этапов 1–8 — в `docs/rust-migration-prompts.md`.
+Промпты для этапов 1–9 — в `docs/rust-migration-prompts.md`.
 
-## 9. Источники
+## 10. Источники
 
 - `https://github.com/bol-van/zapret2` — README (движки `nfqws2`/`winws2`,
   перехват через netfilter, `--qnum`, `--lua-init`, `--lua-desync`, фильтры
@@ -265,3 +299,11 @@ nft add rule inet ztest post meta mark and 0x40000000 == 0 \
   `lua/` содержит `zapret-lib.lua`, `zapret-antidpi.lua`, `blobs.lua`;
   `general.bat` использует `--wf-tcp-out`, `--wf-udp-out`, `--lua-init=@`,
   `--template`, `--import`, `--filter-udp`, `--payload`, `--lua-desync`.
+- Лицензии через GitHub API (2026-12-05): `valnesfjord/tg-ws-proxy-rs` — MIT;
+  `Flowseal/tg-ws-proxy` — MIT; `Flowseal/zapret-discord-youtube` — MIT-текст
+  с оговорками про bol-van и WinDivert; `bol-van/zapret2` — файла лицензии нет
+  (`/license` → 404); `bol-van/zapret` — тоже 404; `basil00/WinDivert` —
+  `NOASSERTION` (двойная LGPLv3/GPLv2 по тексту);
+  `Sergeydigl3/zapret-discord-youtube-rust` — лицензии нет.
+- Локально: `cygwin1.dll` версии 3.4.10, «Copyright © Cygwin Authors 1996-2023,
+  Red Hat»; в поставке также `WinDivert.dll` и `WinDivert64.sys`.

@@ -579,3 +579,87 @@ GIT
 Один коммит, например:
   feat(core): switch backend worker to the Rust sidecar behind a flag
 ```
+
+---
+
+## Этап 9. Публичные материалы и лицензии
+
+```text
+Ты работаешь в репозитории Zapret-Zen, ветка feat/rust-core-migration (не создавай
+новую). Этапы 1–8 уже в ветке. Ядро не переделывай: этот этап про документацию,
+сайт, экран «О программе» и лицензионную чистоту поставки.
+
+Прочитай: README.md, LICENSE, docs/index.html, docs/rust-core-migration.md §8,
+src/zapret_zen/ui/main_window.py (карточки компонентов, строки display_name и
+source_author), scripts/build_nuitka.ps1, installer/, .github/workflows/.
+
+ПРОВЕРЕННЫЕ ФАКТЫ (2026-12-05)
+- Наш код: MIT.
+- zapret2 (winws2/nfqws2, lua, lists): файла лицензии в upstream нет
+  (GitHub API /license → 404). Пак Flowseal называет бинарники bol-van «MIT»,
+  но upstream это не подтверждает. Нельзя писать «MIT» для zapret2.
+- WinDivert: двойная LGPLv3/GPLv2 (SPDX: NOASSERTION); в поставке
+  WinDivert.dll и WinDivert64.sys.
+- cygwin1.dll 3.4.10 (Cygwin Authors / Red Hat): GPLv3 с исключением для
+  линковки; распространение DLL требует GPL-совместимости (текст лицензии и
+  предложение исходников).
+- tg-ws-proxy-rs (valnesfjord): MIT. Flowseal/tg-ws-proxy: MIT.
+- PySide6/Qt: LGPLv3. Референс Sergeydigl3: лицензии нет, код не используем.
+
+КОНТЕКСТ
+- Python UI остаётся; ядро — Rust; прокси — tg-ws-proxy-rs. В коде компонент
+  по-прежнему называется "tg-ws-proxy" — это ID контракта, менять его нельзя.
+- Сайт проекта живёт вне репозитория (zapret-zen.neocities.org); docs/index.html
+  — только редирект. Не утверждай, что внешний сайт обновлён, если нет доступа
+  к его исходникам.
+- runtime/tg-ws-proxy/ и ui/main_window.py не переписывай; в UI меняются только
+  тексты и ссылки, без рефакторинга.
+
+ЗАДАЧА
+1. README.md:
+   - таблица компонентов: PySide6 UI, Rust-ядро (zapret2: winws2/nfqws2),
+     tg-ws-proxy-rs; заменить продуктовые упоминания старого Python-прокси;
+   - требования: Windows — администратор и WinDivert; Linux — nftables/iptables
+     и root;
+   - раздел «Third-party components and licenses» со ссылкой на
+     THIRD_PARTY_NOTICES.md и LICENSES/.
+2. THIRD_PARTY_NOTICES.md (новый): таблица компонент / версия / лицензия /
+   copyright / источник / что поставляем / обязательства. Полные тексты — в
+   LICENSES/ (имена по SPDX или компоненту). Для zapret2 явно указать
+   «upstream license not declared» и ссылку; не приписывать MIT.
+3. LICENSE: оставить MIT; добавить абзац, что сторонние компоненты лицензированы
+   отдельно и перечислены в notices. Copyright не менять.
+4. Приложение: в карточках компонентов обновить отображаемое имя и автора
+   (tg-ws-proxy-rs / valnesfjord), добавить пункт «О программе → Лицензии»
+   (открывает LICENSES/ или встроенный текст), строки ru/en. Внутренний
+   component_id "tg-ws-proxy" и имена действий не менять.
+5. Сайт: подготовь RU/EN тексты страниц «О проекте» и «Компоненты и лицензии»
+   в docs/site-copy/ (markdown или html). Если исходники сайта доступны в
+   репозитории или отдельной ветке — обнови их; если нет — оставь чек-лист
+   публикации в docs/site-copy/README.md. docs/index.html не ломать.
+6. Поставка: включить THIRD_PARTY_NOTICES.md и LICENSES/ в Nuitka standalone и
+   установщик; добавить их в шаблон release notes; проверить наличие в dist.
+7. CI: scripts/check_licenses.py — собирает лицензии Python-окружения
+   (importlib.metadata или pip-licenses), проверяет, что каждый файл в
+   runtime/**/bin имеет запись в notices, падает на неизвестной лицензии;
+   cargo-deny или cargo-about для Rust. Добавить джобу в rust-core.yml.
+8. Проверка формулировок: grep по README, docs и UI на «MIT», «open source»,
+   «tg-ws-proxy» — не должно остаться ложных claims и устаревших имён.
+
+КРИТЕРИИ ПРИЁМКИ
+- README перечисляет zapret2, tg-ws-proxy-rs и UI; требования описаны для
+  Windows и Linux.
+- THIRD_PARTY_NOTICES.md покрывает все файлы runtime/bin и все Python/Rust
+  зависимости; LICENSES/ содержит полные тексты; в dist они присутствуют.
+- В приложении видно имя tg-ws-proxy-rs и доступны лицензии; строки ru/en.
+- docs/site-copy/ содержит готовый текст или обновлённый источник сайта;
+  внешние изменения либо сделаны, либо перечислены как TODO.
+- scripts/check_licenses.py и CI-джоба зелёные; cargo-deny без запрещённых
+  лицензий.
+- Нет утверждения, что zapret2 под MIT; нет ссылок на код референса.
+- .venv\Scripts\python.exe tests\test_rust_core.py и остальные tests\test_*.py — OK.
+
+GIT
+Один коммит, например:
+  docs: document bundled components and third-party licenses
+```
