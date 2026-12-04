@@ -1,0 +1,12 @@
+[package]
+name = "zen-platform"
+description = "Host-OS abstractions for Zapret Zen: process control, services, firewall, hosts file, autostart."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+zen-core.workspace = true

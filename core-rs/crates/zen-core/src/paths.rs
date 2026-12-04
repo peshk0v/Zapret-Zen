@@ -1,0 +1,170 @@
+//! Filesystem layout, mirroring `zapret_zen.domain.models.AppPaths`.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppPaths {
+    pub install_root: PathBuf,
+    pub core_dir: PathBuf,
+    pub runtime_dir: PathBuf,
+    pub configs_dir: PathBuf,
+    pub default_packs_dir: PathBuf,
+    pub mods_dir: PathBuf,
+    pub merged_runtime_dir: PathBuf,
+    pub backups_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub ui_assets_dir: PathBuf,
+    pub themes_dir: PathBuf,
+    pub is_portable: bool,
+}
+
+impl AppPaths {
+    pub fn new(install_root: impl Into<PathBuf>, data_root: impl Into<PathBuf>) -> Self {
+        let install_root: PathBuf = install_root.into();
+        let data_root: PathBuf = data_root.into();
+        Self {
+            core_dir: install_root.join("core"),
+            runtime_dir: install_root.join("runtime"),
+            configs_dir: install_root.join("configs"),
+            default_packs_dir: install_root.join("default_packs"),
+            mods_dir: install_root.join("mods"),
+            merged_runtime_dir: install_root.join("merged_runtime"),
+            ui_assets_dir: install_root.join("ui_assets"),
+            themes_dir: install_root.join("themes"),
+            backups_dir: data_root.join("backups"),
+            cache_dir: data_root.join("cache"),
+            logs_dir: data_root.join("logs"),
+            data_dir: data_root.join("data"),
+            is_portable: data_root.starts_with(&install_root),
+            install_root,
+        }
+    }
+
+    /// Portable / development layout: state lives inside the install directory.
+    pub fn portable(install_root: impl Into<PathBuf>) -> Self {
+        let install_root = install_root.into();
+        Self::new(install_root.clone(), install_root)
+    }
+
+    /// Installed layout: state lives in the per-user data directory.
+    pub fn installed(install_root: impl Into<PathBuf>) -> Self {
+        let install_root = install_root.into();
+        let data_root = user_data_root(&install_root);
+        Self::new(install_root, data_root)
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    pub fn components_path(&self) -> PathBuf {
+        self.data_dir.join("components.json")
+    }
+
+    pub fn installed_mods_path(&self) -> PathBuf {
+        self.data_dir.join("installed_mods.json")
+    }
+
+    pub fn merge_state_path(&self) -> PathBuf {
+        self.data_dir.join("merge_state.json")
+    }
+
+    pub fn overrides_path(&self) -> PathBuf {
+        self.data_dir.join("file_overrides.json")
+    }
+
+    pub fn base_zapret_runtime(&self) -> PathBuf {
+        self.runtime_dir.join("zapret-discord-youtube")
+    }
+
+    pub fn tg_ws_proxy_runtime(&self) -> PathBuf {
+        self.runtime_dir.join("tg-ws-proxy")
+    }
+
+    /// Create every directory the Python bootstrap creates today.
+    pub fn ensure_layout(&self) -> Result<()> {
+        for dir in self.directories() {
+            std::fs::create_dir_all(dir)
+                .map_err(|error| crate::error::CoreError::io(dir, error))?;
+        }
+        Ok(())
+    }
+
+    pub fn directories(&self) -> Vec<&Path> {
+        vec![
+            self.core_dir.as_path(),
+            self.runtime_dir.as_path(),
+            self.configs_dir.as_path(),
+            self.default_packs_dir.as_path(),
+            self.mods_dir.as_path(),
+            self.merged_runtime_dir.as_path(),
+            self.backups_dir.as_path(),
+            self.cache_dir.as_path(),
+            self.logs_dir.as_path(),
+            self.data_dir.as_path(),
+            self.ui_assets_dir.as_path(),
+            self.themes_dir.as_path(),
+        ]
+    }
+}
+
+/// Per-user state directory.
+///
+/// Windows: `%APPDATA%\Zapret-Zen` (same as the Python build).
+/// Linux: `$XDG_DATA_HOME/Zapret-Zen` or `~/.local/share/Zapret-Zen`.
+pub fn user_data_root(install_root: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("Zapret-Zen");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+            return PathBuf::from(xdg).join("Zapret-Zen");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("Zapret-Zen");
+        }
+    }
+    install_root.join("userdata")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_layout_keeps_state_inside_install_root() {
+        let paths = AppPaths::portable("/opt/zapret-zen");
+        assert!(paths.is_portable);
+        assert_eq!(paths.data_dir, PathBuf::from("/opt/zapret-zen/data"));
+        assert_eq!(
+            paths.settings_path(),
+            PathBuf::from("/opt/zapret-zen/data/settings.json")
+        );
+    }
+
+    #[test]
+    fn layout_paths_match_python_names() {
+        let paths = AppPaths::portable("/app");
+        assert_eq!(
+            paths.base_zapret_runtime(),
+            PathBuf::from("/app/runtime/zapret-discord-youtube")
+        );
+        assert_eq!(
+            paths.overrides_path(),
+            PathBuf::from("/app/data/file_overrides.json")
+        );
+    }
+}

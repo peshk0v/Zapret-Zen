@@ -52,3 +52,9 @@ runtime/tg-ws-proxy/*.exe
 runtime/tg-ws-proxy/bin/
 
 .gigatool/
+
+# rust
+core-rs/target/
+core-rs/**/*.pyd
+*.egg-info/
+

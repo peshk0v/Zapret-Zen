@@ -1,0 +1,18 @@
+//! Platform-independent domain logic of the Zapret Zen core.
+//!
+//! Nothing in this crate may touch Windows-only APIs, the registry, WinDivert,
+//! `sc.exe`, `taskkill` or `.bat` semantics. Everything that needs the host OS
+//! lives behind the traits in `zen-platform`.
+
+pub mod components;
+pub mod error;
+pub mod hosts;
+pub mod lists;
+pub mod paths;
+pub mod ports;
+pub mod service_rules;
+pub mod settings;
+pub mod strategy;
+
+/// Version of the core contract, exposed to Python (`zapret_zen_core.__version__`).
+pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");

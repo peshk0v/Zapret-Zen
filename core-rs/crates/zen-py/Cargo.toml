@@ -1,0 +1,24 @@
+[package]
+name = "zapret-zen-core-py"
+description = "PyO3 bindings: the native `zapret_zen_core` module imported by the Python UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "zapret_zen_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Enabled by maturin (see pyproject.toml). Kept off by default so `cargo test`
+# can link against libpython and exercise the wrappers.
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+serde_json.workspace = true
+zen-core.workspace = true
+zen-platform.workspace = true
+zen-supervisor.workspace = true
+pyo3 = { version = "0.30", features = ["abi3-py311"] }

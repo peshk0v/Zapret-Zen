@@ -1,0 +1,32 @@
+﻿[workspace]
+resolver = "3"
+members = [
+    "crates/zen-core",
+    "crates/zen-platform",
+    "crates/zen-supervisor",
+    "crates/zen-cli",
+    "crates/zen-py",
+]
+# The PyO3 crate is built on demand (`maturin develop`); a plain
+# `cargo test` must not require a Python toolchain.
+default-members = [
+    "crates/zen-core",
+    "crates/zen-platform",
+    "crates/zen-supervisor",
+    "crates/zen-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+zen-core = { path = "crates/zen-core" }
+zen-platform = { path = "crates/zen-platform" }
+zen-supervisor = { path = "crates/zen-supervisor" }

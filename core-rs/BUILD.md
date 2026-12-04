@@ -1,0 +1,90 @@
+# Rust core — build and test
+
+The Python UI stays in `src/zapret_zen`; the native core lives here in `core-rs/`.
+Both halves are shipped together, but they are built and tested separately.
+
+## Requirements
+
+- Rust 1.85+ (`rustup default stable`)
+- Python 3.11+ (the repository `.venv` is fine)
+- Optional: `maturin` for installing the PyO3 module into the venv
+
+## Crates
+
+| Crate | Path | Responsibility |
+| --- | --- | --- |
+| `zen-core` | `crates/zen-core` | Settings, paths, list/collection merging, strategy parsing, port ranges, hosts block. No OS calls. |
+| `zen-platform` | `crates/zen-platform` | Traits for processes, services, firewall, hosts, autostart + `windows` / `unix` implementations. |
+| `zen-supervisor` | `crates/zen-supervisor` | Action registry (the same action names as `backend_worker.py`) and component supervisor. |
+| `zen-cli` | `crates/zen-cli` | `zapret-zen-core` sidecar: one JSON request per line on stdin, one reply per line on stdout. |
+| `zapret-zen-core-py` | `crates/zen-py` | PyO3 module `zapret_zen_core` imported by the Python UI. |
+
+## Build and test the Rust side
+
+```powershell
+cd core-rs
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+`cargo test --workspace` includes the PyO3 crate, which links against the local
+Python interpreter. If no Python is available, run
+`cargo test --workspace --exclude zapret-zen-core-py` instead.
+
+## Build the sidecar
+
+```powershell
+cd core-rs
+cargo build --release -p zen-core-cli
+.\target\release\zapret-zen-core.exe --self-test
+```
+
+The binary answers newline-delimited JSON:
+
+```
+{"id":"1","action":"ping"}
+{"id":"1","action":"ping","ok":true,"payload":{"pong":true}}
+```
+
+## Build the Python module
+
+Preferred (installs into the active venv):
+
+```powershell
+.venv\Scripts\pip install maturin
+.venv\Scripts\maturin develop --release --manifest-path core-rs\crates\zen-py\Cargo.toml
+```
+
+Without extra tooling:
+
+```powershell
+cd core-rs
+cargo build -p zapret-zen-core-py --release --features extension-module
+copy target\release\zapret_zen_core.dll ..\.venv\Lib\site-packages\zapret_zen_core.pyd
+```
+
+Verify:
+
+```powershell
+.venv\Scripts\python.exe tests\test_rust_core.py
+```
+
+The test file skips itself when the module is not built, so it is safe to run
+before the native half exists.
+
+## Rules for new code
+
+1. No `#[cfg(target_os = "...")]` outside `zen-platform`. If you need an OS
+   behaviour, add a trait method and implement it in both backends.
+2. No WinAPI, registry, `taskkill`, `sc.exe`, `netsh`, `.bat` or PowerShell in
+   `zen-core` or `zen-supervisor`.
+3. File formats (`data/settings.json`, `components.json`, `installed_mods.json`,
+   `file_overrides.json`, `merge_state.json`) must stay byte-compatible with the
+   Python implementation until the cutover stage is finished.
+4. Action names in `zen-supervisor` are the public contract with
+   `services/backend_worker.py`. Renaming one requires changing both sides in the
+   same commit.
+5. New behaviour needs a test: pure logic in `zen-core`, OS behaviour behind the
+   traits with a fake implementation, and a parity test in `tests/` when a Python
+   counterpart exists.
