@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
+from . import core_bridge
+
 # Ядро zapret2. v1-бинарник winws.exe сюда не входит намеренно: разбор стратегии
 # — это функциональный путь запуска, и v1 там больше не поддерживается. Остатки
 # старого ядра вычищаются только в очистке (uninstall/update/stop).
@@ -96,7 +98,16 @@ def _expand(text: str, variables: Mapping[str, str]) -> str:
 
 
 def parse_strategy_text(text: str, variables: Mapping[str, str]) -> StrategyCommand | None:
-    """Найти в .bat строку запуска winws2 и вернуть её аргументы."""
+    """Найти в .bat строку запуска winws2 и вернуть её аргументы.
+
+    Сначала пробуем нативное ядро (``core_bridge``): он вернёт ``None``, если
+    модуль не собран, флаг ``ZAPRET_ZEN_CORE=rust`` не выставлен или строки
+    запуска нет. В этих случаях работает текущая Python-реализация, поэтому
+    возвращаемый тип и поведение не меняются.
+    """
+    native_argv = core_bridge.parse_strategy(text, variables)
+    if native_argv is not None:
+        return StrategyCommand(argv=list(native_argv), exe_name=WINWS2_EXE)
     for line in iter_logical_lines(text):
         if WINWS2_EXE not in line.lower():
             continue

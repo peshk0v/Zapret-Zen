@@ -1,0 +1,194 @@
+"""Мост к нативному ядру ``zapret_zen_core``.
+
+Модуль импортируется лениво и никогда не пробрасывает ``ImportError`` наружу:
+пока Rust-ядро не собрано, :func:`available` возвращает ``False``, а обёртки
+возвращают ``None`` либо результат переданного ``fallback``. Благодаря этому
+импорт безопасен и в собранном, и в «чистом» окружении.
+
+Rust-путь разрешается переменной окружения ``ZAPRET_ZEN_CORE=rust``; без неё
+работает Python-реализация (``docs/rust-core-migration.md``, раздел 5). Сама
+проверка доступности модуля от флага не зависит — его печатает ``version()``.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import importlib
+import json
+import os
+from collections.abc import Callable, Mapping
+from typing import Any
+
+ENV_FLAG = "ZAPRET_ZEN_CORE"
+RUST_VALUE = "rust"
+
+_module: Any = None
+_resolved = False
+
+
+def _native_module() -> Any:
+    """Импортировать модуль один раз; ``None``, если он не собран."""
+    global _module, _resolved
+    if not _resolved:
+        try:
+            _module = importlib.import_module("zapret_zen_core")
+        except Exception:  # noqa: BLE001 - битый .pyd тоже не должен ломать UI
+            _module = None
+        _resolved = True
+    return _module
+
+
+def available() -> bool:
+    """Собран ли нативный модуль и импортируется ли он."""
+    return _native_module() is not None
+
+
+def version() -> str | None:
+    """Версия нативного ядра или ``None``, если модуль недоступен."""
+    module = _native_module()
+    if module is None:
+        return None
+    value = getattr(module, "__version__", None)
+    return str(value) if value else None
+
+
+def enabled() -> bool:
+    """Разрешён ли Rust-путь: флаг ``ZAPRET_ZEN_CORE=rust`` и собранный модуль."""
+    if os.environ.get(ENV_FLAG, "").strip().lower() != RUST_VALUE:
+        return False
+    return available()
+
+
+def _invoke(
+    name: str,
+    args: tuple[Any, ...],
+    fallback: Callable[[], Any] | None,
+) -> Any:
+    """Вызвать функцию нативного модуля; при любой проблеме — fallback."""
+    if enabled():
+        module = _native_module()
+        function = getattr(module, name, None)
+        if function is not None:
+            try:
+                return function(*args)
+            except Exception:  # noqa: BLE001 - паритет важнее падения UI
+                pass
+    if fallback is not None:
+        return fallback()
+    return None
+
+
+def parse_strategy(
+    text: str,
+    variables: Mapping[str, str],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Аргументы ``winws2.exe`` из ``.bat`` (``StrategyCommand.argv``)."""
+    return _invoke("parse_strategy", (text, dict(variables)), fallback)
+
+
+def merge_lists(
+    filename: str,
+    existing: list[str],
+    incoming: list[str],
+    opposite: list[str] | None = None,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Слияние списка с учётом конфликтной таблицы ``list-*``/``ipset-*``."""
+    return _invoke(
+        "merge_lists",
+        (filename, list(existing), list(incoming), list(opposite or ())),
+        fallback,
+    )
+
+
+def normalize_domain(
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Нормализация пользовательского домена (``FilesManager._normalize_domain``)."""
+    return _invoke("normalize_domain", (value,), fallback)
+
+
+def normalize_ip(
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Нормализация IP/подсети (``FilesManager._normalize_ip``)."""
+    return _invoke("normalize_ip", (value,), fallback)
+
+
+def subtract_port_ranges(
+    value: str,
+    excluded: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Диапазоны портов минус исключённые, в компактной записи ``a,b-c``."""
+    return _invoke("subtract_port_ranges", (value, excluded), fallback)
+
+
+def exclude_udp_ports(
+    args: list[str],
+    excluded: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Переписать ``--wf-udp*``/``--filter-udp`` с учётом исключённых портов."""
+    return _invoke("exclude_udp_ports", (list(args), excluded), fallback)
+
+
+def apply_hosts_block(
+    content: str,
+    entries: list[str],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Заменить управляемый блок в ``hosts``, сохранив остальное содержимое."""
+    return _invoke("apply_hosts_block", (content, list(entries)), fallback)
+
+
+def action_source(
+    action: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Подсистема ошибки действия (``backend_worker._action_error_source``)."""
+    return _invoke("action_source", (action,), fallback)
+
+
+def _python_default_settings() -> dict[str, Any]:
+    """Значения по умолчанию из dataclass ``AppSettings`` (Python-путь)."""
+    from zapret_zen.domain.models import AppSettings
+
+    values: dict[str, Any] = {}
+    for item in dataclasses.fields(AppSettings):
+        if item.default is not dataclasses.MISSING:
+            values[item.name] = copy.deepcopy(item.default)
+        elif item.default_factory is not dataclasses.MISSING:
+            values[item.name] = copy.deepcopy(item.default_factory())
+    return values
+
+
+def default_settings(
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Настройки по умолчанию как dict; Python-путь используется при отказе."""
+    payload = _invoke("default_settings_json", (), None)
+    if isinstance(payload, str):
+        try:
+            value = json.loads(payload)
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            return value
+    if fallback is not None:
+        result = fallback()
+        return result if isinstance(result, dict) else _python_default_settings()
+    return _python_default_settings()

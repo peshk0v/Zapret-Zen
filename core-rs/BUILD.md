@@ -49,6 +49,13 @@ The binary answers newline-delimited JSON:
 
 ## Build the Python module
 
+Quickest path on Windows (builds release, copies the `.pyd` into `.venv` and
+verifies the import):
+
+```powershell
+powershell -File scripts\build_rust_core.ps1
+```
+
 Preferred (installs into the active venv):
 
 ```powershell
