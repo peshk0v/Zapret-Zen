@@ -6,11 +6,14 @@
 //! the `zapret-zen-core` sidecar, not in the UI process.
 
 use std::collections::HashMap;
+use std::path::Path;
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use zen_core::lists;
 use zen_core::ports;
+use zen_core::settings;
 use zen_core::strategy;
 use zen_supervisor::action_error_source;
 
@@ -74,6 +77,28 @@ fn default_settings_json() -> String {
     serde_json::to_string(&zen_core::settings::AppSettings::default()).unwrap_or_default()
 }
 
+/// Run every `SettingsManager.load()` migration and return the settings object.
+///
+/// The file is rewritten when Python would rewrite it. OS-specific lookups
+/// (UI language, Windows app theme) stay in Python: a missing key keeps the
+/// default here.
+#[pyfunction]
+fn settings_load_json(path: &str) -> PyResult<String> {
+    settings::load_settings_json(Path::new(path))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Write a complete settings object, dropping unknown keys.
+///
+/// Returns newline-separated warnings (empty when the payload was already
+/// canonical). Invalid JSON raises `ValueError`; nothing is written in that case.
+#[pyfunction]
+fn settings_save_json(path: &str, json: &str) -> PyResult<String> {
+    let warnings = settings::save_settings_json(Path::new(path), json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(warnings.join("\n"))
+}
+
 /// Replace the managed block in a `hosts` file.
 #[pyfunction]
 fn apply_hosts_block(content: &str, entries: Vec<String>) -> String {
@@ -99,6 +124,8 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize_ip, module)?)?;
     module.add_function(wrap_pyfunction!(known_settings_keys, module)?)?;
     module.add_function(wrap_pyfunction!(default_settings_json, module)?)?;
+    module.add_function(wrap_pyfunction!(settings_load_json, module)?)?;
+    module.add_function(wrap_pyfunction!(settings_save_json, module)?)?;
     module.add_function(wrap_pyfunction!(apply_hosts_block, module)?)?;
     module.add_function(wrap_pyfunction!(action_source, module)?)?;
     Ok(())
@@ -139,5 +166,25 @@ mod tests {
         )
         .expect("argv");
         assert_eq!(argv, vec!["--filter-tcp=443", "--dpi-desync=split2"]);
+    }
+
+    #[test]
+    fn settings_bridge_loads_and_saves() {
+        let dir = std::env::temp_dir().join(format!("zen-py-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"theme":"midnight","unknown_key":1}"#).unwrap();
+        let path = path.to_str().expect("utf-8 path");
+
+        let loaded = settings_load_json(path).expect("load");
+        let value: serde_json::Value = serde_json::from_str(&loaded).unwrap();
+        assert_eq!(value["theme"], "dark");
+        assert_eq!(value["accent_color"], "#7380ff");
+        assert!(value.get("unknown_key").is_none());
+
+        assert_eq!(settings_save_json(path, &loaded).unwrap(), "");
+        assert!(settings_save_json(path, "{oops").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

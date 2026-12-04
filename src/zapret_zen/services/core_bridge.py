@@ -162,6 +162,33 @@ def action_source(
     return _invoke("action_source", (action,), fallback)
 
 
+def settings_load_json(
+    path: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Настройки после миграций ``SettingsManager.load()`` как JSON-строка.
+
+    Возвращает ``None``, если Rust-путь выключен, модуль не собран или вызов
+    упал: вызывающая сторона обязана откатиться на Python.
+    """
+    return _invoke("settings_load_json", (str(path),), fallback)
+
+
+def settings_save_json(
+    path: str,
+    payload: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Записать полный объект настроек; возвращает предупреждения текстом.
+
+    ``None`` означает, что Rust-путь недоступен или запись не удалась и нужен
+    Python-fallback.
+    """
+    return _invoke("settings_save_json", (str(path), payload), fallback)
+
+
 def _python_default_settings() -> dict[str, Any]:
     """Значения по умолчанию из dataclass ``AppSettings`` (Python-путь)."""
     from zapret_zen.domain.models import AppSettings
@@ -173,8 +200,6 @@ def _python_default_settings() -> dict[str, Any]:
         elif item.default_factory is not dataclasses.MISSING:
             values[item.name] = copy.deepcopy(item.default_factory())
     return values
-
-
 def default_settings(
     *,
     fallback: Callable[[], Any] | None = None,

@@ -1,14 +1,27 @@
 //! Persistent application settings.
 //!
 //! The JSON file is the same `data/settings.json` the Python UI already writes.
-//! Field names and defaults mirror `zapret_zen.domain.models.AppSettings` so the
-//! Rust core can be introduced behind a feature flag without migrating user data.
+//! Field names and defaults mirror `zapret_zen.domain.models.AppSettings`, and
+//! [`load_settings`] reproduces `SettingsManager.load()` migration by migration
+//! (`src/zapret_zen/services/settings.py:38`) so both writers agree on the
+//! resulting file.
+//!
+//! Values are kept as JSON, not as the typed [`AppSettings`]: Python builds the
+//! dataclass with `AppSettings(**raw)` and never validates field types, so a
+//! wrong-typed value that no migration touches survives the round trip. The
+//! typed model is only used for defaults, `known_keys()` and typed consumers
+//! (the supervisor).
+//!
+//! The two OS-dependent migrations stay out of the core: when `language` or
+//! `theme` are missing the file is left untouched here and the Python UI decides
+//! the value (UI language and Windows app theme). See
+//! `docs/rust-core-migration.md`, section 5.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::error::{CoreError, Result};
 
@@ -16,6 +29,37 @@ pub const YOUTUBE_WS_MODES: [&str; 4] = ["disabled", "ws-fake", "ws-disorder", "
 pub const DEFAULT_YOUTUBE_WS_MODE: &str = "ws-disorder";
 pub const IPSET_MODES: [&str; 3] = ["loaded", "none", "any"];
 pub const GAME_FILTER_MODES: [&str; 4] = ["disabled", "tcp", "udp", "tcpudp"];
+pub const CURRENT_THEMES: [&str; 3] = ["light", "dark", "oled"];
+
+/// Service ids accepted in `selected_service_ids`
+/// (`service_catalog.SERVICE_PRESET_IDS`).
+pub const SERVICE_PRESET_IDS: [&str; 21] = [
+    "discord",
+    "youtube",
+    "telegram-desktop",
+    "roblox",
+    "dnd",
+    "tiktok",
+    "instagram",
+    "epic-games",
+    "battle-net",
+    "spotify",
+    "reddit",
+    "x-twitter",
+    "github",
+    "riot-games",
+    "league-of-legends",
+    "figma",
+    "ai",
+    "netflix",
+    "facebook",
+    "wplace",
+    "facetime",
+];
+
+const DEFAULT_ACCENT: &str = "#7380ff";
+const LIGHT_BLUE_ACCENT: &str = "#3b82f6";
+const DEFAULT_DC_IP: &str = "2:149.154.167.51\n4:149.154.167.91";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -80,7 +124,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "light".into(),
-            accent_color: "#7380ff".into(),
+            accent_color: DEFAULT_ACCENT.into(),
             language: "en".into(),
             start_in_tray: false,
             autostart_windows: false,
@@ -104,7 +148,7 @@ impl Default for AppSettings {
             tg_proxy_host: "127.0.0.1".into(),
             tg_proxy_port: 1443,
             tg_proxy_secret: String::new(),
-            tg_proxy_dc_ip: "2:149.154.167.51\n4:149.154.167.91".into(),
+            tg_proxy_dc_ip: DEFAULT_DC_IP.into(),
             tg_proxy_cfproxy_enabled: true,
             tg_proxy_cfproxy_priority: true,
             tg_proxy_cfproxy_domain: String::new(),
@@ -140,11 +184,44 @@ impl Default for AppSettings {
 impl AppSettings {
     /// Every key the core understands. Mirrors Python's `allowed` set.
     pub fn known_keys() -> Vec<String> {
-        let value = serde_json::to_value(Self::default()).expect("settings serialize");
-        value
-            .as_object()
-            .map(|object| object.keys().cloned().collect())
+        Self::to_values(&Self::default())
+            .map(|values| values.keys().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Settings as a JSON object in dataclass field order.
+    pub fn to_values(&self) -> Option<Map<String, Value>> {
+        match serde_json::to_value(self).ok()? {
+            Value::Object(map) => Some(map),
+            _ => None,
+        }
+    }
+
+    /// Best-effort typed view of a loaded settings map.
+    ///
+    /// Keys that do not deserialize keep their default, exactly like the
+    /// previous implementation; the raw map stays the source of truth for the
+    /// file itself.
+    pub fn from_values(values: &Map<String, Value>) -> Self {
+        let defaults = Self::to_values(&Self::default()).unwrap_or_default();
+        let mut merged = defaults.clone();
+        for key in Self::known_keys() {
+            let Some(incoming) = values.get(&key) else {
+                continue;
+            };
+            merged.insert(key.clone(), incoming.clone());
+            if serde_json::from_value::<Self>(Value::Object(merged.clone())).is_err() {
+                match defaults.get(&key) {
+                    Some(value) => {
+                        merged.insert(key, value.clone());
+                    }
+                    None => {
+                        merged.remove(&key);
+                    }
+                }
+            }
+        }
+        serde_json::from_value(Value::Object(merged)).unwrap_or_default()
     }
 
     /// Session JSON shape used by the UI (`_snapshot` in backend_worker.py).
@@ -167,9 +244,13 @@ impl AppSettings {
         })
     }
 
-    /// Bring values into the ranges and enumerations the core accepts.
+    /// Bring values into the ranges and enumerations the core accepts in place.
     ///
-    /// Returns `true` when something was changed and the file should be rewritten.
+    /// This is the typed path used after `SettingsStore::update`; loading a file
+    /// goes through [`analyze_settings`] instead, which follows Python's
+    /// `load()` rule by rule.
+    ///
+    /// Returns `true` when something was changed.
     pub fn normalize(&mut self) -> bool {
         let mut changed = false;
 
@@ -184,16 +265,9 @@ impl AppSettings {
             changed = true;
         }
 
-        let game = self.zapret_game_filter_mode.to_ascii_lowercase();
-        let game = if game == "all" {
-            "tcpudp".to_string()
-        } else {
-            game
-        };
-        if !GAME_FILTER_MODES.contains(&game.as_str()) {
-            self.zapret_game_filter_mode = "disabled".into();
-            changed = true;
-        } else if self.zapret_game_filter_mode != game {
+        let game =
+            normalize_game_filter_mode(Some(Value::String(self.zapret_game_filter_mode.clone())));
+        if self.zapret_game_filter_mode != game {
             self.zapret_game_filter_mode = game;
             changed = true;
         }
@@ -203,25 +277,20 @@ impl AppSettings {
             changed = true;
         }
 
-        let ws_mode = self.youtube_ws_mode.trim().to_ascii_lowercase();
-        if !YOUTUBE_WS_MODES.contains(&ws_mode.as_str()) {
-            self.youtube_ws_mode = DEFAULT_YOUTUBE_WS_MODE.into();
-            changed = true;
-        } else if self.youtube_ws_mode != ws_mode {
+        let ws_mode = normalize_youtube_ws_mode(&Value::String(self.youtube_ws_mode.clone()));
+        if self.youtube_ws_mode != ws_mode {
             self.youtube_ws_mode = ws_mode;
             changed = true;
         }
 
-        let deduped: Vec<String> = {
-            let mut seen = std::collections::BTreeSet::new();
-            self.selected_service_ids
-                .iter()
-                .map(|item| item.trim().to_string())
-                .filter(|item| !item.is_empty() && seen.insert(item.clone()))
-                .collect()
-        };
-        if deduped != self.selected_service_ids {
-            self.selected_service_ids = deduped;
+        let service_ids: Vec<String> = self
+            .selected_service_ids
+            .iter()
+            .map(|item| item.trim().to_string())
+            .filter(|item| SERVICE_PRESET_IDS.contains(&item.as_str()))
+            .collect();
+        if service_ids != self.selected_service_ids {
+            self.selected_service_ids = service_ids;
             changed = true;
         }
 
@@ -232,12 +301,181 @@ impl AppSettings {
 
         let dc_ips = parse_dc_ids(&self.tg_proxy_dc_ip);
         if !dc_ips.contains(&2) && dc_ips.contains(&4) {
-            self.tg_proxy_dc_ip = "2:149.154.167.51\n4:149.154.167.91".into();
+            self.tg_proxy_dc_ip = DEFAULT_DC_IP.into();
             changed = true;
         }
 
         changed
     }
+}
+
+// ---------------------------------------------------------------------------
+// Python value semantics
+// ---------------------------------------------------------------------------
+
+/// `bool(value)` for parsed JSON.
+fn py_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().map(|raw| raw != 0.0).unwrap_or(true),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// `str(value)` for parsed JSON, close enough for the values settings use.
+fn py_str(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(number) => {
+            if number.is_f64() {
+                let raw = number.as_f64().unwrap_or_default();
+                if raw.is_finite() && raw.fract() == 0.0 && raw.abs() < 1e16 {
+                    format!("{raw:.1}")
+                } else {
+                    format!("{raw}")
+                }
+            } else {
+                number.to_string()
+            }
+        }
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// `int(value)`, `None` where Python would raise `ValueError`/`TypeError`.
+///
+/// Python integers are unbounded; values outside `i64` saturate, which is enough
+/// for every clamp in `load()`.
+fn py_int(value: &Value) -> Option<i64> {
+    match value {
+        Value::Bool(true) => Some(1),
+        Value::Bool(false) => Some(0),
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Some(int)
+            } else if let Some(uint) = number.as_u64() {
+                Some(i64::try_from(uint).unwrap_or(i64::MAX))
+            } else {
+                let raw = number.as_f64()?;
+                if raw.is_nan() {
+                    None
+                } else if raw >= i64::MAX as f64 {
+                    Some(i64::MAX)
+                } else if raw <= i64::MIN as f64 {
+                    Some(i64::MIN)
+                } else {
+                    Some(raw.trunc() as i64)
+                }
+            }
+        }
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// `left == right` for a JSON value and a Python int (`True == 1`, `3.0 == 3`).
+fn py_equals_int(value: &Value, number: i64) -> bool {
+    match value {
+        Value::Bool(flag) => (*flag as i64) == number,
+        Value::Number(raw) => {
+            if let Some(int) = raw.as_i64() {
+                int == number
+            } else {
+                raw.as_f64() == Some(number as f64)
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Python's legacy theme table: `(theme, accent)` for an old theme id.
+///
+/// `None` means the value is already a current theme and needs no migration.
+fn migrate_legacy_theme(old_theme: &str) -> Option<(&'static str, &'static str)> {
+    if CURRENT_THEMES.contains(&old_theme) {
+        return None;
+    }
+    let lower = old_theme.to_lowercase().replace(' ', "_");
+    Some(match old_theme {
+        "midnight" => ("dark", DEFAULT_ACCENT),
+        _ if lower == "light_blue" => ("light", LIGHT_BLUE_ACCENT),
+        _ if lower == "night" || lower == "dark" => ("dark", DEFAULT_ACCENT),
+        _ if lower == "oled" => ("oled", DEFAULT_ACCENT),
+        _ => ("light", DEFAULT_ACCENT),
+    })
+}
+
+/// `settings_game_filter_mode(raw)` restricted to what `load()` accepts.
+fn normalize_game_filter_mode(raw: Option<Value>) -> String {
+    match raw.as_ref().and_then(Value::as_str) {
+        Some("all") | Some("tcpudp") => "tcpudp".into(),
+        Some("tcp") => "tcp".into(),
+        Some("udp") => "udp".into(),
+        Some("disabled") => "disabled".into(),
+        _ => "disabled".into(),
+    }
+}
+
+fn normalize_youtube_ws_mode(raw: &Value) -> String {
+    let text = if py_truthy(raw) {
+        py_str(raw)
+    } else {
+        String::new()
+    };
+    let normalized = text.trim().to_lowercase();
+    if YOUTUBE_WS_MODES.contains(&normalized.as_str()) {
+        normalized
+    } else {
+        DEFAULT_YOUTUBE_WS_MODE.into()
+    }
+}
+
+/// `steam â†’ clouds`, `twitch â†’ fortnite`, then keep only known preset ids.
+///
+/// The catalog behind `SERVICE_PRESET_IDS` does not list `clouds`/`fortnite`
+/// today, so those entries are filtered out just like in Python; the mapping and
+/// the fortnite mode rules below stay for when the catalog grows.
+fn migrate_service_ids(items: &[Value]) -> Vec<String> {
+    let mut migrated = Vec::new();
+    for item in items {
+        let text = py_str(item).trim().to_string();
+        let mapped = match text.as_str() {
+            "steam" => "clouds".to_string(),
+            "twitch" => "fortnite".to_string(),
+            _ => text,
+        };
+        if SERVICE_PRESET_IDS.contains(&mapped.as_str()) {
+            migrated.push(mapped);
+        }
+    }
+    migrated
+}
+
+/// Fortnite needs `ipset=any` and the TCP+UDP game filter.
+fn apply_fortnite_modes(values: &mut Map<String, Value>) -> bool {
+    let mut changed = false;
+    if values.get("zapret_ipset_mode").and_then(Value::as_str) != Some("any") {
+        values.insert("zapret_ipset_mode".into(), Value::String("any".into()));
+        changed = true;
+    }
+    if values
+        .get("zapret_game_filter_mode")
+        .and_then(Value::as_str)
+        != Some("tcpudp")
+    {
+        values.insert(
+            "zapret_game_filter_mode".into(),
+            Value::String("tcpudp".into()),
+        );
+        changed = true;
+    }
+    changed
 }
 
 pub fn parse_dc_ids(value: &str) -> Vec<u8> {
@@ -253,22 +491,398 @@ pub fn parse_dc_ids(value: &str) -> Vec<u8> {
     if ids.is_empty() { vec![2, 4] } else { ids }
 }
 
+// ---------------------------------------------------------------------------
+// Loading (parity with SettingsManager.load)
+// ---------------------------------------------------------------------------
+
+/// Result of reading and migrating `settings.json`.
+#[derive(Debug, Clone)]
+pub struct LoadedSettings {
+    /// In-memory settings after migrations, as Python's `asdict(settings)`.
+    pub values: Map<String, Value>,
+    /// Non-fatal findings: invalid file, unexpected types, deferred OS lookups.
+    pub warnings: Vec<String>,
+    /// `true` when Python's `load()` would rewrite the file.
+    pub changed: bool,
+}
+
+impl LoadedSettings {
+    pub fn to_json(&self) -> Result<String> {
+        serde_json::to_string(&Value::Object(self.values.clone()))
+            .map_err(|error| CoreError::Other(error.to_string()))
+    }
+}
+
+/// Read `settings.json`, run every migration, and report whether the file has
+/// to be rewritten. Does not write anything.
+pub fn analyze_settings(path: &Path) -> Result<LoadedSettings> {
+    let mut warnings = Vec::new();
+    let raw = read_known_values(path, &mut warnings);
+
+    let mut values = AppSettings::to_values(&AppSettings::default()).unwrap_or_default();
+    for (key, value) in &raw {
+        values.insert(key.clone(), value.clone());
+    }
+
+    let changed = apply_migrations(path, &mut values, &raw, &mut warnings);
+    Ok(LoadedSettings {
+        values,
+        warnings,
+        changed,
+    })
+}
+
+/// Read, migrate and â€” when needed â€” rewrite `settings.json` like `load()` does.
+pub fn load_settings(path: &Path) -> Result<LoadedSettings> {
+    let loaded = analyze_settings(path)?;
+    if loaded.changed {
+        write_settings_file(path, &loaded.values)?;
+    }
+    Ok(loaded)
+}
+
+/// Migrated settings as a compact JSON object (the `settings_load_json` bridge).
+pub fn load_settings_json(path: &Path) -> Result<String> {
+    load_settings(path)?.to_json()
+}
+
+/// Filter an already serialized settings object to known keys and write it.
+///
+/// Returns warnings for dropped unknown keys and for defaults filled in for
+/// missing ones. Invalid JSON is an [`CoreError::InvalidInput`].
+pub fn save_settings_json(path: &Path, payload: &str) -> Result<Vec<String>> {
+    let value: Value =
+        serde_json::from_str(payload.trim_start_matches('\u{feff}')).map_err(|error| {
+            CoreError::InvalidInput(format!("settings payload is not valid JSON: {error}"))
+        })?;
+    let Value::Object(object) = value else {
+        return Err(CoreError::InvalidInput(
+            "settings payload root is not an object".into(),
+        ));
+    };
+
+    let known = AppSettings::known_keys();
+    let defaults = AppSettings::to_values(&AppSettings::default()).unwrap_or_default();
+    let mut warnings = Vec::new();
+
+    let unknown: Vec<&String> = object.keys().filter(|key| !known.contains(key)).collect();
+    if !unknown.is_empty() {
+        warnings.push(format!("dropped unknown settings keys: {unknown:?}"));
+    }
+    let missing: Vec<&String> = known
+        .iter()
+        .filter(|key| !object.contains_key(*key))
+        .collect();
+    if !missing.is_empty() {
+        warnings.push(format!("filled default settings keys: {missing:?}"));
+    }
+
+    let mut values = Map::new();
+    for key in &known {
+        let value = object
+            .get(key)
+            .cloned()
+            .or_else(|| defaults.get(key).cloned())
+            .unwrap_or(Value::Null);
+        values.insert(key.clone(), value);
+    }
+    write_settings_file(path, &values)?;
+    Ok(warnings)
+}
+
+fn read_known_values(path: &Path, warnings: &mut Vec<String>) -> Map<String, Value> {
+    let mut raw = Map::new();
+    let Some(text) = read_settings_text(path) else {
+        // Missing or unreadable: Python's `read_json(..., default={})`.
+        return raw;
+    };
+    if text.trim().is_empty() {
+        backup_invalid(path, "empty");
+        warnings.push("settings.json is empty".into());
+        return raw;
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(object)) => {
+            let known = AppSettings::known_keys();
+            for (key, value) in object {
+                if known.contains(&key) {
+                    raw.insert(key, value);
+                }
+            }
+        }
+        Ok(_) => {
+            backup_invalid(path, "invalid");
+            warnings.push("settings.json root is not an object".into());
+        }
+        Err(error) => {
+            backup_invalid(path, "invalid");
+            warnings.push(format!("settings.json is not valid JSON: {error}"));
+        }
+    }
+    raw
+}
+
+fn read_settings_text(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    // Python reads with `utf-8-sig`: a leading BOM is dropped.
+    Some(
+        String::from_utf8_lossy(&bytes)
+            .trim_start_matches('\u{feff}')
+            .to_string(),
+    )
+}
+
+fn apply_migrations(
+    path: &Path,
+    values: &mut Map<String, Value>,
+    raw: &Map<String, Value>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let mut changed = false;
+
+    // One-time migration: preserve defaults from components.json on first load.
+    if !raw
+        .get("component_selection_initialized")
+        .map(py_truthy)
+        .unwrap_or(false)
+    {
+        if let Some(items) = read_component_defaults(path) {
+            let mut enabled_defaults = Vec::new();
+            let mut autostart_defaults = Vec::new();
+            for item in items {
+                let Value::Object(item) = item else {
+                    continue;
+                };
+                let cid = py_str(item.get("id").unwrap_or(&Value::Null))
+                    .trim()
+                    .to_string();
+                if cid.is_empty() {
+                    continue;
+                }
+                if item.get("enabled").map(py_truthy).unwrap_or(false) {
+                    enabled_defaults.push(Value::String(cid.clone()));
+                }
+                if item.get("autostart").map(py_truthy).unwrap_or(false) {
+                    autostart_defaults.push(Value::String(cid));
+                }
+            }
+            values.insert(
+                "enabled_component_ids".into(),
+                Value::Array(enabled_defaults),
+            );
+            values.insert(
+                "autostart_component_ids".into(),
+                Value::Array(autostart_defaults),
+            );
+        }
+        values.insert("component_selection_initialized".into(), Value::Bool(true));
+        changed = true;
+    }
+
+    // Language: the OS lookup lives in Python. Keep the default and do not mark
+    // the file dirty on this rule alone.
+    if !raw.get("language").map(py_truthy).unwrap_or(false) {
+        warnings.push(
+            "language is unset; the UI keeps the default until Python detects the system language"
+                .into(),
+        );
+    }
+
+    let old_theme = raw.get("theme").cloned().unwrap_or(Value::Null);
+    let old_accent = raw.get("accent_color").cloned().unwrap_or(Value::Null);
+    let accent_missing = !py_truthy(&old_accent);
+    if py_truthy(&old_theme) {
+        match old_theme.as_str() {
+            Some(theme) => {
+                if let Some((new_theme, accent)) = migrate_legacy_theme(theme) {
+                    values.insert("theme".into(), Value::String(new_theme.into()));
+                    if accent_missing {
+                        values.insert("accent_color".into(), Value::String(accent.into()));
+                    }
+                    changed = true;
+                }
+            }
+            None => {
+                // Python would fail on `.lower()` here; fall back to the table's
+                // "other external themes" branch instead of panicking.
+                values.insert("theme".into(), Value::String("light".into()));
+                if accent_missing {
+                    values.insert("accent_color".into(), Value::String(DEFAULT_ACCENT.into()));
+                }
+                changed = true;
+                warnings.push("settings theme is not a string; using \"light\"".into());
+            }
+        }
+    } else {
+        // Python detects the Windows app theme; the core keeps the default.
+        warnings.push(
+            "theme is unset; the UI keeps the default until Python detects the system theme".into(),
+        );
+    }
+    if let Value::String(accent) = &old_accent {
+        if accent.chars().count() == 7 && accent.starts_with('#') {
+            values.insert("accent_color".into(), Value::String(accent.clone()));
+        }
+    }
+
+    let ipset_valid = raw
+        .get("zapret_ipset_mode")
+        .and_then(Value::as_str)
+        .map(|mode| IPSET_MODES.contains(&mode))
+        .unwrap_or(false);
+    if !ipset_valid {
+        values.insert("zapret_ipset_mode".into(), Value::String("loaded".into()));
+        changed = true;
+    }
+
+    let raw_game = raw.get("zapret_game_filter_mode").cloned();
+    match raw_game.as_ref().and_then(Value::as_str) {
+        // `all` and `tcpudp` both land on `tcpudp`, and Python marks the file
+        // as changed even when the value already matches.
+        Some("all") | Some("tcpudp") => {
+            values.insert(
+                "zapret_game_filter_mode".into(),
+                Value::String("tcpudp".into()),
+            );
+            changed = true;
+        }
+        Some("auto") => {
+            values.insert(
+                "zapret_game_filter_mode".into(),
+                Value::String("disabled".into()),
+            );
+            changed = true;
+        }
+        Some("disabled") | Some("tcp") | Some("udp") => {}
+        _ => {
+            values.insert(
+                "zapret_game_filter_mode".into(),
+                Value::String("disabled".into()),
+            );
+            changed = true;
+        }
+    }
+
+    if raw.get("selected_runtime_mode").and_then(Value::as_str) != Some("zapret") {
+        values.insert(
+            "selected_runtime_mode".into(),
+            Value::String("zapret".into()),
+        );
+        changed = true;
+    }
+
+    let raw_ws_mode = raw.get("youtube_ws_mode").cloned().unwrap_or(Value::Null);
+    let normalized_ws_mode = normalize_youtube_ws_mode(&raw_ws_mode);
+    let raw_ws_text = if py_truthy(&raw_ws_mode) {
+        py_str(&raw_ws_mode)
+    } else {
+        String::new()
+    };
+    let known_ws_mode = YOUTUBE_WS_MODES.contains(&raw_ws_text.trim().to_lowercase().as_str());
+    values.insert("youtube_ws_mode".into(), Value::String(normalized_ws_mode));
+    if !known_ws_mode {
+        // An unknown or missing mode falls back to the default and is persisted;
+        // a valid value with unusual casing is normalized in memory only.
+        changed = true;
+    }
+
+    // Keep the backup count inside the slider range.
+    let keep_raw = values
+        .get("update_backup_keep_count")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let keep = py_int(&keep_raw).unwrap_or(2).clamp(1, 5);
+    if !py_equals_int(&keep_raw, keep) {
+        values.insert("update_backup_keep_count".into(), Value::from(keep));
+        changed = true;
+    }
+
+    let dc_raw = values.get("tg_proxy_dc_ip").cloned().unwrap_or(Value::Null);
+    let dc_text = if py_truthy(&dc_raw) {
+        py_str(&dc_raw)
+    } else {
+        String::new()
+    };
+    let dc_text = dc_text.trim().to_string();
+    let dc_tokens = dc_text.replace('\n', ",");
+    let mut dc_present: Vec<&str> = Vec::new();
+    for part in dc_tokens.split(',') {
+        let token = part.trim();
+        if !token.is_empty() && token.contains(':') {
+            dc_present.push(token.split(':').next().unwrap_or(""));
+        }
+    }
+    if !dc_present.contains(&"2") && dc_present.contains(&"4") {
+        values.insert("tg_proxy_dc_ip".into(), Value::String(DEFAULT_DC_IP.into()));
+        changed = true;
+    }
+
+    let raw_service_ids = raw
+        .get("selected_service_ids")
+        .cloned()
+        .unwrap_or(Value::Array(Vec::new()));
+    match raw_service_ids {
+        Value::Array(items) => {
+            let migrated = migrate_service_ids(&items);
+            let migrated_values: Vec<Value> = migrated.iter().cloned().map(Value::String).collect();
+            let current = values
+                .get("selected_service_ids")
+                .cloned()
+                .unwrap_or(Value::Array(Vec::new()));
+            if Value::Array(migrated_values.clone()) != current {
+                values.insert("selected_service_ids".into(), Value::Array(migrated_values));
+                changed = true;
+            }
+            if migrated.iter().any(|item| item == "fortnite") && apply_fortnite_modes(values) {
+                changed = true;
+            }
+        }
+        _ => {
+            values.insert("selected_service_ids".into(), Value::Array(Vec::new()));
+            changed = true;
+        }
+    }
+
+    changed
+}
+
+/// Component defaults from `components.json`, `None` when the file is not a list.
+fn read_component_defaults(settings_path: &Path) -> Option<Vec<Value>> {
+    let components_path = settings_path.parent()?.join("components.json");
+    let Some(text) = read_settings_text(&components_path) else {
+        // Missing or unreadable file: Python's `read_json(..., default=[])`.
+        return Some(Vec::new());
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Array(items)) => Some(items),
+        Ok(_) => None,
+        Err(_) => Some(Vec::new()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Store
+// ---------------------------------------------------------------------------
+
 /// Settings file facade with tolerant loading and atomic saving.
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
     path: PathBuf,
     settings: AppSettings,
+    values: Map<String, Value>,
     warnings: Vec<String>,
 }
 
 impl SettingsStore {
+    /// Open without touching the file (the supervisor writes lazily).
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
-        let (settings, warnings) = load_tolerant(&path)?;
+        let loaded = analyze_settings(&path)?;
         Ok(Self {
             path,
-            settings,
-            warnings,
+            settings: AppSettings::from_values(&loaded.values),
+            values: loaded.values,
+            warnings: loaded.warnings,
         })
     }
 
@@ -280,20 +894,27 @@ impl SettingsStore {
         &self.settings
     }
 
+    /// Raw values after migrations, including any tolerated type mismatches.
+    pub fn values(&self) -> &Map<String, Value> {
+        &self.values
+    }
+
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
 
     pub fn reload(&mut self) -> Result<()> {
-        let (settings, warnings) = load_tolerant(&self.path)?;
-        self.settings = settings;
-        self.warnings = warnings;
+        let loaded = analyze_settings(&self.path)?;
+        self.settings = AppSettings::from_values(&loaded.values);
+        self.values = loaded.values;
+        self.warnings = loaded.warnings;
         Ok(())
     }
 
     pub fn update<F: FnOnce(&mut AppSettings)>(&mut self, change: F) -> Result<&AppSettings> {
         change(&mut self.settings);
         self.settings.normalize();
+        self.values = self.settings.to_values().unwrap_or_default();
         self.save()?;
         Ok(&self.settings)
     }
@@ -301,94 +922,76 @@ impl SettingsStore {
     /// Save with the same "temp file + replace, fall back to in-place" strategy
     /// as `StorageManager.write_json`, so a locked file never loses settings.
     pub fn save(&self) -> Result<()> {
-        let payload = serde_json::to_vec_pretty(&self.settings)
-            .map_err(|error| CoreError::Other(error.to_string()))?;
-        let mut bytes = payload;
-        bytes.push(b'\n');
-        write_atomic(&self.path, &bytes)
+        write_settings_file(&self.path, &self.values)
     }
 }
 
-fn load_tolerant(path: &Path) -> Result<(AppSettings, Vec<String>)> {
-    if !path.exists() {
-        return Ok((AppSettings::default(), Vec::new()));
-    }
-    let raw = std::fs::read_to_string(path).map_err(|error| CoreError::io(path, error))?;
-    if raw.trim().is_empty() {
-        return Ok((
-            AppSettings::default(),
-            vec!["settings file is empty".into()],
-        ));
-    }
-    let value: Value = match serde_json::from_str(&raw) {
-        Ok(value) => value,
-        Err(error) => {
-            backup_invalid(path);
-            return Ok((
-                AppSettings::default(),
-                vec![format!("settings.json is not valid JSON: {error}")],
-            ));
-        }
-    };
-    let Some(object) = value.as_object() else {
-        backup_invalid(path);
-        return Ok((
-            AppSettings::default(),
-            vec!["settings.json root is not an object".into()],
-        ));
-    };
-
-    let mut warnings = Vec::new();
-    let mut merged = serde_json::to_value(AppSettings::default())
-        .map_err(|error| CoreError::Other(error.to_string()))?
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-
-    for key in AppSettings::known_keys() {
-        let Some(incoming) = object.get(&key) else {
-            continue;
-        };
-        merged.insert(key.clone(), incoming.clone());
-        if serde_json::from_value::<AppSettings>(Value::Object(merged.clone())).is_err() {
-            // Wrong type for this key: keep the default and remember it.
-            let default_value = serde_json::to_value(AppSettings::default())
-                .ok()
-                .and_then(|value| value.get(&key).cloned());
-            match default_value {
-                Some(value) => {
-                    merged.insert(key.clone(), value);
-                }
-                None => {
-                    merged.remove(&key);
-                }
-            }
-            warnings.push(format!(
-                "settings key {key:?} has an unexpected type; default kept"
-            ));
-        }
-    }
-
-    let mut settings: AppSettings = serde_json::from_value(Value::Object(merged))
+fn write_settings_file(path: &Path, values: &Map<String, Value>) -> Result<()> {
+    let text = serde_json::to_string_pretty(&Value::Object(values.clone()))
         .map_err(|error| CoreError::Other(error.to_string()))?;
-    if settings.normalize() {
-        warnings.push("settings were normalized on load".into());
-    }
-    Ok((settings, warnings))
+    let newline = settings_newline();
+    let mut bytes = if newline == "\r\n" {
+        text.replace('\n', "\r\n").into_bytes()
+    } else {
+        text.into_bytes()
+    };
+    bytes.extend_from_slice(newline.as_bytes());
+    write_atomic(path, &bytes)
 }
 
-fn backup_invalid(path: &Path) {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_secs())
-        .unwrap_or_default();
-    let backup = path.with_file_name(format!(
-        "{}.invalid-{stamp}.bak",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("settings.json")
-    ));
+/// Line ending the file is written with.
+///
+/// `StorageManager.write_json` opens the file in text mode, so Python produces
+/// the host convention (CRLF on Windows, LF elsewhere). Following the same rule
+/// keeps a Rust rewrite byte-identical to a Python rewrite of the same file.
+fn settings_newline() -> &'static str {
+    if std::env::consts::OS == "windows" {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+/// Copy a damaged settings file next to the original, like
+/// `StorageManager._backup_invalid_json` (`<name>.<reason>-<stamp>.bak`).
+fn backup_invalid(path: &Path, reason: &str) {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("settings.json");
+    let backup = path.with_file_name(format!("{name}.{reason}-{}.bak", utc_stamp()));
     let _ = std::fs::copy(path, backup);
+}
+
+fn utc_stamp() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let seconds = now.as_secs() as i64;
+    let micros = now.subsec_micros();
+    let days = seconds.div_euclid(86_400);
+    let rest = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}-{micros:06}",
+        rest / 3600,
+        (rest % 3600) / 60,
+        rest % 60
+    )
+}
+
+/// Howard Hinnant's `civil_from_days`.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 /// Write bytes to `path` atomically where the filesystem allows it.
@@ -472,15 +1075,19 @@ mod tests {
     }
 
     #[test]
-    fn wrong_type_falls_back_to_default() {
+    fn wrong_type_is_preserved_in_values_and_default_in_model() {
         let dir = temp_dir("badtype");
         let path = dir.join("settings.json");
         std::fs::write(&path, r#"{"tg_proxy_port":"not-a-port","theme":"dark"}"#).unwrap();
 
+        let loaded = analyze_settings(&path).unwrap();
+        assert_eq!(
+            loaded.values.get("tg_proxy_port"),
+            Some(&Value::String("not-a-port".into()))
+        );
         let store = SettingsStore::open(&path).unwrap();
         assert_eq!(store.get().tg_proxy_port, 1443);
         assert_eq!(store.get().theme, "dark");
-        assert!(!store.warnings().is_empty());
     }
 
     #[test]
@@ -488,5 +1095,101 @@ mod tests {
         assert_eq!(parse_dc_ids(""), vec![2, 4]);
         assert_eq!(parse_dc_ids("4:149.154.167.91"), vec![4]);
         assert_eq!(parse_dc_ids("1:1.2.3.4\n2:5.6.7.8"), vec![1, 2]);
+    }
+
+    #[test]
+    fn legacy_themes_follow_python_table() {
+        assert_eq!(
+            migrate_legacy_theme("midnight"),
+            Some(("dark", DEFAULT_ACCENT))
+        );
+        assert_eq!(
+            migrate_legacy_theme("Light Blue"),
+            Some(("light", LIGHT_BLUE_ACCENT))
+        );
+        assert_eq!(
+            migrate_legacy_theme("night"),
+            Some(("dark", DEFAULT_ACCENT))
+        );
+        assert_eq!(migrate_legacy_theme("OLED"), Some(("oled", DEFAULT_ACCENT)));
+        assert_eq!(
+            migrate_legacy_theme("solarized"),
+            Some(("light", DEFAULT_ACCENT))
+        );
+        assert_eq!(migrate_legacy_theme("dark"), None);
+        assert_eq!(migrate_legacy_theme("light"), None);
+        assert_eq!(migrate_legacy_theme("oled"), None);
+    }
+
+    #[test]
+    fn fortnite_rules_force_modes() {
+        let mut values = AppSettings::to_values(&AppSettings::default()).unwrap();
+        values.insert("zapret_ipset_mode".into(), Value::String("none".into()));
+        values.insert(
+            "zapret_game_filter_mode".into(),
+            Value::String("tcp".into()),
+        );
+        assert!(apply_fortnite_modes(&mut values));
+        assert_eq!(
+            values.get("zapret_ipset_mode").and_then(Value::as_str),
+            Some("any")
+        );
+        assert_eq!(
+            values
+                .get("zapret_game_filter_mode")
+                .and_then(Value::as_str),
+            Some("tcpudp")
+        );
+        assert!(!apply_fortnite_modes(&mut values));
+    }
+
+    #[test]
+    fn steam_and_twitch_follow_the_catalog_filter() {
+        let items = vec![
+            Value::String("steam".into()),
+            Value::String("twitch".into()),
+            Value::String("youtube".into()),
+            Value::String(" bogus ".into()),
+            Value::String(" discord ".into()),
+            Value::Number(5.into()),
+        ];
+        assert_eq!(migrate_service_ids(&items), vec!["youtube", "discord"]);
+    }
+
+    #[test]
+    fn save_drops_unknown_keys_and_fills_missing_ones() {
+        let dir = temp_dir("save");
+        let path = dir.join("settings.json");
+        let warnings = save_settings_json(&path, r#"{"theme":"dark","extra":1}"#).unwrap();
+        assert!(warnings.iter().any(|item| item.contains("extra")));
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.get("theme").unwrap(), "dark");
+        assert!(saved.get("extra").is_none());
+        assert_eq!(saved.get("tg_proxy_port").unwrap(), &Value::from(1443u64));
+    }
+
+    #[test]
+    fn save_rejects_invalid_json() {
+        let dir = temp_dir("save-invalid");
+        let path = dir.join("settings.json");
+        assert!(save_settings_json(&path, "{not json").is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn invalid_json_is_backed_up_next_to_the_file() {
+        let dir = temp_dir("backup");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{oops").unwrap();
+        let loaded = analyze_settings(&path).unwrap();
+        assert!(loaded.changed);
+        let backups: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.to_string_lossy().contains(".invalid-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), "{oops");
     }
 }

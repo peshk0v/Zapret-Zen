@@ -1,11 +1,15 @@
 ﻿from __future__ import annotations
 
+import json
 import locale
+import logging
 import sys
 from collections.abc import Callable
 from dataclasses import asdict
+from typing import Any
 
 from zapret_zen.domain import AppSettings
+from zapret_zen.services import core_bridge
 from zapret_zen.services.service_catalog import SERVICE_PRESET_IDS
 from zapret_zen.services.storage import StorageManager
 from zapret_zen.services.zapret_v2_state import (
@@ -17,6 +21,8 @@ from zapret_zen.services.zapret_v2_state import (
 
 if sys.platform.startswith("win"):
     import winreg
+
+logger = logging.getLogger(__name__)
 
 
 class SettingsManager:
@@ -36,6 +42,76 @@ class SettingsManager:
             pass
 
     def load(self) -> AppSettings:
+        if core_bridge.enabled():
+            settings = self._load_with_rust()
+            if settings is not None:
+                return settings
+        return self._load_with_python()
+
+    def _load_with_rust(self) -> AppSettings | None:
+        """Загрузка через ``zapret_zen_core.settings_load_json``.
+
+        Rust выполняет миграции и, если нужно, переписывает файл
+        (``SettingsManager.load()``). Определение языка и темы ОС остаётся здесь:
+        ядро не знает про Windows и локаль, поэтому для отсутствующих ключей
+        оно оставляет значения по умолчанию.
+        """
+        raw = self._read_raw()
+        payload = core_bridge.settings_load_json(str(self._settings_path))
+        if not isinstance(payload, str):
+            logger.warning(
+                "settings: Rust load unavailable for %s, using the Python loader",
+                self._settings_path,
+            )
+            return None
+        try:
+            values = json.loads(payload)
+        except ValueError as exc:
+            logger.warning("settings: Rust load returned invalid JSON (%s), using Python", exc)
+            return None
+        if not isinstance(values, dict):
+            logger.warning("settings: Rust load returned %s, using Python", type(values).__name__)
+            return None
+
+        allowed = {field.name for field in AppSettings.__dataclass_fields__.values()}
+        filtered = {key: value for key, value in values.items() if key in allowed}
+        try:
+            settings = AppSettings(**filtered)
+        except TypeError as exc:
+            logger.warning("settings: Rust payload does not fit AppSettings (%s), using Python", exc)
+            return None
+
+        changed = False
+        if not raw.get("language"):
+            settings.language = self._detect_system_language()
+            changed = True
+        if not raw.get("theme"):
+            settings.theme = self._detect_system_theme()
+            changed = True
+        if changed:
+            self._write_settings(settings)
+        return settings
+
+    def _read_raw(self) -> dict[str, Any]:
+        """Сырой объект настроек без побочных эффектов.
+
+        Нужен только чтобы понять, есть ли в файле ``language``/``theme``:
+        миграции и резервные копии делает Rust, повторный
+        ``StorageManager.read_json`` создал бы второй ``.bak``.
+        """
+        try:
+            text = self._settings_path.read_text(encoding="utf-8-sig")
+        except OSError:
+            return {}
+        if not text.strip():
+            return {}
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _load_with_python(self) -> AppSettings:
         raw = self.storage.read_json(self._settings_path, default={}) or {}
         allowed = {field.name for field in AppSettings.__dataclass_fields__.values()}
         raw = {key: value for key, value in raw.items() if key in allowed}
@@ -198,12 +274,30 @@ class SettingsManager:
         return self._settings
 
     def save(self) -> None:
-        self.storage.write_json(self._settings_path, asdict(self._settings))
+        self._write_settings(self._settings)
         for cb in self._on_save_callbacks:
             try:
                 cb()
             except Exception:
                 pass
+
+    def _write_settings(self, settings: AppSettings) -> None:
+        """Записать настройки; Rust-путь, при отказе — ``StorageManager``."""
+        payload = asdict(settings)
+        if core_bridge.enabled():
+            warnings = core_bridge.settings_save_json(
+                str(self._settings_path),
+                json.dumps(payload, ensure_ascii=False),
+            )
+            if isinstance(warnings, str):
+                if warnings.strip():
+                    logger.warning("settings: Rust save warnings: %s", warnings)
+                return
+            logger.warning(
+                "settings: Rust save failed for %s, writing with the Python storage",
+                self._settings_path,
+            )
+        self.storage.write_json(self._settings_path, payload)
 
     def _detect_system_language(self) -> str:
         if sys.platform.startswith("win"):

@@ -1,0 +1,14 @@
+{
+  "theme": "oled",
+  "language": "en",
+  "component_selection_initialized": true,
+  "unknown_root_key": {
+    "a": 1
+  },
+  "legacy_theme": "midnight",
+  "zapret_ipset_mode": "any",
+  "zapret_game_filter_mode": "udp",
+  "selected_runtime_mode": "zapret",
+  "youtube_ws_mode": "disabled",
+  "selected_service_ids": ["youtube", "steam", "twitch", "bogus"]
+}
