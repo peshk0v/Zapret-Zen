@@ -246,6 +246,39 @@ def prepare_runtime(
     return _invoke("prepare_runtime", (paths_json, settings_json), fallback)
 
 
+def compose_command(
+    paths_json: str,
+    settings_json: str,
+    script_name: str,
+    dialect: str,
+    options_json: str = "{}",
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Compile a zapret2 strategy into the JSON command plan.
+
+    The plan contains ``executable``, ``argv``, ``capture`` and ``warnings``.
+    ``None`` means the Rust path is disabled, the module is stale, or the call
+    failed; the caller must use its Python implementation.
+    """
+    return _invoke(
+        "compose_command",
+        (paths_json, settings_json, str(script_name), str(dialect), options_json),
+        fallback,
+    )
+
+
+def serialize_settings(settings: Any) -> str:
+    """Serialize an ``AppSettings`` dataclass (or mapping) for the Rust core."""
+    if dataclasses.is_dataclass(settings):
+        payload = dataclasses.asdict(settings)
+    elif isinstance(settings, Mapping):
+        payload = dict(settings)
+    else:
+        payload = dict(vars(settings))
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def read_collection(
     paths_json: str,
     kind: str,

@@ -12,6 +12,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use zen_core::collections::Collections;
+use zen_core::command as command_compiler;
 use zen_core::lists;
 use zen_core::ports;
 use zen_core::runtime;
@@ -113,6 +114,28 @@ fn action_source(action: &str) -> &'static str {
     action_error_source(action)
 }
 
+/// Compile a zapret2 strategy into `{executable, argv, capture, warnings}`.
+///
+/// `dialect` is `windows` or `linux`; `options_json` carries the active runtime
+/// directories, VPN context and the Linux `--qnum`/`nfqws2` path.
+#[pyfunction]
+fn compose_command(
+    paths_json: &str,
+    settings_json: &str,
+    script_name: &str,
+    dialect: &str,
+    options_json: &str,
+) -> PyResult<String> {
+    command_compiler::compose_command(
+        paths_json,
+        settings_json,
+        script_name,
+        dialect,
+        options_json,
+    )
+    .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
 /// Build the active zapret runtime and return the JSON plan.
 ///
 /// `settings_json` is the `AppSettings` object plus the selection hints
@@ -191,6 +214,7 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(settings_save_json, module)?)?;
     module.add_function(wrap_pyfunction!(apply_hosts_block, module)?)?;
     module.add_function(wrap_pyfunction!(action_source, module)?)?;
+    module.add_function(wrap_pyfunction!(compose_command, module)?)?;
     module.add_function(wrap_pyfunction!(prepare_runtime, module)?)?;
     module.add_function(wrap_pyfunction!(read_collection, module)?)?;
     module.add_function(wrap_pyfunction!(write_collection, module)?)?;

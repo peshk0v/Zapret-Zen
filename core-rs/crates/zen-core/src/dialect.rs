@@ -1,0 +1,537 @@
+//! Dialect translation: one `CommandPlan`, two engines.
+//!
+//! `winws2` (Windows) takes the capture ports in `--wf-*` arguments. `nfqws2`
+//! (Linux) gets packets from netfilter, so the same ports must be returned as a
+//! `CapturePlan` for the firewall layer, `--wf-*` must leave `argv`, and the
+//! engine needs a `--qnum` queue number.
+//!
+//! The translation itself is a data table (`TRANSLATION_RULES`); adding an
+//! argument means adding a rule, not another `if`.
+
+use std::path::PathBuf;
+
+use crate::command::{CaptureField, CapturePlan, CommandPlan};
+use crate::error::{CoreError, Result};
+use crate::ports::{self, PortRange};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    Windows,
+    Linux,
+}
+
+impl Dialect {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "windows" | "win" => Ok(Self::Windows),
+            "linux" | "unix" => Ok(Self::Linux),
+            other => Err(CoreError::InvalidInput(format!(
+                "unsupported dialect: {other}"
+            ))),
+        }
+    }
+
+    /// Separator used when expanding `%~dp0`-style variables in a `.bat`.
+    pub fn separator(self) -> char {
+        match self {
+            Self::Windows => '\\',
+            Self::Linux => '/',
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DialectOptions {
+    pub qnum: Option<u16>,
+    pub nfqws2_path: Option<PathBuf>,
+    pub base_dir: Option<PathBuf>,
+    pub check_paths: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Capture(CaptureField),
+    RawPart,
+    PathValue,
+    Keep,
+    DropWindowsOnly,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Matcher {
+    Prefix(&'static str),
+    Exact(&'static str),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TranslationRule {
+    matcher: Matcher,
+    action: Action,
+}
+
+/// How every argument class is treated for `nfqws2`.
+///
+/// Order matters: the `--wf-` catch-all comes after the four directions and
+/// the raw-part rule, so it only catches Windows-only leftovers such as
+/// `--wf-tcp-empty`.
+const TRANSLATION_RULES: &[TranslationRule] = &[
+    rule_prefix("--wf-tcp-out=", Action::Capture(CaptureField::TcpOut)),
+    rule_prefix("--wf-udp-out=", Action::Capture(CaptureField::UdpOut)),
+    rule_prefix("--wf-tcp-in=", Action::Capture(CaptureField::TcpIn)),
+    rule_prefix("--wf-udp-in=", Action::Capture(CaptureField::UdpIn)),
+    rule_prefix("--wf-raw-part=", Action::RawPart),
+    rule_prefix("--wf-", Action::DropWindowsOnly),
+    rule_prefix("--lua-init=", Action::PathValue),
+    rule_prefix("--hostlist=", Action::PathValue),
+    rule_prefix("--hostlist-exclude=", Action::PathValue),
+    rule_prefix("--ipset=", Action::PathValue),
+    rule_prefix("--ipset-exclude=", Action::PathValue),
+    rule_prefix("--filter-tcp=", Action::Keep),
+    rule_prefix("--filter-udp=", Action::Keep),
+    rule_prefix("--filter-l7=", Action::Keep),
+    rule_prefix("--payload=", Action::Keep),
+    rule_prefix("--template=", Action::Keep),
+    rule_prefix("--import=", Action::Keep),
+    rule_prefix("--lua-desync=", Action::Keep),
+    rule_prefix("--blob=", Action::Keep),
+    rule_prefix("--in-range=", Action::Keep),
+    rule_prefix("--out-range=", Action::Keep),
+    rule_prefix("--hostlist-domains=", Action::Keep),
+    rule_prefix("--ipcache-hostname=", Action::Keep),
+    rule_prefix("--name=", Action::Keep),
+    rule_prefix("--qnum=", Action::Keep),
+    rule_exact("--new", Action::Keep),
+];
+
+const fn rule_prefix(prefix: &'static str, action: Action) -> TranslationRule {
+    TranslationRule {
+        matcher: Matcher::Prefix(prefix),
+        action,
+    }
+}
+
+const fn rule_exact(value: &'static str, action: Action) -> TranslationRule {
+    TranslationRule {
+        matcher: Matcher::Exact(value),
+        action,
+    }
+}
+
+fn classify(argument: &str) -> Action {
+    for rule in TRANSLATION_RULES {
+        let matched = match rule.matcher {
+            Matcher::Prefix(prefix) => argument.starts_with(prefix),
+            Matcher::Exact(value) => argument == value,
+        };
+        if matched {
+            return rule.action;
+        }
+    }
+    Action::Unknown
+}
+
+fn split_value(argument: &str) -> (&str, &str) {
+    argument.split_once('=').unwrap_or((argument, ""))
+}
+
+fn capture_port_value(capture: &mut CapturePlan, field: CaptureField, argument: &str) {
+    let (_, value) = split_value(argument);
+    capture.add(field, ports::parse_port_ranges(value));
+}
+
+fn strip_outer_parens(mut value: &str) -> &str {
+    loop {
+        let trimmed = value.trim();
+        if !trimmed.starts_with('(') || !trimmed.ends_with(')') {
+            return trimmed;
+        }
+        let mut depth = 0_i32;
+        let mut closes_outer = false;
+        for (index, ch) in trimmed.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && index + ch.len_utf8() == trimmed.len() {
+                        closes_outer = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !closes_outer {
+            return trimmed;
+        }
+        value = &trimmed[1..trimmed.len() - 1];
+    }
+}
+
+/// Best-effort conversion of a WinDivert expression to a port direction.
+///
+/// Only the simple `tcp.DstPort == 443` / `tcp.DstPort in {80, 443}` forms are
+/// reduced. Everything else stays a warning: guessing would silently create
+/// firewall rules for the wrong traffic.
+fn reduce_raw_part(value: &str) -> Option<(CaptureField, Vec<PortRange>)> {
+    let expression = strip_outer_parens(value);
+    let lowered = expression.to_ascii_lowercase();
+    let (lhs, rhs) = if let Some((left, right)) = expression.split_once("==") {
+        (left.trim().to_ascii_lowercase(), right.trim().to_string())
+    } else {
+        let index = lowered.find(" in ")?;
+        let left = expression[..index].trim().to_ascii_lowercase();
+        let right = expression[index + 4..]
+            .trim()
+            .trim_start_matches('{')
+            .trim_end_matches('}')
+            .to_string();
+        (left, right)
+    };
+    let field = match lhs.as_str() {
+        "tcp.dstport" => CaptureField::TcpOut,
+        "udp.dstport" => CaptureField::UdpOut,
+        "tcp.srcport" => CaptureField::TcpIn,
+        "udp.srcport" => CaptureField::UdpIn,
+        _ => return None,
+    };
+    let ranges = ports::parse_port_ranges(&rhs);
+    if ranges.is_empty() {
+        None
+    } else {
+        Some((field, ranges))
+    }
+}
+
+fn is_absolute_path(value: &str) -> bool {
+    value.starts_with('/')
+        || (value.len() >= 3
+            && value.as_bytes()[0].is_ascii_alphabetic()
+            && value.as_bytes()[1] == b':'
+            && value.as_bytes()[2] == b'/')
+}
+
+fn normalize_path_argument(
+    argument: &str,
+    options: &DialectOptions,
+    warnings: &mut Vec<String>,
+) -> String {
+    let (key, value) = split_value(argument);
+    let (at, raw_path) = match value.strip_prefix('@') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    let raw_path = raw_path.trim_matches('"');
+    let normalized = raw_path.replace('\\', "/");
+    if options.check_paths {
+        let candidate = PathBuf::from(&normalized);
+        let resolved = if is_absolute_path(&normalized) {
+            candidate
+        } else if let Some(base_dir) = &options.base_dir {
+            base_dir.join(&normalized)
+        } else {
+            candidate
+        };
+        if !resolved.exists() {
+            warnings.push(format!("path argument does not exist: {normalized}"));
+        }
+    }
+    let at = if at { "@" } else { "" };
+    format!("{key}={at}{normalized}")
+}
+
+fn has_qnum(argv: &[String]) -> bool {
+    argv.iter().any(|argument| argument.starts_with("--qnum="))
+}
+
+fn translate_linux(mut plan: CommandPlan, options: &DialectOptions) -> CommandPlan {
+    let mut warnings = plan.warnings.clone();
+    let mut capture = plan.capture.clone();
+    capture.raw_parts.clear();
+    let mut argv = Vec::with_capacity(plan.argv.len() + 1);
+
+    for argument in &plan.argv {
+        match classify(argument) {
+            Action::Capture(field) => capture_port_value(&mut capture, field, argument),
+            Action::RawPart => {
+                let (_, value) = split_value(argument);
+                match reduce_raw_part(value) {
+                    Some((field, ranges)) => capture.add(field, ranges),
+                    None => warnings.push(format!(
+                        "--wf-raw-part is Windows-only and cannot be reduced to ports: {argument}"
+                    )),
+                }
+            }
+            Action::PathValue => {
+                argv.push(normalize_path_argument(argument, options, &mut warnings));
+            }
+            Action::Keep => argv.push(argument.clone()),
+            Action::DropWindowsOnly => warn_dropped(&mut warnings, argument),
+            Action::Unknown => {
+                warnings.push(format!("unknown argument kept as is: {argument}"));
+                argv.push(argument.clone());
+            }
+        }
+    }
+
+    if !has_qnum(&argv) {
+        match options.qnum {
+            Some(qnum) => argv.insert(0, format!("--qnum={qnum}")),
+            None => warnings.push(
+                "--qnum was not provided; nfqws2 will not receive a queue number".to_string(),
+            ),
+        }
+    }
+
+    plan.executable = options
+        .nfqws2_path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(crate::command::NFQWS2_EXE));
+    if let Some(path) = &options.nfqws2_path {
+        if !path.exists() {
+            warnings.push(format!(
+                "nfqws2 executable does not exist: {}",
+                path.display()
+            ));
+        }
+    }
+    plan.argv = argv;
+    plan.capture = capture;
+    plan.warnings = warnings;
+    plan
+}
+
+fn warn_dropped(warnings: &mut Vec<String>, argument: &str) {
+    warnings.push(format!(
+        "Windows-only argument dropped for nfqws2: {argument}"
+    ));
+}
+
+/// Translate a completed command plan for the requested engine.
+pub fn translate(plan: CommandPlan, dialect: Dialect, options: &DialectOptions) -> CommandPlan {
+    match dialect {
+        Dialect::Windows => plan,
+        Dialect::Linux => translate_linux(plan, options),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn plan(argv: &[&str]) -> CommandPlan {
+        let argv: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
+        CommandPlan {
+            executable: PathBuf::from("winws2.exe"),
+            capture: CapturePlan::from_argv(&argv),
+            argv,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn options() -> DialectOptions {
+        DialectOptions {
+            qnum: Some(200),
+            nfqws2_path: None,
+            base_dir: None,
+            check_paths: false,
+        }
+    }
+
+    #[test]
+    fn dialect_names_are_parsed() {
+        assert_eq!(Dialect::parse("Windows").unwrap(), Dialect::Windows);
+        assert_eq!(Dialect::parse("LINUX").unwrap(), Dialect::Linux);
+        assert!(Dialect::parse("bsd").is_err());
+        assert_eq!(Dialect::Windows.separator(), '\\');
+        assert_eq!(Dialect::Linux.separator(), '/');
+    }
+
+    #[test]
+    fn windows_keeps_every_argument_untouched() {
+        let input = plan(&["--wf-tcp-out=80,443", "--filter-tcp=443", "--new"]);
+        let translated = translate(input.clone(), Dialect::Windows, &options());
+        assert_eq!(translated, input);
+    }
+
+    #[test]
+    fn every_translation_rule_matches_a_sample() {
+        for rule in TRANSLATION_RULES {
+            let sample = match rule.matcher {
+                Matcher::Exact(value) => value.to_string(),
+                Matcher::Prefix(prefix) => format!("{prefix}1"),
+            };
+            assert_eq!(classify(&sample), rule.action, "rule for {sample}");
+        }
+        assert_eq!(classify("--dpi-desync=split2"), Action::Unknown);
+    }
+
+    #[test]
+    fn linux_moves_capture_ports_out_of_argv_and_adds_qnum() {
+        let input = plan(&[
+            "--wf-tcp-out=80,443",
+            "--wf-udp-out=443-500",
+            "--wf-tcp-in=8080",
+            "--wf-udp-in=9000-9001",
+            "--filter-tcp=443",
+            "--lua-desync=multisplit:pos=1",
+            "--new",
+        ]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert_eq!(translated.argv[0], "--qnum=200");
+        assert!(!translated.argv.iter().any(|arg| arg.starts_with("--wf-")));
+        assert!(translated.argv.contains(&"--filter-tcp=443".to_string()));
+        assert!(
+            translated
+                .argv
+                .contains(&"--lua-desync=multisplit:pos=1".to_string())
+        );
+        assert_eq!(translated.executable, PathBuf::from("nfqws2"));
+        assert_eq!(translated.capture.tcp_out, vec![(80, 80), (443, 443)]);
+        assert_eq!(translated.capture.udp_out, vec![(443, 500)]);
+        assert_eq!(translated.capture.tcp_in, vec![(8080, 8080)]);
+        assert_eq!(translated.capture.udp_in, vec![(9000, 9001)]);
+        assert!(translated.warnings.is_empty());
+    }
+
+    #[test]
+    fn linux_uses_the_externally_provided_nfqws2_path() {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("zen-nfqws2-{}-{id}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let mut dialect_options = options();
+        dialect_options.nfqws2_path = Some(path.clone());
+        let translated = translate(plan(&["--new"]), Dialect::Linux, &dialect_options);
+        assert_eq!(translated.executable, path);
+        assert!(
+            !translated
+                .warnings
+                .iter()
+                .any(|line| line.contains("does not exist"))
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn linux_drops_windows_only_switches_with_a_warning() {
+        let input = plan(&["--wf-tcp-empty=1", "--new"]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert_eq!(translated.argv, vec!["--qnum=200", "--new"]);
+        assert!(translated.warnings[0].contains("--wf-tcp-empty=1"));
+    }
+
+    #[test]
+    fn raw_part_is_reduced_to_ports_when_possible() {
+        let input = plan(&[
+            "--wf-raw-part=((tcp.DstPort == 443))",
+            "--wf-raw-part=udp.SrcPort in {9000 9001}",
+            "--new",
+        ]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert_eq!(translated.capture.tcp_out, vec![(443, 443)]);
+        assert_eq!(translated.capture.udp_in, vec![(9000, 9000), (9001, 9001)]);
+        assert!(translated.capture.raw_parts.is_empty());
+        assert!(translated.warnings.is_empty());
+    }
+
+    #[test]
+    fn vpn_raw_part_is_dropped_with_a_warning() {
+        let input = plan(&["--wf-raw-part=((ifIdx != 3 and subIfIdx != 3))", "--new"]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert!(
+            !translated
+                .argv
+                .iter()
+                .any(|arg| arg.contains("--wf-raw-part"))
+        );
+        assert!(translated.capture.raw_parts.is_empty());
+        assert!(translated.warnings[0].contains("cannot be reduced to ports"));
+    }
+
+    #[test]
+    fn unknown_arguments_survive_with_a_warning() {
+        let input = plan(&["--dpi-desync=split2", "--new"]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert!(translated.argv.contains(&"--dpi-desync=split2".to_string()));
+        assert!(translated.warnings[0].contains("unknown argument"));
+    }
+
+    #[test]
+    fn path_arguments_use_forward_slashes_and_are_checked() {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!("zen-dialect-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("lua")).unwrap();
+        std::fs::write(base.join("lua").join("blobs.lua"), b"").unwrap();
+
+        let input = plan(&[
+            "--lua-init=@lua\\blobs.lua",
+            "--hostlist=missing\\list.txt",
+            "--hostlist-domains=example.com",
+            "--new",
+        ]);
+        let dialect_options = DialectOptions {
+            qnum: Some(200),
+            nfqws2_path: None,
+            base_dir: Some(base.clone()),
+            check_paths: true,
+        };
+        let translated = translate(input, Dialect::Linux, &dialect_options);
+        assert!(
+            translated
+                .argv
+                .contains(&"--lua-init=@lua/blobs.lua".to_string())
+        );
+        assert!(
+            translated
+                .argv
+                .contains(&"--hostlist=missing/list.txt".to_string())
+        );
+        assert!(
+            translated
+                .argv
+                .contains(&"--hostlist-domains=example.com".to_string())
+        );
+        assert!(
+            translated
+                .warnings
+                .iter()
+                .any(|line| line.contains("missing/list.txt"))
+        );
+        assert!(
+            !translated
+                .warnings
+                .iter()
+                .any(|line| line.contains("blobs.lua"))
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn qnum_is_not_duplicated_and_missing_qnum_warns() {
+        let input = plan(&["--qnum=7", "--new"]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert_eq!(translated.argv[0], "--qnum=7");
+        assert_eq!(
+            translated
+                .argv
+                .iter()
+                .filter(|arg| *arg == "--qnum=7")
+                .count(),
+            1
+        );
+
+        let input = plan(&["--new"]);
+        let mut no_qnum = options();
+        no_qnum.qnum = None;
+        let translated = translate(input, Dialect::Linux, &no_qnum);
+        assert!(
+            translated
+                .warnings
+                .iter()
+                .any(|line| line.contains("--qnum"))
+        );
+    }
+}

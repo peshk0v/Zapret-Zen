@@ -5,7 +5,9 @@
 //! lives behind the traits in `zen-platform`.
 
 pub mod collections;
+pub mod command;
 pub mod components;
+pub mod dialect;
 pub mod error;
 pub mod hosts;
 pub mod jsonio;
