@@ -610,9 +610,11 @@ source_author), scripts/build_nuitka.ps1, installer/, .github/workflows/.
 КОНТЕКСТ
 - Python UI остаётся; ядро — Rust; прокси — tg-ws-proxy-rs. В коде компонент
   по-прежнему называется "tg-ws-proxy" — это ID контракта, менять его нельзя.
-- Сайт проекта живёт вне репозитория (zapret-zen.neocities.org); docs/index.html
-  — только редирект. Не утверждай, что внешний сайт обновлён, если нет доступа
-  к его исходникам.
+- Сайт проекта — отдельный статический каталог `C:\Users\7ims (admin)\Documents\zapret-zen-site`
+  (`index.html`, `about.html`, `downloads.html`, `interface.html`, `assets/`,
+  `README.txt`). Это не git-репозиторий и не сборка: правим готовые файлы.
+  Публикацию на neocities делает владелец вручную — сам ничего не выкладывай.
+  В репозитории есть только редирект `docs/index.html`, его не трогаем.
 - runtime/tg-ws-proxy/ и ui/main_window.py не переписывай; в UI меняются только
   тексты и ссылки, без рефакторинга.
 
@@ -634,10 +636,23 @@ source_author), scripts/build_nuitka.ps1, installer/, .github/workflows/.
    (tg-ws-proxy-rs / valnesfjord), добавить пункт «О программе → Лицензии»
    (открывает LICENSES/ или встроенный текст), строки ru/en. Внутренний
    component_id "tg-ws-proxy" и имена действий не менять.
-5. Сайт: подготовь RU/EN тексты страниц «О проекте» и «Компоненты и лицензии»
-   в docs/site-copy/ (markdown или html). Если исходники сайта доступны в
-   репозитории или отдельной ветке — обнови их; если нет — оставь чек-лист
-   публикации в docs/site-copy/README.md. docs/index.html не ломать.
+5. Сайт (`C:\Users\7ims (admin)\Documents\zapret-zen-site`):
+   - перед правкой сделай резервную копию каталога рядом
+     (`zapret-zen-site-backup-<дата>`), потому что git там нет;
+   - `about.html`: страница «О проекте» — компоненты (zapret2: winws2/nfqws2,
+     tg-ws-proxy-rs, PySide6 UI), блок лицензий (MIT проекта; сторонние — по
+     THIRD_PARTY_NOTICES; честно про zapret2, WinDivert, Cygwin), ссылки на
+     репозитории и на `THIRD_PARTY_NOTICES.md`;
+   - `index.html`: meta description, og:description и текст первого экрана —
+     заменить `tg-ws-proxy` на `tg-ws-proxy-rs` там, где речь о компоненте;
+     блок «Управление компонентами» и подвал;
+   - `downloads.html`: примечание о требованиях — Windows: админ и WinDivert;
+     Linux: nftables/iptables и root (если Linux-сборка уже анонсирована);
+   - `README.txt`: обнови описание структуры и порядка публикации, если менялись
+     файлы;
+   - `interface.html` и `assets/js/*` не трогай без необходимости;
+   - сохрани единый стиль и разметку страниц, ничего не выкладывай на neocities.
+   Итог: список изменённых файлов и что именно изменено — для ручной загрузки.
 6. Поставка: включить THIRD_PARTY_NOTICES.md и LICENSES/ в Nuitka standalone и
    установщик; добавить их в шаблон release notes; проверить наличие в dist.
 7. CI: scripts/check_licenses.py — собирает лицензии Python-окружения
@@ -653,8 +668,9 @@ source_author), scripts/build_nuitka.ps1, installer/, .github/workflows/.
 - THIRD_PARTY_NOTICES.md покрывает все файлы runtime/bin и все Python/Rust
   зависимости; LICENSES/ содержит полные тексты; в dist они присутствуют.
 - В приложении видно имя tg-ws-proxy-rs и доступны лицензии; строки ru/en.
-- docs/site-copy/ содержит готовый текст или обновлённый источник сайта;
-  внешние изменения либо сделаны, либо перечислены как TODO.
+- Файлы сайта обновлены в `zapret-zen-site`, сделана резервная копия, список
+  изменённых файлов приложен к отчёту; на neocities ничего не выложено;
+  `docs/index.html` не изменён.
 - scripts/check_licenses.py и CI-джоба зелёные; cargo-deny без запрещённых
   лицензий.
 - Нет утверждения, что zapret2 под MIT; нет ссылок на код референса.
