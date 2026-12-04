@@ -1,0 +1,562 @@
+{
+  "rules": [
+    {
+      "id": "cloudflare",
+      "list_general": [
+        "cloudflare.com",
+        "cloudflare-dns.com",
+        "cloudflare-ech.com",
+        "cloudflare-gateway.com",
+        "cloudflareinsights.com",
+        "cloudflarestream.com",
+        "cloudflarewarp.com",
+        "one.one.one.one"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [
+        "1.1.1.0/24",
+        "1.0.0.0/24",
+        "104.16.0.0/13",
+        "104.24.0.0/14",
+        "108.162.192.0/18",
+        "131.0.72.0/22",
+        "141.101.64.0/18",
+        "162.158.0.0/15",
+        "172.64.0.0/13",
+        "173.245.48.0/20",
+        "188.114.96.0/20",
+        "190.93.240.0/20",
+        "197.234.240.0/22",
+        "198.41.128.0/17"
+      ],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "discord",
+      "list_general": [
+        "discord.com",
+        "discord.gg",
+        "discord.media",
+        "discordapp.com",
+        "discordapp.net",
+        "discordcdn.com",
+        "discordstatus.com",
+        "gateway.discord.gg"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "youtube",
+      "list_general": [
+        "googlevideo.com",
+        "gvt1.com",
+        "video.google.com",
+        "withyoutube.com",
+        "youtu.be",
+        "youtube.com",
+        "youtube-nocookie.com",
+        "youtubei.googleapis.com",
+        "ytimg.com"
+      ],
+      "list_exclude": [],
+      "list_google": [
+        "googlevideo.com",
+        "gvt1.com",
+        "youtube.com",
+        "youtu.be",
+        "ytimg.com"
+      ],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "telegram-desktop",
+      "list_general": [],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "clouds",
+      "list_general": [
+        "amazonaws.com",
+        "awsstatic.com",
+        "cloudfront.net",
+        "b-cdn.net",
+        "bunny.net",
+        "bunnycdn.com",
+        "ovh.net",
+        "ovhcloud.com",
+        "akamaized.net",
+        "edgekey.net",
+        "edgesuite.net",
+        "fastly.net",
+        "fastlylb.net",
+        "fastly-edge.com",
+        "cdn77.com",
+        "cdn77.org"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "127.0.0.0/8",
+        "192.168.0.0/16",
+        "185.71.66.225",
+        "185.71.67.221"
+      ],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": [
+        [
+          "ipset-all.txt",
+          "sample_data/default_services/clouds/lists/ipset-all.txt"
+        ]
+      ]
+    },
+    {
+      "id": "roblox",
+      "list_general": [
+        "roblox.com",
+        "rbxcdn.com",
+        "robloxcdn.com",
+        "rblx.com",
+        "robloxapp.com",
+        "gamejoin.roblox.com",
+        "setup.rbxcdn.com",
+        "setup.roblox.com",
+        "contentdelivery.roblox.com"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [
+        "103.140.28.0/23",
+        "128.116.0.0/17",
+        "141.193.3.0/24",
+        "205.201.62.0/24"
+      ],
+      "ipset_exclude": [],
+      "hosts": [
+        "23.47.124.101 tr.rbxcdn.com",
+        "23.47.124.78 tr.rbxcdn.com"
+      ],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "tiktok",
+      "list_general": [
+        "tiktok.com",
+        "tiktokcdn.com",
+        "tiktokv.com",
+        "byteoversea.com",
+        "ibytedtos.com",
+        "muscdn.com",
+        "bytecdn.cn"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "instagram",
+      "list_general": [
+        "instagram.com",
+        "cdninstagram.com",
+        "static.cdninstagram.com",
+        "ig.me",
+        "threads.net"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "epic-games",
+      "list_general": [
+        "epicgames.com",
+        "epicgames.dev",
+        "epicgamescdn.com",
+        "unrealengine.com",
+        "akamaized.net",
+        "cloudfront.net"
+      ],
+      "list_exclude": [
+        "easy.ac",
+        "easyanticheat.net",
+        "easyanticheat.com"
+      ],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "battle-net",
+      "list_general": [
+        "battle.net",
+        "blizzard.com",
+        "blizzard.net",
+        "blz-contentstack.com",
+        "blzddist1-a.akamaihd.net"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "spotify",
+      "list_general": [
+        "spotify.com",
+        "scdn.co",
+        "spotifycdn.com",
+        "open.spotify.com",
+        "api.spotify.com",
+        "accounts.spotify.com",
+        "gew1-spclient.spotify.com",
+        "login5.spotify.com",
+        "spclient.wg.spotify.com",
+        "api-partner.spotify.com",
+        "appresolve.spotify.com"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "reddit",
+      "list_general": [
+        "reddit.com",
+        "redd.it",
+        "redditmedia.com",
+        "redditstatic.com",
+        "redditinc.com"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "x-twitter",
+      "list_general": [
+        "x.com",
+        "api.x.com",
+        "twitter.com",
+        "api.tweetdeck.com",
+        "twimg.com",
+        "pbs.twimg.com",
+        "video.twimg.com",
+        "t.co"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "github",
+      "list_general": [
+        "github.com",
+        "githubusercontent.com",
+        "raw.githubusercontent.com",
+        "githubassets.com",
+        "github.io",
+        "objects.githubusercontent.com",
+        "codeload.github.com"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "riot-games",
+      "list_general": [
+        "riotgames.com",
+        "riotcdn.net",
+        "pvp.net",
+        "auth.riotgames.com",
+        "clientconfig.rpg.riotgames.com"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "league-of-legends",
+      "list_general": [
+        "leagueoflegends.com",
+        "lolstatic.com",
+        "lolesports.com",
+        "riotcdn.net",
+        "pvp.net"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [
+        "3.64.0.0/12",
+        "18.156.0.0/14",
+        "18.165.180.0/22",
+        "35.156.0.0/14",
+        "44.224.0.0/11",
+        "99.83.128.0/20"
+      ],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [
+        "--new",
+        "--name=League of Legends",
+        "--filter-tcp=2099",
+        "--ipset={lists}/ipset-lol.txt",
+        "--payload=tls_client_hello",
+        "--lua-desync=fake:blob=tls_google:tcp_ts=-600000:repeats=6",
+        "--lua-desync=multisplit:pos=1"
+      ],
+      "extra_lists": [
+        [
+          "ipset-lol.txt",
+          [
+            "3.64.0.0/12",
+            "18.156.0.0/14",
+            "18.165.180.0/22",
+            "35.156.0.0/14",
+            "44.224.0.0/11",
+            "99.83.128.0/20"
+          ]
+        ]
+      ],
+      "extra_list_files": []
+    },
+    {
+      "id": "figma",
+      "list_general": [
+        "figma.com",
+        "www.figma.com",
+        "figma.net",
+        "figma-alpha-api.s3.us-west-2.amazonaws.com"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [
+        "18.66.0.0/16",
+        "52.222.0.0/15",
+        "54.230.0.0/16",
+        "108.138.0.0/15",
+        "143.204.0.0/16",
+        "199.232.0.0/16",
+        "205.251.192.0/18"
+      ],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "netflix",
+      "list_general": [
+        "netflix.com",
+        "nflxvideo.net",
+        "nflximg.net",
+        "nflxso.net",
+        "nflxext.com",
+        "fast.com"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "facebook",
+      "list_general": [
+        "facebook.com",
+        "fbcdn.net",
+        "fbsbx.com",
+        "accountkit.com",
+        "facebookauth.com",
+        "facebook.net",
+        "fb.com",
+        "fb.me"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "wplace",
+      "list_general": [
+        "wplace.live"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "facetime",
+      "list_general": [
+        "apple.com",
+        "icloud.com",
+        "appleid.apple.com",
+        "gs.apple.com",
+        "gateway.push.apple.com",
+        "*.push.apple.com",
+        "init-p01md.push.apple.com",
+        "init-p01st.push.apple.com",
+        "apple-cloudkit.com",
+        "cdn-apple.com",
+        "apple-dns.net",
+        "apple.news",
+        "digicert.com"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [
+        "17.0.0.0/8",
+        "63.92.224.0/19",
+        "65.199.176.0/20",
+        "139.178.0.0/16",
+        "144.178.0.0/16",
+        "192.35.50.0/24",
+        "192.35.52.0/24",
+        "192.35.54.0/24",
+        "192.35.56.0/24",
+        "192.35.58.0/24"
+      ],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "ai",
+      "list_general": [],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    },
+    {
+      "id": "dnd",
+      "list_general": [
+        "dndbeyond.com",
+        "www.dndbeyond.com",
+        "auth.dndbeyond.com",
+        "media.dndbeyond.com",
+        "images.dndbeyond.com",
+        "api.dndbeyond.com",
+        "dnd.wizards.com",
+        "dndstore.wizards.com",
+        "accounts.wizards.com",
+        "roll20.net",
+        "www.roll20.net",
+        "app.roll20.net",
+        "marketplace.roll20.net",
+        "owlbear.rodeo",
+        "www.owlbear.rodeo",
+        "app.owlbear.rodeo",
+        "foundryvtt.com",
+        "www.foundryvtt.com",
+        "forge-vtt.com",
+        "eu.forge-vtt.com",
+        "us.forge-vtt.com",
+        "inkarnate.com",
+        "wonderdraft.net",
+        "koboldplus.club"
+      ],
+      "list_exclude": [],
+      "list_google": [],
+      "ipset_all": [],
+      "ipset_exclude": [],
+      "hosts": [],
+      "zapret2_args": [],
+      "extra_lists": [],
+      "extra_list_files": []
+    }
+  ]
+}

@@ -33,7 +33,8 @@ pub fn read_list_lines(path: &Path) -> Result<Vec<String>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = std::fs::read_to_string(path).map_err(|error| CoreError::io(path, error))?;
+    let bytes = std::fs::read(path).map_err(|error| CoreError::io(path, error))?;
+    let text = String::from_utf8_lossy(&bytes);
     Ok(text
         .lines()
         .map(str::trim)
@@ -43,7 +44,7 @@ pub fn read_list_lines(path: &Path) -> Result<Vec<String>> {
 }
 
 /// Write a list file with a trailing newline when non-empty (byte-compatible
-/// with the Python implementation).
+/// with the Python implementation, including the platform line ending).
 pub fn write_list_lines(path: &Path, lines: &[String]) -> Result<()> {
     let mut text = lines.join("\n");
     if !lines.is_empty() {
@@ -52,7 +53,8 @@ pub fn write_list_lines(path: &Path, lines: &[String]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| CoreError::io(parent, error))?;
     }
-    std::fs::write(path, text).map_err(|error| CoreError::io(path, error))
+    std::fs::write(path, crate::jsonio::with_platform_newlines(&text))
+        .map_err(|error| CoreError::io(path, error))
 }
 
 /// De-duplicating merge preserving order: existing first, then incoming.
@@ -224,7 +226,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("list-general.txt");
         write_list_lines(&path, &lines(&["a", "b"])).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
+        let newline = crate::jsonio::platform_newline();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("a{newline}b{newline}")
+        );
         assert_eq!(read_list_lines(&path).unwrap(), lines(&["a", "b"]));
         let _ = std::fs::remove_dir_all(&dir);
     }

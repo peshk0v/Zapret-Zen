@@ -217,3 +217,86 @@ def default_settings(
         result = fallback()
         return result if isinstance(result, dict) else _python_default_settings()
     return _python_default_settings()
+
+
+def serialize_paths(paths: Any, settings: Mapping[str, Any] | None = None) -> str:
+    """``AppPaths`` (and optional settings) as the JSON string Rust expects.
+
+    Path fields become strings; booleans stay booleans so ``AppPaths``
+    deserializes on the Rust side. ``settings`` is embedded under its own key
+    and is only read where the caller needs it (for example ``tg_proxy_host``
+    when a collection value is managed).
+    """
+    payload: dict[str, Any] = {}
+    for item in dataclasses.fields(paths):
+        value = getattr(paths, item.name)
+        payload[item.name] = value if isinstance(value, bool) else str(value)
+    if settings:
+        payload["settings"] = dict(settings)
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def prepare_runtime(
+    paths_json: str,
+    settings_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Build the active runtime; returns the JSON plan or ``None`` on refusal."""
+    return _invoke("prepare_runtime", (paths_json, settings_json), fallback)
+
+
+def read_collection(
+    paths_json: str,
+    kind: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Layered collection values (``FilesManager.read_collection``)."""
+    return _invoke("read_collection", (paths_json, str(kind)), fallback)
+
+
+def write_collection(
+    paths_json: str,
+    kind: str,
+    values: list[str],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Replace a collection; returns the resulting values on success."""
+    return _invoke("write_collection", (paths_json, str(kind), list(values)), fallback)
+
+
+def add_collection_values(
+    paths_json: str,
+    kind: str,
+    raw_text: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Append raw text values; returns the resulting collection."""
+    return _invoke(
+        "add_collection_values", (paths_json, str(kind), str(raw_text)), fallback
+    )
+
+
+def remove_collection_value(
+    paths_json: str,
+    kind: str,
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Remove one value; returns the resulting collection."""
+    return _invoke(
+        "remove_collection_value", (paths_json, str(kind), str(value)), fallback
+    )
+
+
+def rebuild_materialized_collections(
+    paths_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> bool | None:
+    """Rebuild ``merged_runtime/_materialized_lists``; ``True`` on success."""
+    return _invoke("rebuild_materialized_collections", (paths_json,), fallback)

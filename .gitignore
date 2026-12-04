@@ -58,3 +58,7 @@ core-rs/target/
 core-rs/**/*.pyd
 *.egg-info/
 
+# generated Rust data (the generic data/ rule above must not hide it)
+!core-rs/data/
+!core-rs/data/service_rules.json
+

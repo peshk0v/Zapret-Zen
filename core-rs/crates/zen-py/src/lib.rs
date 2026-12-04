@@ -11,8 +11,10 @@ use std::path::Path;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use zen_core::collections::Collections;
 use zen_core::lists;
 use zen_core::ports;
+use zen_core::runtime;
 use zen_core::settings;
 use zen_core::strategy;
 use zen_supervisor::action_error_source;
@@ -111,6 +113,67 @@ fn action_source(action: &str) -> &'static str {
     action_error_source(action)
 }
 
+/// Build the active zapret runtime and return the JSON plan.
+///
+/// `settings_json` is the `AppSettings` object plus the selection hints
+/// `selected_bundle_root`, `selected_bundle_id` and `selected_script_name`.
+#[pyfunction]
+fn prepare_runtime(paths_json: &str, settings_json: &str) -> PyResult<String> {
+    runtime::prepare_runtime_json(paths_json, settings_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Layered collection values (`FilesManager.read_collection`).
+#[pyfunction]
+fn read_collection(paths_json: &str, kind: &str) -> PyResult<Vec<String>> {
+    let collections = Collections::from_json(paths_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    collections
+        .read_collection(kind)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Replace a collection and return the resulting values.
+#[pyfunction]
+fn write_collection(paths_json: &str, kind: &str, values: Vec<String>) -> PyResult<Vec<String>> {
+    let collections = Collections::from_json(paths_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    collections
+        .write_collection(kind, &values)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Add raw text values to a collection and return the resulting values.
+#[pyfunction]
+fn add_collection_values(paths_json: &str, kind: &str, raw_text: &str) -> PyResult<Vec<String>> {
+    let collections = Collections::from_json(paths_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    collections
+        .add_collection_values(kind, raw_text)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Remove one value from a collection and return the resulting values.
+#[pyfunction]
+fn remove_collection_value(paths_json: &str, kind: &str, value: &str) -> PyResult<Vec<String>> {
+    let collections = Collections::from_json(paths_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    collections
+        .remove_collection_value(kind, value)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Rebuild `merged_runtime/_materialized_lists`; returns `true` on success.
+#[pyfunction]
+fn rebuild_materialized_collections(paths_json: &str) -> PyResult<bool> {
+    let collections = Collections::from_json(paths_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    collections
+        .rebuild_materialized_collections()
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(true)
+}
+
 #[pymodule]
 fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", zen_core::CORE_VERSION)?;
@@ -128,6 +191,12 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(settings_save_json, module)?)?;
     module.add_function(wrap_pyfunction!(apply_hosts_block, module)?)?;
     module.add_function(wrap_pyfunction!(action_source, module)?)?;
+    module.add_function(wrap_pyfunction!(prepare_runtime, module)?)?;
+    module.add_function(wrap_pyfunction!(read_collection, module)?)?;
+    module.add_function(wrap_pyfunction!(write_collection, module)?)?;
+    module.add_function(wrap_pyfunction!(add_collection_values, module)?)?;
+    module.add_function(wrap_pyfunction!(remove_collection_value, module)?)?;
+    module.add_function(wrap_pyfunction!(rebuild_materialized_collections, module)?)?;
     Ok(())
 }
 

@@ -32,6 +32,25 @@ cargo test --workspace
 Python interpreter. If no Python is available, run
 `cargo test --workspace --exclude zapret-zen-core-py` instead.
 
+## Generated service-rule data
+
+`crates/zen-core/src/service_rules.rs` embeds `core-rs/data/service_rules.json`
+with `include_str!`. The file is generated from the Python catalogue and must be
+regenerated after changing `src/zapret_zen/services/service_rules.py`:
+
+```powershell
+.venv\Scripts\python.exe scripts\export_service_rules.py
+.venv\Scripts\python.exe scripts\check_service_rules.py
+```
+
+The runtime golden snapshot under
+`crates/zen-core/tests/fixtures/runtime/golden/` is produced by the Python
+reference builder:
+
+```powershell
+.venv\Scripts\python.exe scripts\generate_runtime_golden.py
+```
+
 ## Build the sidecar
 
 ```powershell
