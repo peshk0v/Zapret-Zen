@@ -51,6 +51,10 @@ Zapret-Zen.wiki
 runtime/tg-ws-proxy/*.exe
 runtime/tg-ws-proxy/bin/
 
+# zapret2 Linux engine: built locally by scripts/build_nfqws2.sh
+runtime/zapret2-linux/bin/nfqws2
+.build/
+
 .gigatool/
 
 # rust

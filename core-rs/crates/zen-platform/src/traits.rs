@@ -1,10 +1,11 @@
 //! Platform traits. Implementations must never panic on missing tools: a missing
 //! `netsh` or `sc` becomes an `Unsupported` / `CommandFailed` error instead.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use thiserror::Error;
+use zen_core::command::CapturePlan;
 
 pub type Result<T> = std::result::Result<T, PlatformError>;
 
@@ -73,6 +74,13 @@ pub trait ServiceControl: Send + Sync {
     fn service_image_path(&self, name: &str) -> Result<Option<String>>;
     fn stop_service(&self, name: &str) -> Result<()>;
     fn delete_service(&self, name: &str) -> Result<()>;
+
+    /// Install a platform service definition. Linux writes a systemd unit;
+    /// Windows keeps its existing `sc.exe` path outside this trait.
+    fn install_service(&self, name: &str, definition: &str) -> Result<()> {
+        let _ = (name, definition);
+        Err(PlatformError::unsupported("service install"))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +98,86 @@ pub trait Firewall: Send + Sync {
     fn delete_rule(&self, name: &str) -> Result<()>;
 }
 
+/// Packet-capture configuration for the Linux engine.
+///
+/// `qnum` is the NFQUEUE number `nfqws2 --qnum=` listens on; the port lists come
+/// straight from [`CapturePlan`] (migration stage 4). On Windows there is no
+/// netfilter queue and this type is not used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureConfig {
+    pub qnum: u16,
+    pub plan: CapturePlan,
+}
+
+impl CaptureConfig {
+    pub fn new(qnum: u16, plan: CapturePlan) -> Self {
+        Self { qnum, plan }
+    }
+
+    /// True when the plan has at least one port to intercept.
+    pub fn has_ports(&self) -> bool {
+        !self.plan.tcp_out.is_empty()
+            || !self.plan.udp_out.is_empty()
+            || !self.plan.tcp_in.is_empty()
+            || !self.plan.udp_in.is_empty()
+    }
+}
+
+/// Netfilter capture used by the Linux `nfqws2` backend.
+///
+/// Windows keeps `--wf-*` inside `argv` and returns `Ok(())` from every method:
+/// the trait exists so the supervisor stays platform-neutral.
+pub trait CaptureFirewall: Send + Sync {
+    /// `nftables`, `iptables`, or `none` when no backend was detected.
+    fn capture_backend(&self) -> &'static str {
+        "none"
+    }
+
+    fn apply_capture(&self, config: &CaptureConfig) -> Result<()> {
+        let _ = config;
+        Ok(())
+    }
+
+    fn teardown_capture(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn capture_active(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Whether another process already owns this NFQUEUE number.
+    fn queue_in_use(&self, qnum: u16) -> Result<bool> {
+        let _ = qnum;
+        Ok(false)
+    }
+
+    /// Fail early with a clear message instead of letting `nft`/`nfqws2` fail
+    /// with a permission error. Never tries to elevate.
+    fn check_capture_privileges(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Record the engine pid for the crash-cleanup watchdog.
+    fn set_capture_pid(&self, pid: u32) -> Result<()> {
+        let _ = pid;
+        Ok(())
+    }
+}
+
+/// What a platform can do, without exposing `cfg(target_os)` to the core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlatformCapabilities {
+    /// Directory under `runtime/` that holds the engine and its assets.
+    pub runtime_pack: &'static str,
+    /// Engine executable name (`winws2.exe` or `nfqws2`).
+    pub engine: &'static str,
+    /// `windivert` or `netfilter`.
+    pub capture: &'static str,
+    pub supports_system_service: bool,
+    pub supports_user_autostart: bool,
+}
+
 pub trait HostsFile: Send + Sync {
     fn hosts_path(&self) -> PathBuf;
     fn read_hosts(&self) -> Result<String>;
@@ -104,8 +192,22 @@ pub trait Autostart: Send + Sync {
 
 /// Bundle of every host capability the supervisor needs.
 pub trait PlatformSystem:
-    ProcessControl + ServiceControl + Firewall + HostsFile + Autostart + Send + Sync
+    ProcessControl + ServiceControl + Firewall + CaptureFirewall + HostsFile + Autostart + Send + Sync
 {
     fn name(&self) -> &'static str;
     fn is_elevated(&self) -> bool;
+    fn capabilities(&self) -> PlatformCapabilities;
+
+    /// Root for the active runtime when the engine reads files after dropping
+    /// privileges. Linux returns `/var/cache/zapret` for root and the XDG cache
+    /// for a user session; Windows returns `None` and uses `merged_runtime`.
+    fn runtime_cache_root(&self) -> Result<Option<PathBuf>> {
+        Ok(None)
+    }
+
+    /// Apply cache permissions and the `o+x` ancestor check to a built runtime.
+    fn prepare_runtime_directory(&self, root: &Path) -> Result<()> {
+        let _ = root;
+        Ok(())
+    }
 }

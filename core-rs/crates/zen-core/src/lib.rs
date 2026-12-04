@@ -14,6 +14,7 @@ pub mod jsonio;
 pub mod lists;
 pub mod paths;
 pub mod ports;
+pub mod qnum;
 pub mod runtime;
 pub mod service_rules;
 pub mod settings;

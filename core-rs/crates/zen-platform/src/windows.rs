@@ -22,8 +22,9 @@ use windows_sys::Win32::System::JobObjects::{
 use zen_core::hosts;
 
 use crate::traits::{
-    Autostart, ChildHandle, Firewall, FirewallRule, HostsFile, PlatformError, PlatformSystem,
-    ProcessControl, Result, ServiceControl, SpawnSpec,
+    Autostart, CaptureFirewall, ChildHandle, Firewall, FirewallRule, HostsFile,
+    PlatformCapabilities, PlatformError, PlatformSystem, ProcessControl, Result, ServiceControl,
+    SpawnSpec,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -437,6 +438,10 @@ impl Autostart for WindowsSystem {
     }
 }
 
+/// Windows takes capture ports from `--wf-*` inside `argv`, so the netfilter
+/// capture trait is a no-op here.
+impl CaptureFirewall for WindowsSystem {}
+
 impl PlatformSystem for WindowsSystem {
     fn name(&self) -> &'static str {
         "windows"
@@ -444,6 +449,16 @@ impl PlatformSystem for WindowsSystem {
 
     fn is_elevated(&self) -> bool {
         matches!(self.run("net", &["session"]), Ok(output) if output.status.success())
+    }
+
+    fn capabilities(&self) -> PlatformCapabilities {
+        PlatformCapabilities {
+            runtime_pack: zen_core::paths::WINDOWS_RUNTIME_PACK,
+            engine: zen_core::command::WINWS2_EXE,
+            capture: "windivert",
+            supports_system_service: true,
+            supports_user_autostart: true,
+        }
     }
 }
 

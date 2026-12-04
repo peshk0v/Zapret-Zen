@@ -110,8 +110,9 @@ core-rs/
 | Кэш рантайма | рядом с установкой / `%APPDATA%` | `/var/cache/zapret` (системный) или `$XDG_CACHE_HOME` |
 | Права | `ShellExecuteW(runas)` в Python-bootstrap | root / `CAP_NET_ADMIN`, pkexec в Python-bootstrap |
 
-Linux-реализация процессов и hosts уже есть. Службы, firewall и автозапуск до
-этапа 6 возвращают `Unsupported`, а не имитируют успех.
+Linux-реализация процессов и hosts была в каркасе; этап 6 добавил firewall
+(`nftables`/`iptables`), systemd-службу, XDG-autostart, проверку прав и кэш
+`/var/cache/zapret`. Детали и ручной root-тест — в `docs/linux-nfqws2.md`.
 
 ## 5. Диалекты аргументов и план перехвата
 
@@ -198,8 +199,9 @@ nft add rule inet ztest post meta mark and 0x40000000 == 0 \
 2. **Linux-runtime отсутствует как пак.** Наш `runtime/zapret-discord-youtube` —
    Windows-сборка (`winws2.exe`, `WinDivert64.sys`, `.bin`-фейки); `nfqws2` в ней
    нет. В релизах zapret2 (v1.0.8) готовых бинарей тоже нет — только исходники.
-   Нужен отдельный пак (`runtime/zapret2-linux`) и скрипт сборки; Lua-библиотеки
-   (`zapret-lib.lua`, `zapret-antidpi.lua`, `blobs.lua`) переносимы.
+   Этап 6 добавил пак `runtime/zapret2-linux` и скрипт
+   `scripts/build_nfqws2.sh`; Lua-библиотеки (`zapret-lib.lua`,
+   `zapret-antidpi.lua`, `blobs.lua`) перенесены из Windows-пака.
 3. **Референс нельзя копировать.** У `Sergeydigl3/zapret-discord-youtube-rust`
    нет файла лицензии (`license: null` в GitHub API). Юридически это «все права
    защищены»: берём только архитектурные идеи. Кроме того, репозиторий активен
@@ -287,7 +289,7 @@ nft add rule inet ztest post meta mark and 0x40000000 == 0 \
 | 3 | Runtime, списки, коллекции | `runtime.rs`/`collections.rs`, экспорт правил, кроссплатформенные пути | parity с Python, тесты CRLF/BOM/прав |
 | 4 | Компилятор стратегий | `CommandPlan` + `CapturePlan`, диалекты Windows/Linux | parity argv + таблица трансляции |
 | 5 | Супервизор + Windows | Job Object, `winws2`, WinDivert, QUIC | интеграционный тест, ручной `winws2` |
-| 6 | Linux-бэкенд | `nfqws2`, nftables/iptables, права, кэш, служба | ubuntu-CI, фиктивные раннеры, root-тест |
+| 6 | Linux-бэкенд (готово) | `nfqws2`, nftables/iptables, права, кэш, служба | ubuntu-CI, фиктивные раннеры, root-тест |
 | 7 | tg-ws-proxy-rs | прокси как компонент на обеих ОС | loopback-тест, корректный `tg://` |
 | 8 | Выкатка | sidecar в UI, CI-матрица, упаковка | приложение на Rust-ядре + rollback |
 | 9 | Публичные материалы и лицензии | README, сайт, About, `THIRD_PARTY_NOTICES.md`, `LICENSES/`, CI-проверка | лицензии в поставке, нет ложных claims, сайт обновлён или подготовлен |

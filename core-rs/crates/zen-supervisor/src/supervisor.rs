@@ -22,9 +22,12 @@ use zen_core::components::{
 };
 use zen_core::dialect::{self, Dialect, DialectOptions};
 use zen_core::paths::AppPaths;
+use zen_core::qnum::{self, QnumAllocator};
 use zen_core::runtime::{self, PrepareSelection};
 use zen_core::settings::{DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
-use zen_platform::{ChildHandle, FirewallRule, PlatformError, PlatformSystem, SpawnSpec};
+use zen_platform::{
+    CaptureConfig, ChildHandle, FirewallRule, PlatformError, PlatformSystem, SpawnSpec,
+};
 
 use crate::protocol::ActionError;
 
@@ -32,11 +35,15 @@ pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(4);
 
 const WINWS2_IMAGE: &str = "winws2.exe";
 const LEGACY_WINWS2_IMAGE: &str = "winws.exe";
+const NFQWS2_IMAGE: &str = zen_core::command::NFQWS2_EXE;
+const LINUX_READY_ATTEMPTS: usize = 40;
+const LINUX_READY_INTERVAL: Duration = Duration::from_millis(250);
 const DRIVER_SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
 const QUIC_RULE_NAME: &str = "Zapret-Zen Block QUIC";
 const READINESS_ATTEMPTS: usize = 24;
 const READINESS_INTERVAL: Duration = Duration::from_millis(250);
 const DEFAULT_GAME_FILTER_RANGE: &str = "1024-65535";
+const SESSION_MARKER_PREFIX: &str = "[session-start ";
 const USER_LIST_FILES: [&str; 4] = [
     "ipset-all-user.txt",
     "ipset-exclude-user.txt",
@@ -298,23 +305,55 @@ impl Supervisor {
         // processes started outside the app.
         self.stop(component_id)?;
 
+        let capabilities = self.platform.capabilities();
+        let runtime_pack = capabilities.runtime_pack;
+        let pack_root = self.paths.zapret_runtime(runtime_pack);
+        if capabilities.capture == "netfilter" && !pack_root.is_dir() {
+            return Ok(self.fail_zapret_start(
+                component_id,
+                None,
+                format!(
+                    "Unsupported: Linux runtime pack is missing: {}. Run scripts/build_nfqws2.sh to build nfqws2 and its Lua files.",
+                    pack_root.display()
+                ),
+            ));
+        }
         let Some(option) = self.resolve_selected_general() else {
             let state = ComponentState::error(component_id, "No general script found.");
             self.states.insert(component_id.to_string(), state.clone());
             return Ok(state);
         };
 
+        if !pack_root.is_dir() {
+            return Ok(self.fail_zapret_start(
+                component_id,
+                None,
+                format!("Runtime pack is missing: {}", pack_root.display()),
+            ));
+        }
+
         let selection = PrepareSelection {
             bundle_root: option
                 .path
                 .parent()
                 .map(Path::to_path_buf)
-                .unwrap_or_else(|| self.paths.base_zapret_runtime()),
+                .unwrap_or_else(|| self.paths.zapret_runtime(runtime_pack)),
             bundle_id: option.bundle_id.clone(),
             script_name: option.name.clone(),
             service_ids: self.settings.get().selected_service_ids.clone(),
         };
-        let plan = match runtime::prepare_runtime(&self.paths, &selection) {
+        let cache_root = match self.platform.runtime_cache_root() {
+            Ok(root) => root,
+            Err(error) => {
+                return Ok(self.fail_zapret_start(component_id, None, error.to_string()));
+            }
+        };
+        let plan = match runtime::prepare_runtime_with_layout(
+            &self.paths,
+            &selection,
+            runtime_pack,
+            cache_root.as_deref(),
+        ) {
             Ok(plan) => plan,
             Err(error) => {
                 return Ok(self.fail_zapret_start(component_id, None, error.to_string()));
@@ -323,6 +362,9 @@ impl Supervisor {
         let active_root = plan.active_root;
         self.current_zapret_runtime = Some(active_root.clone());
 
+        if let Err(error) = self.platform.prepare_runtime_directory(&active_root) {
+            return Ok(self.fail_zapret_start(component_id, Some(&active_root), error.to_string()));
+        }
         if let Err(error) = self.prepare_runtime_switches(&active_root) {
             return Ok(self.fail_zapret_start(component_id, Some(&active_root), error.to_string()));
         }
@@ -347,11 +389,22 @@ impl Supervisor {
             ));
         }
 
-        let dialect = if self.platform.name() == "windows" {
-            Dialect::Windows
-        } else {
+        let dialect = if capabilities.capture == "netfilter" {
             Dialect::Linux
+        } else {
+            Dialect::Windows
         };
+        let nfqws2 = bin_dir.join(NFQWS2_IMAGE);
+        if dialect == Dialect::Linux && !nfqws2.is_file() {
+            return Ok(self.fail_zapret_start(
+                component_id,
+                Some(&active_root),
+                format!(
+                    "Unsupported: nfqws2 was not found in {}. Run scripts/build_nfqws2.sh to build the zapret2 runtime pack.",
+                    nfqws2.display()
+                ),
+            ));
+        }
         if dialect == Dialect::Windows {
             let winws2 = bin_dir.join(WINWS2_IMAGE);
             if !winws2.is_file() {
@@ -386,13 +439,36 @@ impl Supervisor {
                     ));
                 }
             };
+        let qnum = if dialect == Dialect::Linux {
+            let mut used = Vec::new();
+            for candidate in qnum::DEFAULT_QNUM..=qnum::LAST_QNUM {
+                if self.platform.queue_in_use(candidate).unwrap_or(false) {
+                    used.push(candidate);
+                }
+            }
+            match QnumAllocator::default().allocate_avoiding(&used) {
+                Some(qnum) => qnum,
+                None => {
+                    return Ok(self.fail_zapret_start(
+                        component_id,
+                        Some(&active_root),
+                        format!(
+                            "no free NFQUEUE number in {}..={}; another capture tool owns every queue",
+                            qnum::DEFAULT_QNUM,
+                            qnum::LAST_QNUM
+                        ),
+                    ));
+                }
+            }
+        } else {
+            qnum::DEFAULT_QNUM
+        };
         let command_plan = if dialect == Dialect::Linux {
-            let nfqws2 = bin_dir.join(zen_core::command::NFQWS2_EXE);
             dialect::translate(
                 command_plan,
                 dialect,
                 &DialectOptions {
-                    qnum: Some(200),
+                    qnum: Some(qnum),
                     nfqws2_path: nfqws2.is_file().then_some(nfqws2),
                     base_dir: Some(bin_dir.clone()),
                     check_paths: true,
@@ -410,7 +486,7 @@ impl Supervisor {
         }
 
         let log_path = self.paths.logs_dir.join("zapret.log");
-        append_session_marker(&log_path);
+        let log_offset = append_session_marker(&log_path);
         let program = if command_plan.executable.is_absolute() {
             command_plan.executable.clone()
         } else {
@@ -421,6 +497,24 @@ impl Supervisor {
                 command_plan.executable.clone()
             }
         };
+        if dialect == Dialect::Linux {
+            if let Err(error) = self.platform.check_capture_privileges() {
+                return Ok(self.fail_zapret_start(
+                    component_id,
+                    Some(&active_root),
+                    error.to_string(),
+                ));
+            }
+            let capture = CaptureConfig::new(qnum, command_plan.capture.clone());
+            if let Err(error) = self.platform.apply_capture(&capture) {
+                return Ok(self.fail_zapret_start(
+                    component_id,
+                    Some(&active_root),
+                    format!("cannot install NFQUEUE rules: {error}"),
+                ));
+            }
+        }
+
         let spec = SpawnSpec {
             program,
             args: command_plan.argv.clone(),
@@ -436,27 +530,39 @@ impl Supervisor {
                 return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
             }
         };
+        if dialect == Dialect::Linux {
+            let _ = self.platform.set_capture_pid(handle.pid);
+        }
         self.children.insert(component_id.to_string(), handle);
 
-        let image = command_plan
-            .executable
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(WINWS2_IMAGE)
-            .to_string();
-        let mut ready = false;
-        for _ in 0..READINESS_ATTEMPTS {
-            if self.platform.image_running(&image).unwrap_or(false) {
-                ready = true;
-                break;
+        let ready = if dialect == Dialect::Linux {
+            self.wait_linux_ready(&handle, &log_path, log_offset)
+        } else {
+            let image = command_plan
+                .executable
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(WINWS2_IMAGE)
+                .to_string();
+            let mut ready = false;
+            for _ in 0..READINESS_ATTEMPTS {
+                if self.platform.image_running(&image).unwrap_or(false) {
+                    ready = true;
+                    break;
+                }
+                std::thread::sleep(READINESS_INTERVAL);
             }
-            std::thread::sleep(READINESS_INTERVAL);
-        }
+            ready
+        };
 
         if !ready {
             let log_hint = recent_log_error(&log_path);
             let message = if !log_hint.is_empty() {
                 log_hint
+            } else if dialect == Dialect::Linux {
+                format!(
+                    "nfqws2 did not bind NFQUEUE {qnum}. Check that nftables/iptables is available and the log for the queue error."
+                )
             } else if log_contains_all(&log_path, &["windivert", "capture is started"]) {
                 "winws2 started but exited immediately. This script may not target the tested sites."
                     .to_string()
@@ -467,11 +573,13 @@ impl Supervisor {
             return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
         }
 
-        let _ = std::fs::write(
-            active_root.join(".driver_path_in_use"),
-            format!("{}\n", unix_timestamp()),
-        );
-        self.track_active_driver_services();
+        if dialect == Dialect::Windows {
+            let _ = std::fs::write(
+                active_root.join(".driver_path_in_use"),
+                format!("{}\n", unix_timestamp()),
+            );
+            self.track_active_driver_services();
+        }
 
         let state = ComponentState::running(component_id, handle.pid);
         self.states.insert(component_id.to_string(), state.clone());
@@ -487,9 +595,14 @@ impl Supervisor {
         if let Some(child) = self.children.remove(component_id) {
             let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
         }
-        self.cleanup_zapret_driver_services(active_root);
-        let _ = self.platform.kill_image(WINWS2_IMAGE);
-        let _ = self.platform.kill_image(LEGACY_WINWS2_IMAGE);
+        let _ = self.platform.teardown_capture();
+        if self.platform.name() == "windows" {
+            self.cleanup_zapret_driver_services(active_root);
+            let _ = self.platform.kill_image(WINWS2_IMAGE);
+            let _ = self.platform.kill_image(LEGACY_WINWS2_IMAGE);
+        } else {
+            let _ = self.platform.kill_image(NFQWS2_IMAGE);
+        }
         if let Some(root) = active_root {
             self.reset_active_runtime_dir(root);
         }
@@ -504,34 +617,61 @@ impl Supervisor {
         if let Some(child) = self.children.remove(ZAPRET) {
             let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
         }
-        self.cleanup_zapret_driver_services(active_root.as_deref());
-        for _ in 0..8 {
-            let _ = self.platform.kill_image(WINWS2_IMAGE);
-            // Cleanup remnants of zapret v1: the app no longer starts it, but a
-            // process from an older build may still hold WinDivert.
-            let _ = self.platform.kill_image(LEGACY_WINWS2_IMAGE);
-            if !self.platform.image_running(WINWS2_IMAGE).unwrap_or(false) {
-                break;
+        let _ = self.platform.teardown_capture();
+        if self.platform.name() == "windows" {
+            self.cleanup_zapret_driver_services(active_root.as_deref());
+            for _ in 0..8 {
+                let _ = self.platform.kill_image(WINWS2_IMAGE);
+                // Cleanup remnants of zapret v1: the app no longer starts it, but a
+                // process from an older build may still hold WinDivert.
+                let _ = self.platform.kill_image(LEGACY_WINWS2_IMAGE);
+                if !self.platform.image_running(WINWS2_IMAGE).unwrap_or(false) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(350));
             }
-            std::thread::sleep(Duration::from_millis(350));
+        } else {
+            let _ = self.platform.kill_image(NFQWS2_IMAGE);
         }
         if let Some(root) = &active_root {
             self.reset_active_runtime_dir(root);
         }
 
-        let running = self.platform.image_running(WINWS2_IMAGE).unwrap_or(false);
+        let running = self.platform.image_running(NFQWS2_IMAGE).unwrap_or(false)
+            || self.platform.image_running(WINWS2_IMAGE).unwrap_or(false);
         let mut state = ComponentState::stopped(ZAPRET);
         if running {
             state.status = STATUS_RUNNING.into();
-            state.last_error = "Failed to stop winws2.exe".to_string();
+            state.last_error = if self.platform.name() == "windows" {
+                "Failed to stop winws2.exe".to_string()
+            } else {
+                "Failed to stop nfqws2".to_string()
+            };
         }
         self.states.insert(ZAPRET.to_string(), state.clone());
         state
     }
 
+    /// Linux readiness: the process must still be alive and the log must show
+    /// that it attached to the NFQUEUE. `nfqws2` has no `--check-listener`
+    /// equivalent, so the log is the contract.
+    fn wait_linux_ready(&self, handle: &ChildHandle, log_path: &Path, log_offset: u64) -> bool {
+        for _ in 0..LINUX_READY_ATTEMPTS {
+            if !self.platform.is_alive(handle) {
+                return false;
+            }
+            if log_has_queue_binding(log_path, log_offset) {
+                return true;
+            }
+            std::thread::sleep(LINUX_READY_INTERVAL);
+        }
+        self.platform.is_alive(handle) && log_has_queue_binding(log_path, log_offset)
+    }
+
     fn general_options(&self) -> Vec<GeneralOption> {
         let mut options = Vec::new();
-        for bundle in runtime::get_zapret_bundles(&self.paths, true) {
+        let runtime_pack = self.platform.capabilities().runtime_pack;
+        for bundle in runtime::get_zapret_bundles_for_pack(&self.paths, runtime_pack, true) {
             let Ok(entries) = std::fs::read_dir(&bundle.path) else {
                 continue;
             };
@@ -659,6 +799,10 @@ impl Supervisor {
     }
 
     fn cleanup_zapret_driver_services(&mut self, runtime_root: Option<&Path>) {
+        if self.platform.name() != "windows" {
+            self.app_started_services.clear();
+            return;
+        }
         let install_root = self.paths.install_root.clone();
         let reference_root = runtime_root.unwrap_or(&install_root);
         for name in DRIVER_SERVICES {
@@ -887,17 +1031,37 @@ fn log_contains_all(path: &Path, phrases: &[&str]) -> bool {
         .all(|phrase| lowered.contains(&phrase.to_ascii_lowercase()))
 }
 
-fn append_session_marker(path: &Path) {
+/// `nfqws2` prints the queue it attached to; this is the Linux readiness signal.
+///
+/// Only bytes written after the current session marker count: a queue line from
+/// a previous run must not make a fresh process look ready.
+fn log_has_queue_binding(path: &Path, offset: u64) -> bool {
+    let Some(bytes) = std::fs::read(path).ok() else {
+        return false;
+    };
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(bytes.len());
+    let lowered = String::from_utf8_lossy(&bytes[start..]).to_ascii_lowercase();
+    ["queue", "qnum", "nfqueue", "listening"]
+        .iter()
+        .any(|phrase| lowered.contains(phrase))
+}
+
+/// Append the session marker and return the file length after it.
+fn append_session_marker(path: &Path) -> u64 {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+    let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-    {
-        let _ = writeln!(file, "[session-start {}]", unix_timestamp());
-    }
+    else {
+        return 0;
+    };
+    let _ = writeln!(file, "{SESSION_MARKER_PREFIX}{}]", unix_timestamp());
+    file.metadata().map(|metadata| metadata.len()).unwrap_or(0)
 }
 
 fn unix_timestamp() -> u64 {
@@ -975,6 +1139,36 @@ mod tests {
         let supervisor =
             Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
         (supervisor, fake)
+    }
+
+    fn write_linux_runtime(paths: &AppPaths) {
+        let base = paths.zapret_runtime(zen_core::paths::LINUX_RUNTIME_PACK);
+        for folder in ["bin", "lists", "lua", "utils"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        std::fs::write(
+            base.join("general.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80,443 --filter-tcp=443 --new\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("bin").join(NFQWS2_IMAGE), b"").unwrap();
+    }
+
+    fn supervisor_linux(tag: &str) -> (Supervisor, FakePlatform) {
+        let paths = temp_paths(tag);
+        write_components(&paths);
+        write_linux_runtime(&paths);
+        let fake = FakePlatform::linux();
+        let supervisor =
+            Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
+        (supervisor, fake)
+    }
+
+    fn queue_log_on_spawn(fake: &FakePlatform, supervisor: &Supervisor) {
+        *fake.state.spawn_log.lock().unwrap() = Some((
+            supervisor.paths.logs_dir.join("zapret.log"),
+            "nfqws2: attached to queue 200".to_string(),
+        ));
     }
 
     #[test]
@@ -1104,5 +1298,92 @@ mod tests {
         let expected: PathBuf = paths.settings_path();
         let _ = Supervisor::with_platform(paths, Box::new(FakePlatform::new())).unwrap();
         assert!(!expected.exists(), "settings are written lazily");
+    }
+
+    #[test]
+    fn linux_start_uses_nfqws2_and_installs_capture_rules() {
+        let (mut supervisor, fake) = supervisor_linux("linux-start");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        queue_log_on_spawn(&fake, &supervisor);
+
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+        assert_eq!(state.pid, Some(4242));
+
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert_eq!(spawned.len(), 1);
+        assert!(spawned[0].program.ends_with(NFQWS2_IMAGE));
+        assert!(spawned[0].args.iter().any(|arg| arg == "--qnum=200"));
+        assert!(spawned[0].args.iter().any(|arg| arg == "--filter-tcp=443"));
+        assert!(!spawned[0].args.iter().any(|arg| arg.starts_with("--wf-")));
+        drop(spawned);
+
+        let captures = fake.state.captures.lock().unwrap();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].qnum, 200);
+        assert_eq!(captures[0].plan.tcp_out, vec![(80, 80), (443, 443)]);
+        drop(captures);
+        assert_eq!(*fake.state.capture_pid.lock().unwrap(), Some(4242));
+
+        let stopped = supervisor.stop(ZAPRET).expect("stop");
+        assert_eq!(stopped.status, STATUS_STOPPED);
+        assert!(fake.state.captures.lock().unwrap().is_empty());
+        assert!(fake.state.capture_teardowns.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn linux_start_skips_queues_that_are_already_open() {
+        let (mut supervisor, fake) = supervisor_linux("linux-qnum");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        fake.state
+            .used_queues
+            .lock()
+            .unwrap()
+            .extend([200_u16, 201]);
+        queue_log_on_spawn(&fake, &supervisor);
+
+        let _ = supervisor.start(ZAPRET).expect("start");
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert!(spawned[0].args.iter().any(|arg| arg == "--qnum=202"));
+    }
+
+    #[test]
+    fn linux_start_without_the_runtime_pack_fails_before_spawning() {
+        let paths = temp_paths("linux-no-pack");
+        write_components(&paths);
+        let fake = FakePlatform::linux();
+        let mut supervisor =
+            Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(state.last_error.contains("runtime pack is missing"));
+        assert!(fake.state.spawned.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn linux_start_without_nfqws2_points_at_the_build_script() {
+        let paths = temp_paths("linux-no-engine");
+        write_components(&paths);
+        write_linux_runtime(&paths);
+        let base = paths.zapret_runtime(zen_core::paths::LINUX_RUNTIME_PACK);
+        std::fs::remove_file(base.join("bin").join(NFQWS2_IMAGE)).unwrap();
+        let fake = FakePlatform::linux();
+        let mut supervisor =
+            Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(state.last_error.contains("build_nfqws2.sh"));
+        assert!(fake.state.spawned.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn linux_readiness_needs_the_queue_binding_in_the_log() {
+        let (mut supervisor, fake) = supervisor_linux("linux-readiness");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(state.last_error.contains("NFQUEUE"));
+        assert!(fake.state.capture_teardowns.load(Ordering::SeqCst) >= 1);
+        assert!(fake.state.terminated.lock().unwrap().contains(&4242));
     }
 }

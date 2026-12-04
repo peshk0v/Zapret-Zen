@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 
+/// Windows engine pack shipped in the repository.
+pub const WINDOWS_RUNTIME_PACK: &str = "zapret-discord-youtube";
+/// Linux engine pack: `nfqws2`, Lua libraries and lists, built by
+/// `scripts/build_nfqws2.sh`.
+pub const LINUX_RUNTIME_PACK: &str = "zapret2-linux";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppPaths {
     pub install_root: PathBuf,
@@ -79,8 +85,14 @@ impl AppPaths {
         self.data_dir.join("file_overrides.json")
     }
 
+    /// Base runtime of the platform selected by the caller.
+    pub fn zapret_runtime(&self, pack: &str) -> PathBuf {
+        self.runtime_dir.join(pack)
+    }
+
+    /// Windows pack, kept for the Python facade and the parity fixtures.
     pub fn base_zapret_runtime(&self) -> PathBuf {
-        self.runtime_dir.join("zapret-discord-youtube")
+        self.zapret_runtime(WINDOWS_RUNTIME_PACK)
     }
 
     pub fn tg_ws_proxy_runtime(&self) -> PathBuf {

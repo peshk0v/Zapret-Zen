@@ -12,12 +12,13 @@ pub mod traits;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-#[cfg(unix)]
-pub mod unix;
+#[cfg(target_os = "linux")]
+pub mod linux;
 
 pub use traits::{
-    Autostart, ChildHandle, Firewall, FirewallRule, HostsFile, PlatformError, PlatformSystem,
-    ProcessControl, Result, ServiceControl, SpawnSpec,
+    Autostart, CaptureConfig, CaptureFirewall, ChildHandle, Firewall, FirewallRule, HostsFile,
+    PlatformCapabilities, PlatformError, PlatformSystem, ProcessControl, Result, ServiceControl,
+    SpawnSpec,
 };
 
 /// The implementation for the OS this binary was compiled for.
@@ -26,11 +27,11 @@ pub fn system() -> Box<dyn PlatformSystem> {
     {
         Box::new(windows::WindowsSystem::new())
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
-        Box::new(unix::UnixSystem::new())
+        Box::new(linux::LinuxSystem::new())
     }
-    #[cfg(not(any(target_os = "windows", unix)))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         compile_error!("Zapret Zen supports Windows and Linux only")
     }

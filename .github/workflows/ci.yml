@@ -5,10 +5,84 @@ on:
     branches:
       - master
       - "codex/**"
+      - "feat/rust-core-migration"
   pull_request:
   workflow_dispatch:
 
 jobs:
+  core-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install netfilter headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config \
+            libnetfilter-queue-dev libnfnetlink-dev libpcap-dev python3-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        env:
+          PYO3_PYTHON: python3
+        run: cargo test --workspace
+
+      - name: Build nfqws2 runtime pack
+        env:
+          ZAPRET2_REF: v1.0.8
+        run: sudo --preserve-env=ZAPRET2_REF bash scripts/build_nfqws2.sh
+
+  core-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .[dev]
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        run: cargo test --workspace
+
+      - name: Python tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
   build-windows-x64:
     runs-on: windows-latest
     steps:

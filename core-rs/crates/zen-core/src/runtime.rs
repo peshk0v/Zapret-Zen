@@ -191,9 +191,13 @@ fn installed_mods(paths: &AppPaths) -> Vec<Value> {
     }
 }
 
-/// `ZapretRuntimeBuilder.get_zapret_bundles`: enabled bundles, then the base
-/// runtime as the last layer.
-pub fn get_zapret_bundles(paths: &AppPaths, enabled_only: bool) -> Vec<BundleLayer> {
+/// `ZapretRuntimeBuilder.get_zapret_bundles` for the engine pack selected by
+/// the platform (`zapret-discord-youtube` or `zapret2-linux`).
+pub fn get_zapret_bundles_for_pack(
+    paths: &AppPaths,
+    runtime_pack: &str,
+    enabled_only: bool,
+) -> Vec<BundleLayer> {
     let index = read_json_value(
         &paths.cache_dir.join("mods_index.json"),
         Value::Array(Vec::new()),
@@ -217,7 +221,7 @@ pub fn get_zapret_bundles(paths: &AppPaths, enabled_only: bool) -> Vec<BundleLay
         })
         .unwrap_or_default();
 
-    let base = paths.base_zapret_runtime();
+    let base = paths.zapret_runtime(runtime_pack);
     let mut bundles = Vec::new();
     for raw in installed_mods(paths) {
         if raw.get("source_type").and_then(Value::as_str) != Some("zapret_bundle") {
@@ -267,6 +271,11 @@ pub fn get_zapret_bundles(paths: &AppPaths, enabled_only: bool) -> Vec<BundleLay
         });
     }
     bundles
+}
+
+/// Windows pack variant, kept for the Python facade and golden fixtures.
+pub fn get_zapret_bundles(paths: &AppPaths, enabled_only: bool) -> Vec<BundleLayer> {
+    get_zapret_bundles_for_pack(paths, crate::paths::WINDOWS_RUNTIME_PACK, enabled_only)
 }
 
 fn overlay_bundle_runtime(active_root: &Path, bundle_root: &Path) -> Result<()> {
@@ -546,12 +555,11 @@ pub fn collect_mod_hosts_entries(paths: &AppPaths, selected: &[String]) -> Vec<S
     entries
 }
 
-fn cleanup_inactive_runtimes(paths: &AppPaths) {
-    let merged_root = &paths.merged_runtime_dir;
-    if !merged_root.exists() {
+fn cleanup_inactive_runtimes(runtime_root: &Path) {
+    if !runtime_root.exists() {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(merged_root) else {
+    let Ok(entries) = std::fs::read_dir(runtime_root) else {
         return;
     };
     for entry in entries.flatten() {
@@ -562,16 +570,15 @@ fn cleanup_inactive_runtimes(paths: &AppPaths) {
     }
 }
 
-fn next_active_runtime_dir(paths: &AppPaths) -> Result<PathBuf> {
-    let merged_root = &paths.merged_runtime_dir;
-    std::fs::create_dir_all(merged_root).map_err(|error| CoreError::io(merged_root, error))?;
+fn next_active_runtime_dir(runtime_root: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(runtime_root).map_err(|error| CoreError::io(runtime_root, error))?;
     for index in 0..100 {
-        let candidate = merged_root.join(format!("_active_{index}"));
+        let candidate = runtime_root.join(format!("_active_{index}"));
         if !candidate.exists() {
             return Ok(candidate);
         }
     }
-    Ok(merged_root.join("_active_fallback"))
+    Ok(runtime_root.join("_active_fallback"))
 }
 
 fn materialize_visible_runtime(paths: &AppPaths, active_root: &Path) -> Result<()> {
@@ -601,12 +608,38 @@ fn collect_files(root: &Path) -> Result<Vec<String>> {
     Ok(files)
 }
 
-/// Build the active runtime. The caller gets the plan; the tree is already on
-/// disk in `active_root` and mirrored to `merged_runtime/zapret`.
+/// Build the active runtime for the Windows pack, mirroring the Python builder.
 pub fn prepare_runtime(paths: &AppPaths, selection: &PrepareSelection) -> Result<RuntimePlan> {
-    cleanup_inactive_runtimes(paths);
-    let active_root = next_active_runtime_dir(paths)?;
-    let base_root = paths.base_zapret_runtime();
+    prepare_runtime_with_pack(paths, selection, crate::paths::WINDOWS_RUNTIME_PACK)
+}
+
+/// Build the active runtime for an explicit engine pack.
+pub fn prepare_runtime_with_pack(
+    paths: &AppPaths,
+    selection: &PrepareSelection,
+    runtime_pack: &str,
+) -> Result<RuntimePlan> {
+    prepare_runtime_with_layout(paths, selection, runtime_pack, None)
+}
+
+/// Build the active runtime.
+///
+/// `runtime_layout_root` moves the active tree (not the visible
+/// `merged_runtime/zapret` copy) to a path the engine can still read after
+/// dropping privileges. Linux passes `/var/cache/zapret` or the XDG cache here.
+pub fn prepare_runtime_with_layout(
+    paths: &AppPaths,
+    selection: &PrepareSelection,
+    runtime_pack: &str,
+    runtime_layout_root: Option<&Path>,
+) -> Result<RuntimePlan> {
+    let layout_root = runtime_layout_root.unwrap_or(&paths.merged_runtime_dir);
+    cleanup_inactive_runtimes(layout_root);
+    if layout_root != paths.merged_runtime_dir {
+        cleanup_inactive_runtimes(&paths.merged_runtime_dir);
+    }
+    let active_root = next_active_runtime_dir(layout_root)?;
+    let base_root = paths.zapret_runtime(runtime_pack);
 
     if base_root.exists() {
         copy_tree_filtered(&base_root, &active_root)?;
@@ -620,7 +653,7 @@ pub fn prepare_runtime(paths: &AppPaths, selection: &PrepareSelection) -> Result
         std::fs::create_dir_all(&target).map_err(|error| CoreError::io(&target, error))?;
     }
 
-    let bundles = get_zapret_bundles(paths, true);
+    let bundles = get_zapret_bundles_for_pack(paths, runtime_pack, true);
     for bundle in &bundles {
         if bundle.id != "base" {
             overlay_bundle_runtime(&active_root, &bundle.path)?;
@@ -668,10 +701,27 @@ pub fn prepare_runtime(paths: &AppPaths, selection: &PrepareSelection) -> Result
 
 /// Bridge used by `zen-py`: paths and settings arrive as JSON strings.
 pub fn prepare_runtime_json(paths_json: &str, settings_json: &str) -> Result<String> {
+    prepare_runtime_json_with_pack(
+        paths_json,
+        settings_json,
+        crate::paths::WINDOWS_RUNTIME_PACK,
+        None,
+    )
+}
+
+/// Platform-aware bridge: the caller (the PyO3 wrapper or the sidecar) names
+/// the engine pack and, on Linux, the cache root the engine must be able to
+/// read after dropping privileges.
+pub fn prepare_runtime_json_with_pack(
+    paths_json: &str,
+    settings_json: &str,
+    runtime_pack: &str,
+    runtime_layout_root: Option<&Path>,
+) -> Result<String> {
     let paths: AppPaths = serde_json::from_str(paths_json.trim_start_matches('\u{feff}'))
         .map_err(|error| CoreError::InvalidInput(format!("invalid paths JSON: {error}")))?;
     let selection = PrepareSelection::from_settings_json(&paths, settings_json)?;
-    let plan = prepare_runtime(&paths, &selection)?;
+    let plan = prepare_runtime_with_layout(&paths, &selection, runtime_pack, runtime_layout_root)?;
     serde_json::to_string(&plan)
         .map_err(|error| CoreError::InvalidInput(format!("cannot serialize plan: {error}")))
 }
@@ -704,5 +754,48 @@ mod tests {
     #[test]
     fn hosts_key_collapses_whitespace_and_case() {
         assert_eq!(hosts_key("  1.2.3.4\tExample.COM "), "1.2.3.4 example.com");
+    }
+
+    #[test]
+    fn the_platform_pack_selects_the_base_runtime() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("zen-runtime-pack-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = AppPaths::portable(&root);
+        for (pack, engine) in [
+            (crate::paths::WINDOWS_RUNTIME_PACK, "winws2.exe"),
+            (crate::paths::LINUX_RUNTIME_PACK, "nfqws2"),
+        ] {
+            let base = paths.zapret_runtime(pack);
+            for folder in ["bin", "lists", "lua", "utils"] {
+                std::fs::create_dir_all(base.join(folder)).unwrap();
+            }
+            std::fs::write(
+                base.join("general.bat"),
+                "\"%BIN%winws2.exe\" --wf-tcp-out=80 --new\n",
+            )
+            .unwrap();
+            std::fs::write(base.join("bin").join(engine), b"").unwrap();
+        }
+
+        let selection = PrepareSelection {
+            bundle_root: paths.zapret_runtime(crate::paths::LINUX_RUNTIME_PACK),
+            bundle_id: "base".into(),
+            script_name: "general.bat".into(),
+            service_ids: Vec::new(),
+        };
+        let plan = prepare_runtime_with_pack(&paths, &selection, crate::paths::LINUX_RUNTIME_PACK)
+            .expect("linux runtime");
+        assert!(plan.active_root.join("bin").join("nfqws2").is_file());
+        assert!(!plan.active_root.join("bin").join("winws2.exe").exists());
+        assert_eq!(
+            plan.bundles.last().map(|bundle| bundle.path.clone()),
+            Some(paths.zapret_runtime(crate::paths::LINUX_RUNTIME_PACK))
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

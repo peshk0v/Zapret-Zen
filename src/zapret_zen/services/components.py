@@ -45,7 +45,7 @@ from zapret_zen.services.zapret_probes import (
     probe_target,
     youtube_ws_probe_status,
 )
-from zapret_zen.services.zapret_runtime import ZapretRuntimeBuilder
+from zapret_zen.services.zapret_runtime import BASE_RUNTIME_DIRNAME, ZapretRuntimeBuilder
 from zapret_zen.services.zapret_v2_state import (
     YOUTUBE_WS_FILENAME,
     build_game_filter_text,
@@ -2517,7 +2517,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             self._materialize_visible_merged_runtime(active_root)
             self._reset_active_runtime_dir(active_root)
             return
-        base_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
+        base_root = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
         if base_root.exists():
             target_root = self.storage.paths.merged_runtime_dir / "zapret"
             if target_root.exists():

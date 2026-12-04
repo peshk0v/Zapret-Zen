@@ -23,6 +23,10 @@ fn main() -> std::process::ExitCode {
 
     let paths = options.paths();
 
+    if options.service {
+        return run_service(paths);
+    }
+
     if options.self_test {
         return match Supervisor::new(paths) {
             Ok(supervisor) => {
@@ -109,10 +113,48 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+/// systemd `ExecStart`: start the zapret component and stay resident.
+///
+/// A signal terminates the process without running `Drop`; the nftables
+/// watchdog removes the capture rules and the engine process group in that case.
+fn run_service(paths: AppPaths) -> std::process::ExitCode {
+    let mut supervisor = match Supervisor::new(paths) {
+        Ok(supervisor) => supervisor,
+        Err(error) => {
+            eprintln!("service: failed to initialise the core: {error}");
+            return std::process::ExitCode::from(1);
+        }
+    };
+    if let Err(error) = supervisor.set_zapret_enabled(true) {
+        eprintln!("service: cannot enable zapret: {error}");
+        return std::process::ExitCode::from(1);
+    }
+    match supervisor.start(zen_core::components::ZAPRET) {
+        Ok(state) if state.is_running() => {
+            println!(
+                "service: zapret running (pid {})",
+                state.pid.unwrap_or_default()
+            );
+        }
+        Ok(state) => {
+            eprintln!("service: zapret did not start: {}", state.last_error.trim());
+            return std::process::ExitCode::from(1);
+        }
+        Err(error) => {
+            eprintln!("service: zapret did not start: {error}");
+            return std::process::ExitCode::from(1);
+        }
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
 struct Options {
     install_root: PathBuf,
     data_root: Option<PathBuf>,
     self_test: bool,
+    service: bool,
 }
 
 impl Options {
@@ -120,6 +162,7 @@ impl Options {
         let mut install_root = default_install_root();
         let mut data_root = None;
         let mut self_test = false;
+        let mut service = false;
         let mut args = args.peekable();
 
         while let Some(arg) = args.next() {
@@ -139,6 +182,7 @@ impl Options {
                     data_root = Some(install_root.clone());
                 }
                 "--self-test" => self_test = true,
+                "--service" => service = true,
                 "--help" | "-h" => return Err("help requested".into()),
                 other => return Err(format!("unknown argument: {other}")),
             }
@@ -148,6 +192,7 @@ impl Options {
             install_root,
             data_root,
             self_test,
+            service,
         })
     }
 
@@ -159,7 +204,7 @@ impl Options {
     }
 
     fn usage() -> &'static str {
-        "usage: zapret-zen-core [--install-root <path>] [--data-root <path>] [--portable] [--self-test]"
+        "usage: zapret-zen-core [--install-root <path>] [--data-root <path>] [--portable] [--self-test] [--service]"
     }
 }
 

@@ -32,6 +32,25 @@ cargo test --workspace
 Python interpreter. If no Python is available, run
 `cargo test --workspace --exclude zapret-zen-core-py` instead.
 
+## Linux engine pack (`nfqws2`)
+
+Linux needs `nfqws2`, not `winws2.exe`. The pack lives in
+`runtime/zapret2-linux/` and is filled by:
+
+```bash
+sudo apt-get install -y build-essential git libnetfilter-queue-dev libnfnetlink-dev
+sudo scripts/build_nfqws2.sh
+```
+
+The script clones `bol-van/zapret2` (`ZAPRET2_REF`, `ZAPRET2_SRC` override the
+source), runs `make`, copies `nfqws2` into `runtime/zapret2-linux/bin/`, refreshes
+the Lua libraries and prints the version plus the flags the core uses. Run it on
+the target architecture: a binary built on another CPU may not execute.
+
+`cargo test` on Linux exercises the fake `nft`/`iptables` runner, the qnum
+allocator, the cache `o+x` check and the capture Drop-guard. The root test is
+manual and documented in `docs/linux-nfqws2.md`.
+
 ## Generated service-rule data
 
 `crates/zen-core/src/service_rules.rs` embeds `core-rs/data/service_rules.json`

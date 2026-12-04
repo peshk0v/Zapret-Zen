@@ -142,8 +142,19 @@ fn compose_command(
 /// `selected_bundle_root`, `selected_bundle_id` and `selected_script_name`.
 #[pyfunction]
 fn prepare_runtime(paths_json: &str, settings_json: &str) -> PyResult<String> {
-    runtime::prepare_runtime_json(paths_json, settings_json)
-        .map_err(|error| PyValueError::new_err(error.to_string()))
+    // The platform decides which engine pack is the base runtime, and on Linux
+    // where the active tree must live so nfqws2 can read it after dropping
+    // privileges.
+    let platform = zen_platform::system();
+    let capabilities = platform.capabilities();
+    let cache_root = platform.runtime_cache_root().ok().flatten();
+    runtime::prepare_runtime_json_with_pack(
+        paths_json,
+        settings_json,
+        capabilities.runtime_pack,
+        cache_root.as_deref(),
+    )
+    .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 /// Layered collection values (`FilesManager.read_collection`).
