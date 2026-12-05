@@ -4,9 +4,11 @@
 //! `sc.exe`, `taskkill` or `.bat` semantics. Everything that needs the host OS
 //! lives behind the traits in `zen-platform`.
 
+pub mod autotune;
 pub mod collections;
 pub mod command;
 pub mod components;
+pub mod diagnostics;
 pub mod dialect;
 pub mod error;
 pub mod hosts;

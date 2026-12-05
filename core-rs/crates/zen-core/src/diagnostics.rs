@@ -1,0 +1,1036 @@
+//! Connectivity diagnostics, ported from `zapret_probes.py`, `components._check_target`
+//! and the pure planning parts of `RuntimeDiagnostics`.
+//!
+//! Nothing here opens a socket. A probe is split in two halves:
+//!
+//! * an *outcome* — what an injected connector observed (`connect`, HTTP status,
+//!   TLS validity, latency);
+//! * an *evaluation* — the pure verdict the Python side derives from it.
+//!
+//! The injected probe makes tests deterministic and offline, and keeps the
+//! crate free of OS calls: a future `zen-platform` implementation performs the
+//! real curl/`ping`, then hands the observed outcome back to `evaluate`.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::settings::{DEFAULT_YOUTUBE_WS_MODE, GAME_FILTER_MODES, YOUTUBE_WS_MODES};
+
+/// Name of the v1 YouTube redirect test target (`zapret_v2_state`).
+pub const YOUTUBE_REDIRECT_TARGET_NAME: &str = "YouTubeVideoRedirect";
+/// Host of the same test target.
+pub const YOUTUBE_REDIRECT_HOST: &str = "redirector.googlevideo.com";
+/// Range-GET probe endpoint used while Youtube WS is active.
+pub const YOUTUBE_WS_PROBE_URL: &str = "https://redirector.googlevideo.com/report_mapping";
+/// HTTP auth/throttle status that counts as an explicit legal block.
+pub const BLOCKED_HTTP_STATUS: i64 = 451;
+/// A target name is shortened to this many entries in the `error` string.
+pub const ERROR_TARGET_LIMIT: usize = 6;
+
+/// `youtube_ws_active(mode)`: every known mode except `disabled` adds the
+/// `GooglevideoWS` profile, thus changes the meaningful target set.
+pub fn youtube_ws_active(mode: &str) -> bool {
+    normalize_youtube_ws_mode(mode) != "disabled"
+}
+
+/// `normalize_youtube_ws_mode(mode)` from `zapret_v2_state`.
+pub fn normalize_youtube_ws_mode(mode: &str) -> String {
+    let normalized = mode.trim().to_ascii_lowercase();
+    if YOUTUBE_WS_MODES.contains(&normalized.as_str()) {
+        normalized
+    } else {
+        DEFAULT_YOUTUBE_WS_MODE.to_string()
+    }
+}
+
+/// `is_youtube_redirect_target(name, host)` from `zapret_v2_state`.
+pub fn is_youtube_redirect_target(name: &str, host: &str) -> bool {
+    let target_name = name.trim().to_ascii_lowercase();
+    let target_host = host
+        .trim()
+        .to_ascii_lowercase()
+        .trim_start_matches('.')
+        .to_string();
+    if target_name == YOUTUBE_REDIRECT_TARGET_NAME.to_ascii_lowercase() {
+        return true;
+    }
+    !target_host.is_empty() && target_host == YOUTUBE_REDIRECT_HOST
+}
+
+/// `target.get("name") or target.get("host") or target.get("url")`, stripped.
+pub fn target_label(target: &Value) -> String {
+    for key in ["name", "host", "url"] {
+        let candidate = target.get(key).map(crate::jsonio::python_str);
+        if let Some(text) = candidate {
+            if !text.is_empty() {
+                return text.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// Python `str(target.get("type", ""))` for a JSON object.
+pub fn target_type(target: &Value) -> String {
+    target
+        .get("type")
+        .map(crate::jsonio::python_str)
+        .unwrap_or_default()
+}
+
+fn target_truthy(target: &Value, key: &str) -> bool {
+    target.get(key).is_some_and(crate::jsonio::python_truthy)
+}
+
+/// `is_informational_target(target, ws_active)`.
+pub fn is_informational_target(target: &Value, ws_active: bool) -> bool {
+    ws_active
+        && is_youtube_redirect_target(
+            &target
+                .get("name")
+                .map(crate::jsonio::python_str)
+                .unwrap_or_default(),
+            &target
+                .get("host")
+                .map(crate::jsonio::python_str)
+                .unwrap_or_default(),
+        )
+}
+
+/// Raw probe status of a single target, as produced by the connector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RawStatus {
+    Ok,
+    Failed,
+    Blocked,
+    Skipped,
+}
+
+impl RawStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RawStatus::Ok => "ok",
+            RawStatus::Failed => "failed",
+            RawStatus::Blocked => "blocked",
+            RawStatus::Skipped => "skipped",
+        }
+    }
+
+    /// Parse a raw status the way the Python side writes it; the empty string
+    /// falls back to `unchecked` in informational entries, so an unknown value
+    /// is preserved as `Failed` only when it is explicitly `failed`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ok" => Some(RawStatus::Ok),
+            "failed" => Some(RawStatus::Failed),
+            "blocked" => Some(RawStatus::Blocked),
+            "skipped" => Some(RawStatus::Skipped),
+            _ => None,
+        }
+    }
+}
+
+/// One observed outcome of a probe, independent of how it was collected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProbeOutcome {
+    /// TCP (or DNS) connection succeeded.
+    pub connected: bool,
+    /// TLS handshake succeeded with a valid certificate.
+    pub tls_valid: bool,
+    /// HTTP status code of the response, if any.
+    pub status: Option<u16>,
+    /// Round-trip time in milliseconds, if measured.
+    pub latency_ms: Option<f64>,
+}
+
+impl ProbeOutcome {
+    pub fn connect_failed() -> Self {
+        Self {
+            connected: false,
+            tls_valid: false,
+            status: None,
+            latency_ms: None,
+        }
+    }
+
+    pub fn connected(latency_ms: f64) -> Self {
+        Self {
+            connected: true,
+            tls_valid: true,
+            status: None,
+            latency_ms: Some(latency_ms),
+        }
+    }
+
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.connected = true;
+        self.status = Some(status);
+        self
+    }
+
+    pub fn tls_invalid(mut self) -> Self {
+        self.tls_valid = false;
+        self
+    }
+}
+
+/// A single step of a URL probe: a curl invocation with HTTP/TLS options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeTransport {
+    Http11,
+    Tls12,
+    Tls13,
+}
+
+impl ProbeTransport {
+    /// The `--http1.1` / `--tlsv1.2` / `--tlsv1.3` option sets, in order.
+    pub const ALL: [ProbeTransport; 3] = [
+        ProbeTransport::Http11,
+        ProbeTransport::Tls12,
+        ProbeTransport::Tls13,
+    ];
+
+    pub fn args(self) -> &'static [&'static str] {
+        match self {
+            ProbeTransport::Http11 => &["--http1.1"],
+            ProbeTransport::Tls12 => &["--tlsv1.2", "--tls-max", "1.2"],
+            ProbeTransport::Tls13 => &["--tlsv1.3", "--tls-max", "1.3"],
+        }
+    }
+}
+
+/// A target type understood by the diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetKind {
+    Ping,
+    Url,
+    WsProbe,
+}
+
+impl TargetKind {
+    pub fn parse(value: &str) -> TargetKind {
+        match value.trim() {
+            "ping" => TargetKind::Ping,
+            "ws-probe" => TargetKind::WsProbe,
+            _ => TargetKind::Url,
+        }
+    }
+}
+
+/// `components._check_target`: an ICMP ping target is `ok`/`failed`, a URL
+/// target tries HTTP/1.1, TLS 1.2 and TLS 1.3 in that order and returns `ok`
+/// at the first non-zero status; an explicit 451 anywhere downgrades the
+/// verdict to `blocked` only if nothing ever answered.
+pub fn evaluate_ping_outcome(round_trip_ok: bool) -> RawStatus {
+    if round_trip_ok {
+        RawStatus::Ok
+    } else {
+        RawStatus::Failed
+    }
+}
+
+/// Evaluate one URL probe against the observed status codes and TLS result.
+///
+/// The transport-level data is modelled by the injected outcome; the caller
+/// runs `ProbeTransport::ALL` in order and records them in `steps`.
+pub fn evaluate_url_outcome(steps: &[(ProbeTransport, ProbeOutcome)]) -> RawStatus {
+    let mut saw_451 = false;
+    for (_, outcome) in steps {
+        // curl exits non-zero when TCP/TLS fails: Python maps that to 0.
+        if !outcome.connected || !outcome.tls_valid {
+            continue;
+        }
+        let Some(status) = outcome.status else {
+            continue;
+        };
+        if status as i64 == BLOCKED_HTTP_STATUS {
+            saw_451 = true;
+        } else if status > 0 {
+            return RawStatus::Ok;
+        }
+    }
+    if saw_451 {
+        RawStatus::Blocked
+    } else {
+        RawStatus::Failed
+    }
+}
+
+/// `youtube_ws_probe_status` verdict from an HTTP status code. `None` means
+/// curl produced no numeric output (connection or TLS failure, no curl).
+pub fn evaluate_ws_probe_status(status: Option<u16>) -> RawStatus {
+    match status {
+        None => RawStatus::Failed,
+        Some(0) => RawStatus::Failed,
+        Some(code) if code as i64 == BLOCKED_HTTP_STATUS => RawStatus::Blocked,
+        Some(code) if (200..400).contains(&(code as i64)) => RawStatus::Ok,
+        Some(_) => RawStatus::Failed,
+    }
+}
+
+/// `probe_target`: ws-probe targets go to the WS probe, everything else to the
+/// regular check. Kept as a pure dispatch so the caller injects both closures.
+pub fn route_probe<C, W>(target: &Value, check: C, ws_probe: W) -> RawStatus
+where
+    C: FnOnce(&Value) -> RawStatus,
+    W: FnOnce() -> RawStatus,
+{
+    if target_type(target) == "ws-probe" {
+        ws_probe()
+    } else {
+        check(target)
+    }
+}
+
+/// Aggregate structure produced by `evaluate_target_results`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetAggregate {
+    pub passed_targets: usize,
+    pub failed_targets: Vec<String>,
+    pub blocked_targets: Vec<String>,
+    pub skipped_targets: Vec<String>,
+    pub informational_targets: Vec<InformationalTarget>,
+}
+
+/// One informational entry (`{name, status, informational: true}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InformationalTarget {
+    pub name: String,
+    pub status: String,
+    #[serde(default)]
+    pub informational: bool,
+}
+
+/// `zapret_probes.evaluate_target_results`: fold `(target, raw_status)` pairs
+/// into the aggregate used by a strategy result. List order is preserved.
+pub fn evaluate_target_results(entries: &[(Value, RawStatus)]) -> TargetAggregate {
+    let mut passed = 0usize;
+    let mut failed = Vec::new();
+    let mut blocked = Vec::new();
+    let mut skipped = Vec::new();
+    let mut info = Vec::new();
+    for (target, raw_status) in entries {
+        let label = target_label(target);
+        if target_truthy(target, "informational") {
+            info.push(InformationalTarget {
+                name: label,
+                status: raw_status.as_str().to_string(),
+                informational: true,
+            });
+            continue;
+        }
+        if target_type(target) == "ws-probe" && *raw_status == RawStatus::Skipped {
+            skipped.push(label);
+            continue;
+        }
+        match raw_status {
+            RawStatus::Ok => passed += 1,
+            RawStatus::Blocked => blocked.push(label),
+            _ => failed.push(label),
+        }
+    }
+    TargetAggregate {
+        passed_targets: passed,
+        failed_targets: failed,
+        blocked_targets: blocked,
+        skipped_targets: skipped,
+        informational_targets: info,
+    }
+}
+
+/// Second step of `build_result`: add the strategy status fields.
+pub fn build_result(aggregated: &TargetAggregate, all_targets: &[Value], ws_mode: &str) -> Value {
+    let meaningful = all_targets
+        .iter()
+        .filter(|target| !target_truthy(target, "informational"))
+        .count();
+    let has_problem =
+        !aggregated.failed_targets.is_empty() || !aggregated.blocked_targets.is_empty();
+    let status = if has_problem { "error" } else { "ok" };
+    let mut error_parts = Vec::new();
+    if !aggregated.failed_targets.is_empty() {
+        error_parts.push(format!(
+            "failed targets: {}",
+            join_first(&aggregated.failed_targets, ERROR_TARGET_LIMIT)
+        ));
+    }
+    if !aggregated.blocked_targets.is_empty() {
+        error_parts.push(format!(
+            "explicitly blocked (HTTP 451): {}",
+            join_first(&aggregated.blocked_targets, ERROR_TARGET_LIMIT)
+        ));
+    }
+    json!({
+        "status": status,
+        "error": error_parts.join("; "),
+        "passed_targets": aggregated.passed_targets,
+        "total_targets": meaningful,
+        "failed_targets": aggregated.failed_targets,
+        "blocked_targets": aggregated.blocked_targets,
+        "skipped_targets": aggregated.skipped_targets,
+        "informational_targets": aggregated.informational_targets,
+        "youtube_ws_mode": ws_mode,
+        "youtube_ws_active": youtube_ws_active(ws_mode),
+    })
+}
+
+fn join_first(values: &[String], limit: usize) -> String {
+    values
+        .iter()
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The extra target appended when Youtube WS is active and the list has none.
+pub fn default_ws_probe_target() -> Value {
+    json!({
+        "name": "YouTubeVideoLoad",
+        "type": "ws-probe",
+        "url": YOUTUBE_WS_PROBE_URL,
+        "informational": false,
+    })
+}
+
+/// `apply_youtube_ws_signal`: mark `YouTubeVideoRedirect` informational, force
+/// ws-probe targets to be meaningful and append the video probe if missing.
+pub fn apply_youtube_ws_signal(targets: &[Value], ws_mode: &str) -> Vec<Value> {
+    let ws_active = youtube_ws_active(ws_mode);
+    let mut prepared: Vec<Value> = Vec::with_capacity(targets.len() + 1);
+    let mut has_probe_target = false;
+    for target in targets {
+        let mut copy = target.clone();
+        let is_redirect = is_youtube_redirect_target(
+            &target
+                .get("name")
+                .map(crate::jsonio::python_str)
+                .unwrap_or_default(),
+            &target
+                .get("host")
+                .map(crate::jsonio::python_str)
+                .unwrap_or_default(),
+        );
+        if let Some(object) = copy.as_object_mut() {
+            if ws_active && is_redirect {
+                object.insert("informational".into(), Value::Bool(true));
+            }
+            if target_type(target) == "ws-probe" {
+                has_probe_target = true;
+                object.insert("informational".into(), Value::Bool(false));
+            }
+        }
+        prepared.push(copy);
+    }
+    if ws_active && !has_probe_target {
+        prepared.push(default_ws_probe_target());
+    }
+    prepared
+}
+
+/// Result shape of one general diagnostic (`run_single_general_diagnostic`).
+pub fn general_result(
+    option: &Value,
+    outcome: &Value,
+    ipset_mode: &str,
+    game_mode: &str,
+    current_ws_mode: &str,
+) -> Value {
+    let get = |key: &str| outcome.get(key).cloned().unwrap_or(Value::Null);
+    json!({
+        "id": option.get("id").cloned().unwrap_or(Value::Null),
+        "name": option.get("name").cloned().unwrap_or(Value::Null),
+        "bundle": option.get("bundle").cloned().unwrap_or(Value::Null),
+        "status": outcome.get("status").map(crate::jsonio::python_str).unwrap_or_default(),
+        "error": outcome.get("error").map(crate::jsonio::python_str).unwrap_or_default(),
+        "passed_targets": int_or_zero(&get("passed_targets")),
+        "total_targets": int_or_zero(&get("total_targets")),
+        "failed_targets": string_list(&get("failed_targets")),
+        "skipped_targets": string_list(&get("skipped_targets")),
+        "informational_targets": outcome.get("informational_targets").cloned().filter(|value| value.is_array()).unwrap_or_else(|| json!([])),
+        "youtube_ws_mode": outcome.get("youtube_ws_mode").map(crate::jsonio::python_str).unwrap_or_else(|| current_ws_mode.to_string()),
+        "youtube_ws_active": outcome.get("youtube_ws_active").and_then(Value::as_bool).unwrap_or_else(|| youtube_ws_active(current_ws_mode)),
+        "ipset_mode": ipset_mode,
+        "game_mode": game_mode,
+    })
+}
+
+fn int_or_zero(value: &Value) -> i64 {
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|f| f as i64))
+            .unwrap_or(0),
+        Value::Bool(value) => i64::from(*value),
+        Value::String(text) => text.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| items.iter().map(crate::jsonio::python_str).collect())
+        .unwrap_or_default()
+}
+
+/// Error result when the general id is unknown (`general not found`).
+pub fn general_not_found(general_id: &str, current_ws_mode: &str) -> Value {
+    json!({
+        "id": general_id,
+        "name": general_id,
+        "bundle": "",
+        "status": "error",
+        "error": "general not found",
+        "passed_targets": 0,
+        "total_targets": 0,
+        "failed_targets": [],
+        "skipped_targets": [],
+        "informational_targets": [],
+        "youtube_ws_mode": current_ws_mode,
+        "youtube_ws_active": youtube_ws_active(current_ws_mode),
+        "ipset_mode": "",
+        "game_mode": "",
+    })
+}
+
+/// `run_settings_diagnostics`: the grid of `(ipset, game)` mode combinations,
+/// in the order ipset-major then game-major.
+pub fn settings_diagnostic_combinations() -> Vec<(String, String)> {
+    let ipset_modes = ["loaded", "none", "any"];
+    let game_modes: Vec<String> = GAME_FILTER_MODES
+        .iter()
+        .map(|mode| mode.to_string())
+        .collect();
+    let mut combos = Vec::with_capacity(ipset_modes.len() * game_modes.len());
+    for ipset in ipset_modes {
+        for game in &game_modes {
+            combos.push((ipset.to_string(), game.clone()));
+        }
+    }
+    combos
+}
+
+/// `auto_select_working_general` ranking: best passed count wins, the first
+/// `ok` short-circuits. Returns the index of the chosen option and whether the
+/// loop stopped early on `ok`. Ties keep the earlier option.
+pub fn select_best_general(outcomes: &[(usize, bool)]) -> Option<(usize, bool)> {
+    let mut best: Option<(usize, usize)> = None; // (index, passed)
+    for (index, (passed, is_ok)) in outcomes.iter().enumerate() {
+        if best
+            .map(|(_, best_passed)| *passed > best_passed)
+            .unwrap_or(true)
+        {
+            best = Some((index, *passed));
+        }
+        if *is_ok {
+            return Some((index, true));
+        }
+    }
+    best.map(|(index, _)| (index, false))
+}
+
+/// Result of `run_settings_diagnostics`: the best combination by passed count.
+pub fn best_settings_combination(results: &[Value]) -> Option<Value> {
+    let mut best: Option<(usize, i64)> = None;
+    for (index, item) in results.iter().enumerate() {
+        let passed = int_or_zero(&item.get("passed_targets").cloned().unwrap_or(Value::Null));
+        if best.map(|(_, value)| passed > value).unwrap_or(true) {
+            best = Some((index, passed));
+        }
+    }
+    best.map(|(index, _)| results[index].clone())
+}
+
+/// Documented settings snapshot keys captured before a diagnostic run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticSettingsSnapshot {
+    pub selected_zapret_general: String,
+    pub zapret_ipset_mode: String,
+    pub zapret_game_filter_mode: String,
+    pub zapret_udp_exclude_ports: String,
+}
+
+impl DiagnosticSettingsSnapshot {
+    /// `capture_diagnostic_settings` from a settings JSON object.
+    pub fn from_settings(settings: &Value) -> Self {
+        let text = |key: &str, default: &str| {
+            settings
+                .get(key)
+                .map(crate::jsonio::python_str)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| default.to_string())
+        };
+        Self {
+            selected_zapret_general: settings
+                .get("selected_zapret_general")
+                .map(crate::jsonio::python_str)
+                .unwrap_or_default(),
+            zapret_ipset_mode: text("zapret_ipset_mode", "loaded"),
+            zapret_game_filter_mode: text("zapret_game_filter_mode", "disabled"),
+            zapret_udp_exclude_ports: text("zapret_udp_exclude_ports", "51820"),
+        }
+    }
+
+    /// `restore_diagnostic_settings` payload (`settings.update(**...)`).
+    pub fn to_update_json(&self) -> Value {
+        json!({
+            "selected_zapret_general": self.selected_zapret_general,
+            "zapret_ipset_mode": self.zapret_ipset_mode,
+            "zapret_game_filter_mode": self.zapret_game_filter_mode,
+            "zapret_udp_exclude_ports": self.zapret_udp_exclude_ports,
+        })
+    }
+}
+
+/// `_check_components`: 0 components is a warning, otherwise ok.
+pub fn components_check(count: usize) -> (String, String) {
+    if count == 0 {
+        ("warning".into(), "No components configured".into())
+    } else {
+        ("ok".into(), format!("{count} components configured"))
+    }
+}
+
+/// `_check_mods`: enabled mod ids, preserving the installed order.
+pub fn mods_check(installed: &[(String, bool)]) -> Value {
+    let enabled: Vec<String> = installed
+        .iter()
+        .filter(|(_, is_enabled)| *is_enabled)
+        .map(|(id, _)| id.clone())
+        .collect();
+    json!({
+        "name": "Mods",
+        "status": "ok",
+        "message": format!("Installed: {}, enabled: {}", installed.len(), enabled.len()),
+        "details": {"enabled": enabled},
+    })
+}
+
+/// `_check_zapret_runtime_tree`: missing parts of a runtime tree.
+pub fn runtime_tree_missing(has_engine: bool, has_lists: bool, has_general: bool) -> Vec<String> {
+    let mut missing = Vec::new();
+    if !has_engine {
+        missing.push("bin/winws2.exe".to_string());
+    }
+    if !has_lists {
+        missing.push("lists".to_string());
+    }
+    if !has_general {
+        missing.push("general*.bat".to_string());
+    }
+    missing
+}
+
+/// The verdict of `_check_zapret_runtime_tree` for an existing tree.
+pub fn runtime_tree_diagnostic(root: &str, visible: bool, missing: Vec<String>) -> Value {
+    if !missing.is_empty() {
+        return json!({
+            "name": "Merged runtime",
+            "status": "warning",
+            "message": format!("Merged Zapret runtime is incomplete: {}", missing.join(", ")),
+            "details": {"path": root, "missing": missing},
+        });
+    }
+    let message = if visible {
+        "Merged Zapret runtime is available"
+    } else {
+        "Active Zapret runtime is available"
+    };
+    json!({
+        "name": "Merged runtime",
+        "status": "ok",
+        "message": message,
+        "details": {"path": root},
+    })
+}
+
+/// Distinct sorted mod ids (helper for `_dedupe_general_names` callers).
+pub fn sorted_unique(values: &[String]) -> Vec<String> {
+    let set: BTreeSet<&String> = values.iter().collect();
+    set.into_iter().cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(name: &str, target_type: &str, host: &str) -> Value {
+        json!({"name": name, "type": target_type, "host": host, "url": format!("https://{host}/")})
+    }
+
+    #[test]
+    fn ws_mode_normalization_matches_python() {
+        assert_eq!(normalize_youtube_ws_mode("WS-DISORDER"), "ws-disorder");
+        assert_eq!(normalize_youtube_ws_mode("bogus"), "ws-disorder");
+        assert_eq!(normalize_youtube_ws_mode("disabled"), "disabled");
+        assert!(youtube_ws_active("ws-fake"));
+        assert!(!youtube_ws_active("disabled"));
+        assert!(youtube_ws_active(""));
+    }
+
+    #[test]
+    fn redirect_target_matches_name_or_host() {
+        assert!(is_youtube_redirect_target("YouTubeVideoRedirect", ""));
+        assert!(is_youtube_redirect_target(
+            "",
+            ".REDIRECTOR.googlevideo.com"
+        ));
+        assert!(!is_youtube_redirect_target("Google", "www.google.com"));
+        assert!(!is_youtube_redirect_target("", ""));
+    }
+
+    #[test]
+    fn target_label_prefers_name_then_host_then_url() {
+        assert_eq!(
+            target_label(&json!({"name": "N", "host": "h", "url": "u"})),
+            "N"
+        );
+        assert_eq!(target_label(&json!({"host": "h", "url": "u"})), "h");
+        assert_eq!(target_label(&json!({"url": "u"})), "u");
+        assert_eq!(target_label(&json!({})), "");
+    }
+
+    #[test]
+    fn url_probe_ok_on_first_nonzero_status() {
+        let steps = [
+            (
+                ProbeTransport::Http11,
+                ProbeOutcome::connected(50.0).with_status(200),
+            ),
+            (ProbeTransport::Tls12, ProbeOutcome::connect_failed()),
+        ];
+        assert_eq!(evaluate_url_outcome(&steps), RawStatus::Ok);
+    }
+
+    #[test]
+    fn url_probe_falls_through_to_tls_when_http_fails() {
+        let steps = [
+            (ProbeTransport::Http11, ProbeOutcome::connect_failed()),
+            (
+                ProbeTransport::Tls12,
+                ProbeOutcome::connected(60.0).with_status(204),
+            ),
+        ];
+        assert_eq!(evaluate_url_outcome(&steps), RawStatus::Ok);
+    }
+
+    #[test]
+    fn url_probe_maps_451_to_blocked_only_when_nothing_answers() {
+        let steps = [(
+            ProbeTransport::Http11,
+            ProbeOutcome::connect_failed().with_status(451),
+        )];
+        // A failed connection ignores the status: curl never produced it.
+        assert_eq!(evaluate_url_outcome(&steps), RawStatus::Failed);
+        let steps = [
+            (
+                ProbeTransport::Http11,
+                ProbeOutcome::connected(10.0).with_status(451),
+            ),
+            (ProbeTransport::Tls12, ProbeOutcome::connect_failed()),
+        ];
+        assert_eq!(evaluate_url_outcome(&steps), RawStatus::Blocked);
+    }
+
+    #[test]
+    fn url_probe_tls_failure_without_status_is_failed() {
+        let steps = [
+            (
+                ProbeTransport::Http11,
+                ProbeOutcome::connected(5.0).tls_invalid(),
+            ),
+            (ProbeTransport::Tls12, ProbeOutcome::connect_failed()),
+            (ProbeTransport::Tls13, ProbeOutcome::connect_failed()),
+        ];
+        assert_eq!(evaluate_url_outcome(&steps), RawStatus::Failed);
+    }
+
+    #[test]
+    fn ping_directly_maps_to_ok_or_failed() {
+        assert_eq!(evaluate_ping_outcome(true), RawStatus::Ok);
+        assert_eq!(evaluate_ping_outcome(false), RawStatus::Failed);
+    }
+
+    #[test]
+    fn ws_probe_status_verdicts() {
+        assert_eq!(evaluate_ws_probe_status(None), RawStatus::Failed);
+        assert_eq!(evaluate_ws_probe_status(Some(0)), RawStatus::Failed);
+        assert_eq!(evaluate_ws_probe_status(Some(451)), RawStatus::Blocked);
+        assert_eq!(evaluate_ws_probe_status(Some(206)), RawStatus::Ok);
+        assert_eq!(evaluate_ws_probe_status(Some(302)), RawStatus::Ok);
+        assert_eq!(evaluate_ws_probe_status(Some(200)), RawStatus::Ok);
+        assert_eq!(evaluate_ws_probe_status(Some(404)), RawStatus::Failed);
+        assert_eq!(evaluate_ws_probe_status(Some(500)), RawStatus::Failed);
+    }
+
+    #[test]
+    fn route_probe_sends_ws_targets_to_ws_probe() {
+        let ws = json!({"name": "Load", "type": "ws-probe"});
+        let url = target("G", "url", "google.com");
+        assert_eq!(
+            route_probe(&ws, |_| RawStatus::Failed, || RawStatus::Ok),
+            RawStatus::Ok
+        );
+        assert_eq!(
+            route_probe(&url, |_| RawStatus::Blocked, || RawStatus::Ok),
+            RawStatus::Blocked
+        );
+    }
+
+    #[test]
+    fn aggregate_counts_and_orders() {
+        let entries = vec![
+            (target("A", "url", "a.com"), RawStatus::Ok),
+            (target("B", "url", "b.com"), RawStatus::Failed),
+            (target("C", "url", "c.com"), RawStatus::Blocked),
+            (
+                json!({"name": "Info", "informational": true}),
+                RawStatus::Failed,
+            ),
+            (
+                json!({"name": "Load", "type": "ws-probe"}),
+                RawStatus::Skipped,
+            ),
+        ];
+        let aggregate = evaluate_target_results(&entries);
+        assert_eq!(aggregate.passed_targets, 1);
+        assert_eq!(aggregate.failed_targets, vec!["B"]);
+        assert_eq!(aggregate.blocked_targets, vec!["C"]);
+        assert_eq!(aggregate.skipped_targets, vec!["Load"]);
+        assert_eq!(aggregate.informational_targets.len(), 1);
+        assert_eq!(aggregate.informational_targets[0].status, "failed");
+        assert!(aggregate.informational_targets[0].informational);
+    }
+
+    #[test]
+    fn ws_probe_failure_counts_as_failed_not_skipped() {
+        let entries = vec![(
+            json!({"name": "Load", "type": "ws-probe"}),
+            RawStatus::Failed,
+        )];
+        let aggregate = evaluate_target_results(&entries);
+        assert_eq!(aggregate.failed_targets, vec!["Load"]);
+        assert!(aggregate.skipped_targets.is_empty());
+    }
+
+    #[test]
+    fn build_result_status_and_error_text() {
+        let all = vec![
+            target("A", "url", "a.com"),
+            target("B", "url", "b.com"),
+            json!({"name": "Info", "informational": true}),
+        ];
+        let aggregate = TargetAggregate {
+            passed_targets: 1,
+            failed_targets: vec!["B".into()],
+            blocked_targets: vec!["C".into()],
+            skipped_targets: vec![],
+            informational_targets: vec![],
+        };
+        let result = build_result(&aggregate, &all, "ws-disorder");
+        assert_eq!(result["status"], "error");
+        assert_eq!(result["total_targets"], 2);
+        assert_eq!(result["passed_targets"], 1);
+        assert_eq!(
+            result["error"],
+            "failed targets: B; explicitly blocked (HTTP 451): C"
+        );
+        assert_eq!(result["youtube_ws_active"], true);
+        assert_eq!(result["youtube_ws_mode"], "ws-disorder");
+
+        let ok = build_result(
+            &TargetAggregate {
+                passed_targets: 2,
+                failed_targets: vec![],
+                blocked_targets: vec![],
+                skipped_targets: vec![],
+                informational_targets: vec![],
+            },
+            &all,
+            "disabled",
+        );
+        assert_eq!(ok["status"], "ok");
+        assert_eq!(ok["error"], "");
+    }
+
+    #[test]
+    fn error_text_truncates_to_six_targets() {
+        let all = vec![];
+        let failed: Vec<String> = (0..8).map(|index| format!("t{index}")).collect();
+        let aggregate = TargetAggregate {
+            passed_targets: 0,
+            failed_targets: failed,
+            blocked_targets: vec![],
+            skipped_targets: vec![],
+            informational_targets: vec![],
+        };
+        let result = build_result(&aggregate, &all, "disabled");
+        assert_eq!(result["error"], "failed targets: t0, t1, t2, t3, t4, t5");
+    }
+
+    #[test]
+    fn ws_signal_marks_redirect_and_appends_probe() {
+        let targets = vec![
+            target("Google", "url", "www.google.com"),
+            json!({"name": "YouTubeVideoRedirect", "type": "url", "host": "redirector.googlevideo.com"}),
+        ];
+        let prepared = apply_youtube_ws_signal(&targets, "ws-disorder");
+        assert_eq!(prepared.len(), 3);
+        assert_eq!(prepared[1]["informational"], true);
+        assert_eq!(prepared[2]["type"], "ws-probe");
+        assert_eq!(prepared[2]["informational"], false);
+        // With WS disabled nothing changes.
+        let unchanged = apply_youtube_ws_signal(&targets, "disabled");
+        assert_eq!(unchanged, targets);
+    }
+
+    #[test]
+    fn ws_signal_does_not_duplicate_probe_and_forces_meaningful() {
+        let targets = vec![json!({"name": "Load", "type": "ws-probe", "informational": true})];
+        let prepared = apply_youtube_ws_signal(&targets, "ws-fake");
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0]["informational"], false);
+    }
+
+    #[test]
+    fn general_result_shape_matches_python() {
+        let option = json!({"id": "g1", "name": "General 1", "bundle": "b1"});
+        let outcome = json!({
+            "status": "ok",
+            "error": "",
+            "passed_targets": 3,
+            "total_targets": 4,
+            "failed_targets": [],
+            "skipped_targets": [],
+            "informational_targets": [],
+            "youtube_ws_mode": "ws-disorder",
+            "youtube_ws_active": true,
+        });
+        let result = general_result(&option, &outcome, "loaded", "tcpudp", "disabled");
+        assert_eq!(result["id"], "g1");
+        assert_eq!(result["name"], "General 1");
+        assert_eq!(result["bundle"], "b1");
+        assert_eq!(result["passed_targets"], 3);
+        assert_eq!(result["youtube_ws_mode"], "ws-disorder");
+        assert_eq!(result["youtube_ws_active"], true);
+        assert_eq!(result["ipset_mode"], "loaded");
+        assert_eq!(result["game_mode"], "tcpudp");
+    }
+
+    #[test]
+    fn general_not_found_shape() {
+        let result = general_not_found("missing", "ws-disorder");
+        assert_eq!(result["status"], "error");
+        assert_eq!(result["error"], "general not found");
+        assert_eq!(result["id"], "missing");
+        assert_eq!(result["name"], "missing");
+        assert_eq!(result["bundle"], "");
+    }
+
+    #[test]
+    fn settings_combinations_order() {
+        let combos = settings_diagnostic_combinations();
+        assert_eq!(combos.len(), 12);
+        assert_eq!(combos[0], ("loaded".into(), "disabled".into()));
+        assert_eq!(combos[1], ("loaded".into(), "tcp".into()));
+        assert_eq!(combos[3], ("loaded".into(), "tcpudp".into()));
+        assert_eq!(combos[4], ("none".into(), "disabled".into()));
+        assert_eq!(combos[11], ("any".into(), "tcpudp".into()));
+    }
+
+    #[test]
+    fn best_general_prefers_ok_then_passed_count() {
+        // First ok wins even if later counts are equal/higher.
+        assert_eq!(
+            select_best_general(&[(1, false), (3, true), (5, false)]),
+            Some((1, true))
+        );
+        // No ok: highest passed count wins; ties keep the earlier index.
+        assert_eq!(
+            select_best_general(&[(1, false), (3, false), (3, false)]),
+            Some((1, false))
+        );
+        assert_eq!(select_best_general(&[]), None);
+    }
+
+    #[test]
+    fn best_settings_combination_picks_max_passed() {
+        let results = vec![
+            json!({"ipset_mode": "loaded", "game_mode": "tcpudp", "passed_targets": "4"}),
+            json!({"ipset_mode": "none", "game_mode": "tcpudp", "passed_targets": "6"}),
+            json!({"ipset_mode": "any", "game_mode": "tcp", "passed_targets": "5"}),
+        ];
+        let best = best_settings_combination(&results).unwrap();
+        assert_eq!(best["ipset_mode"], "none");
+        assert!(best_settings_combination(&[]).is_none());
+    }
+
+    #[test]
+    fn diagnostic_settings_snapshot_roundtrip() {
+        let settings = json!({
+            "selected_zapret_general": "g2",
+            "zapret_ipset_mode": "",
+            "zapret_game_filter_mode": "tcpudp",
+        });
+        let snapshot = DiagnosticSettingsSnapshot::from_settings(&settings);
+        assert_eq!(snapshot.selected_zapret_general, "g2");
+        assert_eq!(snapshot.zapret_ipset_mode, "loaded");
+        assert_eq!(snapshot.zapret_game_filter_mode, "tcpudp");
+        assert_eq!(snapshot.zapret_udp_exclude_ports, "51820");
+        assert_eq!(
+            snapshot.to_update_json()["zapret_udp_exclude_ports"],
+            "51820"
+        );
+    }
+
+    #[test]
+    fn components_and_mods_checks() {
+        assert_eq!(
+            components_check(0),
+            ("warning".into(), "No components configured".into())
+        );
+        assert_eq!(
+            components_check(3),
+            ("ok".into(), "3 components configured".into())
+        );
+        let mods = mods_check(&[("a".into(), true), ("b".into(), false), ("c".into(), true)]);
+        assert_eq!(mods["message"], "Installed: 3, enabled: 2");
+        assert_eq!(mods["details"]["enabled"], json!(["a", "c"]));
+    }
+
+    #[test]
+    fn runtime_tree_reports_missing_parts() {
+        assert_eq!(
+            runtime_tree_missing(false, true, false),
+            vec!["bin/winws2.exe", "general*.bat"]
+        );
+        let warning = runtime_tree_diagnostic("/r", true, vec!["lists".into()]);
+        assert_eq!(warning["status"], "warning");
+        assert_eq!(
+            warning["message"],
+            "Merged Zapret runtime is incomplete: lists"
+        );
+        let ok_visible = runtime_tree_diagnostic("/r", true, vec![]);
+        assert_eq!(ok_visible["message"], "Merged Zapret runtime is available");
+        let ok_active = runtime_tree_diagnostic("/r", false, vec![]);
+        assert_eq!(ok_active["message"], "Active Zapret runtime is available");
+    }
+
+    #[test]
+    fn raw_status_parse_roundtrip() {
+        assert_eq!(RawStatus::parse("OK"), Some(RawStatus::Ok));
+        assert_eq!(RawStatus::parse("blocked"), Some(RawStatus::Blocked));
+        assert_eq!(RawStatus::parse("weird"), None);
+        assert_eq!(RawStatus::Skipped.as_str(), "skipped");
+    }
+
+    #[test]
+    fn sorted_unique_preserves_deterministic_order() {
+        let values = vec!["b".to_string(), "a".to_string(), "b".to_string()];
+        assert_eq!(sorted_unique(&values), vec!["a", "b"]);
+    }
+}
