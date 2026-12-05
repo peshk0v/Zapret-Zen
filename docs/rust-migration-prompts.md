@@ -1,13 +1,19 @@
 # Промпты для этапов миграции ядра на Rust
 
-Каждый блок рассчитан на **чистую сессию** ИИ-агента: скопируй его целиком.
-Блоки пронумерованы по этапам из `docs/rust-core-migration.md`. Часть ранних
-этапов уже применена в ветке (см. `git log`); их промпты оставлены, чтобы каркас,
-настройки и компилятор стратегий можно было воспроизвести или дополнить.
-Остальные блоки учитывают проверенные факты про `nfqws2`, лицензию референса и
-разделение `--wf-*` / `--filter-*`.
+Актуальный план и статус — `docs/rust-core-migration.md`.
+
+**Этапы 1–6 выполнены** (коммиты `9bd3feb`, `8447c07`, `ba65e3a`, `3fedb7f`,
+`0bb5e3c`, `63f957b`, `936d5f2`). Их промпты ниже оставлены как архив: их не нужно
+выполнять повторно, но можно использовать, если понадобится воспроизвести каркас,
+настройки, runtime, компилятор стратегий или платформенные бэкенды.
+
+Дальнейшая работа идёт **одной сессией** по промпту «Финальная сессия: этапы 7–11
+одним заходом» в конце файла: сначала блокирующие фиксы CI Run #21, затем
+параллельно `tg-ws-proxy-rs`, остатки домена и POSIX/macOS-каркас.
 
 ---
+
+## Архив: этапы 1–6
 
 ## Этап 1. Каркас и мост Python ↔ Rust
 
@@ -453,230 +459,123 @@ GIT
 
 ---
 
-## Этап 7. Интеграция tg-ws-proxy-rs
+## Финальная сессия: этапы 7–11 одним заходом
 
 ```text
-Ты работаешь в репозитории Zapret-Zen, ветка feat/rust-core-migration (не создавай
-новую). Прочитай docs/rust-core-migration.md, core-rs/BUILD.md,
-src/zapret_zen/services/components.py (_start_tg_ws_proxy, probe_tg_ws_proxy_worker),
-src/zapret_zen/services/workers.py, src/zapret_zen/services/tg_proxy_tuner.py,
-src/zapret_zen/domain/models.py (поля tg_proxy_*).
+Ты — ведущий инженер сессии. Ветка feat/rust-core-migration (этапы 1–6 уже в ней,
+голова 936d5f2). Не создавай новую ветку и не пушь без просьбы. Сначала прочитай
+docs/rust-core-migration.md (актуальный план) и core-rs/BUILD.md; старые промпты
+этапов 1–6 в docs/rust-migration-prompts.md — архив, не выполняй их.
 
-КОНТЕКСТ
-- Python UI остаётся; ядро переносится в Rust. Windows и Linux — обе платформы
-  поддержаны ядром к этому этапу.
-- Целевой прокси — Rust-порт https://github.com/valnesfjord/tg-ws-proxy-rs
-  (README, docs/Deployment.md). Флаги: --host, --port, --secret, --dc-ip,
-  --cf-domain, --cf-worker-domain, --cf-balance, --socks-enabled, --socks-host,
-  --socks-port, --listen-faketls-domain, --fronting-domain, --pinned-upstream,
-  --pool-size, --log-file, --check, --check-listener, --print-links, -q/-v;
-  есть переменные TG_*. Флаг --buf-kb принимается, но не используется.
-- Вендоренный runtime/tg-ws-proxy/ (Python) НЕ редактируй: он остаётся запасным
-  путём. Новый бинарь кладём отдельно, например runtime/tg-ws-proxy-rs/.
-- ОС-специфика — только в crates/zen-platform. runtime/tg-ws-proxy/ и
-  ui/main_window.py не трогай.
+ЦЕЛЬ СЕССИИ
+Довести миграцию до состояния «CI зелёный, прокси на Rust, остатки домена
+перенесены, POSIX вынесен, macOS-каркас собирается». Этапы 8–11 идут после
+блокирующего этапа 7.
 
-ЗАДАЧА
-1. Сначала проверь фактический CLI: скачай релиз (или собери) и выполни
-   tg-ws-proxy --help. Все флаги в коде бери из этого вывода, а не из документации;
-   расхождения опиши в отчёте.
-2. zen-core/tg_proxy.rs: 
-   - нормализация секрета (снять префикс dd, сгенерировать 32 hex при пустом);
-   - построение argv из настроек: host, port, secret, dc-ip (строки "N:IP"),
-     cf-domain (tg_proxy_cfproxy_domain, пробелы/запятые → список),
-     pinned-upstream (cfproxy_priority == true → "cfproxy,ws,tcp"),
-     fronting-domain (tg_proxy_fake_tls_domain), pool-size, log-file;
-   - режим без мостов: не передавать --cf-domain (флага --no-cfproxy нет);
-   - генерация ссылок tg://proxy и https://t.me/proxy с secret=dd<hex>;
-   - предупреждения в JSON, если настройка не имеет аналога в Rust-порте.
-3. zen-supervisor: запуск прокси как компонента tg-ws-proxy —
-   spawn с логом logs/tg-ws-proxy.log, ожидание готовности через TCP-подключение
-   к host:port (16 попыток по 350 мс), ошибка с хвостом лога при неудаче, stop с
-   graceful terminate и добиванием. Пробу обновления (probe_tg_ws_proxy_worker)
-   реализуй через --check-listener на свободном порту, если флаг поддерживается.
-4. Экспортируй в zen-py: tg_proxy_argv(settings_json) -> str,
-   tg_proxy_links(settings_json) -> list[str], tg_proxy_secret_normalize(value) -> str.
-5. Python-фасад: ProcessManager._start_tg_ws_proxy и
-   TelegramProxyManager подменяются на Rust при ZAPRET_ZEN_CORE=rust; старый
-   воркер остаётся fallback. tg_proxy_tuner (пробы мостов) можно оставить на
-   Python на этом этапе.
-6. Тесты: юнит-тесты на argv (включая пустой dc-ip, несколько доменов, пустой
-   секрет), на ссылки, на нормализацию; интеграционный тест
-   (cfg(windows)/cfg(unix)) — запустить прокси на 127.0.0.1 со случайным портом,
-   дождаться listening, остановить, проверить, что порт закрыт.
+ЖЁСТКИЕ ПРАВИЛА
+- Один блок = один атомарный git commit. Не смешивай фиксы CI с фичами.
+- После каждого блока: cd core-rs; cargo fmt --all --check;
+  cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace.
+  Плюс python-тесты, если менялся мост: .venv\Scripts\python.exe tests\test_rust_core.py.
+- ОС-специфика — только в crates/zen-platform. В zen-core/zen-supervisor нет
+  cfg(target_os). Тесты диалектов не зависят от ОС хоста.
+- Имена действий и component_id "tg-ws-proxy" — контракт с Python UI; меняются
+  только пользовательские тексты.
+- runtime/tg-ws-proxy/ (Python) не редактируем: он остаётся fallback.
+- Не выдавай macOS-движок за работающий: upstream zapret2 macOS не поддерживает
+  (см. план §8). Каркас и явный Unsupported — нормальный результат.
+- Никаких «заодно» рефакторингов UI и чужих файлов.
 
-КРИТЕРИИ ПРИЁМКИ
-- cd core-rs; cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace.
-- .venv\Scripts\python.exe tests\test_rust_core.py — OK; добавь отдельный
-  tests/test_tg_proxy.py с проверкой argv и ссылок.
-- Ручная проверка: запустить прокси из sidecar, открыть tg:// ссылку, убедиться,
-  что Telegram подключается; в логе нет ошибок TLS.
-- Остановка не оставляет процессов tg-ws-proxy.
+ФАЗА 0 (последовательно, делает основной агент): ЭТАП 7 — CI Run #21
 
-GIT
-Один коммит, например:
-  feat(core): run tg-ws-proxy-rs as a supervised component
-```
+7.1 core-linux, тест expands_launcher_variables_and_continuations
+- Причина: тест компилирует Dialect::Windows, а эталон строит через Path::join /
+  display(), то есть с разделителем хоста. На Linux получается
+  "/tmp/...\lua\blobs.lua" и сравнение падает.
+- Сделай helper компиляции с явным диалектом; ожидания Windows — с "\\",
+  Linux/Macos — с "/". Добавь Linux-тест на том же .bat: есть --qnum, нет --wf-*,
+  сохранены --lua-*/--filter-*, пути с "/". Убери зависимость от cfg!(windows).
+- Нормализация путей: только аргументы класса PathValue (--lua-init=@,
+  --hostlist=, --ipset*=), префикс "@" сохраняется, глобальный replace('\',"/")
+  по всей строке запрещён. Добавь тест, что --lua-desync=... и regex не меняются.
 
----
+7.2 core-windows, runtime_golden → Os { code: 3, NotFound }
+- Причина: .gitignore содержит "data/", "mods/", "cache/" без ведущего "/",
+  поэтому каталоги фикстур на любой глубине игнорируются:
+  tests/fixtures/runtime/data/installed_mods.json не попадает в репозиторий.
+  Проверь: git check-ignore -v .../data/installed_mods.json.
+- Заякори runtime-каталоги: /data/, /mods/, /cache/, /logs/, /configs/,
+  /core/, /merged_runtime/, /backups/, /default_packs/.
+- Проверь scripts/generate_runtime_golden.py, пересобери фикстуру, закоммить
+  data/, mods/, cache/ (тесты не отключать).
+- В CI (.github/workflows/ci.yml, джобы core-linux и core-windows) добавь шаг
+  git ls-files --error-unmatch для data/installed_mods.json и одного файла из
+  mods/, чтобы пропажа фикстур ловилась раньше cargo test.
+- В runtime_golden.rs замени сырое чтение на проверку с сообщением, каких файлов
+  не хватает.
+- Commit: fix(ci): unignore runtime fixtures and make dialect tests host-agnostic
 
-## Этап 8. Выкатка, CI и упаковка
+ФАЗА 1 (параллельно, три субагента в отдельных git worktree)
 
-```text
-Ты работаешь в репозитории Zapret-Zen, ветка feat/rust-core-migration (не создавай
-новую). Прочитай docs/rust-core-migration.md, core-rs/BUILD.md,
-src/zapret_zen/services/backend_worker.py, src/zapret_zen/app.py,
-scripts/build_nuitka.ps1, .github/workflows/.
+Подготовка основного агента:
+  git worktree add ../zen-wt-tgproxy -b feat/core-tgproxy
+  git worktree add ../zen-wt-domain  -b feat/core-domain
+  git worktree add ../zen-wt-macos   -b feat/platform-macos
+Раздай субагентам по одному worktree. Общие файлы (core-rs/Cargo.toml,
+crates/zen-py/src/lib.rs, crates/zen-core/src/lib.rs, .github/workflows/ci.yml)
+правит только основной агент при слиянии, чтобы не было конфликтов.
 
-КОНТЕКСТ
-- Python UI остаётся; ядро — Rust (core-rs/): PyO3-модуль zapret_zen_core и
-  sidecar zapret-zen-core. Windows и Linux собираются в CI.
-- Публичный API BackendWorkerClient (submit/cancel/signals/task_finished/
-  task_failed/task_progress) менять нельзя: на нём держится весь UI.
-- ОС-специфика — только в crates/zen-platform. runtime/tg-ws-proxy/ и
-  ui/main_window.py не трогай.
-- Откат обязателен: ZAPRET_ZEN_CORE=python возвращает прежний воркер.
+СУБАГЕНТ A (tg-ws-proxy-rs, этап 8)
+- zen-core/src/tg_proxy.rs: argv из настроек (host, port, secret, dc-ip,
+  cf-domain, pinned-upstream, fronting-domain, pool-size, log-file), режим без
+  мостов (не передавать --cf-domain), ссылки tg:// и t.me с dd<hex>, warnings.
+  CLI бери из `tg-ws-proxy --help` установленной версии; README v2.7.3.
+- zen-supervisor: компонент tg-ws-proxy (spawn с логом, готовность TCP 16×350 мс,
+  ошибка с хвостом лога, stop с process group/Job Object), действия
+  start_component/stop_component для него.
+- Тесты: argv (пустой dc-ip, несколько доменов, пустой секрет), ссылки,
+  интеграционный loopback-тест.
+- Commit: feat(core): supervise tg-ws-proxy-rs
 
-ЗАДАЧА
-1. BackendWorkerClient: вынеси транспорт в отдельный класс
-   (PythonWorkerTransport и RustSidecarTransport) с одинаковым интерфейсом
-   submit/cancel/stop. Rust-транспорт:
-   - запускает zapret-zen-core.exe с --install-root/--portable;
-   - пишет JSON-строки в stdin, читает stdout в отдельном потоке;
-   - прокидывает progress в task_progress, ответы в task_finished/task_failed,
-     сохраняя source/error из ответа;
-   - перезапускает sidecar при падении (не более N раз) и сообщает UI;
-   - cancel для диагностических действий реализуй новым действием cancel_task
-     (кооперативная отмена через флаг, как cancel_path сейчас).
-2. app.py: bootstrap-задачи (start_enabled_components с autostart_only) должны
-   уходить в выбранный транспорт до первого submit; при завершении приложения —
-   shutdown и ожидание процесса.
-3. CI: .github/workflows/rust-core.yml — matrix windows-latest/ubuntu-latest:
-   cargo fmt --check, cargo clippy -D warnings, cargo test --workspace,
-   maturin build; кэш cargo. На ubuntu отдельным шагом scripts/build_nfqws2.sh,
-   артефакт — sidecar + zapret_zen_core.so + nfqws2 + lua.
-4. Упаковка: scripts/build_nuitka.ps1 должен включать zapret_zen_core.pyd и
-   zapret-zen-core.exe в standalone-сборку; проверь, что runtime-каталог и
-   data/-пути не конфликтуют. Для Linux собери минимальный артефакт (бинарь +
-   .so + nfqws2 + .desktop); полный установщик вне этого этапа. Добавь в docs
-   короткий раздел про rollback.
-5. Документация: обнови docs/rust-core-migration.md (статус этапов, какие
-   Python-модули стали фасадами) и core-rs/BUILD.md (команды выкатки).
-6. Удали только те Python-ветки, которые больше не вызываются и покрыты тестами;
-   остальное оставь за флагом. Никаких «заодно» рефакторингов UI.
+СУБАГЕНТ B (остатки домена, этап 9)
+- Порядок: диагностика/пробы → автотюн/TTL → моды и обновления компонентов.
+  Каждый подблок — отдельный commit, если не помещается целиком.
+- zen-core: diagnostics.rs (TCP/HTTP(S)/TLS-пробы, оценка результатов),
+  autotune.rs (перебор стратегий/порогов как в Python), mods.rs/updates.rs —
+  только после зелёных тестов предыдущего.
+- Контракт с Python: не менять формат данных модов и обновлений; сверяйся с
+  services/zapret_probes.py, runtime_diagnostics.py, mods.py, updates.py.
+- Экспорты в zen-py добавляет основной агент; подготовь функции и тесты.
+- Commit: feat(core): port diagnostics and autotune to Rust (+ отдельные коммиты
+  на моды/обновления).
 
-КРИТЕРИИ ПРИЁМКИ
-- ZAPRET_ZEN_CORE=rust: приложение стартует, страницы Components/Services/Mods/
-  Logs открываются, master-toggle запускает и останавливает компоненты,
-  настройки сохраняются после перезапуска.
-- ZAPRET_ZEN_CORE=python: приложение работает как до миграции (регресс-проверка).
-- cd core-rs; cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace.
-- .venv\Scripts\python.exe tests\test_rust_core.py (и остальные tests\test_*.py) — OK.
-- Сборка Nuitka проходит, в dist есть .pyd и sidecar, приложение из dist
-  запускается на чистой машине (или в чистом профиле).
-- CI-воркфлоу зелёный на обеих ОС.
+СУБАГЕНТ C (POSIX + macOS каркас, этап 11)
+- Вынеси общий POSIX-код из zen-platform/src/linux/ в zen-platform/src/unix/
+  (#[cfg(unix)]): процессы/группы/kill, /etc/hosts, сетевые проверки. Linux
+  оставляет nftables/iptables/systemd/privileges/cache.
+- Добавь Dialect::Macos ("macos"/"darwin"/"osx", разделитель "/") и трансляцию
+  путей как у Linux; тест Macos независим от ОС хоста.
+- Добавь zen-platform/src/macos/ (#[cfg(target_os = "macos")]) с MacosSystem:
+  общие трейты + заглушки pfctl/launchd → Unsupported. Убери compile_error! для
+  macOS в lib.rs, добавь macos-latest в ci.yml (fmt/clippy/test, без root).
+- Commit: refactor(platform): extract POSIX layer and add macOS skeleton
 
-GIT
-Один коммит, например:
-  feat(core): switch backend worker to the Rust sidecar behind a flag
-```
+ФАЗА 2 (основной агент): слияние и приёмка
+1. Слей ветки субагентов в feat/rust-core-migration по очереди
+   (git merge --no-ff), разрешая конфликты в общих файлах.
+2. Добавь недостающие экспорты в zen-py/lib.rs и module init.
+3. Прогони полный набор: fmt, clippy -D warnings, cargo test --workspace на
+   Windows; на Linux — через CI или WSL; python-тесты моста.
+4. Проверь: git log — по одному осмысленному коммиту на блок; рабочее дерево
+   чистое; никаких изменений в runtime/tg-ws-proxy/.
 
----
-
-## Этап 9. Публичные материалы и лицензии
-
-```text
-Ты работаешь в репозитории Zapret-Zen, ветка feat/rust-core-migration (не создавай
-новую). Этапы 1–8 уже в ветке. Ядро не переделывай: этот этап про документацию,
-сайт, экран «О программе» и лицензионную чистоту поставки.
-
-Прочитай: README.md, LICENSE, docs/index.html, docs/rust-core-migration.md §8,
-src/zapret_zen/ui/main_window.py (карточки компонентов, строки display_name и
-source_author), scripts/build_nuitka.ps1, installer/, .github/workflows/.
-
-ПРОВЕРЕННЫЕ ФАКТЫ (2026-12-05)
-- Наш код: MIT.
-- zapret2 (winws2/nfqws2, lua, lists): файла лицензии в upstream нет
-  (GitHub API /license → 404). Пак Flowseal называет бинарники bol-van «MIT»,
-  но upstream это не подтверждает. Нельзя писать «MIT» для zapret2.
-- WinDivert: двойная LGPLv3/GPLv2 (SPDX: NOASSERTION); в поставке
-  WinDivert.dll и WinDivert64.sys.
-- cygwin1.dll 3.4.10 (Cygwin Authors / Red Hat): GPLv3 с исключением для
-  линковки; распространение DLL требует GPL-совместимости (текст лицензии и
-  предложение исходников).
-- tg-ws-proxy-rs (valnesfjord): MIT. Flowseal/tg-ws-proxy: MIT.
-- PySide6/Qt: LGPLv3. Референс Sergeydigl3: лицензии нет, код не используем.
-
-КОНТЕКСТ
-- Python UI остаётся; ядро — Rust; прокси — tg-ws-proxy-rs. В коде компонент
-  по-прежнему называется "tg-ws-proxy" — это ID контракта, менять его нельзя.
-- Сайт проекта — отдельный статический каталог `C:\Users\7ims (admin)\Documents\zapret-zen-site`
-  (`index.html`, `about.html`, `downloads.html`, `interface.html`, `assets/`,
-  `README.txt`). Это не git-репозиторий и не сборка: правим готовые файлы.
-  Публикацию на neocities делает владелец вручную — сам ничего не выкладывай.
-  В репозитории есть только редирект `docs/index.html`, его не трогаем.
-- runtime/tg-ws-proxy/ и ui/main_window.py не переписывай; в UI меняются только
-  тексты и ссылки, без рефакторинга.
-
-ЗАДАЧА
-1. README.md:
-   - таблица компонентов: PySide6 UI, Rust-ядро (zapret2: winws2/nfqws2),
-     tg-ws-proxy-rs; заменить продуктовые упоминания старого Python-прокси;
-   - требования: Windows — администратор и WinDivert; Linux — nftables/iptables
-     и root;
-   - раздел «Third-party components and licenses» со ссылкой на
-     THIRD_PARTY_NOTICES.md и LICENSES/.
-2. THIRD_PARTY_NOTICES.md (новый): таблица компонент / версия / лицензия /
-   copyright / источник / что поставляем / обязательства. Полные тексты — в
-   LICENSES/ (имена по SPDX или компоненту). Для zapret2 явно указать
-   «upstream license not declared» и ссылку; не приписывать MIT.
-3. LICENSE: оставить MIT; добавить абзац, что сторонние компоненты лицензированы
-   отдельно и перечислены в notices. Copyright не менять.
-4. Приложение: в карточках компонентов обновить отображаемое имя и автора
-   (tg-ws-proxy-rs / valnesfjord), добавить пункт «О программе → Лицензии»
-   (открывает LICENSES/ или встроенный текст), строки ru/en. Внутренний
-   component_id "tg-ws-proxy" и имена действий не менять.
-5. Сайт (`C:\Users\7ims (admin)\Documents\zapret-zen-site`):
-   - перед правкой сделай резервную копию каталога рядом
-     (`zapret-zen-site-backup-<дата>`), потому что git там нет;
-   - `about.html`: страница «О проекте» — компоненты (zapret2: winws2/nfqws2,
-     tg-ws-proxy-rs, PySide6 UI), блок лицензий (MIT проекта; сторонние — по
-     THIRD_PARTY_NOTICES; честно про zapret2, WinDivert, Cygwin), ссылки на
-     репозитории и на `THIRD_PARTY_NOTICES.md`;
-   - `index.html`: meta description, og:description и текст первого экрана —
-     заменить `tg-ws-proxy` на `tg-ws-proxy-rs` там, где речь о компоненте;
-     блок «Управление компонентами» и подвал;
-   - `downloads.html`: примечание о требованиях — Windows: админ и WinDivert;
-     Linux: nftables/iptables и root (если Linux-сборка уже анонсирована);
-   - `README.txt`: обнови описание структуры и порядка публикации, если менялись
-     файлы;
-   - `interface.html` и `assets/js/*` не трогай без необходимости;
-   - сохрани единый стиль и разметку страниц, ничего не выкладывай на neocities.
-   Итог: список изменённых файлов и что именно изменено — для ручной загрузки.
-6. Поставка: включить THIRD_PARTY_NOTICES.md и LICENSES/ в Nuitka standalone и
-   установщик; добавить их в шаблон release notes; проверить наличие в dist.
-7. CI: scripts/check_licenses.py — собирает лицензии Python-окружения
-   (importlib.metadata или pip-licenses), проверяет, что каждый файл в
-   runtime/**/bin имеет запись в notices, падает на неизвестной лицензии;
-   cargo-deny или cargo-about для Rust. Добавить джобу в rust-core.yml.
-8. Проверка формулировок: grep по README, docs и UI на «MIT», «open source»,
-   «tg-ws-proxy» — не должно остаться ложных claims и устаревших имён.
-
-КРИТЕРИИ ПРИЁМКИ
-- README перечисляет zapret2, tg-ws-proxy-rs и UI; требования описаны для
-  Windows и Linux.
-- THIRD_PARTY_NOTICES.md покрывает все файлы runtime/bin и все Python/Rust
-  зависимости; LICENSES/ содержит полные тексты; в dist они присутствуют.
-- В приложении видно имя tg-ws-proxy-rs и доступны лицензии; строки ru/en.
-- Файлы сайта обновлены в `zapret-zen-site`, сделана резервная копия, список
-  изменённых файлов приложен к отчёту; на neocities ничего не выложено;
-  `docs/index.html` не изменён.
-- scripts/check_licenses.py и CI-джоба зелёные; cargo-deny без запрещённых
-  лицензий.
-- Нет утверждения, что zapret2 под MIT; нет ссылок на код референса.
-- .venv\Scripts\python.exe tests\test_rust_core.py и остальные tests\test_*.py — OK.
-
-GIT
-Один коммит, например:
-  docs: document bundled components and third-party licenses
+КРИТЕРИИ ПРИЁМКИ СЕССИИ
+- CI core-linux и core-windows зелёные; фикстуры в git; тесты диалектов проходят
+  на любой ОС.
+- tg-ws-proxy-rs запускается и останавливается, ссылка tg:// корректна, сирот нет.
+- Диагностика/автотюн покрыты тестами и совпадают с Python-поведением.
+- Linux не сломан; macOS-каркас компилируется, Dialect::Macos протестирован,
+  macos-latest джоба добавлена; движок macOS честно помечен как неподтверждённый.
+- Отчёт в конце: список коммитов, результаты тестов, что осталось (этапы 10, 12,
+  13: PyO3-выкатка, полный macOS-бэкенд, публичные материалы/лицензии).
 ```

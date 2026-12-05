@@ -14,7 +14,7 @@ Both halves are shipped together, but they are built and tested separately.
 | Crate | Path | Responsibility |
 | --- | --- | --- |
 | `zen-core` | `crates/zen-core` | Settings, paths, list/collection merging, strategy parsing, port ranges, hosts block. No OS calls. |
-| `zen-platform` | `crates/zen-platform` | Traits for processes, services, firewall, hosts, autostart + `windows` / `unix` implementations. |
+| `zen-platform` | `crates/zen-platform` | Traits for processes, services, firewall, hosts, autostart + `windows` and `linux` implementations. A `unix`/`macos` split is planned. |
 | `zen-supervisor` | `crates/zen-supervisor` | Action registry (the same action names as `backend_worker.py`) and component supervisor. |
 | `zen-cli` | `crates/zen-cli` | `zapret-zen-core` sidecar: one JSON request per line on stdin, one reply per line on stdout. |
 | `zapret-zen-core-py` | `crates/zen-py` | PyO3 module `zapret_zen_core` imported by the Python UI. |
@@ -50,6 +50,40 @@ the target architecture: a binary built on another CPU may not execute.
 `cargo test` on Linux exercises the fake `nft`/`iptables` runner, the qnum
 allocator, the cache `o+x` check and the capture Drop-guard. The root test is
 manual and documented in `docs/linux-nfqws2.md`.
+
+## macOS (skeleton)
+
+Upstream `zapret2` does not support macOS, so the platform layer is a skeleton:
+common POSIX process/hosts code lives under `#[cfg(unix)]`, while
+`MacosSystem` implements the shared traits and returns `Unsupported` for
+`pfctl`/`launchd` until an engine exists. Build checks:
+
+```bash
+cd core-rs
+cargo check --workspace
+cargo test --workspace
+```
+
+CI runs the same commands on `macos-latest` without root. Do not add
+`#[cfg(target_os = "macos")]` outside `zen-platform`.
+
+## Test fixtures
+
+The runtime golden test reads a complete synthetic install tree, including
+`data/installed_mods.json`, `mods/**` and `cache/mods_index.json`. These paths
+used to be hidden by unanchored `.gitignore` rules (`data/`, `mods/`, `cache/`),
+so the files existed locally but were missing in CI. The rules are now anchored
+(`/data/`, `/mods/`, `/cache/`). After regenerating the fixture, verify it is
+actually tracked:
+
+```bash
+.venv/Scripts/python.exe scripts/generate_runtime_golden.py
+git ls-files core-rs/crates/zen-core/tests/fixtures/runtime | wc -l
+git check-ignore -v core-rs/crates/zen-core/tests/fixtures/runtime/data/installed_mods.json
+```
+
+The last command must print nothing. CI also runs `git ls-files --error-unmatch`
+for these files as a guard.
 
 ## Generated service-rule data
 
@@ -133,3 +167,13 @@ before the native half exists.
 5. New behaviour needs a test: pure logic in `zen-core`, OS behaviour behind the
    traits with a fake implementation, and a parity test in `tests/` when a Python
    counterpart exists.
+6. Dialect tests must not depend on the host OS. `Dialect::Windows` expectations
+   use `\`, `Dialect::Linux` and `Dialect::Macos` use `/`, regardless of where
+   `cargo test` runs.
+7. Path normalization in dialect translation touches only file-path arguments
+   (`--lua-init=@…`, `--hostlist=…`, `--ipset*=…`) and keeps the `@` prefix.
+   Never run a global `replace('\\', "/")` over an argument: it corrupts Lua
+   expressions and regular expressions.
+8. Fixture files (`data/`, `mods/`, `cache/` under
+   `crates/zen-core/tests/fixtures/`) are repository content, not local state.
+   Do not add ignore rules that hide them; check with `git ls-files`.
