@@ -733,6 +733,25 @@ class ProcessManager:
                     pass
                 self._track_active_driver_services()
                 state = ComponentState(component_id=component_id, status="running", pid=engine_pid)
+                engine_status = privileged_daemon.engine_status() if process is None else None
+                if engine_status:
+                    self.logging.log(
+                        "info",
+                        "Linux engine status",
+                        qnum=engine_status.get("qnum"),
+                        tcp=engine_status.get("tcp"),
+                        udp=engine_status.get("udp"),
+                        rules_active=engine_status.get("rules_active"),
+                        queue_bound=engine_status.get("queue_bound"),
+                    )
+                    if not engine_status.get("rules_active"):
+                        self.logging.log("warning", "nftables capture rules are not active")
+                    if not engine_status.get("queue_bound"):
+                        self.logging.log(
+                            "warning",
+                            "nfqws2 is running but not bound to its NFQUEUE",
+                            qnum=engine_status.get("qnum"),
+                        )
                 self.logging.log("info", "Zapret started", script=str(active_script), command=zapret2_command[0])
             else:
                 self._close_source_log_stream("zapret")
@@ -913,7 +932,10 @@ class ProcessManager:
 
     def _spawn_zapret_engine(self, command: list[str], bin_dir: Path):
         """Запустить nfqws2 через единый воркер или напрямую (fallback)."""
+        command = self._ensure_engine_qnum(command)
         if platform.IS_LINUX:
+            if not self._linux_capture_tcp and not self._linux_capture_udp:
+                self._capture_from_engine_args(command)
             try:
                 reply = privileged_daemon.start_engine(
                     command,
@@ -994,6 +1016,29 @@ class ProcessManager:
                 return qnum
         return 200
 
+    def _capture_from_engine_args(self, argv: list[str]) -> None:
+        tcp: list[str] = []
+        udp: list[str] = []
+        for arg in argv:
+            lowered = arg.lower()
+            if lowered.startswith("--filter-tcp="):
+                tcp.extend(part for part in arg.split("=", 1)[1].split(",") if part)
+            elif lowered.startswith("--filter-udp="):
+                udp.extend(part for part in arg.split("=", 1)[1].split(",") if part)
+        if tcp:
+            self._linux_capture_tcp = ",".join(dict.fromkeys(tcp))
+        if udp:
+            self._linux_capture_udp = ",".join(dict.fromkeys(udp))
+
+    def _ensure_engine_qnum(self, command: list[str]) -> list[str]:
+        """nfqws2 обязан слушать ту же очередь, что и nftables."""
+        if not platform.IS_LINUX or not command:
+            return command
+        if any(arg.startswith("--qnum=") for arg in command[1:]):
+            return command
+        command.insert(1, f"--qnum={self._allocate_linux_qnum()}")
+        return command
+
     def _linuxify_engine_args(self, argv: list[str]) -> list[str]:
         """Перевести winws2-флаги в nfqws2, когда Rust-ядро недоступно."""
         if not platform.IS_LINUX:
@@ -1050,7 +1095,12 @@ class ProcessManager:
         executable = bin_dir / WINWS2_EXE
         if not executable.exists():
             return []
-        return [str(executable), *self._linuxify_engine_args(strategy.argv)]
+        fallback_argv = self._linuxify_engine_args(strategy.argv)
+        if platform.IS_LINUX:
+            self._capture_from_engine_args(fallback_argv)
+            if not any(arg.startswith("--qnum=") for arg in fallback_argv):
+                fallback_argv.insert(0, f"--qnum={self._allocate_linux_qnum()}")
+        return [str(executable), *fallback_argv]
 
     def _rust_command_plan(self, *, script_name: str, options: dict[str, Any]) -> dict[str, Any] | None:
         """Windows command plan from the native core, or ``None`` to fall back."""

@@ -98,6 +98,26 @@ def _nft_available() -> bool:
     return _shutil.which("nft") is not None
 
 
+def _nft_table_active() -> bool:
+    if not _nft_available():
+        return False
+    return _run(["nft", "list", "table", "inet", TABLE]).returncode == 0
+
+
+def _queue_entries() -> set[int]:
+    entries: set[int] = set()
+    try:
+        for line in Path("/proc/net/netfilter/nfnetlink_queue").read_text(
+            encoding="utf-8", errors="ignore"
+        ).splitlines():
+            fields = line.split()
+            if fields and fields[0].isdigit():
+                entries.add(int(fields[0]))
+    except OSError:
+        pass
+    return entries
+
+
 def _nft_script(tcp: list[str], udp: list[str], qnum: str) -> str:
     tcp_set = "{" + (",".join(sorted(set(tcp))) or DEFAULT_TCP) + "}"
     udp_set = "{" + (",".join(sorted(set(udp))) or DEFAULT_UDP) + "}"
@@ -113,12 +133,12 @@ def _nft_script(tcp: list[str], udp: list[str], qnum: str) -> str:
             post_lines.append(
                 f'        meta mark and 0x40000000 == 0 meta oifname != "lo" '
                 f'meta nfproto {proto} {dst} != {local_set} '
-                f'{key} dport {port_set} ct original packets 1-12 queue num {qnum} bypass'
+                f'{key} dport {port_set} ct original packets 1-12 counter queue num {qnum} bypass'
             )
             pre_lines.append(
                 f'        meta mark and 0x40000000 == 0 meta iifname != "lo" '
                 f'meta nfproto {proto} {src} != {local_set} '
-                f'{key} sport {port_set} ct reply packets 1-12 queue num {qnum} bypass'
+                f'{key} sport {port_set} ct reply packets 1-12 counter queue num {qnum} bypass'
             )
     body = "\n".join(post_lines)
     pre_body = "\n".join(pre_lines)
@@ -362,6 +382,9 @@ class _EngineState:
                 "pid": self.child.pid if running and self.child is not None else 0,
                 "tcp": ",".join(self.tcp),
                 "udp": ",".join(self.udp),
+                "qnum": int(self.qnum) if str(self.qnum).isdigit() else 0,
+                "rules_active": _nft_table_active(),
+                "queue_bound": (int(self.qnum) in _queue_entries()) if str(self.qnum).isdigit() else False,
             }
 
     def _stop_locked(self) -> None:
