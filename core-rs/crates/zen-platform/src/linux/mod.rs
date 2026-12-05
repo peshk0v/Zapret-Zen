@@ -25,8 +25,8 @@ use crate::traits::{
     SpawnSpec,
 };
 
+pub use crate::unix::ProcessManager;
 pub use firewall::{CommandOutput, CommandRunner, SystemCommandRunner};
-pub use process::ProcessManager;
 
 pub struct LinuxSystem {
     processes: ProcessManager,

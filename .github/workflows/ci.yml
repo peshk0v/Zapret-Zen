@@ -51,6 +51,29 @@ jobs:
           ZAPRET2_REF: v1.0.8
         run: sudo --preserve-env=ZAPRET2_REF bash scripts/build_nfqws2.sh
 
+  core-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        run: cargo test --workspace
+
   core-windows:
     runs-on: windows-latest
     steps:
