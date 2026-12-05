@@ -1,0 +1,119 @@
+# Maintainer: peshk0v <peshk0v@users.noreply.github.com>
+pkgname=zapret-zen
+pkgver=3.0
+pkgrel=1
+pkgdesc="Desktop manager for zapret2/nfqws2 DPI bypass strategies, Telegram WS proxy and runtime updates"
+arch=('x86_64' 'aarch64')
+url="https://github.com/peshk0v/Zapret-Zen"
+license=('MIT')
+depends=(
+  'python'
+  'pyside6'
+  'python-certifi'
+  'python-cryptography'
+  'python-httpx'
+  'python-sniffio'
+  'python-pypresence'
+  'nftables'
+  'polkit'
+  'luajit'
+  'libnetfilter_queue'
+  'libnfnetlink'
+  'libmnl'
+  'libcap'
+  'zlib'
+)
+makedepends=(
+  'rust'
+  'cargo'
+  'maturin'
+  'python-build'
+  'python-installer'
+  'python-wheel'
+  'python-setuptools'
+  'git'
+  'make'
+  'gcc'
+  'pkgconf'
+)
+options=('!lto')
+install="$pkgname.install"
+
+# Тег релиза может быть как `3.0`, так и `v3.0`: pkgver всегда без `v`,
+# а `_tag` хранит точное имя тега. publish-aur обновляет обе переменные.
+_tag="${_tag:-$pkgver}"
+_zapret2ver=v1.0.8
+source=(
+  "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz"
+  "zapret2-$_zapret2ver.tar.gz::https://github.com/bol-van/zapret2/archive/refs/tags/$_zapret2ver.tar.gz"
+)
+# CI (publish-aur) подставляет реальные суммы через `updpkgsums`.
+sha256sums=('SKIP' 'SKIP')
+
+prepare() {
+  cd "$srcdir/$pkgname-$pkgver"
+
+  # nfqws2 собирается из исходников zapret2 (AUR не допускает готовые бинарники).
+  ZAPRET2_SRC="$srcdir/zapret2-$_zapret2ver" \
+  PACK_DIR="$srcdir/zapret2-linux" \
+    bash scripts/build_nfqws2.sh
+}
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+
+  export CARGO_NET_OFFLINE=false
+  cargo build --release -p zen-core-cli --manifest-path core-rs/Cargo.toml
+
+  maturin build --release \
+    --manifest-path core-rs/crates/zen-py/Cargo.toml \
+    --out dist
+
+  python -m build --wheel --no-isolation --outdir dist .
+}
+
+check() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cargo test --release --workspace --exclude zapret-zen-core-py \
+    --manifest-path core-rs/Cargo.toml
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+
+  install -d "$pkgdir/usr/lib/$pkgname"
+  cp -a runtime ui_assets sample_data themes "$pkgdir/usr/lib/$pkgname/"
+  install -Dm755 core-rs/target/release/zapret-zen-core \
+    "$pkgdir/usr/lib/$pkgname/zapret-zen-core"
+
+  # Собранный движок кладём поверх runtime-пака.
+  install -Dm755 "$srcdir/zapret2-linux/bin/nfqws2" \
+    "$pkgdir/usr/lib/$pkgname/runtime/zapret2-linux/bin/nfqws2"
+  install -d "$pkgdir/usr/lib/$pkgname/runtime/zapret2-linux/lua"
+  cp -a "$srcdir/zapret2-linux/lua/." \
+    "$pkgdir/usr/lib/$pkgname/runtime/zapret2-linux/lua/"
+
+  # Python-пакет и нативное расширение — в системный site-packages.
+  python -m installer --destdir "$pkgdir" dist/zapret_zen-*.whl
+  python -m installer --destdir "$pkgdir" dist/zapret_zen_core-*.whl
+
+  # Штатный console-script не выставляет ZAPRET_ZEN_APP_ROOT — заменяем
+  # лаунчером, который знает про /usr/lib/zapret-zen.
+  rm -f "$pkgdir/usr/bin/zapret-zen"
+  install -Dm755 packaging/linux/zapret-zen-launcher "$pkgdir/usr/bin/zapret-zen"
+
+  install -Dm644 packaging/linux/zapret-zen.desktop \
+    "$pkgdir/usr/share/applications/zapret-zen.desktop"
+  install -Dm644 ui_assets/icons/app.png \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/zapret-zen.png"
+  install -Dm644 packaging/linux/org.zapretzen.policy \
+    "$pkgdir/usr/share/polkit-1/actions/org.zapretzen.policy"
+  install -Dm755 packaging/linux/zapret-zen-privileged \
+    "$pkgdir/usr/libexec/zapret-zen/zapret-zen-privileged"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD_PARTY_NOTICES.md \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
+
+  install -d -m 0755 "$pkgdir/var/cache/zapret-zen"
+}
