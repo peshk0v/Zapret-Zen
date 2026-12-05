@@ -61,12 +61,12 @@ say "Building nfqws2 with $jobs job(s)"
 # support the default top-level target, so keep that as a fallback.
 if [[ -f "$src_dir/nfq2/Makefile" ]]; then
     if ! make -C "$src_dir/nfq2" -j"$jobs"; then
-        die "make failed in $src_dir/nfq2 (install libnetfilter-queue-dev, libnfnetlink-dev, libmnl-dev, zlib1g-dev and Lua/LuaJIT headers)"
+        die "make failed in $src_dir/nfq2 (install libnetfilter-queue-dev, libnfnetlink-dev, libmnl-dev, libcap-dev, zlib1g-dev and Lua/LuaJIT headers)"
     fi
     binary="$src_dir/nfq2/nfqws2"
 else
     if ! make -C "$src_dir" -j"$jobs"; then
-        die "make failed in $src_dir (install libnetfilter-queue-dev, libnfnetlink-dev, libmnl-dev, zlib1g-dev and Lua/LuaJIT headers)"
+        die "make failed in $src_dir (install libnetfilter-queue-dev, libnfnetlink-dev, libmnl-dev, libcap-dev, zlib1g-dev and Lua/LuaJIT headers)"
     fi
     binary="$(find "$src_dir" -type f -name nfqws2 -perm -u+x 2>/dev/null | head -n 1 || true)"
     if [[ -z "$binary" ]]; then

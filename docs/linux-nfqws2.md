@@ -26,7 +26,7 @@ Rust-ядра. Windows-путь не меняется: `winws2.exe` и WinDivert
 
    ```bash
    sudo apt-get install -y build-essential git pkg-config \
-     libnetfilter-queue-dev libnfnetlink-dev libmnl-dev \
+     libnetfilter-queue-dev libnfnetlink-dev libmnl-dev libcap-dev \
      libluajit-5.1-dev zlib1g-dev
    scripts/build_nfqws2.sh
    ```
