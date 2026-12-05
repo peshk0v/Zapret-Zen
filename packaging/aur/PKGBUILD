@@ -8,6 +8,7 @@ url="https://github.com/peshk0v/Zapret-Zen"
 license=('MIT')
 depends=(
   'python'
+  'procps-ng'
   'pyside6'
   'python-certifi'
   'python-cryptography'

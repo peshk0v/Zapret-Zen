@@ -19,6 +19,7 @@ pkgbase = zapret-zen
 	makedepends = gcc
 	makedepends = pkgconf
 	depends = python
+	depends = procps-ng
 	depends = pyside6
 	depends = python-certifi
 	depends = python-cryptography
