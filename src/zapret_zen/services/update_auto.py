@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from zapret_zen import __version__
 from zapret_zen.runtime_env import is_packaged_runtime
-from zapret_zen.services.update_guard import write_update_state
+from zapret_zen.services.update_guard import read_update_state, write_update_state
 from zapret_zen.services.updates import UpdatesManager
 
 # Ранний apply-хук фонового авто-апдейта.
@@ -24,6 +24,17 @@ def apply_pending_staged_update(context) -> bool:
     # Dev-режим: заменять поверх git-репо нечего — staging считаем мусором.
     if not is_packaged_runtime():
         context.updates.discard_staged_update()
+        return False
+
+    # После отката тот же staged-пакет ставить нельзя: он уже не запустился.
+    state = read_update_state()
+    if str(state.get("phase", "")) in {"rolling_back", "rolled_back"}:
+        context.updates.discard_staged_update()
+        context.logging.log(
+            "info",
+            "Staged update skipped after rollback",
+            phase=str(state.get("phase", "")),
+        )
         return False
 
     settings = context.settings.get()

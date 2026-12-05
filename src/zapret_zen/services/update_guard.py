@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,10 @@ from zapret_zen.runtime_env import (
 
 _STATE_FILE = "update_state.json"
 _MAX_ROLLBACK_ATTEMPTS = 1
+# Второй экземпляр (или elevation-перезапуск) стартует, пока первый ещё не
+# подтвердил healthy. В этом окне не откатываем: иначе двойной клик по ярлыку
+# после обновления сносит здоровую версию.
+_ROLLBACK_GRACE_SECONDS = 30
 
 
 def _resolve_cache_dir() -> Path:
@@ -57,7 +62,8 @@ def _state_path() -> Path:
 
 def read_update_state() -> dict:
     try:
-        raw = _state_path().read_text(encoding="utf-8")
+        # Rollback PS (Windows PowerShell 5.1) writes UTF-8 with BOM.
+        raw = _state_path().read_text(encoding="utf-8-sig")
         data = json.loads(raw)
         return data if isinstance(data, dict) else {}
     except Exception:
@@ -88,6 +94,13 @@ def clear_update_state() -> None:
             pass
     except OSError:
         pass
+
+
+def clear_failed_update_state() -> None:
+    """Сбрасывает только неуспешные фазы, не трогая идущее обновление."""
+    phase = str(read_update_state().get("phase", ""))
+    if phase in {"rolled_back", "unhealthy"}:
+        clear_update_state()
 
 
 def confirm_launch_healthy() -> None:
@@ -132,15 +145,46 @@ def evaluate_startup_update_state() -> str:
     if phase == "launching":
         backup_id = str(state.get("backup_id", "") or "")
         attempts = int(state.get("attempts", 0) or 0)
+        if attempts <= _MAX_ROLLBACK_ATTEMPTS and _recently_launching(state):
+            return "continue"
         if backup_id and attempts <= _MAX_ROLLBACK_ATTEMPTS:
             spawned = _spawn_rollback(backup_id)
             if spawned:
+                _discard_staged_update()
                 write_update_state(phase="rolling_back")
                 return "rollback"
-        # Откат невозможен/исчерпан — не зацикливаемся.
+        # Откат невозможен/исчерпан — не зацикливаемся и не ставим тот же
+        # битый пакет снова.
+        _discard_staged_update()
         write_update_state(phase="unhealthy")
         return "continue"
     return "continue"
+
+
+def _recently_launching(state: dict) -> bool:
+    raw = str(state.get("updated_at", "") or "")
+    if not raw:
+        return False
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - stamp).total_seconds()
+    return age < _ROLLBACK_GRACE_SECONDS
+
+
+def _discard_staged_update() -> None:
+    """Удаляет staged-пакет, который не смог установиться.
+
+    Без этого после отката `apply_pending_staged_update` видит, что staged
+    новее текущей версии, и ставит тот же битый пакет на каждом запуске.
+    """
+    try:
+        shutil.rmtree(_resolve_cache_dir() / "pending_update", ignore_errors=True)
+    except Exception:
+        pass
 
 
 # ── External rollback (PowerShell) ──────────────────────────────────────────
@@ -155,7 +199,7 @@ $src = '{{SRC}}'
 $dst = '{{DST}}'
 $logPath = '{{LOG_PATH}}'
 $statePath = '{{STATE_PATH}}'
-$preserve = @('data', 'mods', 'configs', 'cache', 'logs', 'backups')
+$preserve = @('data', 'mods', 'configs', 'cache', 'logs', 'backups', 'portable.flag')
 
 function Add-RbLog([string]$message) {
   try { Add-Content -LiteralPath $logPath -Value ('[' + (Get-Date -Format s) + '] ' + $message) } catch {}
@@ -194,7 +238,7 @@ if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
 }
 try { sc.exe stop zapret *> $null } catch {}
 try { sc.exe delete zapret *> $null } catch {}
-foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'winws2.exe', 'winws.exe')) {
+foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'winws2.exe', 'winws.exe', 'zapret-zen-core.exe')) {
   try { taskkill /F /T /IM $image *> $null } catch {}
 }
 try { sc.exe stop zapret2 *> $null } catch {}
