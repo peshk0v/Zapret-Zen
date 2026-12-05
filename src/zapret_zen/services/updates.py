@@ -24,6 +24,7 @@ from zapret_zen.services.github_network import DownloadCancelledError, GitHubNet
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.storage import StorageManager
 from zapret_zen.services.update_guard import clear_failed_update_state
+from zapret_zen.services.win_update_launch import launch_detached_cmd
 _PS1_TEMPLATE = """\
 $ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = {{PID}}
@@ -1039,28 +1040,7 @@ class UpdatesManager:
         ).strip() + "\n"
         launcher_path.write_text(launcher, encoding="utf-8")
 
-        startupinfo = None
-        creationflags = 0
-        if sys.platform.startswith("win"):
-            creationflags = (
-                getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                | getattr(subprocess, "DETACHED_PROCESS", 0)
-                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            )
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = 0
-
-        subprocess.Popen(
-            [
-                "cmd.exe",
-                "/c",
-                str(launcher_path),
-            ],
-            creationflags=creationflags,
-            startupinfo=startupinfo,
-            cwd=str(install_root),
-        )
+        launch_detached_cmd(launcher_path, cwd=str(install_root))
         self.logging.log("info", "App update launched", target_version=prepared_update.get("version", ""), source=str(extract_root))
 
     # ── Background staging (silent auto-update) ─────────────────────────────

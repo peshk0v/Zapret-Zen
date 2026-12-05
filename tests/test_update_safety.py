@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from zapret_zen.bootstrap import _migrate_legacy_portable_data
-from zapret_zen.services import update_auto, update_backups, update_guard, updates
+from zapret_zen.services import update_auto, update_backups, update_guard, updates, win_update_launch
 
 
 class PreserveListTests(unittest.TestCase):
@@ -101,6 +101,17 @@ class UpdateGuardTests(unittest.TestCase):
         self.assertFalse(applied)
         discard.assert_called_once()
 
+    def test_rollback_spawns_via_the_quoted_helper(self) -> None:
+        payload = self.root / "backups" / "update" / "b1" / "payload"
+        payload.mkdir(parents=True)
+        (payload / "zapret_zen.exe").write_text("x", encoding="utf-8")
+        with mock.patch.object(update_guard, "launch_detached_cmd") as launch:
+            spawned = update_guard._spawn_rollback("b1")
+        self.assertTrue(spawned)
+        launch.assert_called_once()
+        launcher = Path(launch.call_args[0][0])
+        self.assertEqual(launcher.suffix, ".cmd")
+
 
 class LegacyDataMigrationTests(unittest.TestCase):
     def test_copies_legacy_settings_into_an_empty_appdata_profile(self) -> None:
@@ -180,3 +191,39 @@ class StageClearsRollbackStateTests(unittest.TestCase):
     def test_staging_does_not_clear_an_in_progress_update(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(self._stage(Path(tmp), "installed").get("phase"), "installed")
+
+
+class CmdLaunchQuotingTests(unittest.TestCase):
+    """cmd.exe /c осмысляет `(` в путях как группировку — кавычки обязательны."""
+
+    def test_helper_quotes_a_path_with_parentheses(self) -> None:
+        path = r"C:\Users\7IMS(A~1\AppData\Local\Temp\zapret_zen_updates\apply.cmd"
+        with mock.patch.object(win_update_launch.subprocess, "Popen") as popen:
+            win_update_launch.launch_detached_cmd(Path(path), cwd=r"C:\7ims (admin)\zz")
+        popen.assert_called_once()
+        cmd_line = popen.call_args[0][0]
+        self.assertTrue(cmd_line.startswith('cmd.exe /c ""'))
+        self.assertIn(path, cmd_line)
+
+    def test_update_launch_uses_the_quoted_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            install = root / "install"
+            install.mkdir()
+            (root / "src").mkdir()
+            prepared = {
+                "extract_root": str(root / "src"),
+                "temp_root": str(root / "tmp"),
+                "launch_exe": str(root / "src" / "zapret_zen.exe"),
+                "version": "3.0",
+            }
+            storage = SimpleNamespace(paths=SimpleNamespace(install_root=install))
+            manager = updates.UpdatesManager(storage, SimpleNamespace(log=mock.Mock()))
+            with mock.patch.object(updates, "launch_detached_cmd") as launch, \
+                 mock.patch.object(updates.tempfile, "gettempdir", return_value=str(root / "temp")):
+                (root / "temp").mkdir()
+                manager.launch_update(prepared)
+            launch.assert_called_once()
+            launcher = Path(launch.call_args[0][0])
+            self.assertEqual(launcher.suffix, ".cmd")
+            self.assertTrue(launcher.exists())

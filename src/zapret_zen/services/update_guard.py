@@ -15,6 +15,7 @@ from zapret_zen.runtime_env import (
     is_packaged_runtime,
     packaged_install_root,
 )
+from zapret_zen.services.win_update_launch import launch_detached_cmd
 
 # Валидация запуска после обновления и авто-откат.
 #
@@ -328,25 +329,8 @@ def _spawn_rollback(backup_id: str) -> bool:
     ).strip() + "\n"
     launcher_path.write_text(launcher, encoding="utf-8")
 
-    creationflags = 0
-    startupinfo = None
-    if sys.platform.startswith("win"):
-        creationflags = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        )
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = 0
-
     try:
-        subprocess.Popen(
-            ["cmd.exe", "/c", str(launcher_path)],
-            creationflags=creationflags,
-            startupinfo=startupinfo,
-            cwd=str(install_root),
-        )
+        launch_detached_cmd(launcher_path, cwd=str(install_root))
     except Exception:
         return False
     return True
