@@ -8,8 +8,9 @@
 //! Layout:
 //! * [`unix`] — shared POSIX code: process groups, `kill`/`pgrep`/`pkill`.
 //! * [`linux`] — `nftables`/`iptables`/`systemd`, capabilities and the cache.
-//! * [`macos`] — skeleton that reuses [`unix`] and returns `Unsupported` for
-//!   `pfctl`/`launchd` until an engine exists for macOS.
+//! * [`macos`] — `pfctl` anchor firewall, `launchd` service/autostart and the
+//!   `~/Library/Caches` root, all behind an engine-feasibility gate: packet
+//!   capture stays `Unsupported` because no `zapret2` build targets macOS.
 //! * [`hosts`] and [`net`] — host-independent helpers used by every backend.
 
 pub mod hosts;

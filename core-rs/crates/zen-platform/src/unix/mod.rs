@@ -5,7 +5,8 @@
 //! and the TCP reachability probe stay in the shared [`crate::hosts`] and
 //! [`crate::net`] modules. Everything that is Linux-specific (`nftables`,
 //! `iptables`, `systemd`, capabilities, the privileged cache) stays in
-//! [`crate::linux`], and `pfctl`/`launchd` stubs live in [`crate::macos`].
+//! [`crate::linux`], and the `pfctl` anchor, `launchd` service/autostart and
+//! `~/Library/Caches` control live in [`crate::macos`].
 
 pub mod process;
 
