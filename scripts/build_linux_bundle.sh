@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Build a standalone Linux bundle with Nuitka + maturin and package it as
+# tar.gz/deb/rpm. Intended for CI (Ubuntu) and local Arch Linux.
+#
+# Required: python3 >= 3.11 with project deps, rust/cargo, maturin, nuitka.
+# Optional: nfqws2 source build (scripts/build_nfqws2.sh), dpkg-deb, rpmbuild.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHON="${PYTHON:-python3}"
+OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist_linux}"
+RELEASE_DIR="${RELEASE_DIR:-$ROOT/release}"
+ARCH="${ARCH:-$(uname -m)}"
+VERSION="${VERSION:-}"
+SKIP_NFQWS2="${SKIP_NFQWS2:-0}"
+PACKAGE_FORMATS="${PACKAGE_FORMATS:-all}"
+
+log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
+
+cd "$ROOT"
+
+if [[ -z "$VERSION" ]]; then
+  VERSION="$("$PYTHON" - <<'PY'
+import re
+from pathlib import Path
+text = Path("src/zapret_zen/__init__.py").read_text(encoding="utf-8")
+match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+print(match.group(1) if match else "0.0.0")
+PY
+)"
+fi
+log "Zapret-Zen $VERSION, arch $ARCH"
+
+# --- dependencies -----------------------------------------------------------
+if ! "$PYTHON" -c "import PySide6" >/dev/null 2>&1; then
+  echo "error: PySide6 is not importable by $PYTHON; install project deps (pip install -e .)" >&2
+  exit 1
+fi
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "error: cargo is required" >&2
+  exit 1
+fi
+if ! "$PYTHON" -m nuitka --version >/dev/null 2>&1; then
+  echo "error: Nuitka is not installed (pip install nuitka)" >&2
+  exit 1
+fi
+if ! command -v maturin >/dev/null 2>&1; then
+  echo "error: maturin is required (pip install maturin / pacman -S maturin)" >&2
+  exit 1
+fi
+
+mkdir -p "$OUTPUT_DIR" "$RELEASE_DIR"
+
+# --- nfqws2 engine ----------------------------------------------------------
+if [[ ! -x runtime/zapret2-linux/bin/nfqws2 ]]; then
+  if [[ "$SKIP_NFQWS2" == "1" ]]; then
+    warn "runtime/zapret2-linux/bin/nfqws2 missing; bundle will not start zapret"
+  else
+    log "building nfqws2 (scripts/build_nfqws2.sh)"
+    ZAPRET2_REF="${ZAPRET2_REF:-v1.0.8}" bash scripts/build_nfqws2.sh
+  fi
+fi
+
+# --- Rust extension + sidecar ----------------------------------------------
+log "building zapret_zen_core (maturin)"
+rm -rf "$OUTPUT_DIR/wheels"
+mkdir -p "$OUTPUT_DIR/wheels"
+maturin build --release \
+  --manifest-path core-rs/crates/zen-py/Cargo.toml \
+  --out "$OUTPUT_DIR/wheels"
+"$PYTHON" -m pip install --force-reinstall --no-deps "$OUTPUT_DIR"/wheels/*.whl >/dev/null
+"$PYTHON" -c "import zapret_zen_core; print('zapret_zen_core', zapret_zen_core.__version__)"
+
+log "building zapret-zen-core sidecar"
+cargo build --release -p zen-core-cli
+SIDECAR="$ROOT/core-rs/target/release/zapret-zen-core"
+[[ -x "$SIDECAR" ]] || { echo "error: sidecar not built: $SIDECAR" >&2; exit 1; }
+
+# --- Nuitka ----------------------------------------------------------------
+log "building Nuitka standalone bundle"
+rm -rf "$OUTPUT_DIR/zapret-zen.dist"
+NUITKA_ARGS=(
+  --standalone
+  --assume-yes-for-downloads
+  --no-deployment-flag=self-execution
+  --enable-plugin=pyside6
+  --include-module=zapret_zen_core
+  --include-package=cryptography
+  --include-package=certifi
+  --include-package-data=certifi
+  --include-package=httpx
+  --include-package=httpcore
+  --include-package=h11
+  --include-package=h2
+  --include-package=hpack
+  --include-package=hyperframe
+  --include-package=anyio
+  --include-package=sniffio
+  --include-package=idna
+  --include-package=pypresence
+  --include-data-dir=runtime=runtime
+  --include-data-dir=ui_assets=ui_assets
+  --include-data-dir=sample_data=sample_data
+  --include-data-dir=themes=themes
+  --include-data-dir=src/zapret_zen/translations=zapret_zen/translations
+  --nofollow-import-to=tkinter
+  --linux-icon=ui_assets/icons/app.png
+  --company-name=peshk0v
+  --product-name=Zapret-Zen
+  --file-version="$VERSION"
+  --product-version="$VERSION"
+  --output-dir="$OUTPUT_DIR"
+  --output-filename=zapret-zen
+  --report="$OUTPUT_DIR/nuitka-report.xml"
+  src/zapret_zen/main.py
+)
+"$PYTHON" -m nuitka "${NUITKA_ARGS[@]}"
+
+DIST="$(find "$OUTPUT_DIR" -maxdepth 1 -type d -name '*.dist' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)"
+[[ -n "$DIST" && -d "$DIST" ]] || { echo "error: Nuitka .dist not found" >&2; exit 1; }
+if [[ "$DIST" != "$OUTPUT_DIR/zapret-zen.dist" ]]; then
+  rm -rf "$OUTPUT_DIR/zapret-zen.dist"
+  mv "$DIST" "$OUTPUT_DIR/zapret-zen.dist"
+  DIST="$OUTPUT_DIR/zapret-zen.dist"
+fi
+
+# --- post-build payload -----------------------------------------------------
+log "copying sidecar, native module and helper into bundle"
+install -m 0755 "$SIDECAR" "$DIST/zapret-zen-core"
+mkdir -p "$DIST/libexec"
+install -m 0755 packaging/linux/zapret-zen-privileged "$DIST/libexec/zapret-zen-privileged"
+install -m 0644 packaging/linux/org.zapretzen.policy "$DIST/org.zapretzen.policy"
+install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
+
+SITE_DIR="$("$PYTHON" - <<'PY'
+import pathlib, zapret_zen_core
+print(pathlib.Path(zapret_zen_core.__file__).resolve().parent)
+PY
+)"
+shopt -s nullglob
+for module in "$SITE_DIR"/zapret_zen_core*.so; do
+  install -m 0755 "$module" "$DIST/$(basename "$module")"
+done
+shopt -u nullglob
+
+[[ -x "$DIST/zapret-zen" ]] || { echo "error: bundle executable missing" >&2; exit 1; }
+
+# --- packages ---------------------------------------------------------------
+log "packaging ($PACKAGE_FORMATS)"
+"$PYTHON" scripts/package_linux.py "$PACKAGE_FORMATS" \
+  --bundle "$DIST" \
+  --version "$VERSION" \
+  --arch "$ARCH" \
+  --out "$RELEASE_DIR"
+
+log "done"
+find "$RELEASE_DIR" -maxdepth 1 -type f \
+  \( -name 'zapret-zen-linux-*' \) -printf '  %p\n' | sort
