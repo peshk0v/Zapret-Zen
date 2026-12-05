@@ -193,6 +193,21 @@ class StageClearsRollbackStateTests(unittest.TestCase):
             self.assertEqual(self._stage(Path(tmp), "installed").get("phase"), "installed")
 
 
+class VersionKeyTests(unittest.TestCase):
+    def test_newer_minor_and_patch_releases_sort_above_the_base(self) -> None:
+        key = updates.UpdatesManager._version_key
+        self.assertGreater(key("3.1"), key("3.0"))
+        self.assertGreater(key("3.0.1"), key("3.0"))
+        self.assertGreater(key("4.0"), key("3.0"))
+        self.assertGreater(key("2.2"), key("2.1d"))
+
+    def test_equal_releases_and_pre_releases(self) -> None:
+        key = updates.UpdatesManager._version_key
+        self.assertEqual(key("3.0"), key("3.0.0"))
+        self.assertLess(key("3.0d"), key("3.0"))
+        self.assertGreater(key("3.1d"), key("3.0"))
+
+
 class CmdLaunchQuotingTests(unittest.TestCase):
     """cmd.exe /c осмысляет `(` в путях как группировку — кавычки обязательны."""
 

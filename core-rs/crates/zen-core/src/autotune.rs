@@ -356,21 +356,23 @@ pub fn catalog_cache_usable(
 
 /// `_version_key` from `updates.py` used across the tuner and updates code.
 ///
-/// Parses a leading dotted numeric run (anchored, so `"v1.0"` is `(0,)`),
-/// trims trailing zeros while more than one component remains, then appends a
-/// suffix weight (`""`=3, `p`=2, `b`=1, `d`=0, unknown=-1) and the suffix
-/// number. When the version starts without a number Python returns `(0,)`.
+/// Parses a leading dotted numeric run (anchored, so `"v1.0"` has no version),
+/// pads the base to four components with zeros, then appends a suffix weight
+/// (`""`=3, `p`=2, `b`=1, `d`=0, unknown=-1) and the suffix number. The padded
+/// base keeps `3.0` equal to `3.0.0` while `3.1` and `3.0.1` sort above `3.0`;
+/// without it `3.0` was trimmed to `(3,)` and the weight took the minor slot.
 pub fn version_key(version: &str) -> Vec<i64> {
     let Some(digits_len) = leading_numeric_run(version) else {
-        return vec![0];
+        return vec![0, 0, 0, 0, -1, 0];
     };
     let digits = &version[..digits_len];
     let mut base: Vec<i64> = digits
         .split('.')
         .map(|part| part.parse::<i64>().unwrap_or(0))
         .collect();
-    while base.len() > 1 && base.last() == Some(&0) {
-        base.pop();
+    base.truncate(4);
+    while base.len() < 4 {
+        base.push(0);
     }
     let remaining = &version[digits_len..];
     let (suffix_letter, suffix_num) = match remaining.chars().next() {
@@ -704,17 +706,31 @@ mod tests {
 
     #[test]
     fn version_key_matches_updates_reference() {
-        assert_eq!(version_key("1.2.3"), vec![1, 2, 3, 3, 0]);
-        assert_eq!(version_key("1.2.0"), vec![1, 2, 3, 0]);
-        assert_eq!(version_key("1.0.0"), vec![1, 3, 0]);
-        assert_eq!(version_key("2.1.0b3"), vec![2, 1, 1, 3]);
-        assert_eq!(version_key("2.1.0p1"), vec![2, 1, 2, 1]);
-        assert_eq!(version_key("2.1.0d"), vec![2, 1, 0, 0]);
-        assert_eq!(version_key(""), vec![0]);
-        assert_eq!(version_key("v1.0"), vec![0]);
-        assert_eq!(version_key("1.0.0x9"), vec![1, -1, 9]);
-        // Only the dotted run is consumed: "1.2.beta" has no numeric suffix run.
-        assert_eq!(version_key("1.2.beta"), vec![1, 2, 3, 0]);
+        assert_eq!(version_key("1.2.3"), vec![1, 2, 3, 0, 3, 0]);
+        assert_eq!(version_key("1.2.0"), vec![1, 2, 0, 0, 3, 0]);
+        assert_eq!(version_key("1.0.0"), vec![1, 0, 0, 0, 3, 0]);
+        assert_eq!(version_key("2.1.0b3"), vec![2, 1, 0, 0, 1, 3]);
+        assert_eq!(version_key("2.1.0p1"), vec![2, 1, 0, 0, 2, 1]);
+        assert_eq!(version_key("2.1.0d"), vec![2, 1, 0, 0, 0, 0]);
+        assert_eq!(version_key("3.0"), vec![3, 0, 0, 0, 3, 0]);
+        assert_eq!(version_key(""), vec![0, 0, 0, 0, -1, 0]);
+        assert_eq!(version_key("v1.0"), vec![0, 0, 0, 0, -1, 0]);
+        assert_eq!(version_key("1.0.0x9"), vec![1, 0, 0, 0, -1, 9]);
+        assert_eq!(version_key("1.2.beta"), vec![1, 2, 0, 0, 3, 0]);
+    }
+
+    #[test]
+    fn version_key_orders_newer_releases_above_older_ones() {
+        assert_eq!(compare_versions("3.1", "3.0"), std::cmp::Ordering::Greater);
+        assert_eq!(
+            compare_versions("3.0.1", "3.0"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(compare_versions("3.0.0", "3.0"), std::cmp::Ordering::Equal);
+        assert_eq!(compare_versions("3.0d", "3.0"), std::cmp::Ordering::Less);
+        assert_eq!(compare_versions("3.1d", "3.0"), std::cmp::Ordering::Greater);
+        assert_eq!(compare_versions("4.0", "3.0"), std::cmp::Ordering::Greater);
+        assert_eq!(compare_versions("2.2", "2.1d"), std::cmp::Ordering::Greater);
     }
 
     #[test]

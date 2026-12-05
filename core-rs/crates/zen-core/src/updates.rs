@@ -932,8 +932,9 @@ mod tests {
         ]);
         let entries = normalize_release_entries(&payload, false);
         let versions: Vec<&str> = entries.iter().map(|entry| entry.version.as_str()).collect();
-        // `_version_key` drops trailing zeros, so `2.1.0` -> (2, 1, 3, 0) and
-        // `1.0.0` -> (1, 3, 0), and a name without a leading number sorts last.
+        // `_version_key` pads the numeric base to four components, so
+        // `2.1.0` -> (2, 1, 0, 0, 3, 0), `1.0.0` -> (1, 0, 0, 0, 3, 0), and a
+        // name without a leading number sorts last.
         assert_eq!(versions, vec!["2.1.0", "1.0.0", "Plain 4.0.0"]);
         // With prereleases the `3.0.0` release joins the list.
         let entries = normalize_release_entries(&payload, true);

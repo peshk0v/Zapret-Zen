@@ -156,9 +156,31 @@ jobs:
         with:
           arch: x64
 
+      - name: Resolve CI version
+        id: version
+        shell: pwsh
+        run: |
+          $tags = @(git ls-remote --tags --refs origin | ForEach-Object { ($_ -split "`t")[1] -replace '^refs/tags/', '' })
+          $candidates = foreach ($tag in $tags) {
+            $text = $tag.TrimStart('v')
+            if ($text -match '^(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
+              [pscustomobject]@{
+                Major = [int]$Matches[1]
+                Minor = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
+                Patch = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+              }
+            }
+          }
+          if (-not $candidates) { throw "No version tags found on origin" }
+          $latest = $candidates | Sort-Object Major, Minor, Patch | Select-Object -Last 1
+          # Dev build of the next patch, below the real release: 3.0 -> 3.0.1d<run>.
+          $version = "$($latest.Major).$($latest.Minor).$($latest.Patch + 1)d${{ github.run_number }}"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "CI version: $version"
+
       - name: Build Nuitka x64
         shell: pwsh
-        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc
+        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version "${{ steps.version.outputs.version }}"
 
       - name: Verify Rust core in the Windows dist
         shell: pwsh

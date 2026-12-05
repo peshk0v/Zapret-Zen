@@ -485,6 +485,6 @@ mod tests {
         assert_eq!(compare_versions("1.2.3", "1.10.0"), -1);
         assert!(mods_validate_relative_path("general.bat").is_ok());
         assert!(mods_validate_relative_path("../escape.bat").is_err());
-        assert_eq!(update_version_key("1.2.3"), vec![1, 2, 3, 3, 0]);
+        assert_eq!(update_version_key("1.2.3"), vec![1, 2, 3, 0, 3, 0]);
     }
 }

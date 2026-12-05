@@ -1115,13 +1115,18 @@ class UpdatesManager:
 
     @staticmethod
     def _version_key(version: str) -> tuple[int, ...]:
+        """Ключ сортировки версий: (major, minor, patch, build, вес, номер).
+
+        База дополняется нулями до четырёх компонентов, а вес префикса идёт
+        отдельным компонентом. Без этого ``3.0`` обрезалось до ``(3,)`` и
+        получало вес на месте minor, из-за чего ``3.1`` и ``3.0.1`` считались
+        старее ``3.0``.
+        """
         m = re.match(r"(\d+(?:\.\d+)*)", version)
         if not m:
-            return (0,)
-        base_parts = [int(p) for p in m.group(1).split(".")]
-        while len(base_parts) > 1 and base_parts[-1] == 0:
-            base_parts.pop()
-        base = tuple(base_parts)
+            return (0, 0, 0, 0, -1, 0)
+        base_parts = [int(p) for p in m.group(1).split(".")][:4]
+        base_parts += [0] * (4 - len(base_parts))
         remaining = version[m.end():]
         suffix_weights = {"": 3, "p": 2, "b": 1, "d": 0}
         suffix_letter = ""
@@ -1132,4 +1137,4 @@ class UpdatesManager:
                 suffix_letter = suffix_match.group(1)
                 suffix_num = int(suffix_match.group(2)) if suffix_match.group(2) else 0
         weight = suffix_weights.get(suffix_letter, -1)
-        return base + (weight, suffix_num)
+        return tuple(base_parts) + (weight, suffix_num)
