@@ -21,6 +21,7 @@ from typing import Any, Callable
 from zapret_zen.domain import ComponentDefinition, ComponentState
 from zapret_zen.runtime_env import is_packaged_runtime
 from zapret_zen.services import core_bridge
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.github_network import GitHubNetworkClient, is_recoverable_github_error
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.process_compat import decode_process_output
@@ -192,6 +193,8 @@ class ProcessManager:
         self._process_lock = threading.RLock()
         self._states: dict[str, ComponentState] = {}
         self._current_zapret_runtime: Path | None = None
+        self._linux_capture_tcp = ""
+        self._linux_capture_udp = ""
         self._state_cache: list[ComponentState] = []
         self._state_cache_at = 0.0
         self._hub_runtime_token = secrets.token_urlsafe(24)
@@ -202,15 +205,10 @@ class ProcessManager:
         self._youtube_ws_mode_explicit = False
         self._job = _WindowsJob() if sys.platform.startswith("win") else None
         self.github = GitHubNetworkClient(logging, recovery_runner=self.with_github_connectivity_recovery)
-        self._creationflags = 0
-        self._startupinfo: subprocess.STARTUPINFO | None = None
+        self._popen_kwargs = platform.popen_platform_kwargs()
+        self._creationflags = int(self._popen_kwargs.get("creationflags", 0) or 0)
+        self._startupinfo = self._popen_kwargs.get("startupinfo")
         self._app_started_services: set[str] = set()
-        if sys.platform.startswith("win"):
-            self._creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-            startup = subprocess.STARTUPINFO()
-            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startup.wShowWindow = 0
-            self._startupinfo = startup
 
         self.vpn_detector = VpnDetector(logging)
         self.runtime_builder = ZapretRuntimeBuilder(storage, logging, settings)
@@ -269,7 +267,12 @@ class ProcessManager:
             bundle_id = bundle["id"]
             bundle_title = bundle["title"]
             root = bundle["path"]
-            for script in sorted(root.glob("*.bat")):
+            scripts = [
+                script
+                for pattern in ("*.bat", "*.sh", "*.conf")
+                for script in root.glob(pattern)
+            ]
+            for script in sorted(scripts, key=lambda item: item.name.lower()):
                 name = script.name.lower()
                 if name.startswith("service"):
                     continue
@@ -415,8 +418,7 @@ class ProcessManager:
         process = subprocess.Popen(
             component.command,
             text=True,
-            creationflags=self._creationflags,
-            startupinfo=self._startupinfo,
+            **self._popen_kwargs,
         )
         if self._job:
             self._job.assign_pid(process.pid)
@@ -444,7 +446,7 @@ class ProcessManager:
             state.status = "stopped" if not self._zapret_process_running() else "running"
             state.pid = None
             if state.status != "stopped":
-                state.last_error = "Failed to stop winws2.exe"
+                state.last_error = "Failed to stop the zapret engine"
             self._states[component_id] = state
             self.logging.log("info", "Zapret stopped")
             self._invalidate_state_cache()
@@ -591,7 +593,7 @@ class ProcessManager:
             if not active_script.exists():
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
             if not (bin_dir / WINWS2_EXE).exists():
-                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / WINWS2_EXE}")
+                raise FileNotFoundError(f"{WINWS2_EXE} was not materialized: {bin_dir / WINWS2_EXE}")
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
@@ -605,10 +607,9 @@ class ProcessManager:
                 self.logging.log("error", "Zapret command parse failed", script=str(active_script))
                 return state
             process = subprocess.Popen(
-                zapret2_command,
+                self._engine_launch_command(zapret2_command),
                 cwd=str(bin_dir),
-                creationflags=self._creationflags,
-                startupinfo=self._startupinfo,
+                **self._popen_kwargs,
                 stdout=self._open_source_log_stream("zapret"),
                 stderr=subprocess.STDOUT,
             )
@@ -616,11 +617,14 @@ class ProcessManager:
                 self._job.assign_pid(process.pid)
             self._processes[component_id] = process
             running = False
-            for _ in range(24):
+            # Linux стартует nfqws2 через pkexec: ждём подтверждения polkit.
+            attempts = 24 if platform.IS_WINDOWS else 120
+            delay = 0.25 if platform.IS_WINDOWS else 0.5
+            for _ in range(attempts):
                 if self._zapret_process_running():
                     running = True
                     break
-                time.sleep(0.25)
+                time.sleep(delay)
             if running:
                 try:
                     (active_root / ".driver_path_in_use").write_text(datetime.utcnow().isoformat(), encoding="utf-8")
@@ -634,7 +638,10 @@ class ProcessManager:
                 log_hint = self._recent_source_log_error("zapret")
                 error_message = log_hint or "winws2 did not start. Run app as Administrator and check antivirus exclusions for WinDivert."
                 if not log_hint:
-                    started_then_exited = self._check_log_hint("zapret", ("windivert", "capture is started"))
+                    started_then_exited = self._check_log_hint(
+                        "zapret",
+                        ("windivert", "capture is started", "queue", "qnum", "nfqueue"),
+                    )
                     if started_then_exited:
                         error_message = "winws2 started but exited immediately. This script may not target the tested sites."
                 state = ComponentState(
@@ -644,11 +651,16 @@ class ProcessManager:
                 )
                 self.logging.log("error", "Zapret failed to start", script=str(active_script), error=error_message)
         except OSError as error:
-            if getattr(error, "winerror", 0) == 740:
+            needs_privileges = getattr(error, "winerror", 0) == 740 or isinstance(error, PermissionError)
+            if needs_privileges:
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
-                    last_error="Administrator rights are required for winws2/WinDivert.",
+                    last_error=(
+                        "Administrator rights are required for winws2/WinDivert."
+                        if platform.IS_WINDOWS
+                        else "Нужны права root/CAP_NET_ADMIN: подтвердите запрос polkit (pkexec)."
+                    ),
                 )
                 self.logging.log("error", "Zapret start failed: admin required")
             else:
@@ -723,7 +735,7 @@ class ProcessManager:
             if not active_script.exists():
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
             if not (bin_dir / WINWS2_EXE).exists():
-                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / WINWS2_EXE}")
+                raise FileNotFoundError(f"{WINWS2_EXE} was not materialized: {bin_dir / WINWS2_EXE}")
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
@@ -736,10 +748,9 @@ class ProcessManager:
                 self._states[component_id] = state
                 return state
             process = subprocess.Popen(
-                zapret2_command,
+                self._engine_launch_command(zapret2_command),
                 cwd=str(bin_dir),
-                creationflags=self._creationflags,
-                startupinfo=self._startupinfo,
+                **self._popen_kwargs,
                 stdout=self._open_source_log_stream("zapret"),
                 stderr=subprocess.STDOUT,
             )
@@ -747,11 +758,13 @@ class ProcessManager:
                 self._job.assign_pid(process.pid)
             self._processes[component_id] = process
             running = False
-            for _ in range(10):
+            attempts = 10 if platform.IS_WINDOWS else 40
+            delay = 0.2 if platform.IS_WINDOWS else 0.5
+            for _ in range(attempts):
                 if self._zapret_process_running():
                     running = True
                     break
-                time.sleep(0.2)
+                time.sleep(delay)
             if running:
                 try:
                     (active_root / ".driver_path_in_use").write_text(datetime.utcnow().isoformat(), encoding="utf-8")
@@ -765,11 +778,16 @@ class ProcessManager:
                 error_message = log_hint or "winws2 did not start."
                 state = ComponentState(component_id=component_id, status="error", last_error=error_message)
         except OSError as error:
-            if getattr(error, "winerror", 0) == 740:
+            needs_privileges = getattr(error, "winerror", 0) == 740 or isinstance(error, PermissionError)
+            if needs_privileges:
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
-                    last_error="Administrator rights are required for winws2/WinDivert.",
+                    last_error=(
+                        "Administrator rights are required for winws2/WinDivert."
+                        if platform.IS_WINDOWS
+                        else "Нужны права root/CAP_NET_ADMIN: подтвердите запрос polkit (pkexec)."
+                    ),
                 )
             else:
                 state = ComponentState(component_id=component_id, status="error", last_error=str(error))
@@ -793,18 +811,108 @@ class ProcessManager:
         self._states[component_id] = state
         return state
 
+    def _engine_launch_command(self, command: list[str]) -> list[str]:
+        """Linux: nfqws2 запускается через polkit-helper с правами root.
+
+        Windows и уже привилегированный процесс запускают движок напрямую.
+        """
+        if platform.IS_WINDOWS or platform.is_privileged():
+            return list(command)
+        wrapped = platform.wrap_privileged(
+            command,
+            capture_tcp=self._linux_capture_tcp,
+            capture_udp=self._linux_capture_udp,
+        )
+        if wrapped is None:
+            raise PermissionError(
+                "Нет прав на nfqws2/nftables и не найден pkexec. "
+                "Установите polkit и zapret-zen-privileged."
+            )
+        return wrapped
+
+    def _remember_linux_capture(self, capture: Any) -> None:
+        if not platform.IS_LINUX or not isinstance(capture, dict):
+            return
+
+        def _format(ranges: Any) -> str:
+            parts: list[str] = []
+            for item in list(ranges or []):
+                try:
+                    start, end = int(item[0]), int(item[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                parts.append(str(start) if start == end else f"{start}-{end}")
+            return ",".join(parts)
+
+        self._linux_capture_tcp = _format(
+            [*list(capture.get("tcp_out") or []), *list(capture.get("tcp_in") or [])]
+        )
+        self._linux_capture_udp = _format(
+            [*list(capture.get("udp_out") or []), *list(capture.get("udp_in") or [])]
+        )
+
+    def _allocate_linux_qnum(self) -> int:
+        """Свободный номер NFQUEUE (200–299), как в Rust-supervisor."""
+        used: set[int] = set()
+        try:
+            for line in Path("/proc/net/netfilter/nfnetlink_queue").read_text(
+                encoding="utf-8", errors="ignore"
+            ).splitlines():
+                fields = line.split()
+                if fields and fields[0].isdigit():
+                    used.add(int(fields[0]))
+        except OSError:
+            pass
+        for qnum in range(200, 300):
+            if qnum not in used:
+                return qnum
+        return 200
+
+    def _linuxify_engine_args(self, argv: list[str]) -> list[str]:
+        """Перевести winws2-флаги в nfqws2, когда Rust-ядро недоступно."""
+        if not platform.IS_LINUX:
+            return list(argv)
+        result: list[str] = []
+        for arg in argv:
+            lowered = arg.lower()
+            if lowered.startswith("--wf-tcp-"):
+                result.append("--filter-tcp=" + arg.split("=", 1)[-1])
+                continue
+            if lowered.startswith("--wf-udp-"):
+                result.append("--filter-udp=" + arg.split("=", 1)[-1])
+                continue
+            if lowered.startswith("--wf-"):
+                # WinDivert-специфичные фильтры nfqws2 не понимает.
+                continue
+            if "\\" in arg:
+                result.append(arg.replace("\\", "/"))
+            else:
+                result.append(arg)
+        return result
+
     def _extract_zapret2_command(self, script_path: Path, bin_dir: Path, lists_dir: Path) -> list[str]:
+        options = {
+            "script_path": str(script_path),
+            "bin_dir": str(bin_dir),
+            "lists_dir": str(lists_dir),
+            "include_service_extensions": False,
+            "apply_vpn_priority": False,
+        }
+        if platform.IS_LINUX:
+            qnum = self._allocate_linux_qnum()
+            options.update(
+                {
+                    "nfqws2_path": str(bin_dir / WINWS2_EXE),
+                    "executable": str(bin_dir / WINWS2_EXE),
+                    "qnum": qnum,
+                }
+            )
         plan = self._rust_command_plan(
             script_name=script_path.name,
-            options={
-                "script_path": str(script_path),
-                "bin_dir": str(bin_dir),
-                "lists_dir": str(lists_dir),
-                "include_service_extensions": False,
-                "apply_vpn_priority": False,
-            },
+            options=options,
         )
         if plan is not None and plan.get("argv"):
+            self._remember_linux_capture(plan.get("capture"))
             executable = Path(str(plan.get("executable", "")))
             if executable.exists():
                 return [str(executable), *[str(arg) for arg in plan["argv"]]]
@@ -816,7 +924,7 @@ class ProcessManager:
         executable = bin_dir / WINWS2_EXE
         if not executable.exists():
             return []
-        return [str(executable), *strategy.argv]
+        return [str(executable), *self._linuxify_engine_args(strategy.argv)]
 
     def _rust_command_plan(self, *, script_name: str, options: dict[str, Any]) -> dict[str, Any] | None:
         """Windows command plan from the native core, or ``None`` to fall back."""
@@ -826,7 +934,7 @@ class ProcessManager:
             core_bridge.serialize_paths(self.storage.paths),
             core_bridge.serialize_settings(self.settings.get()),
             script_name,
-            "windows",
+            "windows" if platform.IS_WINDOWS else "linux",
             json.dumps(options, ensure_ascii=False),
         )
         if not payload:
@@ -1037,7 +1145,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             ],
             capture_output=True,
             check=False,
-            creationflags=self._creationflags,
+            **self._popen_kwargs,
             startupinfo=startup,
         )
         stderr = decode_process_output(proc.stderr)
@@ -1260,8 +1368,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         process = subprocess.Popen(
             command,
             cwd=str(self.storage.paths.install_root),
-            creationflags=self._creationflags,
-            startupinfo=self._startupinfo,
+            **self._popen_kwargs,
             env=self._build_worker_env(),
             stdout=self._open_source_log_stream("tg-ws-proxy"),
             stderr=subprocess.STDOUT,
@@ -1351,6 +1458,17 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False
 
     def _start_dns_manager(self, component_id: str) -> ComponentState:
+        if not platform.IS_WINDOWS:
+            state = ComponentState(
+                component_id=component_id,
+                status="error",
+                last_error=(
+                    "DNS Manager использует Windows DNS API. На Linux настройте "
+                    "systemd-resolved (resolvectl) вручную."
+                ),
+            )
+            self._states[component_id] = state
+            return state
         settings = self.settings.get()
         custom = bool(getattr(settings, "dns_custom_server", False))
         custom_doh = (getattr(settings, "dns_custom_doh", "") or "").strip()
@@ -1455,6 +1573,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _stop_dns_manager(self, component_id: str) -> ComponentState:
         state = ComponentState(component_id=component_id, status="stopped")
+        if not platform.IS_WINDOWS:
+            self._states[component_id] = state
+            return state
         try:
             dns = self._import_dns_manager()
             state_file = self._dns_manager_state_file()
@@ -1639,10 +1760,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return self.runtime_builder.prepare_active_zapret_runtime(selected_bundle_root, selected_bundle_id, selected_script_name)
 
     def _overlay_zapret_bundle_runtime(self, active_root: Path, bundle_root: Path) -> None:
-        for script in bundle_root.glob("*.bat"):
-            if script.name.lower().startswith("service"):
-                continue
-            shutil.copy2(script, active_root / script.name)
+        for pattern in ("*.bat", "*.sh", "*.conf"):
+            for script in bundle_root.glob(pattern):
+                if script.name.lower().startswith("service"):
+                    continue
+                shutil.copy2(script, active_root / script.name)
 
         for folder_name in ("bin", "lua", "utils"):
             source_dir = bundle_root / folder_name
@@ -1819,14 +1941,22 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     def _apply_selected_service_command_extensions(self, command: list[str], *, lists_dir: Path) -> list[str]:
         if not command:
             return command
+        options = {
+            "base_command": list(command),
+            "lists_dir": str(lists_dir),
+            "include_service_extensions": True,
+            "apply_vpn_priority": False,
+        }
+        if platform.IS_LINUX:
+            qnum = self._allocate_linux_qnum()
+            for arg in command:
+                if arg.startswith("--qnum=") and arg.split("=", 1)[1].strip().isdigit():
+                    qnum = int(arg.split("=", 1)[1])
+                    break
+            options.update({"nfqws2_path": command[0], "qnum": qnum})
         plan = self._rust_command_plan(
             script_name="general.bat",
-            options={
-                "base_command": list(command),
-                "lists_dir": str(lists_dir),
-                "include_service_extensions": True,
-                "apply_vpn_priority": False,
-            },
+            options=options,
         )
         if plan is not None:
             executable = str(plan.get("executable") or command[0])
@@ -2333,7 +2463,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         """
         candidates = [
             (self._current_zapret_runtime / "utils" / "targets.txt") if self._current_zapret_runtime else None,
-            self.storage.paths.runtime_dir / "zapret-discord-youtube" / "utils" / "targets.txt",
+            self.storage.paths.runtime_dir / platform.RUNTIME_PACK / "utils" / "targets.txt",
             self.storage.paths.merged_runtime_dir / "zapret" / "utils" / "targets.txt",
         ]
         for candidate in candidates:
@@ -2437,7 +2567,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return self._check_target(target) == "blocked"
 
     def _curl_status(self, url: str, extra_args: list[str]) -> int:
-        curl_path = shutil.which("curl.exe") or shutil.which("curl")
+        curl_path = (shutil.which("curl.exe") or shutil.which("curl")) if platform.IS_WINDOWS else shutil.which("curl")
         if not curl_path:
             return 0
         proc = self._run_quiet(
@@ -2450,7 +2580,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "-m",
                 "3",
                 "-o",
-                "NUL",
+                "NUL" if platform.IS_WINDOWS else "/dev/null",
                 "-w",
                 "%{http_code}",
                 "--show-error",
@@ -2469,7 +2599,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     def _ping_target(self, host: str) -> bool:
         if not host:
             return False
-        proc = self._run_quiet(["ping", "-n", "1", "-w", "1200", host])
+        if platform.IS_WINDOWS:
+            command = ["ping", "-n", "1", "-w", "1200", host]
+        else:
+            command = ["ping", "-c", "1", "-W", "2", host]
+        proc = self._run_quiet(command)
         return proc.returncode == 0
 
     def fetch_latest_zapret_release(self) -> dict[str, str]:
@@ -2558,6 +2692,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 target.write_text(content, encoding="utf-8")
 
     def _is_image_running(self, image_name: str) -> bool:
+        if not platform.IS_WINDOWS:
+            return platform.is_image_running(image_name)
         proc = self._run_quiet(["tasklist", "/FI", f"IMAGENAME eq {image_name}"])
         output = (proc.stdout or "").lower()
         # tasklist без подходящего процесса печатает «INFO: No tasks are running…»,
@@ -2569,7 +2705,24 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return self._is_image_running(WINWS2_EXE)
 
     def _kill_image(self, image_name: str) -> None:
+        if not platform.IS_WINDOWS:
+            platform.kill_image(image_name)
+            return
         self._run_quiet(["taskkill", "/IM", image_name, "/F", "/T"])
+
+    def _stop_linux_capture(self) -> None:
+        """Снять nftables/iptables-правила через polkit-helper."""
+        if platform.IS_WINDOWS:
+            return
+        helper = platform.find_privileged_helper()
+        pkexec = shutil.which("pkexec")
+        if helper is None or pkexec is None:
+            return
+        subprocess.run(
+            [pkexec, str(helper), "stop"],
+            capture_output=True,
+            check=False,
+        )
 
     def _force_stop_zapret_runtime(self) -> None:
         process = self._processes.get("zapret")
@@ -2582,8 +2735,10 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     process.kill()
                 except Exception:
                     pass
-        if process and process.pid:
+        if process and process.pid and platform.IS_WINDOWS:
             self._run_quiet(["taskkill", "/PID", str(process.pid), "/F", "/T"])
+        if not platform.IS_WINDOWS:
+            self._stop_linux_capture()
         self._cleanup_zapret_driver_services(self._current_zapret_runtime)
         for _ in range(8):
             self._kill_image(WINWS2_EXE)
@@ -2596,6 +2751,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             time.sleep(0.35)
         self._processes.pop("zapret", None)
         self._current_zapret_runtime = None
+        self._linux_capture_tcp = ""
+        self._linux_capture_udp = ""
 
     def _reset_active_runtime_dir(self, active_root: Path) -> None:
         driver_marker = active_root / ".driver_path_in_use"
@@ -2651,11 +2808,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return proc.returncode == 0
 
     def _track_active_driver_services(self) -> None:
+        if not platform.IS_WINDOWS:
+            return
         for service_name in _ZAPRET_DRIVER_SERVICE_NAMES:
             if self._service_exists(service_name):
                 self._app_started_services.add(service_name)
 
     def _cleanup_zapret_driver_services(self, runtime_root: Path | None = None) -> None:
+        if not platform.IS_WINDOWS:
+            self._stop_linux_capture()
+            return
         for service_name in _ZAPRET_DRIVER_SERVICE_NAMES:
             if not self._service_exists(service_name):
                 self._app_started_services.discard(service_name)
@@ -2757,8 +2919,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             command,
             capture_output=True,
             check=False,
-            creationflags=self._creationflags,
-            startupinfo=self._startupinfo,
+            **self._popen_kwargs,
         )
         return subprocess.CompletedProcess(
             command,
@@ -2775,7 +2936,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False
 
     def _tg_worker_error_log_path(self) -> Path:
-        return self.storage.paths.install_root / "logs" / "tg_worker_error.log"
+        return self.storage.paths.logs_dir / "tg_worker_error.log"
 
     def _clear_tg_worker_error_log(self) -> None:
         try:
@@ -2816,8 +2977,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             process = subprocess.Popen(
                 command,
                 cwd=str(self.storage.paths.install_root),
-                creationflags=self._creationflags,
-                startupinfo=self._startupinfo,
+                **self._popen_kwargs,
                 env=self._build_worker_env(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -2899,12 +3059,32 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             pass
 
     def _is_telegram_running(self) -> bool:
+        if not platform.IS_WINDOWS:
+            for name in ("telegram-desktop", "Telegram", "telegram"):
+                if platform.is_image_running(name):
+                    return True
+            return False
         for image_name in ("Telegram.exe", "Telegram Desktop.exe"):
             if self._is_image_running(image_name):
                 return True
         return False
 
     def _telegram_desktop_candidates(self) -> list[Path]:
+        if not platform.IS_WINDOWS:
+            candidates: list[Path] = []
+            for name in ("telegram-desktop", "Telegram", "telegram"):
+                resolved = shutil.which(name)
+                if resolved:
+                    candidates.append(Path(resolved))
+            candidates.extend(
+                [
+                    Path("/var/lib/flatpak/exports/bin/org.telegram.desktop"),
+                    Path.home() / ".local/share/flatpak/exports/bin/org.telegram.desktop",
+                    Path("/snap/bin/telegram-desktop"),
+                    Path.home() / ".local/bin/Telegram",
+                ]
+            )
+            return [path for path in candidates if path.exists()]
         candidates = [
             Path(os.environ.get("APPDATA", "")) / "Telegram Desktop" / "Telegram.exe",
             Path(os.environ.get("LOCALAPPDATA", "")) / "Telegram Desktop" / "Telegram.exe",
@@ -2936,8 +3116,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 try:
                     subprocess.Popen(
                         [str(candidate)],
-                        creationflags=self._creationflags,
-                        startupinfo=self._startupinfo,
+                        **self._popen_kwargs,
                     )
                     self.logging.log("info", "Telegram launch requested", path=str(candidate))
                     return candidate_found, True

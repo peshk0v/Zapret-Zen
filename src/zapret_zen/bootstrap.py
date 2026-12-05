@@ -8,6 +8,7 @@ from typing import Any
 
 from zapret_zen.domain import AppPaths
 from zapret_zen.runtime_env import development_install_root, is_packaged_runtime, packaged_install_root, packaged_resource_root
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.ui.theme import load_theme_registry
 from zapret_zen.services.autostart import AutostartManager
 from zapret_zen.services.components import ProcessManager
@@ -105,16 +106,27 @@ def bootstrap_application() -> ApplicationContext:
     is_portable = not is_packaged_runtime() or portable_flag.exists()
     if is_portable:
         data_root = install_root
-    else:
+        writable_root = install_root
+        config_root = install_root
+    elif platform.IS_WINDOWS:
         appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         data_root = Path(appdata) / "Zapret-Zen"
-        if is_packaged_runtime():
-            _migrate_legacy_portable_data(install_root, data_root)
+        # Windows-раскладка исторически держит configs/runtime рядом с exe.
+        writable_root = install_root
+        config_root = install_root
+        _migrate_legacy_portable_data(install_root, data_root)
+    else:
+        # Linux: состояние в XDG, установочный каталог (/usr/lib) только для
+        # чтения. runtime/configs/mods обязаны быть записываемыми.
+        data_root = platform.user_data_root()
+        writable_root = data_root
+        config_root = platform.user_config_root()
+        _migrate_legacy_portable_data(install_root, data_root)
 
-    runtime_dir = install_root / "runtime"
+    runtime_dir = writable_root / "runtime"
     ui_assets_dir = install_root / "ui_assets"
-    sample_data_dir = install_root / "sample_data"
-    themes_dir = install_root / "themes"
+    sample_data_dir = writable_root / "sample_data"
+    themes_dir = config_root / "themes"
     _hydrate_bundled_assets(
         resource_root=resource_root,
         install_root=install_root,
@@ -128,16 +140,16 @@ def bootstrap_application() -> ApplicationContext:
         install_root=install_root,
         core_dir=install_root / "core",
         runtime_dir=runtime_dir,
-        configs_dir=install_root / "configs",
-        default_packs_dir=install_root / "default_packs",
-        mods_dir=install_root / "mods",
-        merged_runtime_dir=install_root / "merged_runtime",
+        configs_dir=config_root / "configs",
+        default_packs_dir=writable_root / "default_packs",
+        mods_dir=writable_root / "mods",
+        merged_runtime_dir=writable_root / "merged_runtime",
         backups_dir=data_root / "backups",
         cache_dir=data_root / "cache",
         logs_dir=data_root / "logs",
         data_dir=data_root / "data",
         ui_assets_dir=ui_assets_dir,
-        themes_dir=install_root / "themes",
+        themes_dir=themes_dir,
         is_portable=is_portable,
     )
     storage = StorageManager(paths)
@@ -227,14 +239,17 @@ def _hydrate_bundled_assets(
     bundled_sample_data = resource_root / "sample_data"
     bundled_themes = resource_root / "themes"
 
-    if bundled_runtime.exists() and not runtime_dir.exists():
-        shutil.copytree(bundled_runtime, runtime_dir, dirs_exist_ok=True)
-
-    if bundled_ui_assets.exists() and not ui_assets_dir.exists():
-        shutil.copytree(bundled_ui_assets, ui_assets_dir, dirs_exist_ok=True)
-
-    if bundled_sample_data.exists() and not sample_data_dir.exists():
-        shutil.copytree(bundled_sample_data, sample_data_dir, dirs_exist_ok=True)
-
-    if bundled_themes.exists() and not themes_dir.exists():
-        shutil.copytree(bundled_themes, themes_dir, dirs_exist_ok=True)
+    for source, target in (
+        (bundled_runtime, runtime_dir),
+        (bundled_ui_assets, ui_assets_dir),
+        (bundled_sample_data, sample_data_dir),
+        (bundled_themes, themes_dir),
+    ):
+        if not source.exists() or target.exists():
+            continue
+        try:
+            shutil.copytree(source, target, dirs_exist_ok=True)
+        except OSError as error:
+            # Установочный каталог пакета может быть только для чтения:
+            # ассеты уже лежат рядом с бинарником, копия не обязательна.
+            logger.warning("asset hydration skipped for %s: %s", target, error)

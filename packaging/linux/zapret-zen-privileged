@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Привилегированный helper Zapret-Zen (запускается через pkexec).
+
+Подкоманды:
+
+* ``run [--log FILE] -- COMMAND...`` — поставить правила NFQUEUE и запустить
+  ``nfqws2``; при выходе/сигнале правила снимаются.
+* ``stop`` — удалить таблицу ``inet zapret_zen``.
+* ``write-hosts --source FILE`` — атомарно заменить ``/etc/hosts``.
+* ``status`` — код 0, если таблица правил активна.
+
+Скрипт не вызывает shell и не принимает произвольные команды: запускать
+разрешено только бинарник ``nfqws2``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil as _shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import NoReturn
+
+TABLE = "zapret_zen"
+DEFAULT_TCP = "80,443"
+DEFAULT_UDP = "443"
+DEFAULT_QNUM = "200"
+HOSTS_PATH = Path("/etc/hosts")
+HOSTS_BACKUP = Path("/etc/hosts.zapret-zen.bak")
+
+
+def _die(message: str, code: int = 1) -> NoReturn:
+    print(f"zapret-zen-privileged: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def _require_root() -> None:
+    if os.geteuid() != 0:
+        _die("must run as root (use pkexec)", 77)
+
+
+def _run(command: list[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        input=input_text,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _split_ports(value: str) -> list[str]:
+    ports: list[str] = []
+    for chunk in value.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        # nfqws2 принимает диапазоны через дефис; nft — тоже.
+        if chunk.isdigit() or ("-" in chunk and all(part.isdigit() for part in chunk.split("-", 1))):
+            ports.append(chunk)
+    return ports
+
+
+def _parse_engine_args(command: list[str]) -> tuple[list[str], list[str], str, Path | None]:
+    tcp: list[str] = []
+    udp: list[str] = []
+    qnum = DEFAULT_QNUM
+    bin_dir: Path | None = None
+    for arg in command[1:]:
+        lowered = arg.lower()
+        if lowered.startswith("--filter-tcp="):
+            tcp.extend(_split_ports(arg.split("=", 1)[1]))
+        elif lowered.startswith("--filter-udp="):
+            udp.extend(_split_ports(arg.split("=", 1)[1]))
+        elif lowered.startswith("--qnum="):
+            value = arg.split("=", 1)[1].strip()
+            if value.isdigit():
+                qnum = value
+    executable = Path(command[0])
+    if executable.parent.is_dir():
+        bin_dir = executable.parent
+    return tcp, udp, qnum, bin_dir
+
+
+def _nft_available() -> bool:
+    return _shutil.which("nft") is not None
+
+
+def _nft_script(tcp: list[str], udp: list[str], qnum: str) -> str:
+    tcp_set = ", ".join(sorted(set(tcp))) or DEFAULT_TCP
+    udp_set = ", ".join(sorted(set(udp))) or DEFAULT_UDP
+    return f"""
+table inet {TABLE} {{
+    chain predefrag {{
+        type filter hook output priority -401; policy accept;
+        meta mark and 0x40000000 != 0x00000000 notrack
+    }}
+    chain post {{
+        type filter hook postrouting priority 101; policy accept;
+        meta mark and 0x40000000 == 0x00000000 meta oifname != "lo" tcp dport {{ {tcp_set} }} ct original packets 1-12 queue num {qnum} bypass
+        meta mark and 0x40000000 == 0x00000000 meta oifname != "lo" udp dport {{ {udp_set} }} ct original packets 1-12 queue num {qnum} bypass
+    }}
+    chain pre {{
+        type filter hook prerouting priority -101; policy accept;
+        meta mark and 0x40000000 == 0x00000000 meta iifname != "lo" tcp sport {{ {tcp_set} }} ct reply packets 1-12 queue num {qnum} bypass
+        meta mark and 0x40000000 == 0x00000000 meta iifname != "lo" udp sport {{ {udp_set} }} ct reply packets 1-12 queue num {qnum} bypass
+    }}
+}}
+"""
+
+
+def apply_capture(tcp: list[str], udp: list[str], qnum: str) -> None:
+    if not _nft_available():
+        _die("nftables is required (install the 'nftables' package)", 2)
+    # Идемпотентно: старая таблица может отсутствовать.
+    _run(["nft", "delete", "table", "inet", TABLE])
+    result = _run(["nft", "-f", "-"], input_text=_nft_script(tcp, udp, qnum))
+    if result.returncode != 0:
+        _die(f"nft failed: {(result.stderr or result.stdout).strip()}", 3)
+    # nfqws2 сбрасывает CAP_DAC_OVERRIDE — списки должны быть читаемы всем.
+    _run(["sysctl", "-w", "net.netfilter.nf_conntrack_tcp_be_liberal=1"])
+
+
+def teardown_capture() -> None:
+    if _nft_available():
+        _run(["nft", "delete", "table", "inet", TABLE])
+
+
+def _write_hosts(source: Path) -> None:
+    if not source.is_file():
+        _die(f"hosts source not found: {source}")
+    content = source.read_text(encoding="utf-8", errors="replace")
+    if not HOSTS_BACKUP.exists():
+        try:
+            _shutil.copy2(HOSTS_PATH, HOSTS_BACKUP)
+        except OSError:
+            pass
+    fd, temp_name = tempfile.mkstemp(prefix=".hosts.zapret-zen.", dir=str(HOSTS_PATH.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(content)
+        os.chmod(temp_name, 0o644)
+        os.replace(temp_name, HOSTS_PATH)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
+
+CACHE_ROOT = Path("/var/cache/zapret-zen")
+
+
+def _stage_runtime(command: list[str], active_root: Path) -> tuple[list[str], Path | None]:
+    """Скопировать активный runtime в /var/cache/zapret-zen с правами o+x.
+
+    nfqws2 сбрасывает CAP_DAC_OVERRIDE, поэтому файлы в домашнем каталоге
+    пользователя (часто 0700) ему недоступны. Копия в системном кэше с
+    каталогами 0755 и файлами 0644 решает это.
+    """
+    try:
+        if CACHE_ROOT in active_root.parents:
+            return command, None
+        CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+        os.chmod(CACHE_ROOT, 0o755)
+        destination = CACHE_ROOT / f"active-{os.getpid()}"
+        if destination.exists():
+            _shutil.rmtree(destination, ignore_errors=True)
+        _shutil.copytree(active_root, destination, symlinks=False)
+        for root, dirs, files in os.walk(destination):
+            os.chmod(root, 0o755)
+            for name in files:
+                path = Path(root) / name
+                mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                os.chmod(path, mode)
+        rewritten = [arg.replace(str(active_root), str(destination)) for arg in command]
+        return rewritten, destination
+    except OSError as error:
+        print(f"zapret-zen-privileged: runtime staging failed: {error}", file=sys.stderr)
+        return command, None
+
+
+def _run_engine(
+    command: list[str],
+    log_path: Path | None,
+    capture_tcp: str = "",
+    capture_udp: str = "",
+) -> int:
+    if not command:
+        _die("run: empty command")
+    executable = Path(command[0])
+    if executable.name != "nfqws2":
+        _die(f"run: refusing to execute {executable.name!r}; only nfqws2 is allowed", 4)
+    if not executable.is_file():
+        _die(f"run: nfqws2 not found: {executable}", 5)
+    parsed_tcp, parsed_udp, qnum, bin_dir = _parse_engine_args(command)
+    tcp = _split_ports(capture_tcp) or parsed_tcp
+    udp = _split_ports(capture_udp) or parsed_udp
+    staged_root: Path | None = None
+    if bin_dir is not None and bin_dir.parent != bin_dir:
+        command, staged_root = _stage_runtime(command, bin_dir.parent)
+        bin_dir = Path(command[0]).parent
+    apply_capture(tcp, udp, qnum)
+
+    log_stream = None
+    stdout = None
+    if log_path is not None:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_stream = log_path.open("a", encoding="utf-8", errors="replace")
+            stdout = log_stream
+        except OSError:
+            stdout = None
+    try:
+        child = subprocess.Popen(
+            command,
+            cwd=str(bin_dir) if bin_dir else None,
+            stdout=stdout,
+            stderr=subprocess.STDOUT if stdout is not None else None,
+            start_new_session=True,
+        )
+    except OSError as error:
+        teardown_capture()
+        _die(f"run: failed to start nfqws2: {error}", 6)
+
+    def _terminate(_signum=None, _frame=None) -> None:
+        try:
+            os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+        except OSError:
+            pass
+
+    signal.signal(signal.SIGTERM, _terminate)
+    signal.signal(signal.SIGINT, _terminate)
+    try:
+        return child.wait()
+    finally:
+        if child.poll() is None:
+            _terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(child.pid), signal.SIGKILL)
+                except OSError:
+                    pass
+        teardown_capture()
+        if staged_root is not None:
+            _shutil.rmtree(staged_root, ignore_errors=True)
+        if log_stream is not None:
+            log_stream.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="zapret-zen-privileged")
+    sub = parser.add_subparsers(dest="action", required=True)
+    run_parser = sub.add_parser("run")
+    run_parser.add_argument("--log", default="")
+    run_parser.add_argument("--capture-tcp", default="")
+    run_parser.add_argument("--capture-udp", default="")
+    run_parser.add_argument("command", nargs=argparse.REMAINDER)
+    sub.add_parser("stop")
+    sub.add_parser("status")
+    hosts_parser = sub.add_parser("write-hosts")
+    hosts_parser.add_argument("--source", required=True)
+    args = parser.parse_args(argv)
+
+    _require_root()
+
+    if args.action == "run":
+        command = list(args.command)
+        if command and command[0] == "--":
+            command = command[1:]
+        log_path = Path(args.log) if args.log else None
+        return _run_engine(command, log_path, args.capture_tcp, args.capture_udp)
+    if args.action == "stop":
+        teardown_capture()
+        return 0
+    if args.action == "status":
+        if not _nft_available():
+            return 1
+        return 0 if _run(["nft", "list", "table", "inet", TABLE]).returncode == 0 else 1
+    if args.action == "write-hosts":
+        _write_hosts(Path(args.source))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

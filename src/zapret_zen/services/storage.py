@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from zapret_zen.domain import AppPaths
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.ui.theme import ensure_theme_files
 
 
@@ -19,8 +20,14 @@ class StorageManager:
     def ensure_layout(self) -> None:
         for field_info in fields(self.paths):
             path = getattr(self.paths, field_info.name)
-            if isinstance(path, Path):
+            if not isinstance(path, Path):
+                continue
+            try:
                 path.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                # ui_assets/core в системной установке (/usr/lib/zapret-zen)
+                # доступны только для чтения — это нормально.
+                continue
         self._ensure_sample_files()
         ensure_theme_files(self.paths.themes_dir)
 
@@ -35,7 +42,7 @@ class StorageManager:
                 "description": "РћСЃРЅРѕРІРЅРѕР№ РјРѕРґСѓР»СЊ РѕР±С…РѕРґР° Р±Р»РѕРєРёСЂРѕРІРѕРє РґР»СЏ СЃР°Р№С‚РѕРІ Рё СЃРµСЂРІРёСЃРѕРІ.",
                 "version": zapret_version,
                 "source": "https://github.com/Flowseal/zapret-discord-youtube",
-                "command": ["cmd.exe", "/c", "general.bat"],
+                "command": [platform.ENGINE_EXE],
                 "enabled": True,
                 "autostart": False,
             },
@@ -46,7 +53,7 @@ class StorageManager:
                 "description": "Прокси для Telegram через локальный порт.",
                 "version": tg_version,
                 "source": "https://github.com/Flowseal/tg-ws-proxy",
-                "command": ["TgWsProxy_windows.exe"],
+                "command": ["TgWsProxy_windows.exe"] if platform.IS_WINDOWS else [],
                 "enabled": True,
                 "autostart": False,
             },
@@ -117,7 +124,7 @@ class StorageManager:
         self._ensure_icon_assets()
 
     def _detect_zapret_version(self) -> str:
-        runtime_root = self.paths.runtime_dir / "zapret-discord-youtube"
+        runtime_root = self.paths.runtime_dir / platform.RUNTIME_PACK
         service_bat = runtime_root / "service.bat"
         if service_bat.exists():
             try:
@@ -165,7 +172,8 @@ class StorageManager:
             return False
         has_general = any(
             script.is_file() and not script.name.lower().startswith("service")
-            for script in path.glob("*.bat")
+            for pattern in ("*.bat", "*.sh", "*.conf")
+            for script in path.glob(pattern)
         )
         return has_general and (path / "bin").is_dir() and (path / "lists").is_dir()
 
@@ -177,28 +185,31 @@ class StorageManager:
         if skip_base_duplicates:
             base_general_names = {
                 item.name.lower()
-                for item in (self.paths.runtime_dir / "zapret-discord-youtube").glob("*.bat")
+                for item in (self.paths.runtime_dir / platform.RUNTIME_PACK).glob("*.bat")
                 if not item.name.lower().startswith("service")
             }
         if target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=True)
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        for script in source_root.glob("*.bat"):
-            if script.name.lower().startswith("service"):
-                continue
-            if script.name.lower() in base_general_names:
-                continue
-            shutil.copy2(script, target_dir / script.name)
+        for pattern in ("*.bat", "*.sh", "*.conf"):
+            for script in source_root.glob(pattern):
+                if script.name.lower().startswith("service"):
+                    continue
+                if script.name.lower() in base_general_names:
+                    continue
+                shutil.copy2(script, target_dir / script.name)
 
         for folder in ("bin", "lists", "lua", "utils"):
             (target_dir / folder).mkdir(parents=True, exist_ok=True)
 
-        bin_suffixes = {".exe", ".dll", ".bin", ".sys", ".cmd", ".lua"}
+        bin_suffixes = {".exe", ".dll", ".bin", ".sys", ".cmd", ".lua", ".so"}
         for item in (source_root / "bin").glob("*"):
             if not item.is_file():
                 continue
-            if item.suffix.lower() in bin_suffixes:
+            # ELF-бинарники (nfqws2) не имеют расширения.
+            executable = bool(item.stat().st_mode & 0o111) and not item.suffix
+            if item.suffix.lower() in bin_suffixes or executable:
                 (target_dir / "bin").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(item, target_dir / "bin" / item.name)
 
@@ -206,7 +217,7 @@ class StorageManager:
             (target_dir / "lua").mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target_dir / "lua" / item.name)
 
-        base_lua = self.paths.runtime_dir / "zapret-discord-youtube" / "lua"
+        base_lua = self.paths.runtime_dir / platform.RUNTIME_PACK / "lua"
         if base_lua.exists():
             for item in base_lua.glob("*.lua"):
                 destination = target_dir / "lua" / item.name
@@ -217,7 +228,7 @@ class StorageManager:
             (target_dir / "lists").mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target_dir / "lists" / item.name)
 
-        base_utils = self.paths.runtime_dir / "zapret-discord-youtube" / "utils"
+        base_utils = self.paths.runtime_dir / platform.RUNTIME_PACK / "utils"
         if base_utils.exists():
             for item in base_utils.glob("*"):
                 if item.is_file():
@@ -233,13 +244,19 @@ class StorageManager:
 
     def _ensure_icon_assets(self) -> None:
         icons_dir = self.paths.ui_assets_dir / "icons"
-        icons_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            icons_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
         bundled_dir = Path(__file__).resolve().parent.parent / "assets" / "icons"
         for svg_file in sorted(bundled_dir.glob("*.svg")):
             target = icons_dir / svg_file.name
             if target.exists():
                 continue
-            target.write_text(svg_file.read_text(encoding="utf-8"), encoding="utf-8")
+            try:
+                target.write_text(svg_file.read_text(encoding="utf-8"), encoding="utf-8")
+            except OSError:
+                return
 
     def read_json(self, path: Path, default: Any | None = None) -> Any:
         if not path.exists():

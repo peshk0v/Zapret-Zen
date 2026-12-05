@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import functools
+import os
 import sys
 from pathlib import Path
 
 
 _PYTHON_EXECUTABLE_NAMES = {
+    "python",
+    "python3",
     "python.exe",
     "pythonw.exe",
     "py.exe",
+    "pypy",
+    "pypy3",
     "pypy.exe",
     "pypy3.exe",
 }
@@ -16,6 +21,10 @@ _PYTHON_EXECUTABLE_NAMES = {
 
 @functools.lru_cache(maxsize=1)
 def is_packaged_runtime() -> bool:
+    # AUR/системная установка из исходников: launcher выставляет флаг, иначе
+    # приложение приняло бы /usr/lib/zapret-zen за portable-каталог.
+    if os.environ.get("ZAPRET_ZEN_INSTALLED") == "1":
+        return True
     if getattr(sys, "frozen", False):
         return True
     if "__compiled__" in globals():
@@ -26,6 +35,11 @@ def is_packaged_runtime() -> bool:
     exe_name = exe_path.name.lower()
     if exe_path.suffix.lower() == ".exe" and exe_name not in _PYTHON_EXECUTABLE_NAMES:
         return True
+    if not sys.platform.startswith("win") and not exe_name.startswith("python"):
+        # Linux/macOS: Nuitka standalone даёт ELF без .exe. Отличаем его от
+        # интерпретатора по имени и наличию каталога lib/ рядом.
+        if exe_name not in _PYTHON_EXECUTABLE_NAMES:
+            return (exe_path.parent / "lib").exists() or (exe_path.parent / "_internal").exists()
     return False
 
 
@@ -34,6 +48,9 @@ def development_install_root(anchor: str | Path) -> Path:
 
 
 def packaged_install_root() -> Path:
+    override = os.environ.get("ZAPRET_ZEN_APP_ROOT", "").strip()
+    if override:
+        return Path(override).resolve()
     return Path(sys.executable).resolve().parent
 
 

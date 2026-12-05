@@ -1,15 +1,31 @@
 ﻿from __future__ import annotations
 
+from pathlib import Path
+import os
+from subprocess import CompletedProcess
 import subprocess
 import sys
-import winreg
-from pathlib import Path
-from subprocess import CompletedProcess
 
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
+
+if platform.IS_WINDOWS:
+    import winreg
+
+
+def _is_python_executable(path: Path) -> bool:
+    name = path.name.lower()
+    return name.startswith("python") or name in {"py", "pypy", "pypy3"}
 
 
 class AutostartManager:
+    """Автозапуск приложения при входе в систему.
+
+    Windows: планировщик задач с повышением прав, затем ключ ``Run``.
+    Linux: XDG-файл ``~/.config/autostart/zapret-zen.desktop``. Сам GUI
+    запускается от пользователя; привилегии на nfqws2 выдаёт polkit.
+    """
+
     RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
     APP_NAME = "ZapretZen"
     TASK_NAME = "ZapretZen"
@@ -18,10 +34,87 @@ class AutostartManager:
     def __init__(self, logging: LoggingManager) -> None:
         self.logging = logging
 
+    # -- публичный API ----------------------------------------------------
+
     def is_enabled(self) -> bool:
-        return self._task_exists() or self._run_entry_exists()
+        if platform.IS_WINDOWS:
+            return self._task_exists() or self._run_entry_exists()
+        return platform.autostart_desktop_path().is_file()
 
     def set_enabled(self, enabled: bool) -> bool:
+        if platform.IS_WINDOWS:
+            return self._set_enabled_windows(enabled)
+        return self._set_enabled_linux(enabled)
+
+    def ensure_runs_elevated(self) -> None:
+        """Windows: перенести автозапуск в задачу с высокими правами.
+
+        На Linux GUI намеренно не запускается от root, поэтому миграция не
+        нужна: движок поднимается через pkexec по требованию.
+        """
+        if not platform.IS_WINDOWS:
+            return
+        if not self._task_exists():
+            if not self._run_entry_exists():
+                return
+            command = self._build_command()
+            if self._create_task(command):
+                self._remove_legacy_run_entries()
+                self.logging.log("info", "Windows autostart migrated from Run entry to scheduled task")
+            return
+        self._create_task(self._build_command())
+
+    # -- Linux: XDG autostart --------------------------------------------
+
+    def _linux_command(self) -> str:
+        if os.environ.get("ZAPRET_ZEN_INSTALLED") == "1":
+            return "zapret-zen"
+        executable = Path(sys.executable)
+        if platform.IS_LINUX and not _is_python_executable(executable):
+            return platform.desktop_exec_quote(str(executable))
+        main_module = Path(__file__).resolve().parents[1] / "main.py"
+        python = platform.desktop_exec_quote(str(executable))
+        module = platform.desktop_exec_quote(str(main_module))
+        return f"{python} {module}"
+
+    def _set_enabled_linux(self, enabled: bool) -> bool:
+        target = platform.autostart_desktop_path()
+        if not enabled:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError as error:
+                self.logging.log("warning", "Failed to remove autostart entry", error=str(error))
+                return False
+            self.logging.log("info", "Linux autostart disabled", path=str(target))
+            return True
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(self._render_desktop_entry(), encoding="utf-8")
+            target.chmod(0o644)
+        except OSError as error:
+            self.logging.log("warning", "Failed to write autostart entry", error=str(error))
+            return False
+        self.logging.log("info", "Linux autostart enabled", path=str(target))
+        return True
+
+    def _render_desktop_entry(self) -> str:
+        return (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Zapret-Zen\n"
+            "Comment=DPI bypass and network utilities\n"
+            f"Exec={self._linux_command()} --autostart-launch\n"
+            "Icon=zapret-zen\n"
+            "Terminal=false\n"
+            "Categories=Network;Utility;\n"
+            "X-GNOME-Autostart-enabled=true\n"
+            "X-GNOME-Autostart-Delay=5\n"
+            "StartupNotify=false\n"
+        )
+
+    # -- Windows: планировщик и реестр -----------------------------------
+
+    def _set_enabled_windows(self, enabled: bool) -> bool:
         command = self._build_command()
         self._remove_legacy_run_entries()
         self._delete_task()
@@ -47,6 +140,8 @@ class AutostartManager:
         return proc.returncode == 0
 
     def _run_entry_exists(self) -> bool:
+        if not platform.IS_WINDOWS:
+            return False
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.RUN_KEY, 0, winreg.KEY_READ) as key:
                 for name in (self.APP_NAME, *self.LEGACY_APP_NAMES):
@@ -59,17 +154,6 @@ class AutostartManager:
         except FileNotFoundError:
             return False
         return False
-
-    def ensure_runs_elevated(self) -> None:
-        if not self._task_exists():
-            if not self._run_entry_exists():
-                return
-            command = self._build_command()
-            if self._create_task(command):
-                self._remove_legacy_run_entries()
-                self.logging.log("info", "Windows autostart migrated from Run entry to scheduled task")
-            return
-        self._create_task(self._build_command())
 
     def _create_task(self, command: str) -> bool:
         proc = self._run_schtasks(
@@ -93,6 +177,8 @@ class AutostartManager:
         return True
 
     def _delete_task(self) -> None:
+        if not platform.IS_WINDOWS:
+            return
         proc = self._run_schtasks(["/Delete", "/F", "/TN", self.TASK_NAME])
         if proc.returncode != 0:
             self.logging.log("warning", "Failed to delete autostart task (may require admin)", error=(proc.stderr or proc.stdout or "").strip())
@@ -126,6 +212,8 @@ class AutostartManager:
         return output.decode("utf-8", errors="replace")
 
     def _set_run_entry(self, command: str) -> bool:
+        if not platform.IS_WINDOWS:
+            return False
         try:
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, self.APP_NAME, 0, winreg.REG_SZ, command)
@@ -135,6 +223,8 @@ class AutostartManager:
             return False
 
     def _remove_legacy_run_entries(self) -> None:
+        if not platform.IS_WINDOWS:
+            return
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
                 for name in (self.APP_NAME, *self.LEGACY_APP_NAMES):

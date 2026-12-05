@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.zapret_v2_state import normalize_youtube_ws_mode, youtube_ws_active
@@ -95,7 +96,7 @@ class RuntimeDiagnostics:
         )
 
     def prepare_diagnostic_runtime(self, *, general_id: str, ipset_mode: str, game_mode: str) -> bool:
-        original_running = self._is_image_running("winws2.exe")
+        original_running = self._is_image_running(platform.ENGINE_EXE)
         if original_running:
             self._stop_component("zapret")
         self.settings.update(
@@ -212,7 +213,7 @@ class RuntimeDiagnostics:
     ) -> list[dict[str, object]]:
         options_map = {item["id"]: item for item in self._list_zapret_generals()}
         settings_snapshot = self.capture_diagnostic_settings()
-        original_running = self._is_image_running("winws2.exe")
+        original_running = self._is_image_running(platform.ENGINE_EXE)
         results: list[dict[str, object]] = []
         targets = targets if targets else self._load_standard_test_targets()
         total = max(1, len(batch))
@@ -302,7 +303,7 @@ class RuntimeDiagnostics:
         if not options:
             return []
         settings_snapshot = self.capture_diagnostic_settings()
-        original_running = self._is_image_running("winws2.exe")
+        original_running = self._is_image_running(platform.ENGINE_EXE)
         results: list[dict[str, str]] = []
         targets = self._load_standard_test_targets()
         per_general_steps = max(2, len(targets) + 1)
@@ -382,7 +383,7 @@ class RuntimeDiagnostics:
         combinations = [(ipset, game) for ipset in ipset_modes for game in game_modes]
         results: list[dict[str, object]] = []
         total = max(1, len(combinations))
-        original_running = self._is_image_running("winws2.exe")
+        original_running = self._is_image_running(platform.ENGINE_EXE)
         settings_snapshot = self.capture_diagnostic_settings()
         targets = self._load_standard_test_targets()
         check_fn = self._run_batch_connectivity_check or self._run_connectivity_check

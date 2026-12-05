@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.github_network import GitHubNetworkClient
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.storage import StorageManager
@@ -25,7 +26,7 @@ _PRESERVED_RUNTIME_FILES: tuple[str, ...] = (
 )
 _PRESERVED_LIST_GLOBS: tuple[str, ...] = ("*-user.txt",)
 _CORE_MARKERS: tuple[str, ...] = (
-    "bin/winws2.exe",
+    f"bin/{platform.ENGINE_EXE}",
     "lua/zapret-lib.lua",
 )
 
@@ -159,8 +160,8 @@ class RuntimeUpdateManager:
         current_version = self.storage._detect_zapret_version()
         if version and current_version == version:
             return {"status": "up-to-date", "version": current_version}
-        runtime_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
-        was_running = self._is_image_running("winws2.exe")
+        runtime_root = self.storage.paths.runtime_dir / platform.RUNTIME_PACK
+        was_running = self._is_image_running(platform.ENGINE_EXE)
         temp_root = Path(tempfile.mkdtemp(prefix="zapret_zen_zapret_update_"))
         try:
             last_error = ""
@@ -173,6 +174,7 @@ class RuntimeUpdateManager:
                     extract_root.mkdir(parents=True, exist_ok=True)
                     with zipfile.ZipFile(zip_path, "r") as archive:
                         archive.extractall(extract_root)
+                    self._mark_executables(extract_root)
                     source_root = self._find_extracted_zapret_root(extract_root)
                     if source_root is not None:
                         break
@@ -227,6 +229,7 @@ class RuntimeUpdateManager:
                     extract_root.mkdir(parents=True, exist_ok=True)
                     with zipfile.ZipFile(zip_path, "r") as archive:
                         archive.extractall(extract_root)
+                    self._mark_executables(extract_root)
                     source_root = self._find_extracted_tgws_root(extract_root)
                     if source_root is not None:
                         break
@@ -397,6 +400,19 @@ class RuntimeUpdateManager:
             if candidate.is_dir() and (candidate / "proxy" / "tg_ws_proxy.py").exists():
                 return candidate
         return None
+
+    def _mark_executables(self, root: Path) -> None:
+        """Linux: zip не хранит POSIX-права — выставляем +x движку и скриптам."""
+        if platform.IS_WINDOWS:
+            return
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            if path.name == "nfqws2" or path.suffix in {".sh", ".py"}:
+                try:
+                    path.chmod(path.stat().st_mode | 0o111)
+                except OSError:
+                    continue
 
     def _download_to_file(self, url: str, destination: Path, timeout: int = 60) -> None:
         self.github.github_download(url, destination, timeout=timeout, purpose=f"download:{Path(destination).name}", min_bytes=1024)

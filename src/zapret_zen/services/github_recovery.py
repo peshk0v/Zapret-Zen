@@ -4,6 +4,7 @@ import time
 from typing import Any, Callable
 
 from zapret_zen.services.github_network import GitHubNetworkClient, is_recoverable_github_error
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.settings import SettingsManager
 
@@ -86,7 +87,7 @@ class GitHubRecovery:
             "zapret_ipset_mode": settings.zapret_ipset_mode,
             "zapret_game_filter_mode": settings.zapret_game_filter_mode,
             "zapret_udp_exclude_ports": settings.zapret_udp_exclude_ports,
-            "was_running": self._is_image_running("winws2.exe"),
+            "was_running": self._is_image_running(platform.ENGINE_EXE),
         }
 
     def _restore_snapshot(self, snapshot: dict[str, object], *, restart: bool) -> None:

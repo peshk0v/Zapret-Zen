@@ -20,6 +20,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from zapret_zen.runtime_env import development_install_root, is_packaged_runtime, packaged_install_root, packaged_resource_root
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.workers import run_tg_ws_proxy_worker
 
 def _startup_trace(message: str) -> None:
@@ -190,6 +191,8 @@ def _self_heal_windows_install() -> None:
 
 def _is_admin_windows() -> bool:
     if not sys.platform.startswith("win"):
+        # На Linux GUI намеренно работает от пользователя: привилегии на
+        # nfqws2/nftables выдаёт polkit по требованию, а не весь интерфейс.
         return True
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -198,6 +201,8 @@ def _is_admin_windows() -> bool:
 
 
 def _ensure_admin_windows(argv: list[str]) -> int:
+    if not sys.platform.startswith("win"):
+        return 0
     if _is_admin_windows():
         return 0
 
@@ -440,6 +445,8 @@ def _run_inner(argv: list[str] | None = None) -> int:
         app = QApplication(sys.argv)
         app.setApplicationName("Zapret-Zen")
         app.setOrganizationName("ZapretZen")
+        if not sys.platform.startswith("win") and hasattr(app, "setDesktopFileName"):
+            app.setDesktopFileName("zapret-zen")
         app.setQuitOnLastWindowClosed(False)
         _startup_trace("run: diagnose-window bootstrap")
         from zapret_zen.bootstrap import bootstrap_application
@@ -457,7 +464,7 @@ def _run_inner(argv: list[str] | None = None) -> int:
         _startup_trace("run: diagnose-window MainWindow created")
         window.show()
         window.raise_()
-        target = Path(os.environ.get("TEMP", ".")) / "zapret_zen_window_diagnose.txt"
+        target = Path(tempfile.gettempdir()) / "zapret_zen_window_diagnose.txt"
         _startup_trace("run: diagnose-window first pass (immediate)")
         try:
             run_diagnose(app, window, output=target)
@@ -537,6 +544,8 @@ def _run_inner(argv: list[str] | None = None) -> int:
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Zapret-Zen")
     app.setOrganizationName("ZapretZen")
+    if not sys.platform.startswith("win") and hasattr(app, "setDesktopFileName"):
+        app.setDesktopFileName("zapret-zen")
     app_icon = _load_app_icon()
     _startup_trace(f"run: app_icon loaded={app_icon is not None}")
     if app_icon is not None:

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import sys
 import ctypes
-import ctypes.wintypes  # noqa: F401 — регистрирует ctypes.wintypes для nativeEvent
+if sys.platform.startswith("win"):
+    import ctypes.wintypes  # noqa: F401 — регистрирует ctypes.wintypes для nativeEvent
+import tempfile
 import json
 import math
 import os
@@ -73,6 +76,7 @@ from PySide6.QtWidgets import (
 )
 
 from zapret_zen.bootstrap import ApplicationContext
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.ui.theme import ACCENT_PALETTE, _get_theme, build_stylesheet, generate_palette, is_light_theme, list_available_themes, load_theme_registry
 from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
@@ -83,7 +87,7 @@ from zapret_zen.services.zapret_v2_state import settings_game_filter_mode, youtu
 
 def _startup_trace(message: str) -> None:
     try:
-        path = Path(os.environ.get("TEMP", ".")) / "zapret_zen_startup_trace.log"
+        path = Path(tempfile.gettempdir()) / "zapret_zen_startup_trace.log"
         with path.open("a", encoding="utf-8", errors="replace") as stream:
             stream.write(f"[{datetime.now().isoformat(timespec='seconds')}] {message}\n")
     except Exception:
@@ -7613,8 +7617,8 @@ class MainWindow(QMainWindow):
             (
                 self._t("Системный Hosts"),
                 self._t(
-                    "Добавить записи из модов в C:\\Windows\\System32\\drivers\\etc\\hosts.",
-                    "Add mod entries to C:\\Windows\\System32\\drivers\\etc\\hosts.",
+                    f"Добавить записи из модов в {platform.system_hosts_path()}.",
+                    f"Add mod entries to {platform.system_hosts_path()}.",
                 ),
                 "system_hosts",
                 "files.svg",
@@ -11647,7 +11651,7 @@ class MainWindow(QMainWindow):
             self._cancel_file_tag_render()
             self._current_file_list_filter = "system_hosts"
             self._file_mode_stack.setCurrentIndex(2)
-            self.file_path_label.setText("C:\\Windows\\System32\\drivers\\etc\\hosts")
+            self.file_path_label.setText(str(platform.system_hosts_path()))
             self.file_editor.setReadOnly(True)
             self.file_editor.clear()
             self.files_list.clear()
