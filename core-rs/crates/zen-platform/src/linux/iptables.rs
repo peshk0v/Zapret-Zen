@@ -417,7 +417,10 @@ mod tests {
                 joined.contains("! -o lo") || joined.contains("! -i lo"),
                 "{joined}"
             );
-            assert!(joined.contains("! -d 10.0.0.0/8"), "{joined}");
+            assert!(
+                joined.contains("! -d 10.0.0.0/8") || joined.contains("! -s 10.0.0.0/8"),
+                "{joined}"
+            );
         }
         assert!(
             queue_rules

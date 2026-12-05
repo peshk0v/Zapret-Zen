@@ -175,6 +175,9 @@ fn sanitize_label(rule_name: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("-");
+    if cleaned.to_ascii_lowercase().starts_with(PREFIX) {
+        return cleaned;
+    }
     format!("{PREFIX}{cleaned}")
 }
 

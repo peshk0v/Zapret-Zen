@@ -383,24 +383,19 @@ mod tests {
     use super::*;
     use zen_core::command::CapturePlan;
 
+    use crate::linux::nftables::TABLE;
+
     #[derive(Default)]
     struct FakeRunner {
         calls: Mutex<Vec<(String, Vec<String>)>>,
         responses: Mutex<HashMap<String, CommandOutput>>,
+        active: Mutex<bool>,
     }
 
     impl FakeRunner {
         fn with_nft() -> Arc<Self> {
             let runner = Arc::new(Self::default());
             runner.respond("nft --version", CommandOutput::ok("nftables v1.0.9"));
-            runner.respond(
-                "nft delete table inet zapret-zen",
-                CommandOutput::failed("missing"),
-            );
-            runner.respond(
-                "nft list table inet zapret-zen",
-                CommandOutput::failed("missing"),
-            );
             runner
         }
 
@@ -422,6 +417,23 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((program.to_string(), args.to_vec()));
+            // Track the `zapret_zen` table lifecycle so `is_active` reflects
+            // apply/teardown instead of a static canned reply.
+            if program == "nft" {
+                let joined = args.join(" ");
+                if joined == format!("add table inet {TABLE}") {
+                    *self.active.lock().unwrap() = true;
+                } else if joined.starts_with(&format!("delete table inet {TABLE}")) {
+                    *self.active.lock().unwrap() = false;
+                } else if joined == format!("list table inet {TABLE}") {
+                    let active = *self.active.lock().unwrap();
+                    return Ok(if active {
+                        CommandOutput::ok("")
+                    } else {
+                        CommandOutput::failed("missing")
+                    });
+                }
+            }
             let key = format!("{} {}", program, args.join(" "));
             Ok(self
                 .responses
@@ -485,8 +497,9 @@ mod tests {
         let controller = FirewallController::new_without_watchdog(runner.clone());
         controller.apply_capture(&config()).expect("first apply");
         controller.apply_capture(&config()).expect("second apply");
-        assert!(!controller.capture_active().unwrap());
+        assert!(controller.capture_active().unwrap());
         controller.teardown_capture().expect("teardown");
+        assert!(!controller.capture_active().unwrap());
 
         let calls = runner.calls();
         let deletes = calls
@@ -497,7 +510,7 @@ mod tests {
                         .iter()
                         .map(String::as_str)
                         .collect::<Vec<_>>()
-                        .starts_with(&["delete", "table", "inet", "zapret-zen"])
+                        .starts_with(&["delete", "table", "inet", TABLE])
             })
             .count();
         // one delete per apply plus the final teardown
