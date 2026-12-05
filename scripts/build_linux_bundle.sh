@@ -73,7 +73,7 @@ maturin build --release \
 "$PYTHON" -c "import zapret_zen_core; print('zapret_zen_core', zapret_zen_core.__version__)"
 
 log "building zapret-zen-core sidecar"
-cargo build --release -p zen-core-cli
+cargo build --release -p zen-core-cli --manifest-path core-rs/Cargo.toml
 SIDECAR="$ROOT/core-rs/target/release/zapret-zen-core"
 [[ -x "$SIDECAR" ]] || { echo "error: sidecar not built: $SIDECAR" >&2; exit 1; }
 
