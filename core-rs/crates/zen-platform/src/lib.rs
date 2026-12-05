@@ -2,18 +2,31 @@
 //!
 //! Every platform-specific action (process launching, driver services, firewall,
 //! `hosts`, autostart, privilege checks) is expressed as a trait in [`traits`]
-//! and implemented twice: [`windows`] and [`unix`]. The rest of the workspace
-//! only ever sees `Box<dyn PlatformSystem>`.
+//! and implemented per OS. The rest of the workspace only ever sees
+//! `Box<dyn PlatformSystem>`.
+//!
+//! Layout:
+//! * [`unix`] — shared POSIX code: process groups, `kill`/`pgrep`/`pkill`.
+//! * [`linux`] — `nftables`/`iptables`/`systemd`, capabilities and the cache.
+//! * [`macos`] — skeleton that reuses [`unix`] and returns `Unsupported` for
+//!   `pfctl`/`launchd` until an engine exists for macOS.
+//! * [`hosts`] and [`net`] — host-independent helpers used by every backend.
 
 pub mod hosts;
 pub mod net;
 pub mod traits;
+
+#[cfg(unix)]
+pub mod unix;
 
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
 
 pub use traits::{
     Autostart, CaptureConfig, CaptureFirewall, ChildHandle, Firewall, FirewallRule, HostsFile,
@@ -31,8 +44,12 @@ pub fn system() -> Box<dyn PlatformSystem> {
     {
         Box::new(linux::LinuxSystem::new())
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
     {
-        compile_error!("Zapret Zen supports Windows and Linux only")
+        Box::new(macos::MacosSystem::new())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        compile_error!("Zapret Zen supports Windows, Linux and macOS (skeleton) only")
     }
 }

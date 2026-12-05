@@ -206,7 +206,7 @@ impl CommandOptions {
             qnum: self.qnum,
             nfqws2_path: self.nfqws2_path.clone(),
             base_dir: None,
-            check_paths: self.check_paths.unwrap_or(dialect == Dialect::Linux),
+            check_paths: self.check_paths.unwrap_or(dialect.is_posix_engine()),
         }
     }
 }

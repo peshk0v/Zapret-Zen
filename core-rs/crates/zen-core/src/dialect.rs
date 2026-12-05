@@ -18,6 +18,10 @@ use crate::ports::{self, PortRange};
 pub enum Dialect {
     Windows,
     Linux,
+    /// macOS skeleton: no engine exists yet, but the capture plan and argv
+    /// translation are identical to Linux so the UI and the command compiler
+    /// stay usable when a backend is added (migration stage 12).
+    Macos,
 }
 
 impl Dialect {
@@ -25,6 +29,7 @@ impl Dialect {
         match value.trim().to_ascii_lowercase().as_str() {
             "windows" | "win" => Ok(Self::Windows),
             "linux" | "unix" => Ok(Self::Linux),
+            "macos" | "darwin" | "osx" => Ok(Self::Macos),
             other => Err(CoreError::InvalidInput(format!(
                 "unsupported dialect: {other}"
             ))),
@@ -35,8 +40,13 @@ impl Dialect {
     pub fn separator(self) -> char {
         match self {
             Self::Windows => '\\',
-            Self::Linux => '/',
+            Self::Linux | Self::Macos => '/',
         }
+    }
+
+    /// True for dialects that feed the `nfqws2` engine (POSIX capture).
+    pub fn is_posix_engine(self) -> bool {
+        matches!(self, Self::Linux | Self::Macos)
     }
 }
 
@@ -310,7 +320,7 @@ fn warn_dropped(warnings: &mut Vec<String>, argument: &str) {
 pub fn translate(plan: CommandPlan, dialect: Dialect, options: &DialectOptions) -> CommandPlan {
     match dialect {
         Dialect::Windows => plan,
-        Dialect::Linux => translate_linux(plan, options),
+        Dialect::Linux | Dialect::Macos => translate_linux(plan, options),
     }
 }
 
@@ -344,9 +354,49 @@ mod tests {
     fn dialect_names_are_parsed() {
         assert_eq!(Dialect::parse("Windows").unwrap(), Dialect::Windows);
         assert_eq!(Dialect::parse("LINUX").unwrap(), Dialect::Linux);
+        assert_eq!(Dialect::parse("macos").unwrap(), Dialect::Macos);
+        assert_eq!(Dialect::parse("Darwin").unwrap(), Dialect::Macos);
+        assert_eq!(Dialect::parse("osx").unwrap(), Dialect::Macos);
         assert!(Dialect::parse("bsd").is_err());
         assert_eq!(Dialect::Windows.separator(), '\\');
         assert_eq!(Dialect::Linux.separator(), '/');
+        assert_eq!(Dialect::Macos.separator(), '/');
+    }
+
+    #[test]
+    fn posix_engine_flag_covers_linux_and_macos() {
+        assert!(Dialect::Linux.is_posix_engine());
+        assert!(Dialect::Macos.is_posix_engine());
+        assert!(!Dialect::Windows.is_posix_engine());
+    }
+
+    // Host-independent: the macOS translation must match the Linux one for
+    // separator, `--wf-*` dropping and `--qnum` insertion, wherever this runs.
+    #[test]
+    fn macos_mirrors_the_linux_translation() {
+        let input = plan(&[
+            "--wf-tcp-out=80,443",
+            "--wf-udp-out=443-500",
+            "--wf-tcp-empty=1",
+            "--lua-init=@lua\\blobs.lua",
+            "--filter-tcp=443",
+            "--new",
+        ]);
+        let macos = translate(input.clone(), Dialect::Macos, &options());
+        let linux = translate(input, Dialect::Linux, &options());
+
+        assert_eq!(macos.argv, linux.argv);
+        assert_eq!(macos.capture, linux.capture);
+        assert_eq!(macos.executable, PathBuf::from("nfqws2"));
+        assert_eq!(macos.argv[0], "--qnum=200");
+        assert!(!macos.argv.iter().any(|arg| arg.starts_with("--wf-")));
+        assert!(
+            macos
+                .argv
+                .contains(&"--lua-init=@lua/blobs.lua".to_string())
+        );
+        assert_eq!(macos.capture.tcp_out, vec![(80, 80), (443, 443)]);
+        assert_eq!(macos.capture.udp_out, vec![(443, 500)]);
     }
 
     #[test]
