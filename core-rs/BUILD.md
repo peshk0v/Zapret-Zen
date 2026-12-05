@@ -38,14 +38,18 @@ Linux needs `nfqws2`, not `winws2.exe`. The pack lives in
 `runtime/zapret2-linux/` and is filled by:
 
 ```bash
-sudo apt-get install -y build-essential git libnetfilter-queue-dev libnfnetlink-dev
-sudo scripts/build_nfqws2.sh
+sudo apt-get install -y build-essential git pkg-config \
+  libnetfilter-queue-dev libnfnetlink-dev libmnl-dev \
+  libluajit-5.1-dev zlib1g-dev
+scripts/build_nfqws2.sh
 ```
 
 The script clones `bol-van/zapret2` (`ZAPRET2_REF`, `ZAPRET2_SRC` override the
-source), runs `make`, copies `nfqws2` into `runtime/zapret2-linux/bin/`, refreshes
-the Lua libraries and prints the version plus the flags the core uses. Run it on
-the target architecture: a binary built on another CPU may not execute.
+source), runs `make` in `nfq2/`, copies `nfqws2` into
+`runtime/zapret2-linux/bin/`, refreshes the Lua libraries and prints the version
+plus the flags the core uses. LuaJIT (or Lua) headers are required by the
+upstream Makefile; without them `make` stops at "could not find lua lib name".
+Run it on the target architecture: a binary built on another CPU may not execute.
 
 `cargo test` on Linux exercises the fake `nft`/`iptables` runner, the qnum
 allocator, the cache `o+x` check and the capture Drop-guard. The root test is

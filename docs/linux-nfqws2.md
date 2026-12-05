@@ -25,8 +25,10 @@ Rust-ядра. Windows-путь не меняется: `winws2.exe` и WinDivert
 1. Собрать движок на целевой машине:
 
    ```bash
-   sudo apt-get install -y build-essential git libnetfilter-queue-dev libnfnetlink-dev
-   sudo scripts/build_nfqws2.sh
+   sudo apt-get install -y build-essential git pkg-config \
+     libnetfilter-queue-dev libnfnetlink-dev libmnl-dev \
+     libluajit-5.1-dev zlib1g-dev
+   scripts/build_nfqws2.sh
    ```
 
    Скрипт печатает версию zapret2, путь `nfqws2` и строки `--help` для

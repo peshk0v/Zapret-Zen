@@ -56,18 +56,24 @@ fi
 jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 
 say "Building nfqws2 with $jobs job(s)"
-# The upstream Makefile exposes `nfqws2`; older snapshots only have the default
-# target. Try the specific target first, then the default one.
-if ! make -C "$src_dir" -j"$jobs" nfqws2; then
-    say "Target 'nfqws2' is unavailable; running the default make target"
-    make -C "$src_dir" -j"$jobs"
+# The engine is built by nfq2/Makefile; the top-level Makefile has no `nfqws2`
+# target (it only copies results into binaries/my). Older snapshots may only
+# support the default top-level target, so keep that as a fallback.
+if [[ -f "$src_dir/nfq2/Makefile" ]]; then
+    if ! make -C "$src_dir/nfq2" -j"$jobs"; then
+        die "make failed in $src_dir/nfq2 (install libnetfilter-queue-dev, libnfnetlink-dev, libmnl-dev, zlib1g-dev and Lua/LuaJIT headers)"
+    fi
+    binary="$src_dir/nfq2/nfqws2"
+else
+    if ! make -C "$src_dir" -j"$jobs"; then
+        die "make failed in $src_dir (install libnetfilter-queue-dev, libnfnetlink-dev, libmnl-dev, zlib1g-dev and Lua/LuaJIT headers)"
+    fi
+    binary="$(find "$src_dir" -type f -name nfqws2 -perm -u+x 2>/dev/null | head -n 1 || true)"
+    if [[ -z "$binary" ]]; then
+        binary="$(find "$src_dir" -type f -name nfqws2 2>/dev/null | head -n 1 || true)"
+    fi
 fi
-
-binary="$(find "$src_dir" -type f -name nfqws2 -perm -u+x 2>/dev/null | head -n 1 || true)"
-if [[ -z "$binary" ]]; then
-    binary="$(find "$src_dir" -type f -name nfqws2 2>/dev/null | head -n 1 || true)"
-fi
-[[ -n "$binary" ]] || die "make finished but no nfqws2 binary was produced in $src_dir"
+[[ -n "$binary" && -x "$binary" ]] || die "make finished but no executable nfqws2 was produced in $src_dir"
 
 mkdir -p "$pack_dir/bin" "$pack_dir/lua" "$pack_dir/lists" "$pack_dir/utils"
 install -m 0755 "$binary" "$pack_dir/bin/nfqws2"

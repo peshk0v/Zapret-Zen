@@ -29,7 +29,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config \
-            libnetfilter-queue-dev libnfnetlink-dev libpcap-dev python3-dev
+            libnetfilter-queue-dev libnfnetlink-dev libmnl-dev \
+            libluajit-5.1-dev zlib1g-dev libpcap-dev python3-dev
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -58,7 +59,7 @@ jobs:
       - name: Build nfqws2 runtime pack
         env:
           ZAPRET2_REF: v1.0.8
-        run: sudo --preserve-env=ZAPRET2_REF bash scripts/build_nfqws2.sh
+        run: bash scripts/build_nfqws2.sh
 
   core-macos:
     runs-on: macos-latest
