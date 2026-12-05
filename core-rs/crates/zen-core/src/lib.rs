@@ -14,6 +14,7 @@ pub mod error;
 pub mod hosts;
 pub mod jsonio;
 pub mod lists;
+pub mod mods;
 pub mod paths;
 pub mod ports;
 pub mod qnum;
