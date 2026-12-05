@@ -36,6 +36,8 @@ DESCRIPTION = (
 
 DEB_DEPENDS = ", ".join(
     [
+        "python3",
+        "procps",
         "libc6",
         "libstdc++6",
         "libgl1",
@@ -69,6 +71,8 @@ DEB_DEPENDS = ", ".join(
 
 RPM_REQUIRES = " ".join(
     [
+        "python3",
+        "procps-ng",
         "glibc",
         "libstdc++",
         "mesa-libGL",
