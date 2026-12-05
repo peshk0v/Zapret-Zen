@@ -14,7 +14,7 @@ Both halves are shipped together, but they are built and tested separately.
 | Crate | Path | Responsibility |
 | --- | --- | --- |
 | `zen-core` | `crates/zen-core` | Settings, paths, list/collection merging, strategy parsing, port ranges, hosts block. No OS calls. |
-| `zen-platform` | `crates/zen-platform` | Traits for processes, services, firewall, hosts, autostart + `windows` and `linux` implementations. A `unix`/`macos` split is planned. |
+| `zen-platform` | `crates/zen-platform` | Traits for processes, services, firewall, hosts, autostart + `windows`, `linux`, shared `unix` and `macos` (pfctl/launchd behind an engine gate) implementations. |
 | `zen-supervisor` | `crates/zen-supervisor` | Action registry (the same action names as `backend_worker.py`) and component supervisor. |
 | `zen-cli` | `crates/zen-cli` | `zapret-zen-core` sidecar: one JSON request per line on stdin, one reply per line on stdout. |
 | `zapret-zen-core-py` | `crates/zen-py` | PyO3 module `zapret_zen_core` imported by the Python UI. |
@@ -51,20 +51,39 @@ the target architecture: a binary built on another CPU may not execute.
 allocator, the cache `o+x` check and the capture Drop-guard. The root test is
 manual and documented in `docs/linux-nfqws2.md`.
 
-## macOS (skeleton)
+## macOS (pfctl + launchd behind an engine gate)
 
-Upstream `zapret2` does not support macOS, so the platform layer is a skeleton:
-common POSIX process/hosts code lives under `#[cfg(unix)]`, while
-`MacosSystem` implements the shared traits and returns `Unsupported` for
-`pfctl`/`launchd` until an engine exists. Build checks:
+Upstream `zapret2` does not support macOS, so there is **no packet engine**.
+Everything that needs one (`apply_capture`, capture privilege checks) returns
+`Unsupported`; the engine name in `PlatformCapabilities` is not advertised as
+usable and `capture` stays `"none"`. The host-administration pieces are
+implemented and tested with a fake command runner (no real `pfctl`/`launchctl`,
+no root):
+
+- `macos/pfctl.rs` — `pfctl -a zapret-zen` anchor rules for the `Firewall` trait
+  (`rule_exists`, `add_rule`, `delete_rule`), rendered deterministically with a
+  `label` per rule.
+- `macos/launchd.rs` — LaunchAgent/LaunchDaemon install/delete/stop/state and
+  user autostart via `launchctl bootstrap/bootout/kill` with a `load/unload`
+  fallback, writing to `~/Library/LaunchAgents` (user) or
+  `/Library/LaunchDaemons` (root).
+- `macos/cache.rs` — `~/Library/Caches/Zapret-Zen`.
+- `macos/privileges.rs` — elevation from `id -u`.
+- `macos/engine.rs` — the feasibility gate (`engine_supported()` is always false
+  on macOS).
+
+Build checks:
 
 ```bash
 cd core-rs
-cargo check --workspace
-cargo test --workspace
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                      # macOS tests run on macOS CI
+cargo check --workspace --exclude zapret-zen-core-py --target x86_64-apple-darwin
 ```
 
-CI runs the same commands on `macos-latest` without root. Do not add
+CI runs the same commands on `macos-latest` without root; runtime execution of
+`pfctl`/`launchctl` against a real anchor/service is a manual check. Do not add
 `#[cfg(target_os = "macos")]` outside `zen-platform`.
 
 ## Test fixtures

@@ -1,4 +1,4 @@
-//! Child processes on POSIX hosts (Linux, and the macOS skeleton).
+//! Child processes on POSIX hosts (Linux and macOS).
 //!
 //! A child is started in its own process group (`process_group(0)`), standing in
 //! for WinDivert's job object: stopping a component signals the whole group, so
@@ -18,7 +18,7 @@ use crate::traits::{ChildHandle, PlatformError, ProcessControl, Result, SpawnSpe
 /// Best-effort check for an effective uid of 0, without `libc` or `/proc`.
 ///
 /// `id -u` is present on every POSIX host. A missing or failing `id` is treated
-/// as "not root": elevation is never assumed for the skeleton.
+/// as "not root": elevation is never assumed.
 pub fn is_root() -> bool {
     Command::new("id")
         .arg("-u")
