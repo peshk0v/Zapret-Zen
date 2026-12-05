@@ -72,6 +72,8 @@ jobs:
 
       - name: cargo test
         working-directory: core-rs
+        env:
+          PYO3_PYTHON: python3
         run: cargo test --workspace
 
   core-windows:
