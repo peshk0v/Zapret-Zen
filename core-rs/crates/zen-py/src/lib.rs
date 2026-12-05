@@ -6,10 +6,12 @@
 //! the `zapret-zen-core` sidecar, not in the UI process.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
+use serde_json::{Value, json};
 
 use zen_core::collections::Collections;
 use zen_core::command as command_compiler;
@@ -18,6 +20,7 @@ use zen_core::ports;
 use zen_core::runtime;
 use zen_core::settings;
 use zen_core::strategy;
+use zen_core::{autotune, diagnostics, mods, tg_proxy, updates};
 use zen_supervisor::action_error_source;
 
 /// Version of the native core.
@@ -208,6 +211,150 @@ fn rebuild_materialized_collections(paths_json: &str) -> PyResult<bool> {
     Ok(true)
 }
 
+/// Build `tg-ws-proxy-rs` argv from a settings JSON object.
+///
+/// Returns `{secret, args, warnings}` as JSON. `log_file` is optional; when set
+/// it is passed as `--log-file`.
+#[pyfunction]
+#[pyo3(signature = (settings_json, log_file = None))]
+fn tg_proxy_argv_json(settings_json: &str, log_file: Option<String>) -> PyResult<String> {
+    let settings: settings::AppSettings =
+        serde_json::from_str(settings_json.trim_start_matches('\u{feff}'))
+            .map_err(|error| PyValueError::new_err(format!("invalid settings JSON: {error}")))?;
+    let options = tg_proxy::TgProxyOptions::from_settings(&settings, log_file.map(PathBuf::from));
+    let invocation = tg_proxy::build_argv(&options);
+    serde_json::to_string(&json!({
+        "secret": invocation.secret,
+        "args": invocation.args,
+        "warnings": invocation.warnings,
+    }))
+    .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `tg://` and `https://t.me/` links with the `dd` Fake TLS secret prefix.
+#[pyfunction]
+fn tg_proxy_connect_links(host: &str, port: u16, secret: &str) -> Vec<String> {
+    tg_proxy::connect_links(host, port, secret).to_vec()
+}
+
+/// Normalize a raw proxy secret (trim, lowercase, strip a leading `dd`).
+#[pyfunction]
+fn tg_proxy_normalize_secret(raw: &str) -> (String, Option<String>) {
+    tg_proxy::normalize_secret(raw)
+}
+
+/// Fold `(target, raw_status)` pairs into the diagnostics aggregate JSON.
+#[pyfunction]
+fn diagnostics_aggregate_json(entries_json: &str) -> PyResult<String> {
+    let entries: Vec<Value> = serde_json::from_str(entries_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid entries JSON: {error}")))?;
+    let parsed: Vec<(Value, diagnostics::RawStatus)> = entries
+        .into_iter()
+        .map(|entry| {
+            let target = entry.get("target").cloned().unwrap_or(Value::Null);
+            let status = entry.get("status").cloned().unwrap_or(Value::Null);
+            let status: diagnostics::RawStatus = serde_json::from_value(status)
+                .map_err(|error| PyValueError::new_err(format!("invalid status: {error}")))?;
+            Ok((target, status))
+        })
+        .collect::<PyResult<_>>()?;
+    let aggregate = diagnostics::evaluate_target_results(&parsed);
+    serde_json::to_string(&aggregate).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Build the diagnostics result object for one strategy run.
+#[pyfunction]
+fn diagnostics_build_result(
+    aggregate_json: &str,
+    all_targets_json: &str,
+    ws_mode: &str,
+) -> PyResult<String> {
+    let aggregate: diagnostics::TargetAggregate =
+        serde_json::from_str(aggregate_json.trim_start_matches('\u{feff}'))
+            .map_err(|error| PyValueError::new_err(format!("invalid aggregate JSON: {error}")))?;
+    let targets: Vec<Value> = serde_json::from_str(all_targets_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid targets JSON: {error}")))?;
+    serde_json::to_string(&diagnostics::build_result(&aggregate, &targets, ws_mode))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Compare two version strings the same way `_version_key` does.
+#[pyfunction]
+fn compare_versions(left: &str, right: &str) -> i8 {
+    match autotune::compare_versions(left, right) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
+/// `autotune.decide_tuning` over JSON bridge/direct probe rows.
+#[pyfunction]
+fn autotune_decide_json(bridges_json: &str, direct_json: &str) -> PyResult<String> {
+    let bridges: Vec<autotune::BridgeResult> =
+        serde_json::from_str(bridges_json.trim_start_matches('\u{feff}'))
+            .map_err(|error| PyValueError::new_err(format!("invalid bridges JSON: {error}")))?;
+    let direct: Vec<autotune::DirectResult> =
+        serde_json::from_str(direct_json.trim_start_matches('\u{feff}'))
+            .map_err(|error| PyValueError::new_err(format!("invalid direct JSON: {error}")))?;
+    serde_json::to_string(&autotune::decide_tuning(&bridges, &direct))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Normalize a raw mods index payload and return the entries as JSON.
+#[pyfunction]
+fn mods_normalize_index_json(raw_json: &str) -> PyResult<String> {
+    let raw: Value = serde_json::from_str(raw_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid mods index JSON: {error}")))?;
+    serde_json::to_string(&mods::normalize_index_entries(&raw))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Validate a mod-relative path and return the Python-facing error text.
+#[pyfunction]
+fn mods_validate_relative_path(relative_path: &str) -> PyResult<()> {
+    mods::validate_mod_relative_path(relative_path).map_err(PyValueError::new_err)
+}
+
+/// `_version_key(version)` for release ordering.
+#[pyfunction]
+fn update_version_key(version: &str) -> Vec<i64> {
+    updates::version_key_of(version)
+}
+
+/// Normalize GitHub release entries (`_normalize_release_entries`) as JSON.
+#[pyfunction]
+#[pyo3(signature = (payload_json, include_prerelease = false))]
+fn normalize_release_entries_json(
+    payload_json: &str,
+    include_prerelease: bool,
+) -> PyResult<String> {
+    let payload: Value = serde_json::from_str(payload_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid release JSON: {error}")))?;
+    let entries: Vec<Value> = updates::normalize_release_entries(&payload, include_prerelease)
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "version": entry.version,
+                "body": entry.body,
+                "html_url": entry.html_url,
+                "published_at": entry.published_at,
+                "updated_at": entry.updated_at,
+            })
+        })
+        .collect();
+    serde_json::to_string(&entries).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `check_updates` rows for the application plus component rows.
+#[pyfunction]
+fn check_updates_rows_json(current_version: &str, app_release_json: &str) -> PyResult<String> {
+    let release: Value = serde_json::from_str(app_release_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid release JSON: {error}")))?;
+    serde_json::to_string(&updates::check_updates_rows(current_version, &release))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
 #[pymodule]
 fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", zen_core::CORE_VERSION)?;
@@ -232,6 +379,18 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(add_collection_values, module)?)?;
     module.add_function(wrap_pyfunction!(remove_collection_value, module)?)?;
     module.add_function(wrap_pyfunction!(rebuild_materialized_collections, module)?)?;
+    module.add_function(wrap_pyfunction!(tg_proxy_argv_json, module)?)?;
+    module.add_function(wrap_pyfunction!(tg_proxy_connect_links, module)?)?;
+    module.add_function(wrap_pyfunction!(tg_proxy_normalize_secret, module)?)?;
+    module.add_function(wrap_pyfunction!(diagnostics_aggregate_json, module)?)?;
+    module.add_function(wrap_pyfunction!(diagnostics_build_result, module)?)?;
+    module.add_function(wrap_pyfunction!(compare_versions, module)?)?;
+    module.add_function(wrap_pyfunction!(autotune_decide_json, module)?)?;
+    module.add_function(wrap_pyfunction!(mods_normalize_index_json, module)?)?;
+    module.add_function(wrap_pyfunction!(mods_validate_relative_path, module)?)?;
+    module.add_function(wrap_pyfunction!(update_version_key, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize_release_entries_json, module)?)?;
+    module.add_function(wrap_pyfunction!(check_updates_rows_json, module)?)?;
     Ok(())
 }
 
@@ -290,5 +449,42 @@ mod tests {
         assert_eq!(settings_save_json(path, &loaded).unwrap(), "");
         assert!(settings_save_json(path, "{oops").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tg_proxy_and_diagnostics_wrappers_round_trip_json() {
+        let settings = r#"{
+            "tg_proxy_host":"127.0.0.1",
+            "tg_proxy_port":1443,
+            "tg_proxy_secret":"dd00112233445566778899aabbccddeeff",
+            "tg_proxy_dc_ip":"2:149.154.167.51",
+            "tg_proxy_cfproxy_enabled":false
+        }"#;
+        let argv: serde_json::Value =
+            serde_json::from_str(&tg_proxy_argv_json(settings, None).unwrap()).unwrap();
+        assert_eq!(argv["secret"], "00112233445566778899aabbccddeeff");
+        let args: Vec<String> = serde_json::from_value(argv["args"].clone()).unwrap();
+        assert!(args.contains(&"--host".to_string()));
+        assert!(!args.iter().any(|arg| arg == "--cf-domain"));
+
+        let links = tg_proxy_connect_links("127.0.0.1", 1443, "abc");
+        assert!(links[0].starts_with("tg://proxy?"));
+        assert!(links[0].contains("secret=ddabc"));
+
+        let entries = r#"[
+            {"target":{"name":"A","type":"url"},"status":"ok"},
+            {"target":{"name":"B","type":"url"},"status":"failed"}
+        ]"#;
+        let aggregate: serde_json::Value =
+            serde_json::from_str(&diagnostics_aggregate_json(entries).unwrap()).unwrap();
+        assert_eq!(aggregate["passed_targets"], 1);
+    }
+
+    #[test]
+    fn mods_and_updates_wrappers_are_wired() {
+        assert_eq!(compare_versions("1.2.3", "1.10.0"), -1);
+        assert!(mods_validate_relative_path("general.bat").is_ok());
+        assert!(mods_validate_relative_path("../escape.bat").is_err());
+        assert_eq!(update_version_key("1.2.3"), vec![1, 2, 3, 3, 0]);
     }
 }
