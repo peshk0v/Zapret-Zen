@@ -136,6 +136,14 @@ class RuntimeUpdateManager:
         }
 
     def update_zapret_runtime(self) -> dict[str, str]:
+        if platform.IS_LINUX:
+            return {
+                "status": "unsupported",
+                "error": (
+                    "На Linux движок nfqws2 собирается из исходников zapret2. "
+                    "Обновите пакет zapret-zen (AUR/deb/rpm), а не Windows-архив."
+                ),
+            }
         release = self.fetch_latest_zapret_release()
         latest_version = str(release.get("latest_version", "")).strip()
         current_version = self.storage._detect_zapret_version()

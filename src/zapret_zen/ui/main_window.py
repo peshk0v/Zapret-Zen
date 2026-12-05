@@ -76,7 +76,7 @@ from PySide6.QtWidgets import (
 )
 
 from zapret_zen.bootstrap import ApplicationContext
-from zapret_zen.services import platform_compat as platform
+from zapret_zen.services import platform_compat
 from zapret_zen.ui.theme import ACCENT_PALETTE, _get_theme, build_stylesheet, generate_palette, is_light_theme, list_available_themes, load_theme_registry
 from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
@@ -7617,8 +7617,8 @@ class MainWindow(QMainWindow):
             (
                 self._t("Системный Hosts"),
                 self._t(
-                    f"Добавить записи из модов в {platform.system_hosts_path()}.",
-                    f"Add mod entries to {platform.system_hosts_path()}.",
+                    f"Добавить записи из модов в {platform_compat.system_hosts_path()}.",
+                    f"Add mod entries to {platform_compat.system_hosts_path()}.",
                 ),
                 "system_hosts",
                 "files.svg",
@@ -11651,7 +11651,7 @@ class MainWindow(QMainWindow):
             self._cancel_file_tag_render()
             self._current_file_list_filter = "system_hosts"
             self._file_mode_stack.setCurrentIndex(2)
-            self.file_path_label.setText(str(platform.system_hosts_path()))
+            self.file_path_label.setText(str(platform_compat.system_hosts_path()))
             self.file_editor.setReadOnly(True)
             self.file_editor.clear()
             self.files_list.clear()

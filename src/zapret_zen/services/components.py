@@ -816,7 +816,7 @@ class ProcessManager:
 
         Windows и уже привилегированный процесс запускают движок напрямую.
         """
-        if platform.IS_WINDOWS or platform.is_privileged():
+        if platform.IS_WINDOWS:
             return list(command)
         wrapped = platform.wrap_privileged(
             command,
@@ -2624,6 +2624,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             ("zapret", self.updates.fetch_latest_zapret_release, self.storage._detect_zapret_version),
             ("tg_ws_proxy", self.updates.fetch_latest_tg_ws_proxy_release, self.storage._detect_tgws_version),
         ]:
+            if component_id == "zapret" and platform.IS_LINUX:
+                # На Linux nfqws2 обновляется вместе с пакетом zapret-zen.
+                continue
             try:
                 release = fetch_fn()
                 latest = str(release.get("latest_version", "")).strip()

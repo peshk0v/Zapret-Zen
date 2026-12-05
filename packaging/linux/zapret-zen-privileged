@@ -91,27 +91,45 @@ def _nft_available() -> bool:
 
 
 def _nft_script(tcp: list[str], udp: list[str], qnum: str) -> str:
-    tcp_set = ", ".join(sorted(set(tcp))) or DEFAULT_TCP
-    udp_set = ", ".join(sorted(set(udp))) or DEFAULT_UDP
+    tcp_set = "{" + (",".join(sorted(set(tcp))) or DEFAULT_TCP) + "}"
+    udp_set = "{" + (",".join(sorted(set(udp))) or DEFAULT_UDP) + "}"
+    local = {
+        "ipv4": ("ip daddr", "ip saddr", "{10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,127.0.0.0/8}"),
+        "ipv6": ("ip6 daddr", "ip6 saddr", "{::1,fe80::/10}"),
+    }
+    post_lines: list[str] = []
+    pre_lines: list[str] = []
+    for proto, (dst, src, v4_set) in local.items():
+        local_set = v4_set if proto == "ipv4" else "{::1,fe80::/10}"
+        for port_set, key in ((tcp_set, "tcp"), (udp_set, "udp")):
+            post_lines.append(
+                f'        meta mark and 0x40000000 == 0 meta oifname != "lo" '
+                f'meta nfproto {proto} {dst} != {local_set} '
+                f'{key} dport {port_set} ct original packets 1-12 queue num {qnum} bypass'
+            )
+            pre_lines.append(
+                f'        meta mark and 0x40000000 == 0 meta iifname != "lo" '
+                f'meta nfproto {proto} {src} != {local_set} '
+                f'{key} sport {port_set} ct reply packets 1-12 queue num {qnum} bypass'
+            )
+    body = "\n".join(post_lines)
+    pre_body = "\n".join(pre_lines)
     return f"""
 table inet {TABLE} {{
     chain predefrag {{
         type filter hook output priority -401; policy accept;
-        meta mark and 0x40000000 != 0x00000000 notrack
+        mark & 0x40000000 != 0x00000000 notrack
     }}
     chain post {{
         type filter hook postrouting priority 101; policy accept;
-        meta mark and 0x40000000 == 0x00000000 meta oifname != "lo" tcp dport {{ {tcp_set} }} ct original packets 1-12 queue num {qnum} bypass
-        meta mark and 0x40000000 == 0x00000000 meta oifname != "lo" udp dport {{ {udp_set} }} ct original packets 1-12 queue num {qnum} bypass
+{body}
     }}
     chain pre {{
         type filter hook prerouting priority -101; policy accept;
-        meta mark and 0x40000000 == 0x00000000 meta iifname != "lo" tcp sport {{ {tcp_set} }} ct reply packets 1-12 queue num {qnum} bypass
-        meta mark and 0x40000000 == 0x00000000 meta iifname != "lo" udp sport {{ {udp_set} }} ct reply packets 1-12 queue num {qnum} bypass
+{pre_body}
     }}
 }}
 """
-
 
 def apply_capture(tcp: list[str], udp: list[str], qnum: str) -> None:
     if not _nft_available():

@@ -185,14 +185,20 @@ def wrap_privileged(
     capture_udp: str = "",
 ) -> list[str] | None:
     """Обернуть argv движка в helper+pkexec; ``None`` — прав нет и helper не найден."""
-    if IS_WINDOWS or is_privileged():
+    if IS_WINDOWS:
         return list(command)
     helper = find_privileged_helper()
-    pkexec = shutil.which("pkexec")
-    if helper is None or pkexec is None:
+    if helper is None:
         # Без helper нет ни nftables-правил, ни безопасного запуска.
         return None
-    args = [pkexec, str(helper), "run"]
+    if is_privileged():
+        # GUI запущен от root: helper всё равно нужен для nftables.
+        args = [str(helper), "run"]
+    else:
+        pkexec = shutil.which("pkexec")
+        if pkexec is None:
+            return None
+        args = [pkexec, str(helper), "run"]
     if log_path is not None:
         args += ["--log", str(log_path)]
     if capture_tcp:

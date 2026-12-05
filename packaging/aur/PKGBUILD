@@ -62,6 +62,10 @@ prepare() {
 build() {
   cd "$srcdir/$pkgname-$pkgver"
 
+  # Версия пакета — единственный источник для UI и метаданных wheel.
+  sed -i "s/^__version__ = .*/__version__ = \"$pkgver\"/" src/zapret_zen/__init__.py
+  sed -i "s/^version = .*/version = \"$pkgver\"/" pyproject.toml
+
   export CARGO_NET_OFFLINE=false
   cargo build --release -p zen-core-cli --manifest-path core-rs/Cargo.toml
 
