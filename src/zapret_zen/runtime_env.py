@@ -31,6 +31,9 @@ def is_packaged_runtime() -> bool:
         return True
     if getattr(sys, "nuitka_version", None):
         return True
+    main_module = sys.modules.get("__main__")
+    if getattr(main_module, "__compiled__", None):
+        return True
     exe_path = Path(sys.executable)
     exe_name = exe_path.name.lower()
     if exe_path.suffix.lower() == ".exe" and exe_name not in _PYTHON_EXECUTABLE_NAMES:
@@ -39,7 +42,7 @@ def is_packaged_runtime() -> bool:
         # Linux/macOS: Nuitka standalone даёт ELF без .exe. Отличаем его от
         # интерпретатора по имени и наличию каталога lib/ рядом.
         if exe_name not in _PYTHON_EXECUTABLE_NAMES:
-            return (exe_path.parent / "lib").exists() or (exe_path.parent / "_internal").exists()
+            return True
     return False
 
 

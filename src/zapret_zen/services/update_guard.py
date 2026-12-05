@@ -239,7 +239,7 @@ if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
 }
 try { sc.exe stop zapret *> $null } catch {}
 try { sc.exe delete zapret *> $null } catch {}
-foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'winws2.exe', 'winws.exe', 'zapret-zen-core.exe')) {
+foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'tg-ws-proxy-rs.exe', 'winws2.exe', 'winws.exe', 'zapret-zen-core.exe')) {
   try { taskkill /F /T /IM $image *> $null } catch {}
 }
 try { sc.exe stop zapret2 *> $null } catch {}

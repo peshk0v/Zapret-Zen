@@ -81,7 +81,12 @@ class ZapretRuntimeBuilder:
             number = int(match.group(1))
         elif lowered == "general.bat":
             number = 0
-        modified_rank = 0 if bundle_id != "base" else 2
+        if bundle_id == "base":
+            modified_rank = 0
+        elif bundle_id == "windows-strategies":
+            modified_rank = 1
+        else:
+            modified_rank = 0
         return (modified_rank, -number, lowered)
 
     def prepare_active_zapret_runtime(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:

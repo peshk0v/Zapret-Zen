@@ -69,6 +69,30 @@ if [[ ! -x runtime/zapret2-linux/bin/nfqws2 ]]; then
   fi
 fi
 
+# --- tg-ws-proxy-rs ---------------------------------------------------------
+TG_WS_PROXY_RS_VERSION="${TG_WS_PROXY_RS_VERSION:-v2.7.3}"
+case "$ARCH" in
+  x86_64|amd64) TG_RS_ASSET="tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz" ;;
+  aarch64|arm64) TG_RS_ASSET="tg-ws-proxy-aarch64-unknown-linux-musl.tar.gz" ;;
+  *) TG_RS_ASSET="" ;;
+esac
+if [[ ! -x runtime/tg-ws-proxy-rs ]]; then
+  if [[ -n "$TG_RS_ASSET" ]]; then
+    log "downloading tg-ws-proxy-rs $TG_WS_PROXY_RS_VERSION"
+    TG_RS_TMP="$(mktemp -d)"
+    if curl -fsSL -o "$TG_RS_TMP/tgrs.tar.gz" \
+      "https://github.com/valnesfjord/tg-ws-proxy-rs/releases/download/$TG_WS_PROXY_RS_VERSION/$TG_RS_ASSET"; then
+      tar -xzf "$TG_RS_TMP/tgrs.tar.gz" -C "$TG_RS_TMP"
+      install -m 0755 "$TG_RS_TMP/tg-ws-proxy" runtime/tg-ws-proxy-rs
+    else
+      warn "could not download tg-ws-proxy-rs; TG proxy will use the Python fallback"
+    fi
+    rm -rf "$TG_RS_TMP"
+  else
+    warn "no tg-ws-proxy-rs asset for $ARCH; TG proxy will use the Python fallback"
+  fi
+fi
+
 # --- Rust extension + sidecar ----------------------------------------------
 log "building zapret_zen_core (maturin)"
 rm -rf "$OUTPUT_DIR/wheels"

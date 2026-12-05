@@ -53,7 +53,7 @@ class StorageManager:
                 "description": "Прокси для Telegram через локальный порт.",
                 "version": tg_version,
                 "source": "https://github.com/Flowseal/tg-ws-proxy",
-                "command": ["TgWsProxy_windows.exe"] if platform.IS_WINDOWS else [],
+                "command": ["tg-ws-proxy-rs"],
                 "enabled": True,
                 "autostart": False,
             },

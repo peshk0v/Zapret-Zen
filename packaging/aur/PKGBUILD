@@ -13,6 +13,13 @@ depends=(
   'python-certifi'
   'python-cryptography'
   'python-httpx'
+  'python-httpcore'
+  'python-h11'
+  'python-h2'
+  'python-hpack'
+  'python-hyperframe'
+  'python-anyio'
+  'python-idna'
   'python-sniffio'
   'python-pypresence'
   'nftables'
@@ -44,12 +51,14 @@ install="$pkgname.install"
 # а `_tag` хранит точное имя тега. publish-aur обновляет обе переменные.
 _tag="${_tag:-$pkgver}"
 _zapret2ver=v1.0.8
+_tgversion=2.7.3
 source=(
   "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz"
   "zapret2-$_zapret2ver.tar.gz::https://github.com/bol-van/zapret2/archive/refs/tags/$_zapret2ver.tar.gz"
+  "tg-ws-proxy-rs-$_tgversion.tar.gz::https://github.com/valnesfjord/tg-ws-proxy-rs/archive/refs/tags/v$_tgversion.tar.gz"
 )
 # CI (publish-aur) подставляет реальные суммы через `updpkgsums`.
-sha256sums=('SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
@@ -69,6 +78,10 @@ build() {
 
   export CARGO_NET_OFFLINE=false
   cargo build --release -p zen-core-cli --manifest-path core-rs/Cargo.toml
+
+  CARGO_TARGET_DIR="$srcdir/tgrs-target" \
+    cargo build --release --locked \
+    --manifest-path "$srcdir/tg-ws-proxy-rs-$_tgversion/Cargo.toml"
 
   maturin build --release \
     --manifest-path core-rs/crates/zen-py/Cargo.toml \
@@ -90,6 +103,8 @@ package() {
   cp -a runtime ui_assets sample_data themes "$pkgdir/usr/lib/$pkgname/"
   install -Dm755 core-rs/target/release/zapret-zen-core \
     "$pkgdir/usr/lib/$pkgname/zapret-zen-core"
+  install -Dm755 "$srcdir/tgrs-target/release/tg-ws-proxy" \
+    "$pkgdir/usr/lib/$pkgname/tg-ws-proxy-rs"
 
   # Собранный движок кладём поверх runtime-пака.
   install -Dm755 "$srcdir/zapret2-linux/bin/nfqws2" \

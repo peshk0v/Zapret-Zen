@@ -150,6 +150,11 @@ pub fn build_argv(options: &TgProxyOptions) -> TgProxyInvocation {
     args.push(secret.clone());
 
     for dc in parse_dc_ip_settings(&options.dc_ip) {
+        // `tg-ws-proxy-rs` rejects the `__empty__` sentinel; omitting the
+        // flag is what keeps its DC map empty.
+        if dc == EMPTY_DC_SENTINEL {
+            continue;
+        }
         args.push("--dc-ip".into());
         args.push(dc);
     }
@@ -260,10 +265,8 @@ mod tests {
         let mut opts = options();
         opts.dc_ip = String::new();
         let invocation = build_argv(&opts);
-        assert_eq!(
-            arg_value(&invocation.args, "--dc-ip"),
-            Some(EMPTY_DC_SENTINEL)
-        );
+        assert_eq!(arg_value(&invocation.args, "--dc-ip"), None);
+        assert_eq!(flag_count(&invocation.args, "--dc-ip"), 0);
     }
 
     #[test]

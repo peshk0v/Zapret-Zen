@@ -287,6 +287,29 @@ class ProcessManager:
                         "path": str(script),
                     }
                 )
+        if platform.IS_LINUX:
+            # nfqws2 умеет исполнять стратегии zapret2, поэтому даём выбрать
+            # варианты из Windows-пака: их аргументы переводит Rust dialect.
+            windows_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
+            if windows_root.is_dir() and windows_root != self.storage.paths.runtime_dir / platform.RUNTIME_PACK:
+                scripts = [
+                    script
+                    for pattern in ("*.bat", "*.sh", "*.conf")
+                    for script in windows_root.glob(pattern)
+                ]
+                for script in sorted(scripts, key=lambda item: item.name.lower()):
+                    name = script.name.lower()
+                    if name.startswith("service"):
+                        continue
+                    options.append(
+                        {
+                            "id": f"windows-strategies|{script.name}",
+                            "name": script.name,
+                            "bundle": "Zapret 2 (Windows strategies)",
+                            "bundle_id": "windows-strategies",
+                            "path": str(script),
+                        }
+                    )
         return sorted(options, key=self._general_option_sort_key)
 
     def prompt_telegram_proxy_link(self) -> None:
@@ -469,6 +492,7 @@ class ProcessManager:
                 self._run_quiet(["taskkill", "/PID", str(process.pid), "/F"])
             self._processes.pop(component_id, None)
             self._kill_image("TgWsProxy_windows.exe")
+            self._kill_image("tg-ws-proxy-rs")
             self._close_source_log_stream("tg-ws-proxy")
             state.status = "stopped"
             state.pid = None
@@ -1361,6 +1385,45 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 self.logging.log("warning", "Failed to apply youtube ws mode", root=str(root), error=str(error))
         return mode
 
+    def _resolve_tg_proxy_rs_binary(self) -> Path | None:
+        """Найти бинарник tg-ws-proxy-rs (bundle, AUR, PATH)."""
+        names = ["tg-ws-proxy-rs.exe", "tg-ws-proxy-rs"] if platform.IS_WINDOWS else ["tg-ws-proxy-rs"]
+        roots = [
+            self.storage.paths.install_root,
+            self.storage.paths.runtime_dir,
+            self.storage.paths.runtime_dir / "tg-ws-proxy",
+            self.storage.paths.install_root / "runtime",
+        ]
+        for root in roots:
+            for name in names:
+                candidate = root / name
+                if candidate.is_file():
+                    return candidate
+        for name in names:
+            found = shutil.which(name)
+            if found:
+                return Path(found)
+        return None
+
+    def _tg_proxy_rs_command(self, binary: Path, settings, secret: str) -> tuple[list[str], str] | None:
+        """Собрать argv через Rust-ядро (``tg_proxy_argv_json``)."""
+        if not core_bridge.enabled():
+            return None
+        payload = core_bridge.tg_proxy_argv_json(
+            core_bridge.serialize_settings(settings),
+            str(self.storage.paths.logs_dir / "tg-ws-proxy-rs.log"),
+        )
+        if not payload:
+            return None
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("args"), list):
+            return None
+        normalized = str(data.get("secret") or secret)
+        return [str(binary), *[str(item) for item in data["args"]]], normalized
+
     def _start_tg_ws_proxy(self, component_id: str) -> ComponentState:
         # всегда перезапускаем, чтобы не было конфликтов со сторонними процессами
         self.stop_component(component_id)
@@ -1375,21 +1438,45 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             settings = self.settings.update(tg_proxy_secret=secret)
         # подчищаем старый процесс, если он остался в трее
         self._kill_image("TgWsProxy_windows.exe")
+        self._kill_image("tg-ws-proxy-rs")
         self._clear_tg_worker_error_log()
-        command = self._build_worker_command(
-            "tg-ws-proxy",
-            tg_host=settings.tg_proxy_host,
-            tg_port=int(settings.tg_proxy_port),
-            tg_secret=secret,
-            tg_dc_ip=self._parse_tg_dc_ip_settings(settings.tg_proxy_dc_ip),
-            tg_cfproxy_enabled=bool(settings.tg_proxy_cfproxy_enabled),
-            tg_cfproxy_priority=bool(settings.tg_proxy_cfproxy_priority),
-            tg_cfproxy_domain=settings.tg_proxy_cfproxy_domain,
-            tg_fake_tls_domain=settings.tg_proxy_fake_tls_domain,
-            tg_buf_kb=int(settings.tg_proxy_buf_kb or 256),
-            tg_pool_size=int(settings.tg_proxy_pool_size or 4),
-        )
-        self.logging.log("info", "TG WS Proxy starting", command=" ".join(command))
+        rs_command: tuple[list[str], str] | None = None
+        binary = self._resolve_tg_proxy_rs_binary()
+        if binary is not None:
+            rs_command = self._tg_proxy_rs_command(binary, settings, secret)
+            if rs_command is None:
+                # Rust-модуль недоступен: не теряем функциональность.
+                self.logging.log("warning", "tg-ws-proxy-rs found but Rust argv builder is unavailable")
+        if rs_command is not None:
+            command, secret = rs_command
+            if secret and secret != settings.tg_proxy_secret:
+                settings = self.settings.update(tg_proxy_secret=secret)
+        else:
+            command = self._build_worker_command(
+                "tg-ws-proxy",
+                tg_host=settings.tg_proxy_host,
+                tg_port=int(settings.tg_proxy_port),
+                tg_secret=secret,
+                tg_dc_ip=self._parse_tg_dc_ip_settings(settings.tg_proxy_dc_ip),
+                tg_cfproxy_enabled=bool(settings.tg_proxy_cfproxy_enabled),
+                tg_cfproxy_priority=bool(settings.tg_proxy_cfproxy_priority),
+                tg_cfproxy_domain=settings.tg_proxy_cfproxy_domain,
+                tg_fake_tls_domain=settings.tg_proxy_fake_tls_domain,
+                tg_buf_kb=int(settings.tg_proxy_buf_kb or 256),
+                tg_pool_size=int(settings.tg_proxy_pool_size or 4),
+            )
+        display_command: list[str] = []
+        hide_next = False
+        for item in command:
+            if hide_next:
+                display_command.append("***")
+                hide_next = False
+            elif item in {"--secret", "--tg-secret"}:
+                display_command.append(item)
+                hide_next = True
+            else:
+                display_command.append(item)
+        self.logging.log("info", "TG WS Proxy starting", command=" ".join(display_command))
         process = subprocess.Popen(
             command,
             cwd=str(self.storage.paths.install_root),
@@ -1402,19 +1489,30 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         listen_port = int(settings.tg_proxy_port)
         ready = False
         exit_code = None
-        for _ in range(16):
+        # На Linux первый импорт httpx/h2/cryptography может быть заметно
+        # медленнее, чем на Windows.
+        for _ in range(60):
             exit_code = process.poll()
             if exit_code is not None:
                 break
             if self._is_port_listening(listen_host, listen_port):
                 ready = True
                 break
-            time.sleep(0.35)
+            time.sleep(0.5)
         if not ready:
             if exit_code is None:
                 exit_code = process.poll()
             error_hint = "TG WS Proxy worker did not open listening port."
             worker_error = self._read_tg_worker_error()
+            if not worker_error:
+                try:
+                    rs_log = self.storage.paths.logs_dir / "tg-ws-proxy-rs.log"
+                    if rs_log.exists():
+                        worker_error = rs_log.read_text(encoding="utf-8", errors="ignore")[-1000:].strip()
+                except OSError:
+                    pass
+            if not worker_error:
+                worker_error = self._recent_source_log_error("tg-ws-proxy")
             if worker_error:
                 error_hint = worker_error
             if exit_code is not None:
@@ -1712,10 +1810,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _build_worker_command(self, worker: str, **kwargs: Any) -> list[str]:
         cmd: list[str]
-        if is_packaged_runtime():
-            cmd = [sys.executable, "--worker", worker]
-        else:
+        executable_name = Path(sys.executable).name.lower()
+        python_host = (
+            executable_name.startswith("python")
+            or executable_name in {"py", "pypy", "pypy3"}
+        )
+        if python_host:
+            # AUR/source install: интерпретатор, а не собранный бинарник.
             cmd = [self._worker_python_executable(), "-m", "zapret_zen.worker_entry", "--worker", worker]
+        else:
+            cmd = [sys.executable, "--worker", worker]
 
         for key, value in kwargs.items():
             option = "--" + key.replace("_", "-")
@@ -1740,6 +1844,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _build_worker_env(self) -> dict[str, str]:
         env = os.environ.copy()
+        env["ZAPRET_ZEN_LOG_DIR"] = str(self.storage.paths.logs_dir)
+        env["PYTHONUNBUFFERED"] = "1"
         if not is_packaged_runtime():
             src_root = str(self.storage.paths.install_root / "src")
             current = str(env.get("PYTHONPATH", "") or "")

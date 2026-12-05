@@ -257,16 +257,26 @@ def _hydrate_bundled_assets(
     bundled_sample_data = resource_root / "sample_data"
     bundled_themes = resource_root / "themes"
 
+    def _merge_missing(source: Path, target: Path) -> None:
+        target.mkdir(parents=True, exist_ok=True)
+        for entry in source.iterdir():
+            destination = target / entry.name
+            if entry.is_dir():
+                _merge_missing(entry, destination)
+            elif not destination.exists():
+                shutil.copy2(entry, destination)
+
     for source, target in (
         (bundled_runtime, runtime_dir),
         (bundled_ui_assets, ui_assets_dir),
         (bundled_sample_data, sample_data_dir),
         (bundled_themes, themes_dir),
     ):
-        if not source.exists() or target.exists():
+        if not source.exists():
             continue
         try:
-            shutil.copytree(source, target, dirs_exist_ok=True)
+            # Докладываем отсутствующие файлы, не перетирая пользовательские.
+            _merge_missing(source, target)
         except OSError as error:
             # Установочный каталог пакета может быть только для чтения:
             # ассеты уже лежат рядом с бинарником, копия не обязательна.

@@ -68,3 +68,5 @@ core-rs/**/*.pyd
 
 
 .multitool/
+runtime/tg-ws-proxy-rs
+runtime/tg-ws-proxy-rs.exe
