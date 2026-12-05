@@ -615,11 +615,27 @@ def _run_inner(argv: list[str] | None = None) -> int:
                 app._single_instance_window = window  # type: ignore[attr-defined]
 
             def _cleanup_before_quit() -> None:
+                def _stop_runtime() -> None:
+                    try:
+                        if context.backend is not None:
+                            context.backend.request_shutdown_background()
+                        else:
+                            context.processes.stop_all()
+                    except Exception:
+                        pass
+                    try:
+                        from zapret_zen.services import privileged_daemon
+
+                        privileged_daemon.shutdown()
+                    except Exception:
+                        pass
+
                 try:
-                    if context.backend is not None:
-                        context.backend.request_shutdown_background()
-                    else:
-                        threading.Thread(target=context.processes.stop_all, daemon=True).start()
+                    threading.Thread(
+                        target=_stop_runtime,
+                        name="zapret-zen-runtime-shutdown",
+                        daemon=True,
+                    ).start()
                 except Exception:
                     pass
                 if server is not None:
@@ -637,6 +653,21 @@ def _run_inner(argv: list[str] | None = None) -> int:
                 _startup_trace("finish_bootstrap: show window")
                 window.show()
             _startup_trace("finish_bootstrap: after window visible call")
+
+            def _ensure_privileged_daemon() -> None:
+                try:
+                    from zapret_zen.services import privileged_daemon
+
+                    started = privileged_daemon.ensure_started()
+                    _startup_trace(f"privileged daemon: started={started}")
+                except Exception as error:
+                    _startup_trace(f"privileged daemon failed: {error!r}")
+
+            threading.Thread(
+                target=_ensure_privileged_daemon,
+                name="zapret-zen-privileged-start",
+                daemon=True,
+            ).start()
 
             def _confirm_update_launch_healthy() -> None:
                 try:

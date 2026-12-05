@@ -29,6 +29,20 @@ from zapret_zen.services.updates import UpdatesManager
 logger = logging.getLogger(__name__)
 
 
+def _is_system_install(install_root: Path) -> bool:
+    """Системная установка (deb/rpm/AUR) в отличие от распакованного tar.gz."""
+    if not platform.IS_LINUX:
+        return False
+    try:
+        resolved = str(install_root.resolve())
+    except OSError:
+        resolved = str(install_root)
+    return any(
+        resolved == prefix or resolved.startswith(prefix + "/")
+        for prefix in ("/usr", "/opt", "/var", "/etc")
+    )
+
+
 def _migrate_legacy_portable_data(install_root: Path, data_root: Path) -> bool:
     """Переносит ``data/`` из старой portable-раскладки в APPDATA-профиль.
 
@@ -103,7 +117,11 @@ def bootstrap_application() -> ApplicationContext:
         resource_root = install_root
 
     portable_flag = install_root / "portable.flag"
-    is_portable = not is_packaged_runtime() or portable_flag.exists()
+    is_portable = (
+        not is_packaged_runtime()
+        or portable_flag.exists()
+        or (platform.IS_LINUX and not _is_system_install(install_root))
+    )
     if is_portable:
         data_root = install_root
         writable_root = install_root

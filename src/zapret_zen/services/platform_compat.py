@@ -161,6 +161,13 @@ def find_privileged_helper() -> Path | None:
     for candidate in HELPER_INSTALL_PATHS:
         if candidate.is_file():
             return candidate
+    # Запуск из исходников: helper лежит в packaging/linux.
+    try:
+        dev_helper = Path(__file__).resolve().parents[3] / "packaging" / "linux" / HELPER_NAME
+        if dev_helper.is_file():
+            return dev_helper
+    except (IndexError, OSError):
+        pass
     found = shutil.which(HELPER_NAME)
     return Path(found) if found else None
 
@@ -301,6 +308,13 @@ def write_system_hosts(text: str) -> tuple[bool, str]:
             return False, "Недостаточно прав для записи системного файла hosts."
     except OSError as error:
         return False, f"Ошибка записи hosts: {error}"
+    try:
+        from zapret_zen.services import privileged_daemon
+
+        if privileged_daemon.ensure_started() and privileged_daemon.write_hosts(text):
+            return True, ""
+    except Exception:
+        pass
     helper = find_privileged_helper()
     pkexec = shutil.which("pkexec")
     if helper is None or pkexec is None:

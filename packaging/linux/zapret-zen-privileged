@@ -8,6 +8,9 @@
 * ``stop`` — удалить таблицу ``inet zapret_zen``.
 * ``write-hosts --source FILE`` — атомарно заменить ``/etc/hosts``.
 * ``status`` — код 0, если таблица правил активна.
+* ``serve-privileged --socket PATH --uid UID --parent-pid PID`` — долгоживущий воркер:
+  один раз ставит правила, держит ``nfqws2`` и принимает JSON-команды по
+  Unix-сокету. Пароль pkexec запрашивается только при его запуске.
 
 Скрипт не вызывает shell и не принимает произвольные команды: запускать
 разрешено только бинарник ``nfqws2``.
@@ -16,8 +19,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import pwd
 import shutil as _shutil
+import socket
+import struct
+import threading
 import signal
 import subprocess
 import sys
@@ -133,12 +141,12 @@ table inet {TABLE} {{
 
 def apply_capture(tcp: list[str], udp: list[str], qnum: str) -> None:
     if not _nft_available():
-        _die("nftables is required (install the 'nftables' package)", 2)
+        raise RuntimeError("nftables is required (install the 'nftables' package)")
     # Идемпотентно: старая таблица может отсутствовать.
     _run(["nft", "delete", "table", "inet", TABLE])
     result = _run(["nft", "-f", "-"], input_text=_nft_script(tcp, udp, qnum))
     if result.returncode != 0:
-        _die(f"nft failed: {(result.stderr or result.stdout).strip()}", 3)
+        raise RuntimeError(f"nft failed: {(result.stderr or result.stdout).strip()}")
     # nfqws2 сбрасывает CAP_DAC_OVERRIDE — списки должны быть читаемы всем.
     _run(["sysctl", "-w", "net.netfilter.nf_conntrack_tcp_be_liberal=1"])
 
@@ -148,10 +156,7 @@ def teardown_capture() -> None:
         _run(["nft", "delete", "table", "inet", TABLE])
 
 
-def _write_hosts(source: Path) -> None:
-    if not source.is_file():
-        _die(f"hosts source not found: {source}")
-    content = source.read_text(encoding="utf-8", errors="replace")
+def _write_hosts_text(content: str) -> None:
     if not HOSTS_BACKUP.exists():
         try:
             _shutil.copy2(HOSTS_PATH, HOSTS_BACKUP)
@@ -168,6 +173,12 @@ def _write_hosts(source: Path) -> None:
             os.unlink(temp_name)
         except FileNotFoundError:
             pass
+
+
+def _write_hosts(source: Path) -> None:
+    if not source.is_file():
+        _die(f"hosts source not found: {source}")
+    _write_hosts_text(source.read_text(encoding="utf-8", errors="replace"))
 
 
 CACHE_ROOT = Path("/var/cache/zapret-zen")
@@ -222,7 +233,10 @@ def _run_engine(
     if bin_dir is not None and bin_dir.parent != bin_dir:
         command, staged_root = _stage_runtime(command, bin_dir.parent)
         bin_dir = Path(command[0]).parent
-    apply_capture(tcp, udp, qnum)
+    try:
+        apply_capture(tcp, udp, qnum)
+    except RuntimeError as error:
+        _die(str(error), 3)
 
     log_stream = None
     stdout = None
@@ -272,6 +286,247 @@ def _run_engine(
             log_stream.close()
 
 
+
+class _EngineState:
+    """Состояние единственного nfqws2, которым управляет воркер."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.child: subprocess.Popen | None = None
+        self.staged_root: Path | None = None
+        self.log_stream = None
+        self.tcp: list[str] = []
+        self.udp: list[str] = []
+        self.qnum = DEFAULT_QNUM
+
+    def start(self, payload: dict) -> dict:
+        with self.lock:
+            self._stop_locked()
+            argv = payload.get("argv")
+            if not isinstance(argv, list) or not argv:
+                raise ValueError("start: argv is empty")
+            command = [str(item) for item in argv]
+            executable = Path(command[0])
+            if executable.name != "nfqws2":
+                raise ValueError("start: only nfqws2 may be executed")
+            if not executable.is_file():
+                raise FileNotFoundError(f"start: nfqws2 not found: {executable}")
+
+            parsed_tcp, parsed_udp, qnum, bin_dir = _parse_engine_args(command)
+            tcp = _split_ports(str(payload.get("capture_tcp") or "")) or parsed_tcp
+            udp = _split_ports(str(payload.get("capture_udp") or "")) or parsed_udp
+            self.tcp, self.udp, self.qnum = tcp, udp, qnum
+
+            if bin_dir is not None and bin_dir.parent != bin_dir:
+                command, self.staged_root = _stage_runtime(command, bin_dir.parent)
+                bin_dir = Path(command[0]).parent
+            try:
+                apply_capture(tcp, udp, qnum)
+            except Exception:
+                self._stop_locked()
+                raise
+
+            log_path = str(payload.get("log") or "").strip()
+            if log_path:
+                try:
+                    path = Path(log_path)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    self.log_stream = path.open("a", encoding="utf-8", errors="replace")
+                except OSError:
+                    self.log_stream = None
+            cwd = str(bin_dir) if bin_dir is not None else (str(payload.get("cwd") or "").strip() or None)
+            try:
+                self.child = subprocess.Popen(
+                    command,
+                    cwd=cwd,
+                    stdout=self.log_stream,
+                    stderr=subprocess.STDOUT if self.log_stream is not None else None,
+                    start_new_session=True,
+                )
+            except OSError:
+                self._stop_locked()
+                raise
+            return {"ok": True, "pid": self.child.pid}
+
+    def stop(self) -> dict:
+        with self.lock:
+            self._stop_locked()
+            return {"ok": True}
+
+    def status(self) -> dict:
+        with self.lock:
+            running = self.child is not None and self.child.poll() is None
+            return {
+                "ok": True,
+                "running": running,
+                "pid": self.child.pid if running and self.child is not None else 0,
+                "tcp": ",".join(self.tcp),
+                "udp": ",".join(self.udp),
+            }
+
+    def _stop_locked(self) -> None:
+        child = self.child
+        if child is not None and child.poll() is None:
+            try:
+                os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+            except OSError:
+                pass
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(child.pid), signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+        self.child = None
+        teardown_capture()
+        if self.staged_root is not None:
+            _shutil.rmtree(self.staged_root, ignore_errors=True)
+            self.staged_root = None
+        if self.log_stream is not None:
+            try:
+                self.log_stream.close()
+            except OSError:
+                pass
+            self.log_stream = None
+
+
+def _peer_uid(connection: socket.socket) -> int | None:
+    try:
+        raw = connection.getsockopt(
+            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+        )
+        _pid, uid, _gid = struct.unpack("3i", raw)
+        return int(uid)
+    except OSError:
+        return None
+
+
+def _dispatch(state: _EngineState, request: dict) -> dict:
+    action = str(request.get("action") or "")
+    try:
+        if action == "ping":
+            return {"ok": True}
+        if action == "status":
+            return state.status()
+        if action == "start":
+            return state.start(request)
+        if action == "stop":
+            return state.stop()
+        if action == "write-hosts":
+            text = request.get("text")
+            if not isinstance(text, str):
+                raise ValueError("write-hosts: text is required")
+            if len(text.encode("utf-8")) > 2 * 1024 * 1024:
+                raise ValueError("write-hosts: content is too large")
+            _write_hosts_text(text)
+            return {"ok": True}
+        if action == "shutdown":
+            return {"ok": True}
+        return {"ok": False, "error": f"unknown action: {action}"}
+    except (ValueError, RuntimeError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def _serve(socket_path: str, uid: int, parent_pid: int) -> int:
+    _require_root()
+    path = Path(socket_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() or path.is_symlink():
+            path.unlink()
+    except OSError as error:
+        _die(f"serve: cannot prepare socket {path}: {error}", 70)
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old_umask = os.umask(0o077)
+    try:
+        server.bind(str(path))
+    except OSError as error:
+        os.umask(old_umask)
+        _die(f"serve: cannot bind {path}: {error}", 71)
+    finally:
+        os.umask(old_umask)
+    os.chmod(path, 0o600)
+    try:
+        gid = pwd.getpwuid(uid).pw_gid
+    except KeyError:
+        gid = uid
+    try:
+        os.chown(path, uid, gid)
+    except OSError as error:
+        _die(f"serve: cannot chown {path}: {error}", 72)
+    server.listen(16)
+    server.settimeout(0.5)
+
+    state = _EngineState()
+    stop_event = threading.Event()
+
+    def _shutdown(signum=None, frame=None) -> None:
+        state.stop()
+        stop_event.set()
+        try:
+            server.close()
+        except OSError:
+            pass
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
+    def _monitor_parent() -> None:
+        if parent_pid <= 0:
+            return
+        parent = Path(f"/proc/{parent_pid}")
+        while not stop_event.wait(1.0):
+            if not parent.exists():
+                _shutdown()
+                return
+
+    threading.Thread(target=_monitor_parent, name="zapret-zen-parent-monitor", daemon=True).start()
+    try:
+        while not stop_event.is_set():
+            try:
+                connection, _address = server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with connection:
+                if _peer_uid(connection) != uid:
+                    continue
+                request: dict = {}
+                try:
+                    stream = connection.makefile("rwb")
+                    line = stream.readline(4 * 1024 * 1024)
+                    if not line:
+                        continue
+                    request = json.loads(line.decode("utf-8", errors="replace"))
+                    if not isinstance(request, dict):
+                        continue
+                    reply = _dispatch(state, request)
+                    stream.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
+                    stream.flush()
+                except (OSError, ValueError):
+                    continue
+                if request.get("action") == "shutdown":
+                    state.stop()
+                    stop_event.set()
+    finally:
+        state.stop()
+        try:
+            server.close()
+        except OSError:
+            pass
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return 0
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="zapret-zen-privileged")
     sub = parser.add_subparsers(dest="action", required=True)
@@ -282,6 +537,10 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("command", nargs=argparse.REMAINDER)
     sub.add_parser("stop")
     sub.add_parser("status")
+    serve_parser = sub.add_parser("serve-privileged", aliases=["serve"])
+    serve_parser.add_argument("--socket", required=True)
+    serve_parser.add_argument("--uid", type=int, required=True)
+    serve_parser.add_argument("--parent-pid", type=int, default=0)
     hosts_parser = sub.add_parser("write-hosts")
     hosts_parser.add_argument("--source", required=True)
     args = parser.parse_args(argv)
@@ -294,6 +553,8 @@ def main(argv: list[str] | None = None) -> int:
             command = command[1:]
         log_path = Path(args.log) if args.log else None
         return _run_engine(command, log_path, args.capture_tcp, args.capture_udp)
+    if args.action in ("serve", "serve-privileged"):
+        return _serve(args.socket, args.uid, args.parent_pid)
     if args.action == "stop":
         teardown_capture()
         return 0

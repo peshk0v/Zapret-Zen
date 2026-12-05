@@ -22,6 +22,7 @@ from zapret_zen.domain import ComponentDefinition, ComponentState
 from zapret_zen.runtime_env import is_packaged_runtime
 from zapret_zen.services import core_bridge
 from zapret_zen.services import platform_compat as platform
+from zapret_zen.services import privileged_daemon
 from zapret_zen.services.github_network import GitHubNetworkClient, is_recoverable_github_error
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.process_compat import decode_process_output
@@ -606,26 +607,23 @@ class ProcessManager:
                 self._states[component_id] = state
                 self.logging.log("error", "Zapret command parse failed", script=str(active_script))
                 return state
-            process = subprocess.Popen(
-                self._engine_launch_command(zapret2_command),
-                cwd=str(bin_dir),
-                **self._popen_kwargs,
-                stdout=self._open_source_log_stream("zapret"),
-                stderr=subprocess.STDOUT,
-            )
-            if self._job:
-                self._job.assign_pid(process.pid)
-            self._processes[component_id] = process
+            process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
+            if process is not None:
+                self._processes[component_id] = process
             running = False
-            # Linux стартует nfqws2 через pkexec: ждём подтверждения polkit.
+            # Linux: nfqws2 уже запущен воркером, ждём привязку к NFQUEUE.
             attempts = 24 if platform.IS_WINDOWS else 120
             delay = 0.25 if platform.IS_WINDOWS else 0.5
-            for _ in range(attempts):
+            for index in range(attempts):
                 if self._zapret_process_running():
                     running = True
                     break
-                if process.poll() is not None:
+                if process is not None and process.poll() is not None:
                     break
+                if process is None and index % 4 == 0:
+                    status = privileged_daemon.engine_status()
+                    if status is not None and not status.get("running"):
+                        break
                 time.sleep(delay)
             if running:
                 try:
@@ -633,7 +631,7 @@ class ProcessManager:
                 except Exception:
                     pass
                 self._track_active_driver_services()
-                state = ComponentState(component_id=component_id, status="running", pid=process.pid)
+                state = ComponentState(component_id=component_id, status="running", pid=engine_pid)
                 self.logging.log("info", "Zapret started", script=str(active_script), command=zapret2_command[0])
             else:
                 self._close_source_log_stream("zapret")
@@ -661,7 +659,7 @@ class ProcessManager:
                     last_error=(
                         "Administrator rights are required for winws2/WinDivert."
                         if platform.IS_WINDOWS
-                        else "Нужны права root/CAP_NET_ADMIN: подтвердите запрос polkit (pkexec)."
+                        else f"Привилегированный воркер недоступен: {error}"
                     ),
                 )
                 self.logging.log("error", "Zapret start failed: admin required")
@@ -749,25 +747,22 @@ class ProcessManager:
                 )
                 self._states[component_id] = state
                 return state
-            process = subprocess.Popen(
-                self._engine_launch_command(zapret2_command),
-                cwd=str(bin_dir),
-                **self._popen_kwargs,
-                stdout=self._open_source_log_stream("zapret"),
-                stderr=subprocess.STDOUT,
-            )
-            if self._job:
-                self._job.assign_pid(process.pid)
-            self._processes[component_id] = process
+            process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
+            if process is not None:
+                self._processes[component_id] = process
             running = False
             attempts = 10 if platform.IS_WINDOWS else 40
             delay = 0.2 if platform.IS_WINDOWS else 0.5
-            for _ in range(attempts):
+            for index in range(attempts):
                 if self._zapret_process_running():
                     running = True
                     break
-                if process.poll() is not None:
+                if process is not None and process.poll() is not None:
                     break
+                if process is None and index % 4 == 0:
+                    status = privileged_daemon.engine_status()
+                    if status is not None and not status.get("running"):
+                        break
                 time.sleep(delay)
             if running:
                 try:
@@ -775,7 +770,7 @@ class ProcessManager:
                 except Exception:
                     pass
                 self._track_active_driver_services()
-                state = ComponentState(component_id=component_id, status="running", pid=process.pid)
+                state = ComponentState(component_id=component_id, status="running", pid=engine_pid)
             else:
                 self._close_source_log_stream("zapret")
                 log_hint = self._recent_source_log_error("zapret")
@@ -790,7 +785,7 @@ class ProcessManager:
                     last_error=(
                         "Administrator rights are required for winws2/WinDivert."
                         if platform.IS_WINDOWS
-                        else "Нужны права root/CAP_NET_ADMIN: подтвердите запрос polkit (pkexec)."
+                        else f"Привилегированный воркер недоступен: {error}"
                     ),
                 )
             else:
@@ -814,6 +809,32 @@ class ProcessManager:
                 self._current_zapret_runtime = None
         self._states[component_id] = state
         return state
+
+    def _spawn_zapret_engine(self, command: list[str], bin_dir: Path):
+        """Запустить nfqws2 через единый воркер или напрямую (fallback)."""
+        if platform.IS_LINUX:
+            try:
+                reply = privileged_daemon.start_engine(
+                    command,
+                    capture_tcp=self._linux_capture_tcp,
+                    capture_udp=self._linux_capture_udp,
+                    cwd=bin_dir,
+                    log_path=self.logging.source_log_path("zapret"),
+                )
+            except privileged_daemon.DaemonUnavailable as error:
+                raise PermissionError(str(error)) from error
+            pid = int(reply.get("pid") or 0)
+            return None, pid or None
+        process = subprocess.Popen(
+            self._engine_launch_command(command),
+            cwd=str(bin_dir),
+            **self._popen_kwargs,
+            stdout=self._open_source_log_stream("zapret"),
+            stderr=subprocess.STDOUT,
+        )
+        if self._job:
+            self._job.assign_pid(process.pid)
+        return process, process.pid
 
     def _engine_launch_command(self, command: list[str]) -> list[str]:
         """Linux: nfqws2 запускается через polkit-helper с правами root.
@@ -2718,23 +2739,22 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         self._run_quiet(["taskkill", "/IM", image_name, "/F", "/T"])
 
     def _stop_linux_capture(self) -> None:
-        """Снять nftables/iptables-правила через polkit-helper."""
+        """Снять nftables/iptables-правила через воркер или helper."""
         if platform.IS_WINDOWS:
             return
-        helper = platform.find_privileged_helper()
-        if helper is None:
+        if privileged_daemon.stop_engine():
             return
+        # Без воркера правила снимает только уже привилегированный процесс;
+        # иначе не плодим новый запрос пароля — watchdog воркера сделал это сам.
         if platform.is_privileged():
-            command = [str(helper), "stop"]
-        else:
-            pkexec = shutil.which("pkexec")
-            if pkexec is None:
-                return
-            command = [pkexec, str(helper), "stop"]
-        subprocess.run(command, capture_output=True, check=False)
+            helper = platform.find_privileged_helper()
+            if helper is not None:
+                subprocess.run([str(helper), "stop"], capture_output=True, check=False)
 
     def _force_stop_zapret_runtime(self) -> None:
         process = self._processes.get("zapret")
+        if platform.IS_LINUX and privileged_daemon.stop_engine():
+            process = None
         if process and process.poll() is None:
             try:
                 process.terminate()
