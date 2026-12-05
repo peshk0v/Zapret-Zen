@@ -20,7 +20,6 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from zapret_zen.runtime_env import development_install_root, is_packaged_runtime, packaged_install_root, packaged_resource_root
-from zapret_zen.services import platform_compat as platform
 from zapret_zen.workers import run_tg_ws_proxy_worker
 
 def _startup_trace(message: str) -> None:

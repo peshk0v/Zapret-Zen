@@ -624,6 +624,8 @@ class ProcessManager:
                 if self._zapret_process_running():
                     running = True
                     break
+                if process.poll() is not None:
+                    break
                 time.sleep(delay)
             if running:
                 try:
@@ -763,6 +765,8 @@ class ProcessManager:
             for _ in range(attempts):
                 if self._zapret_process_running():
                     running = True
+                    break
+                if process.poll() is not None:
                     break
                 time.sleep(delay)
             if running:
@@ -2718,14 +2722,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         if platform.IS_WINDOWS:
             return
         helper = platform.find_privileged_helper()
-        pkexec = shutil.which("pkexec")
-        if helper is None or pkexec is None:
+        if helper is None:
             return
-        subprocess.run(
-            [pkexec, str(helper), "stop"],
-            capture_output=True,
-            check=False,
-        )
+        if platform.is_privileged():
+            command = [str(helper), "stop"]
+        else:
+            pkexec = shutil.which("pkexec")
+            if pkexec is None:
+                return
+            command = [pkexec, str(helper), "stop"]
+        subprocess.run(command, capture_output=True, check=False)
 
     def _force_stop_zapret_runtime(self) -> None:
         process = self._processes.get("zapret")
