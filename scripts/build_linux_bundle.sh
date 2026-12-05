@@ -151,7 +151,13 @@ for module in "$SITE_DIR"/zapret_zen_core*.so; do
 done
 shopt -u nullglob
 
-[[ -x "$DIST/zapret-zen" ]] || { echo "error: bundle executable missing" >&2; exit 1; }
+[[ -x "$DIST/zapret-zen" ]] || {
+  echo "error: bundle executable missing: $DIST/zapret-zen" >&2
+  find "$OUTPUT_DIR" -maxdepth 2 -printf '%M %p\n' >&2 || true
+  exit 1
+}
+printf '%s\n' "$DIST" > "$OUTPUT_DIR/bundle-path.txt"
+echo "bundle: $DIST"
 
 # --- packages ---------------------------------------------------------------
 log "packaging ($PACKAGE_FORMATS)"
@@ -160,6 +166,15 @@ log "packaging ($PACKAGE_FORMATS)"
   --version "$VERSION" \
   --arch "$ARCH" \
   --out "$RELEASE_DIR"
+
+if [[ "$PACKAGE_FORMATS" == "all" && "${ALLOW_MISSING_PACKAGERS:-0}" != "1" ]]; then
+  for suffix in tar.gz deb rpm; do
+    [[ -f "$RELEASE_DIR/zapret-zen-linux-$ARCH.$suffix" ]] || {
+      echo "error: missing package: $RELEASE_DIR/zapret-zen-linux-$ARCH.$suffix" >&2
+      exit 1
+    }
+  done
+fi
 
 log "done"
 find "$RELEASE_DIR" -maxdepth 1 -type f \

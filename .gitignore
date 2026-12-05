@@ -66,3 +66,5 @@ core-rs/**/*.pyd
 !core-rs/data/
 !core-rs/data/service_rules.json
 
+
+.multitool/

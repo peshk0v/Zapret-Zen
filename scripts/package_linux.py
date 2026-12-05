@@ -296,15 +296,32 @@ def build_deb(bundle: Path, version: str, arch: str, out: Path) -> Path:
     return target
 
 
+def _rpm_quote(path: str) -> str:
+    # %files не любит пробелы: экранируем обратным слэшем, а % — как макрос.
+    return path.replace("\\", "\\\\").replace("%", "%%").replace(" ", "\\ ")
+
+
+_RPM_OWNED_DIRS = (
+    "/usr/lib/zapret-zen",
+    "/usr/libexec/zapret-zen",
+    "/usr/share/doc/zapret-zen",
+    "/usr/share/licenses/zapret-zen",
+    "/var/cache/zapret-zen",
+)
+
+
 def _rpm_files(stage: Path) -> list[str]:
     lines: list[str] = []
     for path in sorted(stage.rglob("*")):
         relative = "/" + str(path.relative_to(stage))
         if path.is_dir():
-            lines.append(f"%dir {relative}")
+            # Стандартные /usr, /usr/bin, /usr/share принадлежат filesystem;
+            # перечисляем только каталоги, которые реально создаёт пакет.
+            if relative == "/var/cache/zapret-zen" or relative.startswith(_RPM_OWNED_DIRS):
+                lines.append(f"%dir {_rpm_quote(relative)}")
         else:
             mode = oct(path.stat().st_mode & 0o777)[2:].zfill(4)
-            lines.append(f"%attr({mode},root,root) {relative}")
+            lines.append(f"%attr({mode},root,root) {_rpm_quote(relative)}")
     return lines
 
 
