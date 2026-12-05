@@ -19,6 +19,7 @@ pub mod runtime;
 pub mod service_rules;
 pub mod settings;
 pub mod strategy;
+pub mod tg_proxy;
 
 /// Version of the core contract, exposed to Python (`zapret_zen_core.__version__`).
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");

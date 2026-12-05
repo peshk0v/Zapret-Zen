@@ -25,6 +25,8 @@ use zen_core::paths::AppPaths;
 use zen_core::qnum::{self, QnumAllocator};
 use zen_core::runtime::{self, PrepareSelection};
 use zen_core::settings::{DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
+use zen_core::tg_proxy::{self, TG_WS_PROXY_BINARY, TgProxyOptions};
+use zen_platform::net::is_port_listening;
 use zen_platform::{
     CaptureConfig, ChildHandle, FirewallRule, PlatformError, PlatformSystem, SpawnSpec,
 };
@@ -42,6 +44,11 @@ const DRIVER_SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
 const QUIC_RULE_NAME: &str = "Zapret-Zen Block QUIC";
 const READINESS_ATTEMPTS: usize = 24;
 const READINESS_INTERVAL: Duration = Duration::from_millis(250);
+const TG_PROXY_READY_ATTEMPTS: usize = 16;
+const TG_PROXY_READY_INTERVAL: Duration = Duration::from_millis(350);
+const TG_PROXY_CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
+const TG_PROXY_STDOUT_LOG: &str = "tg-ws-proxy.log";
+const TG_PROXY_RS_LOG: &str = "tg-ws-proxy-rs.log";
 const DEFAULT_GAME_FILTER_RANGE: &str = "1024-65535";
 const SESSION_MARKER_PREFIX: &str = "[session-start ";
 const USER_LIST_FILES: [&str; 4] = [
@@ -59,6 +66,24 @@ struct GeneralOption {
     path: PathBuf,
 }
 
+/// Readiness polling for `tg-ws-proxy-rs`. The defaults match the Python
+/// supervisor (16 x 350 ms); tests shrink it so a failed start does not wait
+/// seconds.
+#[derive(Debug, Clone, Copy)]
+struct TgProxyReadiness {
+    attempts: usize,
+    interval: Duration,
+}
+
+impl Default for TgProxyReadiness {
+    fn default() -> Self {
+        Self {
+            attempts: TG_PROXY_READY_ATTEMPTS,
+            interval: TG_PROXY_READY_INTERVAL,
+        }
+    }
+}
+
 pub struct Supervisor {
     pub paths: AppPaths,
     pub settings: SettingsStore,
@@ -67,6 +92,7 @@ pub struct Supervisor {
     children: HashMap<String, ChildHandle>,
     current_zapret_runtime: Option<PathBuf>,
     app_started_services: HashSet<String>,
+    tg_proxy_readiness: TgProxyReadiness,
 }
 
 impl Supervisor {
@@ -90,6 +116,7 @@ impl Supervisor {
             children: HashMap::new(),
             current_zapret_runtime: None,
             app_started_services: HashSet::new(),
+            tg_proxy_readiness: TgProxyReadiness::default(),
         })
     }
 
@@ -191,13 +218,13 @@ impl Supervisor {
         if component_id == ZAPRET {
             return self.start_zapret(component_id);
         }
+        if component_id == TG_WS_PROXY {
+            return self.start_tg_ws_proxy(component_id);
+        }
         if self.state(component_id).is_running() {
             return Ok(self.state(component_id));
         }
         match component_id {
-            TG_WS_PROXY => Err(ActionError::unsupported(
-                "tg-ws-proxy supervisor (migration stage 6)",
-            )),
             DNS_MANAGER => Err(ActionError::unsupported(
                 "DNS manager; still provided by the Python runtime",
             )),
@@ -298,6 +325,129 @@ impl Supervisor {
         self.children.insert(component_id.to_string(), handle);
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
+    }
+
+    /// Start `tg-ws-proxy-rs`: always restart, then wait for the listen port.
+    ///
+    /// Follows `_start_tg_ws_proxy`: secrets are normalized and persisted, the
+    /// worker is relaunched even when a previous instance looks alive, and the
+    /// component is reported `running` only once the TCP port accepts a
+    /// connection.
+    fn start_tg_ws_proxy(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
+        self.stop(component_id)?;
+
+        let stdout_log = self.paths.logs_dir.join(TG_PROXY_STDOUT_LOG);
+        let rs_log = self.paths.logs_dir.join(TG_PROXY_RS_LOG);
+        let mut options = TgProxyOptions::from_settings(self.settings.get(), Some(rs_log.clone()));
+
+        let (normalized, _) = tg_proxy::normalize_secret(&options.secret);
+        let secret = if normalized.is_empty() {
+            generate_secret()
+        } else {
+            normalized
+        };
+        if secret != self.settings.get().tg_proxy_secret {
+            self.settings.update(|settings| {
+                settings.tg_proxy_secret = secret.clone();
+            })?;
+        }
+        options.secret = secret;
+
+        let invocation = tg_proxy::build_argv(&options);
+
+        let program = self.resolve_tg_proxy_binary();
+        let spec = SpawnSpec {
+            program,
+            args: invocation.args.clone(),
+            cwd: Some(self.paths.install_root.clone()),
+            env: Vec::new(),
+            stdout_log: Some(stdout_log.clone()),
+            new_process_group: true,
+        };
+        let handle = match self.platform.spawn(&spec) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let message = format!("Failed to launch {TG_WS_PROXY_BINARY}: {error}");
+                let state = ComponentState::error(component_id, message);
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+        };
+        self.children.insert(component_id.to_string(), handle);
+
+        let (host, port) = options.listen_addr();
+        if !self.wait_tg_proxy_ready(&host, port, &handle) {
+            self.children.remove(component_id);
+            let _ = self.platform.terminate(&handle, DEFAULT_STOP_GRACE);
+            let hint = tg_proxy_log_hint(&[stdout_log, rs_log]);
+            let message = if hint.is_empty() {
+                format!("TG WS Proxy worker did not open {host}:{port}.")
+            } else {
+                hint
+            };
+            let state = ComponentState::error(component_id, message);
+            self.states.insert(component_id.to_string(), state.clone());
+            return Ok(state);
+        }
+
+        let state = ComponentState::running(component_id, handle.pid);
+        self.states.insert(component_id.to_string(), state.clone());
+        Ok(state)
+    }
+
+    /// Poll the listen port `attempts x interval`, stopping early when the
+    /// child exits.
+    fn wait_tg_proxy_ready(&self, host: &str, port: u16, handle: &ChildHandle) -> bool {
+        let readiness = self.tg_proxy_readiness;
+        for _ in 0..readiness.attempts {
+            if is_port_listening(host, port, TG_PROXY_CONNECT_TIMEOUT) {
+                return true;
+            }
+            if !self.platform.is_alive(handle) {
+                return false;
+            }
+            std::thread::sleep(readiness.interval);
+        }
+        is_port_listening(host, port, TG_PROXY_CONNECT_TIMEOUT)
+    }
+
+    /// Component command first, then a binary under the install/runtime dir.
+    ///
+    /// A missing file still yields the primary candidate so `spawn` produces
+    /// the platform's own error instead of a hard-coded message.
+    fn resolve_tg_proxy_binary(&self) -> PathBuf {
+        if let Some(component) = self
+            .components()
+            .into_iter()
+            .find(|component| component.id == TG_WS_PROXY)
+        {
+            if let Some(program) = component.command.first().map(|item| item.trim()) {
+                if !program.is_empty() {
+                    let path = Path::new(program);
+                    if path.is_absolute() {
+                        return path.to_path_buf();
+                    }
+                    let relative = self.paths.install_root.join(path);
+                    if relative.exists() {
+                        return relative;
+                    }
+                    return path.to_path_buf();
+                }
+            }
+        }
+
+        let names = tg_proxy_binary_names(self.platform.name() == "windows");
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for name in &names {
+            candidates.push(self.paths.runtime_dir.join(name));
+            candidates.push(self.paths.install_root.join(name));
+            candidates.push(self.paths.tg_ws_proxy_runtime().join(name));
+            candidates.push(self.paths.runtime_dir.join(TG_WS_PROXY_BINARY).join(name));
+        }
+        if let Some(found) = candidates.iter().find(|path| path.is_file()) {
+            return found.clone();
+        }
+        self.paths.runtime_dir.join(names[0].clone())
     }
 
     fn start_zapret(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
@@ -1021,6 +1171,66 @@ fn recent_log_error(path: &Path) -> String {
     String::new()
 }
 
+/// Last non-empty log line, ignoring bracketed prefixes, for workers whose log
+/// has no `error`/`failed` marker.
+fn recent_log_line(path: &Path) -> Option<String> {
+    let text = read_text_lossy(path)?;
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('['))
+        .map(str::to_string)
+}
+
+/// Best error hint from the tg-ws-proxy stdout and `--log-file` logs.
+fn tg_proxy_log_hint(paths: &[PathBuf]) -> String {
+    for path in paths.iter().rev() {
+        let hint = recent_log_error(path);
+        if !hint.is_empty() {
+            return hint;
+        }
+    }
+    for path in paths.iter().rev() {
+        if let Some(line) = recent_log_line(path) {
+            return line;
+        }
+    }
+    String::new()
+}
+
+/// Names to probe for the Rust proxy binary, with the platform executable
+/// suffix when needed.
+fn tg_proxy_binary_names(windows: bool) -> Vec<String> {
+    if windows {
+        vec![
+            format!("{TG_WS_PROXY_BINARY}.exe"),
+            TG_WS_PROXY_BINARY.to_string(),
+        ]
+    } else {
+        vec![TG_WS_PROXY_BINARY.to_string()]
+    }
+}
+
+/// 128-bit secret as 32 lowercase hex characters.
+///
+/// Derives entropy from `RandomState` (seeded from the OS) rather than adding a
+/// random-number dependency to the supervisor crate.
+fn generate_secret() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let state = RandomState::new();
+    let mut secret = String::with_capacity(32);
+    for counter in 0u64..2 {
+        let mut hasher = state.build_hasher();
+        hasher.write_u64(counter);
+        hasher.write_u64(u64::from(std::process::id()));
+        hasher.write_u64(unix_timestamp());
+        secret.push_str(&format!("{:016x}", hasher.finish()));
+    }
+    secret
+}
+
 fn log_contains_all(path: &Path, phrases: &[&str]) -> bool {
     let Some(text) = read_text_lossy(path) else {
         return false;
@@ -1385,5 +1595,316 @@ mod tests {
         assert!(state.last_error.contains("NFQUEUE"));
         assert!(fake.state.capture_teardowns.load(Ordering::SeqCst) >= 1);
         assert!(fake.state.terminated.lock().unwrap().contains(&4242));
+    }
+
+    // -- tg-ws-proxy -------------------------------------------------------
+
+    /// A loopback listener on an ephemeral port; the thread accepts until the
+    /// stop flag is set.
+    struct Loopback {
+        port: u16,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Loopback {
+        fn start() -> Self {
+            use std::sync::Arc;
+            use std::sync::atomic::AtomicBool;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let port = listener.local_addr().expect("local addr").port();
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread_stop = stop.clone();
+            let thread = std::thread::spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok(_) => {}
+                        Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                    }
+                }
+            });
+            Self {
+                port,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for Loopback {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// A closed loopback port: bind, note the port, then drop the listener.
+    fn closed_loopback_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        port
+    }
+
+    fn write_tg_components(paths: &AppPaths) {
+        let path = paths.components_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            r#"[
+                {"id":"zapret","name":"Zapret","command":["cmd.exe","/c","general.bat"]},
+                {"id":"tg-ws-proxy","name":"TG WS Proxy","command":["tg-ws-proxy-rs"]}
+            ]"#,
+        )
+        .unwrap();
+    }
+
+    fn tg_supervisor(tag: &str) -> (Supervisor, FakePlatform) {
+        let paths = temp_paths(tag);
+        write_tg_components(&paths);
+        let fake = FakePlatform::new();
+        let mut supervisor =
+            Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
+        // Keep failed-start tests fast while leaving the production default at
+        // 16 x 350 ms.
+        supervisor.tg_proxy_readiness = TgProxyReadiness {
+            attempts: 2,
+            interval: Duration::from_millis(10),
+        };
+        (supervisor, fake)
+    }
+
+    #[test]
+    fn tg_proxy_start_transitions_to_running() {
+        let (mut supervisor, fake) = tg_supervisor("tg-running");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let loopback = Loopback::start();
+        supervisor
+            .settings
+            .update(|settings| settings.tg_proxy_port = loopback.port)
+            .unwrap();
+
+        let state = supervisor.start(TG_WS_PROXY).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+        assert_eq!(state.pid, Some(4242));
+
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(
+            spawned[0].program,
+            PathBuf::from("tg-ws-proxy-rs"),
+            "component command wins"
+        );
+        assert!(spawned[0].new_process_group);
+        assert_eq!(
+            spawned[0].stdout_log.as_ref().unwrap(),
+            &supervisor.paths.logs_dir.join(TG_PROXY_STDOUT_LOG)
+        );
+        assert!(spawned[0].args.contains(&"--host".to_string()));
+        assert!(spawned[0].args.contains(&loopback.port.to_string()));
+        assert!(spawned[0].args.contains(&"--pool-size".to_string()));
+        assert!(spawned[0].args.contains(&"--log-file".to_string()));
+        drop(spawned);
+
+        // A generated secret is persisted so links stay stable across restarts.
+        let secret = supervisor.settings.get().tg_proxy_secret.clone();
+        assert_eq!(secret.len(), 32);
+        assert!(secret.chars().all(|ch| ch.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn tg_proxy_failed_readiness_reports_the_log_hint_and_terminates() {
+        let (mut supervisor, fake) = tg_supervisor("tg-readiness");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let port = closed_loopback_port();
+        supervisor
+            .settings
+            .update(|settings| settings.tg_proxy_port = port)
+            .unwrap();
+        std::fs::write(
+            supervisor.paths.logs_dir.join(TG_PROXY_STDOUT_LOG),
+            "bind failed: address already in use\n",
+        )
+        .unwrap();
+
+        let state = supervisor.start(TG_WS_PROXY).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(state.last_error.contains("bind failed"));
+        assert!(fake.state.terminated.lock().unwrap().contains(&4242));
+        assert!(!fake.state.spawned.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tg_proxy_failed_readiness_without_a_log_uses_the_port_message() {
+        let (mut supervisor, fake) = tg_supervisor("tg-readiness-nolog");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let port = closed_loopback_port();
+        supervisor
+            .settings
+            .update(|settings| settings.tg_proxy_port = port)
+            .unwrap();
+
+        let state = supervisor.start(TG_WS_PROXY).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(state.last_error.contains(&format!("127.0.0.1:{port}")));
+    }
+
+    #[test]
+    fn tg_proxy_stop_terminates_and_clears_state() {
+        let (mut supervisor, fake) = tg_supervisor("tg-stop");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let loopback = Loopback::start();
+        supervisor
+            .settings
+            .update(|settings| settings.tg_proxy_port = loopback.port)
+            .unwrap();
+        let running = supervisor.start(TG_WS_PROXY).expect("start");
+        assert_eq!(running.status, STATUS_RUNNING);
+
+        let state = supervisor.stop(TG_WS_PROXY).expect("stop");
+        assert_eq!(state.status, STATUS_STOPPED);
+        assert_eq!(state.pid, None);
+        assert!(fake.state.terminated.lock().unwrap().contains(&4242));
+        assert!(!supervisor.state(TG_WS_PROXY).is_running());
+    }
+
+    #[test]
+    fn tg_proxy_start_restarts_an_existing_instance() {
+        let (mut supervisor, fake) = tg_supervisor("tg-restart");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let loopback = Loopback::start();
+        supervisor
+            .settings
+            .update(|settings| settings.tg_proxy_port = loopback.port)
+            .unwrap();
+        let _ = supervisor.start(TG_WS_PROXY).expect("first start");
+        let _ = supervisor.start(TG_WS_PROXY).expect("second start");
+        assert_eq!(fake.state.spawned.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn tg_proxy_state_reflects_a_stale_process_as_stopped() {
+        let (mut supervisor, fake) = tg_supervisor("tg-stale");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let loopback = Loopback::start();
+        supervisor
+            .settings
+            .update(|settings| settings.tg_proxy_port = loopback.port)
+            .unwrap();
+        let _ = supervisor.start(TG_WS_PROXY).expect("start");
+        assert_eq!(supervisor.state(TG_WS_PROXY).status, STATUS_RUNNING);
+
+        // Simulate the process dying on its own.
+        fake.state.image_running.store(false, Ordering::SeqCst);
+        assert_eq!(supervisor.state(TG_WS_PROXY).status, STATUS_STOPPED);
+    }
+
+    #[test]
+    fn tg_proxy_binary_falls_back_to_the_runtime_dir() {
+        let paths = temp_paths("tg-binary");
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(
+            paths.components_path(),
+            r#"[{"id":"zapret","name":"Zapret","command":[]}]"#,
+        )
+        .unwrap();
+        let fake = FakePlatform::linux();
+        let supervisor = Supervisor::with_platform(paths, Box::new(fake)).expect("supervisor");
+        let resolved = supervisor.resolve_tg_proxy_binary();
+        assert_eq!(
+            resolved,
+            supervisor.paths.runtime_dir.join(TG_WS_PROXY_BINARY)
+        );
+    }
+
+    #[test]
+    fn tg_proxy_binary_prefers_an_existing_runtime_file() {
+        let paths = temp_paths("tg-binary-exists");
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(
+            paths.components_path(),
+            r#"[{"id":"zapret","name":"Zapret","command":[]}]"#,
+        )
+        .unwrap();
+        let binary = paths.runtime_dir.join(TG_WS_PROXY_BINARY);
+        std::fs::create_dir_all(&paths.runtime_dir).unwrap();
+        std::fs::write(&binary, b"").unwrap();
+        let fake = FakePlatform::linux();
+        let supervisor = Supervisor::with_platform(paths, Box::new(fake)).expect("supervisor");
+        assert_eq!(supervisor.resolve_tg_proxy_binary(), binary);
+    }
+
+    #[test]
+    fn tg_proxy_secret_is_normalized_and_not_double_prefixed() {
+        let (mut supervisor, fake) = tg_supervisor("tg-secret");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        let loopback = Loopback::start();
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.tg_proxy_port = loopback.port;
+                settings.tg_proxy_secret = " DDAABBCCDD ".into();
+            })
+            .unwrap();
+
+        let _ = supervisor.start(TG_WS_PROXY).expect("start");
+        let secret = supervisor.settings.get().tg_proxy_secret.clone();
+        assert_eq!(secret, "aabbccdd");
+
+        let spawned = fake.state.spawned.lock().unwrap();
+        let secret_index = spawned[0]
+            .args
+            .iter()
+            .position(|arg| arg == "--secret")
+            .expect("--secret");
+        assert_eq!(spawned[0].args[secret_index + 1], "aabbccdd");
+    }
+
+    #[test]
+    fn tg_proxy_spawn_failure_returns_an_error_state() {
+        let paths = temp_paths("tg-spawn-error");
+        write_tg_components(&paths);
+        let fake = FakePlatform::new();
+        let mut supervisor = Supervisor::with_platform(paths, Box::new(fake)).expect("supervisor");
+        // No component command -> resolved through the runtime dir, which does
+        // not exist; the fake still spawns, so force a missing port instead.
+        let port = closed_loopback_port();
+        supervisor
+            .settings
+            .update(|settings| settings.tg_proxy_port = port)
+            .unwrap();
+        supervisor.tg_proxy_readiness = TgProxyReadiness {
+            attempts: 1,
+            interval: Duration::from_millis(1),
+        };
+        let state = supervisor.start(TG_WS_PROXY).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(state.last_error.contains(&port.to_string()));
+    }
+
+    #[test]
+    fn tg_proxy_binary_names_follow_the_platform() {
+        assert_eq!(
+            tg_proxy_binary_names(true),
+            vec![
+                format!("{TG_WS_PROXY_BINARY}.exe"),
+                TG_WS_PROXY_BINARY.to_string()
+            ]
+        );
+        assert_eq!(
+            tg_proxy_binary_names(false),
+            vec![TG_WS_PROXY_BINARY.to_string()]
+        );
+    }
+
+    #[test]
+    fn generated_secret_is_32_hex_characters() {
+        let secret = generate_secret();
+        assert_eq!(secret.len(), 32);
+        assert!(secret.chars().all(|ch| ch.is_ascii_hexdigit()));
     }
 }
