@@ -8,6 +8,15 @@
 Rust-путь разрешается переменной окружения ``ZAPRET_ZEN_CORE=rust``; без неё
 работает Python-реализация (``docs/rust-core-migration.md``, раздел 5). Сама
 проверка доступности модуля от флага не зависит — его печатает ``version()``.
+
+Значение ``ZAPRET_ZEN_CORE=python`` явно включает Python-путь: любой вариант,
+отличный от ``rust`` (включая ``python`` и отсутствие переменной), считается
+выключенным — см. :func:`enabled`.
+
+Этап 10 добавляет фасад для доменных функций этапов 8–9 (tg-ws-proxy,
+диагностика, автотюн, моды, обновления). Каждая обёртка сохраняет контракт
+``_invoke`` + ``fallback`` и возвращает ``None`` (или ``False``), когда Rust-путь
+выключен или модуль устарел.
 """
 
 from __future__ import annotations
@@ -54,7 +63,12 @@ def version() -> str | None:
 
 
 def enabled() -> bool:
-    """Разрешён ли Rust-путь: флаг ``ZAPRET_ZEN_CORE=rust`` и собранный модуль."""
+    """Разрешён ли Rust-путь: флаг ``ZAPRET_ZEN_CORE=rust`` и собранный модуль.
+
+    Любое значение флага, отличное от ``rust`` — включая ``python`` — считается
+    выключенным. Только явное ``ZAPRET_ZEN_CORE=rust`` (регистр и пробелы
+    игнорируются) включает путь; плюс должно быть собрано нативное ядро.
+    """
     if os.environ.get(ENV_FLAG, "").strip().lower() != RUST_VALUE:
         return False
     return available()
@@ -333,3 +347,170 @@ def rebuild_materialized_collections(
 ) -> bool | None:
     """Rebuild ``merged_runtime/_materialized_lists``; ``True`` on success."""
     return _invoke("rebuild_materialized_collections", (paths_json,), fallback)
+
+
+# ---------------------------------------------------------------------------
+# Domain facade: tg-ws-proxy, diagnostics, autotune, mods, updates
+# ---------------------------------------------------------------------------
+
+
+def tg_proxy_argv_json(
+    settings_json: str,
+    log_file: str | None = None,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """``tg-ws-proxy-rs`` argv as JSON: ``{secret, args, warnings}``.
+
+    Mirrors ``tg_proxy::build_argv``. ``None`` means the Rust path is off, the
+    module is stale, or the call failed; the caller must use its Python builder.
+    """
+    return _invoke("tg_proxy_argv_json", (str(settings_json), log_file), fallback)
+
+
+def tg_proxy_connect_links(
+    host: str,
+    port: int,
+    secret: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """``tg://proxy?…`` and ``https://t.me/…`` links with the ``dd`` prefix."""
+    return _invoke(
+        "tg_proxy_connect_links", (str(host), int(port), str(secret)), fallback
+    )
+
+
+def tg_proxy_normalize_secret(
+    raw: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> tuple[str, str | None] | None:
+    """Normalize a raw proxy secret; returns ``(secret, warning)``."""
+    result = _invoke("tg_proxy_normalize_secret", (str(raw),), fallback)
+    if result is None:
+        return None
+    secret, warning = result
+    return str(secret), (str(warning) if warning is not None else None)
+
+
+def diagnostics_aggregate_json(
+    entries_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Fold ``(target, status)`` rows into the diagnostics aggregate JSON."""
+    return _invoke("diagnostics_aggregate_json", (str(entries_json),), fallback)
+
+
+def diagnostics_build_result(
+    aggregate_json: str,
+    all_targets_json: str,
+    ws_mode: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Diagnostics result object for one strategy run, as JSON."""
+    return _invoke(
+        "diagnostics_build_result",
+        (str(aggregate_json), str(all_targets_json), str(ws_mode)),
+        fallback,
+    )
+
+
+def compare_versions(
+    left: str,
+    right: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> int | None:
+    """Return ``-1``, ``0`` or ``1`` when comparing two version strings."""
+    result = _invoke("compare_versions", (str(left), str(right)), fallback)
+    return None if result is None else int(result)
+
+
+def autotune_decide_json(
+    bridges_json: str,
+    direct_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """``decide_tuning`` over bridge/direct probe rows, as JSON."""
+    return _invoke(
+        "autotune_decide_json", (str(bridges_json), str(direct_json)), fallback
+    )
+
+
+def mods_normalize_index_json(
+    raw_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Normalize a raw mods index payload; entries as JSON."""
+    return _invoke("mods_normalize_index_json", (str(raw_json),), fallback)
+
+
+def mods_validate_relative_path(
+    relative_path: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> bool | None:
+    """``True`` for a safe mod-relative path, ``False`` for a rejected one.
+
+    The native function returns ``()`` and raises on an invalid path, so the
+    generic :func:`_invoke` cannot tell success from refusal; the check is done
+    here explicitly. ``None`` (or the ``fallback`` result) when the Rust path is
+    off or the module is stale.
+    """
+    if enabled():
+        module = _native_module()
+        function = getattr(module, "mods_validate_relative_path", None)
+        if function is not None:
+            try:
+                function(str(relative_path))
+                return True
+            except Exception:  # noqa: BLE001 - отказ валидации = False, не падение UI
+                return False
+    if fallback is not None:
+        return fallback()
+    return None
+
+
+def update_version_key(
+    version: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[int] | None:
+    """``_version_key(version)`` for release ordering."""
+    result = _invoke("update_version_key", (str(version),), fallback)
+    if result is None:
+        return None
+    return [int(part) for part in result]
+
+
+def normalize_release_entries_json(
+    payload_json: str,
+    include_prerelease: bool = False,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Normalize GitHub release entries (``_normalize_release_entries``) as JSON."""
+    return _invoke(
+        "normalize_release_entries_json",
+        (str(payload_json), bool(include_prerelease)),
+        fallback,
+    )
+
+
+def check_updates_rows_json(
+    current_version: str,
+    app_release_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """``check_updates`` rows for the application, as JSON."""
+    return _invoke(
+        "check_updates_rows_json",
+        (str(current_version), str(app_release_json)),
+        fallback,
+    )
