@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from zapret_zen.domain import ComponentDefinition, ComponentState
 from zapret_zen.runtime_env import is_packaged_runtime
+from zapret_zen.services import core_bridge
 from zapret_zen.services.github_network import GitHubNetworkClient, is_recoverable_github_error
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.process_compat import decode_process_output
@@ -44,7 +45,7 @@ from zapret_zen.services.zapret_probes import (
     probe_target,
     youtube_ws_probe_status,
 )
-from zapret_zen.services.zapret_runtime import ZapretRuntimeBuilder
+from zapret_zen.services.zapret_runtime import BASE_RUNTIME_DIRNAME, ZapretRuntimeBuilder
 from zapret_zen.services.zapret_v2_state import (
     YOUTUBE_WS_FILENAME,
     build_game_filter_text,
@@ -793,6 +794,21 @@ class ProcessManager:
         return state
 
     def _extract_zapret2_command(self, script_path: Path, bin_dir: Path, lists_dir: Path) -> list[str]:
+        plan = self._rust_command_plan(
+            script_name=script_path.name,
+            options={
+                "script_path": str(script_path),
+                "bin_dir": str(bin_dir),
+                "lists_dir": str(lists_dir),
+                "include_service_extensions": False,
+                "apply_vpn_priority": False,
+            },
+        )
+        if plan is not None and plan.get("argv"):
+            executable = Path(str(plan.get("executable", "")))
+            if executable.exists():
+                return [str(executable), *[str(arg) for arg in plan["argv"]]]
+            return []
         variables = self._strategy_variables(script_path, bin_dir=bin_dir, lists_dir=lists_dir)
         strategy = parse_strategy_text(read_strategy_text(script_path), variables)
         if strategy is None:
@@ -801,6 +817,25 @@ class ProcessManager:
         if not executable.exists():
             return []
         return [str(executable), *strategy.argv]
+
+    def _rust_command_plan(self, *, script_name: str, options: dict[str, Any]) -> dict[str, Any] | None:
+        """Windows command plan from the native core, or ``None`` to fall back."""
+        if not core_bridge.enabled():
+            return None
+        payload = core_bridge.compose_command(
+            core_bridge.serialize_paths(self.storage.paths),
+            core_bridge.serialize_settings(self.settings.get()),
+            script_name,
+            "windows",
+            json.dumps(options, ensure_ascii=False),
+        )
+        if not payload:
+            return None
+        try:
+            plan = json.loads(payload)
+        except ValueError:
+            return None
+        return plan if isinstance(plan, dict) else None
 
     def _strategy_variables(self, script_path: Path, *, bin_dir: Path, lists_dir: Path) -> dict[str, str]:
         script_dir = script_path.parent
@@ -1784,6 +1819,18 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     def _apply_selected_service_command_extensions(self, command: list[str], *, lists_dir: Path) -> list[str]:
         if not command:
             return command
+        plan = self._rust_command_plan(
+            script_name="general.bat",
+            options={
+                "base_command": list(command),
+                "lists_dir": str(lists_dir),
+                "include_service_extensions": True,
+                "apply_vpn_priority": False,
+            },
+        )
+        if plan is not None:
+            executable = str(plan.get("executable") or command[0])
+            return [executable, *[str(arg) for arg in plan.get("argv", [])]]
         selected_ids = list(self.settings.get().selected_service_ids or [])
         extra_args: list[str] = []
         seen_segments: set[tuple[str, ...]] = set()
@@ -2470,7 +2517,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             self._materialize_visible_merged_runtime(active_root)
             self._reset_active_runtime_dir(active_root)
             return
-        base_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
+        base_root = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
         if base_root.exists():
             target_root = self.storage.paths.merged_runtime_dir / "zapret"
             if target_root.exists():

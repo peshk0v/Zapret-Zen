@@ -25,16 +25,16 @@ nuitka-crash-report.xml
 build_pyinstaller/
 build_installer/
 
-# runtime data
-logs/
-cache/
-data/
-mods/
-merged_runtime/
-backups/
-configs/
-core/
-default_packs/
+# runtime data (anchored so nested test fixtures are not hidden)
+/logs/
+/cache/
+/data/
+/mods/
+/merged_runtime/
+/backups/
+/configs/
+/core/
+/default_packs/
 
 # local tools
 *.zip
@@ -51,4 +51,18 @@ Zapret-Zen.wiki
 runtime/tg-ws-proxy/*.exe
 runtime/tg-ws-proxy/bin/
 
+# zapret2 Linux engine: built locally by scripts/build_nfqws2.sh
+runtime/zapret2-linux/bin/nfqws2
+.build/
+
 .gigatool/
+
+# rust
+core-rs/target/
+core-rs/**/*.pyd
+*.egg-info/
+
+# generated Rust data (the generic data/ rule above must not hide it)
+!core-rs/data/
+!core-rs/data/service_rules.json
+

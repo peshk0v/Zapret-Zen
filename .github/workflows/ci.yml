@@ -5,10 +5,130 @@ on:
     branches:
       - master
       - "codex/**"
+      - "feat/rust-core-migration"
   pull_request:
   workflow_dispatch:
 
 jobs:
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Verify licence notices
+        run: python3 scripts/check_licenses.py
+
+  core-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install netfilter headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config \
+            libnetfilter-queue-dev libnfnetlink-dev libmnl-dev libcap-dev \
+            libluajit-5.1-dev zlib1g-dev libpcap-dev python3-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Verify runtime fixtures are tracked
+        run: |
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/data/installed_mods.json
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/mods/bundle-one/general.bat
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        env:
+          PYO3_PYTHON: python3
+        run: cargo test --workspace
+
+      - name: Build nfqws2 runtime pack
+        env:
+          ZAPRET2_REF: v1.0.8
+        run: bash scripts/build_nfqws2.sh
+
+  core-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        env:
+          PYO3_PYTHON: python3
+        run: cargo test --workspace
+
+  core-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .[dev]
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Verify runtime fixtures are tracked
+        shell: pwsh
+        run: |
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/data/installed_mods.json
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/mods/bundle-one/general.bat
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        run: cargo test --workspace
+
+      - name: Python tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
   build-windows-x64:
     runs-on: windows-latest
     steps:
@@ -28,14 +148,46 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e .[dev]
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
+      - name: Resolve CI version
+        id: version
+        shell: pwsh
+        run: |
+          $tags = @(git ls-remote --tags --refs origin | ForEach-Object { ($_ -split "`t")[1] -replace '^refs/tags/', '' })
+          $candidates = foreach ($tag in $tags) {
+            $text = $tag.TrimStart('v')
+            if ($text -match '^(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
+              [pscustomobject]@{
+                Major = [int]$Matches[1]
+                Minor = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
+                Patch = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+              }
+            }
+          }
+          if (-not $candidates) { throw "No version tags found on origin" }
+          $latest = $candidates | Sort-Object Major, Minor, Patch | Select-Object -Last 1
+          # Dev build of the next patch, below the real release: 3.0 -> 3.0.1d<run>.
+          $version = "$($latest.Major).$($latest.Minor).$($latest.Patch + 1)d${{ github.run_number }}"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "CI version: $version"
+
       - name: Build Nuitka x64
         shell: pwsh
-        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc
+        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version "${{ steps.version.outputs.version }}"
+
+      - name: Verify Rust core in the Windows dist
+        shell: pwsh
+        run: |
+          $dist = ".\dist_nuitka\main.dist"
+          if (-not (Test-Path "$dist\zapret_zen_core.pyd")) { throw "zapret_zen_core.pyd is missing from $dist" }
+          if (-not (Test-Path "$dist\zapret-zen-core.exe")) { throw "zapret-zen-core.exe is missing from $dist" }
 
       - name: SignPath placeholder
         shell: pwsh

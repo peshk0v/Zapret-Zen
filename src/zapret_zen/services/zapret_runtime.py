@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+import json
 import re
 import shutil
 import sys
@@ -7,6 +9,7 @@ import ctypes
 from pathlib import Path
 from typing import Any
 
+from zapret_zen.services import core_bridge
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
@@ -15,6 +18,12 @@ from zapret_zen.services.storage import StorageManager
 
 
 RUNTIME_OVERLAY_FOLDERS: tuple[str, ...] = ("bin", "lua", "utils")
+
+# Windows ships winws2 + WinDivert, Linux ships nfqws2 + Lua. The Rust builder
+# gets the same name from PlatformCapabilities.runtime_pack.
+BASE_RUNTIME_DIRNAME = (
+    "zapret2-linux" if sys.platform.startswith("linux") else "zapret-discord-youtube"
+)
 
 
 def _strip_zone_identifier(path: Path) -> None:
@@ -41,7 +50,7 @@ class ZapretRuntimeBuilder:
 
     def get_zapret_bundles(self, enabled_only: bool, *, include_hidden_generals: bool = False) -> list[dict[str, Any]]:
         bundles: list[dict[str, Any]] = []
-        base = self.storage.paths.runtime_dir / "zapret-discord-youtube"
+        base = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
         index_map = {
             str(item.get("id", "")): str(item.get("name", "")).strip()
             for item in (self.storage.read_json(self.storage.paths.cache_dir / "mods_index.json", default=[]) or [])
@@ -77,9 +86,59 @@ class ZapretRuntimeBuilder:
         return (modified_rank, -number, lowered)
 
     def prepare_active_zapret_runtime(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:
+        if core_bridge.enabled():
+            active_root = self._prepare_active_zapret_runtime_with_rust(
+                selected_bundle_root, selected_bundle_id, selected_script_name
+            )
+            if active_root is not None:
+                # Writing the system hosts file stays on the platform side; the
+                # Python path below still owns that OS call until zen-platform
+                # replaces it.
+                self._apply_system_hosts_from_mods()
+                return active_root
+        return self._prepare_active_zapret_runtime_python(
+            selected_bundle_root, selected_bundle_id, selected_script_name
+        )
+
+    def _prepare_active_zapret_runtime_with_rust(
+        self,
+        selected_bundle_root: Path,
+        selected_bundle_id: str,
+        selected_script_name: str,
+    ) -> Path | None:
+        try:
+            settings = self.settings.get()
+            if dataclasses.is_dataclass(settings):
+                payload: dict[str, Any] = dataclasses.asdict(settings)
+            else:
+                payload = dict(vars(settings))
+            payload["selected_bundle_root"] = str(selected_bundle_root)
+            payload["selected_bundle_id"] = str(selected_bundle_id)
+            payload["selected_script_name"] = str(selected_script_name)
+            result = core_bridge.prepare_runtime(
+                core_bridge.serialize_paths(self.storage.paths),
+                json.dumps(payload, ensure_ascii=False),
+            )
+            if not isinstance(result, str):
+                return None
+            plan = json.loads(result)
+            active_root = Path(str(plan["active_root"]))
+            if not active_root.exists():
+                return None
+            return active_root
+        except Exception as exc:  # noqa: BLE001 - the Python builder is the fallback
+            try:
+                self.logging.log(
+                    "warning", "Rust runtime build failed, using Python", error=str(exc)
+                )
+            except Exception:
+                pass
+            return None
+
+    def _prepare_active_zapret_runtime_python(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:
         self._cleanup_inactive_zapret_runtimes()
         active_root = self._next_active_runtime_dir()
-        base_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
+        base_root = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
         if base_root.exists():
             shutil.copytree(base_root, active_root, dirs_exist_ok=True, ignore=self._runtime_copy_ignore)
         else:

@@ -1,0 +1,74 @@
+{
+  "theme": "dark",
+  "accent_color": "#12ab34",
+  "language": "ru",
+  "start_in_tray": true,
+  "autostart_windows": true,
+  "auto_run_components": true,
+  "check_updates_on_start": true,
+  "auto_update_enabled": false,
+  "update_backup_keep_count": 5,
+  "update_branch": "dev",
+  "notifications_enabled": false,
+  "tray_notifications_enabled": false,
+  "work_root": "C:/Zen",
+  "active_profile_id": "work",
+  "enabled_component_ids": [
+    "zapret",
+    "tg-ws-proxy"
+  ],
+  "autostart_component_ids": [
+    "zapret"
+  ],
+  "component_selection_initialized": true,
+  "enabled_mod_ids": [
+    "mod-a"
+  ],
+  "pending_mod_welcome": {
+    "mod-a": "2.0"
+  },
+  "seen_mod_welcomes": {
+    "mod-a": "1.0"
+  },
+  "mods_index_url": "https://example.com/mods.json",
+  "app_update_url": "https://example.com/app.json",
+  "tg_proxy_host": "127.0.0.1",
+  "tg_proxy_port": 9050,
+  "tg_proxy_secret": "secret",
+  "tg_proxy_dc_ip": "1:1.2.3.4\n2:5.6.7.8\n4:9.9.9.9",
+  "tg_proxy_cfproxy_enabled": false,
+  "tg_proxy_cfproxy_priority": false,
+  "tg_proxy_cfproxy_domain": "cf.example.com",
+  "tg_proxy_fake_tls_domain": "tls.example.com",
+  "tg_proxy_buf_kb": 512,
+  "tg_proxy_pool_size": 8,
+  "tg_proxy_link_prompt_signature": "sig",
+  "tg_proxy_link_dialog_shown": true,
+  "tg_proxy_media_mode": "stream",
+  "tg_proxy_tuning_done": true,
+  "selected_zapret_general": "general (ALT).bat",
+  "favorite_zapret_generals": [
+    "general (ALT).bat"
+  ],
+  "general_autotest_done": true,
+  "selected_service_ids": [
+    "discord",
+    "youtube"
+  ],
+  "selected_runtime_mode": "zapret",
+  "zapret_ipset_mode": "none",
+  "zapret_game_filter_mode": "tcpudp",
+  "youtube_ws_mode": "ws-disorder",
+  "zapret_udp_exclude_ports": "51820,1234",
+  "zapret_block_quic": true,
+  "selected_dns_preset": "custom",
+  "dns_custom_server": true,
+  "dns_custom_doh": "https://dns.example/dns-query",
+  "apply_update_on_next_launch": true,
+  "dismissed_app_update_key": "v1.2.3",
+  "dismissed_component_updates": {
+    "zapret": "1.0"
+  },
+  "discord_rpc_enabled": false,
+  "window_geometry": "1280x720+10+10"
+}

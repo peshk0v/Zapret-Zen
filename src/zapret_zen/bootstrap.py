@@ -1,6 +1,7 @@
 ﻿from dataclasses import asdict, dataclass
-from pathlib import Path
+import logging
 import os
+from pathlib import Path
 import shutil
 import secrets
 from typing import Any
@@ -23,6 +24,54 @@ from zapret_zen.services import translation as _tr
 from zapret_zen.services.storage import StorageManager
 from zapret_zen.services.update_backups import UpdateBackupManager
 from zapret_zen.services.updates import UpdatesManager
+
+logger = logging.getLogger(__name__)
+
+
+def _migrate_legacy_portable_data(install_root: Path, data_root: Path) -> bool:
+    """Переносит ``data/`` из старой portable-раскладки в APPDATA-профиль.
+
+    Версии до 2.3 хранили ``data/`` рядом с exe; после перехода на APPDATA
+    новый профиль пуст. Копируем только отсутствующие элементы и только если
+    в целевом профиле ещё нет ``settings.json``, чтобы не перетереть
+    действующие настройки.
+    """
+    if install_root == data_root:
+        return False
+    marker = data_root / ".legacy_portable_migrated"
+    if marker.exists():
+        return False
+    legacy = install_root / "data"
+    target = data_root / "data"
+    try:
+        if not legacy.is_dir():
+            return False
+        if (target / "settings.json").exists():
+            # Профиль уже есть: помечаем, чтобы удаление настроек позже не
+            # воскресило старые данные из каталога установки.
+            marker.write_text("", encoding="utf-8")
+            return False
+        target.mkdir(parents=True, exist_ok=True)
+        copied = False
+        for entry in legacy.iterdir():
+            destination = target / entry.name
+            if destination.exists():
+                continue
+            try:
+                if entry.is_dir():
+                    shutil.copytree(entry, destination, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(entry, destination)
+                copied = True
+            except OSError as error:
+                logger.warning("legacy data migration: failed to copy %s: %s", entry, error)
+        if copied:
+            marker.write_text("", encoding="utf-8")
+        return copied
+    except OSError as error:
+        logger.warning("legacy data migration failed: %s", error)
+        return False
+
 
 @dataclass(slots=True)
 class ApplicationContext:
@@ -59,6 +108,8 @@ def bootstrap_application() -> ApplicationContext:
     else:
         appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         data_root = Path(appdata) / "Zapret-Zen"
+        if is_packaged_runtime():
+            _migrate_legacy_portable_data(install_root, data_root)
 
     runtime_dir = install_root / "runtime"
     ui_assets_dir = install_root / "ui_assets"

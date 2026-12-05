@@ -5,6 +5,7 @@ import re
 import json
 
 from zapret_zen.domain.models import FileRecord
+from zapret_zen.services import core_bridge
 from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
 from zapret_zen.services.settings import SettingsManager
@@ -58,7 +59,24 @@ class FilesManager:
             path.write_text("", encoding="utf-8")
         return path
 
+    def _native_paths_json(self) -> str:
+        """Paths (plus `tg_proxy_host`) for the Rust collection functions."""
+        settings_payload: dict[str, str] | None = None
+        if self.settings is not None:
+            try:
+                settings_payload = {"tg_proxy_host": str(self.settings.get().tg_proxy_host or "")}
+            except Exception:
+                settings_payload = None
+        return core_bridge.serialize_paths(self.storage.paths, settings_payload)
+
     def read_collection(self, kind: str) -> list[str]:
+        if core_bridge.enabled():
+            values = core_bridge.read_collection(self._native_paths_json(), kind)
+            if isinstance(values, list):
+                return [str(item) for item in values]
+        return self._read_collection_python(kind)
+
+    def _read_collection_python(self, kind: str) -> list[str]:
         layered_values = self._read_cached_layered_collection_values(kind)
         values: list[str] = []
         seen: set[str] = set()
@@ -75,6 +93,15 @@ class FilesManager:
         return values
 
     def write_collection(self, kind: str, values: list[str]) -> None:
+        if core_bridge.enabled():
+            result = core_bridge.write_collection(
+                self._native_paths_json(), kind, list(values)
+            )
+            if isinstance(result, list):
+                return
+        self._write_collection_python(kind, values)
+
+    def _write_collection_python(self, kind: str, values: list[str]) -> None:
         self._invalidate_collection_cache(kind)
         managed = set(self._managed_collection_values(kind))
         normalized = [item for item in self.normalize_collection_values(kind, values) if item not in managed]
@@ -88,6 +115,15 @@ class FilesManager:
         self._materialize_user_collection(kind)
 
     def add_collection_values(self, kind: str, raw_text: str) -> list[str]:
+        if core_bridge.enabled():
+            result = core_bridge.add_collection_values(
+                self._native_paths_json(), kind, raw_text
+            )
+            if isinstance(result, list):
+                return [str(item) for item in result]
+        return self._add_collection_values_python(kind, raw_text)
+
+    def _add_collection_values_python(self, kind: str, raw_text: str) -> list[str]:
         incoming = self.normalize_collection_values(kind, self._split_raw_values(kind, raw_text))
         if not incoming:
             return self.read_collection(kind)
@@ -113,6 +149,15 @@ class FilesManager:
         return self.read_collection(kind)
 
     def remove_collection_value(self, kind: str, value: str) -> list[str]:
+        if core_bridge.enabled():
+            result = core_bridge.remove_collection_value(
+                self._native_paths_json(), kind, value
+            )
+            if isinstance(result, list):
+                return [str(item) for item in result]
+        return self._remove_collection_value_python(kind, value)
+
+    def _remove_collection_value_python(self, kind: str, value: str) -> list[str]:
         if self.is_managed_collection_value(kind, value):
             return self.read_collection(kind)
         normalized = self.normalize_collection_values(kind, [value])
@@ -425,6 +470,12 @@ class FilesManager:
         return paths
 
     def rebuild_materialized_collections(self) -> None:
+        if core_bridge.enabled():
+            if core_bridge.rebuild_materialized_collections(self._native_paths_json()) is True:
+                return
+        self._rebuild_materialized_collections_python()
+
+    def _rebuild_materialized_collections_python(self) -> None:
         materialized_root = self.storage.paths.merged_runtime_dir / "_materialized_lists"
         lists_dir = materialized_root / "lists"
         lists_dir.mkdir(parents=True, exist_ok=True)

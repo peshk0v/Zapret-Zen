@@ -1,0 +1,25 @@
+{
+  "domains": {
+    "added": [
+      "user-added.com",
+      "base-excluded.com"
+    ],
+    "removed": [
+      "base-one.com"
+    ]
+  },
+  "exclude_domains": {
+    "added": [],
+    "removed": []
+  },
+  "all_ips": {
+    "added": [
+      "22.0.0.0/8"
+    ],
+    "removed": []
+  },
+  "ips": {
+    "added": [],
+    "removed": []
+  }
+}

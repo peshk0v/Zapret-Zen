@@ -1,0 +1,2 @@
+base-excluded.com
+bundle-excluded.com

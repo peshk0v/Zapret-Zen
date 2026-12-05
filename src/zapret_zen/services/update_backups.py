@@ -12,7 +12,7 @@ from zapret_zen.services.storage import StorageManager
 # Каталоги и файлы, которые НЕ попадают в бэкап обновления и не удаляются при
 # замене: это пользовательские данные/кэш/прочие бэкапы (тот же список, что
 # preserve в PS-апдейтере). Бэкапим только replaceable-файлы приложения.
-_PRESERVE_NAMES = ("data", "mods", "configs", "cache", "logs", "backups")
+_PRESERVE_NAMES = ("data", "mods", "configs", "cache", "logs", "backups", "portable.flag")
 _PRESERVE_PREFIX = "unins000"
 
 _UPDATE_BACKUP_SUBDIR = "update"

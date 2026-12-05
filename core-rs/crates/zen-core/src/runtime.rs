@@ -1,0 +1,801 @@
+//! Runtime assembly, ported from `ZapretRuntimeBuilder`.
+//!
+//! The build is deliberately byte-for-byte compatible with the Python path:
+//! base runtime first, enabled `zapret_bundle` mods on top, list merging with
+//! the conflict table, service rules, the user's `file_overrides.json`, and a
+//! visible copy in `merged_runtime/zapret`.
+//!
+//! OS-specific work is out of scope here: zone identifiers (NTFS ADS) and the
+//! system `hosts` file are handled by `zen-platform`. This module only
+//! *collects* the hosts entries that belong in the managed block.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::error::{CoreError, Result};
+use crate::jsonio::{python_str, python_truthy, read_json_value, read_text_lossy, string_array};
+use crate::lists;
+use crate::paths::AppPaths;
+use crate::service_rules::{self, ServiceRule};
+
+/// Folders overlaid from an enabled bundle on top of the base runtime.
+pub const RUNTIME_OVERLAY_FOLDERS: [&str; 3] = ["bin", "lua", "utils"];
+
+const COPY_IGNORED_NAMES: [&str; 5] = [
+    ".git",
+    ".github",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+];
+const COPY_IGNORED_SUFFIXES: [&str; 2] = [".pyc", ".pyo"];
+
+const FILE_OVERRIDE_LISTS: [(&str, &str); 4] = [
+    ("domains", "list-general.txt"),
+    ("exclude_domains", "list-exclude.txt"),
+    ("all_ips", "ipset-all.txt"),
+    ("ips", "ipset-exclude.txt"),
+];
+
+const SERVICE_LIST_FILES: [(&str, &str); 5] = [
+    ("list-general.txt", "list_general"),
+    ("list-exclude.txt", "list_exclude"),
+    ("list-google.txt", "list_google"),
+    ("ipset-all.txt", "ipset_all"),
+    ("ipset-exclude.txt", "ipset_exclude"),
+];
+
+/// One layer applied on top of the base runtime.
+#[derive(Debug, Clone, Serialize)]
+pub struct BundleLayer {
+    pub id: String,
+    pub title: String,
+    pub path: PathBuf,
+    /// `true` for `bin`/`lua`/`utils` + `*.bat` overlaid from a mod bundle.
+    pub overlays_runtime: bool,
+}
+
+/// What was selected for this build. The `bundle_id` is informational: the
+/// Python reference accepts it but never uses it in the merge.
+#[derive(Debug, Clone)]
+pub struct PrepareSelection {
+    pub bundle_root: PathBuf,
+    pub bundle_id: String,
+    pub script_name: String,
+    pub service_ids: Vec<String>,
+}
+
+impl PrepareSelection {
+    /// Read the selection from the settings object passed by the Python facade.
+    ///
+    /// `selected_service_ids` is the normal `AppSettings` field; the three
+    /// `selected_bundle_*` keys are extra hints added by the facade.
+    pub fn from_settings_json(paths: &AppPaths, payload: &str) -> Result<Self> {
+        let value: Value = serde_json::from_str(payload.trim_start_matches('\u{feff}'))
+            .map_err(|error| CoreError::InvalidInput(format!("invalid settings JSON: {error}")))?;
+        let bundle_root = value
+            .get("selected_bundle_root")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| paths.base_zapret_runtime());
+        let script_name = value
+            .get("selected_script_name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("general.bat")
+            .to_string();
+        let bundle_id = value
+            .get("selected_bundle_id")
+            .map(python_str)
+            .unwrap_or_default();
+        let service_ids = value
+            .get("selected_service_ids")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().map(python_str).collect())
+            .unwrap_or_default();
+        Ok(Self {
+            bundle_root,
+            bundle_id,
+            script_name,
+            service_ids,
+        })
+    }
+}
+
+/// Result of a runtime build, serialized for the Python facade.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuntimePlan {
+    pub active_root: PathBuf,
+    pub merged_root: PathBuf,
+    pub selected_bundle_root: PathBuf,
+    pub selected_bundle_id: String,
+    pub selected_script_name: String,
+    pub selected_script: Option<PathBuf>,
+    pub selected_script_copied: bool,
+    pub bundles: Vec<BundleLayer>,
+    pub service_ids: Vec<String>,
+    /// Entries for the managed block of the system `hosts` file. Writing it is
+    /// `zen-platform`'s job.
+    pub hosts_entries: Vec<String>,
+    /// Relative paths (with `/`) of every file in the active runtime.
+    pub files: Vec<String>,
+}
+
+fn is_ignored_name(name: &str) -> bool {
+    if COPY_IGNORED_NAMES.contains(&name) {
+        return true;
+    }
+    let lowered = name.to_ascii_lowercase();
+    COPY_IGNORED_SUFFIXES
+        .iter()
+        .any(|suffix| lowered.ends_with(suffix))
+}
+
+fn copy_file(source: &Path, target: &Path) -> Result<()> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| CoreError::io(parent, error))?;
+    }
+    std::fs::copy(source, target).map_err(|error| CoreError::io(source, error))?;
+    Ok(())
+}
+
+/// Recursive copy with `ZapretRuntimeBuilder._runtime_copy_ignore` applied.
+pub fn copy_tree_filtered(source: &Path, target: &Path) -> Result<()> {
+    std::fs::create_dir_all(target).map_err(|error| CoreError::io(target, error))?;
+    let entries = std::fs::read_dir(source).map_err(|error| CoreError::io(source, error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| CoreError::io(source, error))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_ignored_name(&name) {
+            continue;
+        }
+        let source_path = entry.path();
+        let target_path = target.join(&name);
+        if source_path.is_dir() {
+            copy_tree_filtered(&source_path, &target_path)?;
+        } else if source_path.is_file() {
+            copy_file(&source_path, &target_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_tree(path: &Path) {
+    if path.exists() {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+fn list_dir_names(path: &Path) -> Result<Vec<String>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let entries = std::fs::read_dir(path).map_err(|error| CoreError::io(path, error))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| CoreError::io(path, error))?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Read the installed mods index, tolerating a missing or malformed file.
+fn installed_mods(paths: &AppPaths) -> Vec<Value> {
+    match read_json_value(&paths.installed_mods_path(), Value::Array(Vec::new())) {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    }
+}
+
+/// `ZapretRuntimeBuilder.get_zapret_bundles` for the engine pack selected by
+/// the platform (`zapret-discord-youtube` or `zapret2-linux`).
+pub fn get_zapret_bundles_for_pack(
+    paths: &AppPaths,
+    runtime_pack: &str,
+    enabled_only: bool,
+) -> Vec<BundleLayer> {
+    let index = read_json_value(
+        &paths.cache_dir.join("mods_index.json"),
+        Value::Array(Vec::new()),
+    );
+    let index_map: Vec<(String, String)> = index
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id").map(python_str)?;
+                    let name = item
+                        .get("name")
+                        .map(python_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    Some((id, name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let base = paths.zapret_runtime(runtime_pack);
+    let mut bundles = Vec::new();
+    for raw in installed_mods(paths) {
+        if raw.get("source_type").and_then(Value::as_str) != Some("zapret_bundle") {
+            continue;
+        }
+        if enabled_only && !raw.get("enabled").is_some_and(python_truthy) {
+            continue;
+        }
+        let raw_path = raw.get("path").map(python_str).unwrap_or_default();
+        let bundle_path = PathBuf::from(&raw_path);
+        if !bundle_path.exists() {
+            continue;
+        }
+        let id = raw
+            .get("id")
+            .map(python_str)
+            .unwrap_or_else(|| "bundle".to_string());
+        let title = raw
+            .get("name")
+            .map(python_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let title = if !title.is_empty() {
+            title
+        } else {
+            index_map
+                .iter()
+                .find(|(index_id, _)| *index_id == id)
+                .map(|(_, name)| name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| id.clone())
+        };
+        bundles.push(BundleLayer {
+            id,
+            title,
+            path: bundle_path,
+            overlays_runtime: true,
+        });
+    }
+    if base.exists() {
+        bundles.push(BundleLayer {
+            id: "base".into(),
+            title: String::new(),
+            path: base,
+            overlays_runtime: false,
+        });
+    }
+    bundles
+}
+
+/// Windows pack variant, kept for the Python facade and golden fixtures.
+pub fn get_zapret_bundles(paths: &AppPaths, enabled_only: bool) -> Vec<BundleLayer> {
+    get_zapret_bundles_for_pack(paths, crate::paths::WINDOWS_RUNTIME_PACK, enabled_only)
+}
+
+fn overlay_bundle_runtime(active_root: &Path, bundle_root: &Path) -> Result<()> {
+    for name in list_dir_names(bundle_root)? {
+        let source = bundle_root.join(&name);
+        let lowered = name.to_ascii_lowercase();
+        if !lowered.ends_with(".bat") || lowered.starts_with("service") || !source.is_file() {
+            continue;
+        }
+        copy_file(&source, &active_root.join(&name))?;
+    }
+    for folder in RUNTIME_OVERLAY_FOLDERS {
+        let source_dir = bundle_root.join(folder);
+        if !source_dir.exists() {
+            continue;
+        }
+        let target_dir = active_root.join(folder);
+        std::fs::create_dir_all(&target_dir).map_err(|error| CoreError::io(&target_dir, error))?;
+        for name in list_dir_names(&source_dir)? {
+            let source = source_dir.join(&name);
+            if source.is_file() {
+                copy_file(&source, &target_dir.join(&name))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_lists_into_target(target_lists: &Path, source_lists: &Path) -> Result<()> {
+    for name in list_dir_names(source_lists)? {
+        if !name.to_ascii_lowercase().ends_with(".txt") {
+            continue;
+        }
+        let source = source_lists.join(&name);
+        if !source.is_file() {
+            continue;
+        }
+        let target = target_lists.join(&name);
+        let existing = lists::read_list_lines(&target)?;
+        let incoming = lists::read_list_lines(&source)?;
+        let opposite = opposite_values(target_lists, &name)?;
+        let merged = lists::merge_with_conflict_resolution(
+            &name.to_ascii_lowercase(),
+            &existing,
+            &incoming,
+            &opposite,
+        );
+        lists::write_list_lines(&target, &merged)?;
+    }
+    Ok(())
+}
+
+fn opposite_values(lists_dir: &Path, filename: &str) -> Result<Vec<String>> {
+    let Some(opposite) = lists::opposite_list(filename) else {
+        return Ok(Vec::new());
+    };
+    lists::read_list_lines(&lists_dir.join(opposite))
+}
+
+fn merge_list_file(lists_dir: &Path, filename: &str, incoming: &[String]) -> Result<()> {
+    let target = lists_dir.join(filename);
+    let existing = lists::read_list_lines(&target)?;
+    let opposite = opposite_values(lists_dir, filename)?;
+    let merged = lists::merge_with_conflict_resolution(filename, &existing, incoming, &opposite);
+    lists::write_list_lines(&target, &merged)
+}
+
+fn read_hosts_lines(path: &Path) -> Result<Vec<String>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text = read_text_lossy(path)?;
+    Ok(text.lines().map(str::to_string).collect())
+}
+
+fn hosts_key(line: &str) -> String {
+    line.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn merge_service_hosts(active_root: &Path, service_ids: &[String]) -> Result<()> {
+    let mut incoming = Vec::new();
+    for id in service_ids {
+        if let Some(rule) = service_rules::find_rule(id) {
+            incoming.extend(rule.hosts.iter().cloned());
+        }
+    }
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    let service_dir = active_root.join(".service");
+    std::fs::create_dir_all(&service_dir).map_err(|error| CoreError::io(&service_dir, error))?;
+    let target = service_dir.join("hosts");
+    let existing = read_hosts_lines(&target)?;
+    let mut merged: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for line in existing.iter().chain(incoming.iter()) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || line.trim_start().starts_with('#') {
+            merged.push(line.clone());
+            continue;
+        }
+        let key = hosts_key(line);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        merged.push(line.clone());
+    }
+    lists::write_list_lines(&target, &merged)
+}
+
+fn apply_service_list(
+    lists_dir: &Path,
+    filename: &str,
+    attribute: &str,
+    service_ids: &[String],
+) -> Result<()> {
+    let mut incoming = Vec::new();
+    for id in service_ids {
+        if let Some(rule) = service_rules::find_rule(id) {
+            incoming.extend(rule_list(rule, attribute).iter().cloned());
+        }
+    }
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    merge_list_file(lists_dir, filename, &incoming)
+}
+
+fn rule_list<'a>(rule: &'a ServiceRule, attribute: &str) -> &'a [String] {
+    match attribute {
+        "list_general" => &rule.list_general,
+        "list_exclude" => &rule.list_exclude,
+        "list_google" => &rule.list_google,
+        "ipset_all" => &rule.ipset_all,
+        "ipset_exclude" => &rule.ipset_exclude,
+        _ => &[],
+    }
+}
+
+fn apply_selected_service_rules(
+    paths: &AppPaths,
+    active_root: &Path,
+    selected: &[String],
+) -> Result<()> {
+    let service_ids = service_rules::effective_service_ids(selected);
+    let lists_dir = active_root.join("lists");
+    std::fs::create_dir_all(&lists_dir).map_err(|error| CoreError::io(&lists_dir, error))?;
+
+    for (filename, attribute) in SERVICE_LIST_FILES {
+        apply_service_list(&lists_dir, filename, attribute, &service_ids)?;
+    }
+
+    for id in &service_ids {
+        let Some(rule) = service_rules::find_rule(id) else {
+            continue;
+        };
+        for (filename, lines) in &rule.extra_lists {
+            let Some(safe_name) = Path::new(filename).file_name() else {
+                continue;
+            };
+            let safe_name = safe_name.to_string_lossy().into_owned();
+            if !safe_name.ends_with(".txt") {
+                continue;
+            }
+            merge_list_file(&lists_dir, &safe_name, lines)?;
+        }
+        for (filename, relative_source) in &rule.extra_list_files {
+            let Some(safe_name) = Path::new(filename).file_name() else {
+                continue;
+            };
+            let safe_name = safe_name.to_string_lossy().into_owned();
+            if !safe_name.ends_with(".txt") {
+                continue;
+            }
+            let source = paths.install_root.join(relative_source);
+            if !source.is_file() {
+                continue;
+            }
+            let incoming = lists::read_list_lines(&source)?;
+            if incoming.is_empty() {
+                continue;
+            }
+            merge_list_file(&lists_dir, &safe_name, &incoming)?;
+        }
+    }
+
+    merge_service_hosts(active_root, &service_ids)
+}
+
+fn apply_user_collection_overrides(paths: &AppPaths, lists_dir: &Path) -> Result<()> {
+    let raw = read_json_value(
+        &paths.overrides_path(),
+        Value::Object(serde_json::Map::new()),
+    );
+    for (kind, filename) in FILE_OVERRIDE_LISTS {
+        let target = lists_dir.join(filename);
+        let existing = lists::read_list_lines(&target)?;
+        let override_value = raw.get(kind).cloned().unwrap_or(Value::Null);
+        let removed: Vec<String> = string_array(override_value.get("removed"))
+            .into_iter()
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect();
+        let added: Vec<String> = string_array(override_value.get("added"))
+            .into_iter()
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect();
+        let result = lists::apply_overrides(&existing, &added, &removed);
+        lists::write_list_lines(&target, &result)?;
+    }
+    Ok(())
+}
+
+/// `_collect_mod_hosts_entries`: mod `hosts` files plus the selected services.
+pub fn collect_mod_hosts_entries(paths: &AppPaths, selected: &[String]) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+
+    for raw in installed_mods(paths) {
+        if !raw.get("enabled").is_some_and(python_truthy) {
+            continue;
+        }
+        let mod_path = PathBuf::from(raw.get("path").map(python_str).unwrap_or_default());
+        if !mod_path.exists() {
+            continue;
+        }
+        for candidate in [
+            mod_path.join("hosts"),
+            mod_path.join("lists").join("hosts.txt"),
+            mod_path.join("lists").join("hosts"),
+        ] {
+            if !candidate.is_file() {
+                continue;
+            }
+            let Ok(text) = read_text_lossy(&candidate) else {
+                continue;
+            };
+            for raw_line in text.lines() {
+                let line = raw_line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let key = hosts_key(line);
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+                entries.push(line.to_string());
+            }
+        }
+    }
+
+    let mut linked: Vec<String> = selected.to_vec();
+    for id in service_rules::ALWAYS_APPLY_SERVICE_IDS {
+        linked.push(id.to_string());
+    }
+    linked.sort();
+    linked.dedup();
+    for id in linked {
+        let Some(rule) = service_rules::find_rule(&id) else {
+            continue;
+        };
+        for entry in &rule.hosts {
+            let key = hosts_key(entry);
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            entries.push(entry.clone());
+        }
+    }
+    entries
+}
+
+fn cleanup_inactive_runtimes(runtime_root: &Path) {
+    if !runtime_root.exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(runtime_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("_active_") && name != "_active_0" && entry.path().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn next_active_runtime_dir(runtime_root: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(runtime_root).map_err(|error| CoreError::io(runtime_root, error))?;
+    for index in 0..100 {
+        let candidate = runtime_root.join(format!("_active_{index}"));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Ok(runtime_root.join("_active_fallback"))
+}
+
+fn materialize_visible_runtime(paths: &AppPaths, active_root: &Path) -> Result<()> {
+    let target_root = paths.merged_runtime_dir.join("zapret");
+    remove_tree(&target_root);
+    copy_tree_filtered(active_root, &target_root)
+}
+
+fn collect_files(root: &Path) -> Result<Vec<String>> {
+    fn walk(root: &Path, current: &Path, files: &mut Vec<String>) -> Result<()> {
+        let entries = std::fs::read_dir(current).map_err(|error| CoreError::io(current, error))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| CoreError::io(current, error))?;
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, files)?;
+            } else if path.is_file() {
+                let relative = path.strip_prefix(root).unwrap_or(&path);
+                files.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+/// Build the active runtime for the Windows pack, mirroring the Python builder.
+pub fn prepare_runtime(paths: &AppPaths, selection: &PrepareSelection) -> Result<RuntimePlan> {
+    prepare_runtime_with_pack(paths, selection, crate::paths::WINDOWS_RUNTIME_PACK)
+}
+
+/// Build the active runtime for an explicit engine pack.
+pub fn prepare_runtime_with_pack(
+    paths: &AppPaths,
+    selection: &PrepareSelection,
+    runtime_pack: &str,
+) -> Result<RuntimePlan> {
+    prepare_runtime_with_layout(paths, selection, runtime_pack, None)
+}
+
+/// Build the active runtime.
+///
+/// `runtime_layout_root` moves the active tree (not the visible
+/// `merged_runtime/zapret` copy) to a path the engine can still read after
+/// dropping privileges. Linux passes `/var/cache/zapret` or the XDG cache here.
+pub fn prepare_runtime_with_layout(
+    paths: &AppPaths,
+    selection: &PrepareSelection,
+    runtime_pack: &str,
+    runtime_layout_root: Option<&Path>,
+) -> Result<RuntimePlan> {
+    let layout_root = runtime_layout_root.unwrap_or(&paths.merged_runtime_dir);
+    cleanup_inactive_runtimes(layout_root);
+    if layout_root != paths.merged_runtime_dir {
+        cleanup_inactive_runtimes(&paths.merged_runtime_dir);
+    }
+    let active_root = next_active_runtime_dir(layout_root)?;
+    let base_root = paths.zapret_runtime(runtime_pack);
+
+    if base_root.exists() {
+        copy_tree_filtered(&base_root, &active_root)?;
+    } else {
+        copy_tree_filtered(&selection.bundle_root, &active_root)?;
+    }
+
+    let lists_target = active_root.join("lists");
+    for folder in ["lists", "bin", "lua", "utils"] {
+        let target = active_root.join(folder);
+        std::fs::create_dir_all(&target).map_err(|error| CoreError::io(&target, error))?;
+    }
+
+    let bundles = get_zapret_bundles_for_pack(paths, runtime_pack, true);
+    for bundle in &bundles {
+        if bundle.id != "base" {
+            overlay_bundle_runtime(&active_root, &bundle.path)?;
+        }
+        let lists_source = bundle.path.join("lists");
+        if lists_source.exists() {
+            merge_lists_into_target(&lists_target, &lists_source)?;
+        }
+    }
+
+    apply_selected_service_rules(paths, &active_root, &selection.service_ids)?;
+
+    let selected_script = selection.bundle_root.join(&selection.script_name);
+    let selected_script_copied = if selected_script.is_file() {
+        let Some(file_name) = selected_script.file_name() else {
+            return Err(CoreError::InvalidInput(
+                "selected script has no file name".into(),
+            ));
+        };
+        copy_file(&selected_script, &active_root.join(file_name))?;
+        true
+    } else {
+        false
+    };
+
+    apply_user_collection_overrides(paths, &lists_target)?;
+    let hosts_entries = collect_mod_hosts_entries(paths, &selection.service_ids);
+    materialize_visible_runtime(paths, &active_root)?;
+
+    let files = collect_files(&active_root)?;
+    Ok(RuntimePlan {
+        active_root,
+        merged_root: paths.merged_runtime_dir.join("zapret"),
+        selected_bundle_root: selection.bundle_root.clone(),
+        selected_bundle_id: selection.bundle_id.clone(),
+        selected_script_name: selection.script_name.clone(),
+        selected_script: Some(selected_script),
+        selected_script_copied,
+        bundles,
+        service_ids: service_rules::effective_service_ids(&selection.service_ids),
+        hosts_entries,
+        files,
+    })
+}
+
+/// Bridge used by `zen-py`: paths and settings arrive as JSON strings.
+pub fn prepare_runtime_json(paths_json: &str, settings_json: &str) -> Result<String> {
+    prepare_runtime_json_with_pack(
+        paths_json,
+        settings_json,
+        crate::paths::WINDOWS_RUNTIME_PACK,
+        None,
+    )
+}
+
+/// Platform-aware bridge: the caller (the PyO3 wrapper or the sidecar) names
+/// the engine pack and, on Linux, the cache root the engine must be able to
+/// read after dropping privileges.
+pub fn prepare_runtime_json_with_pack(
+    paths_json: &str,
+    settings_json: &str,
+    runtime_pack: &str,
+    runtime_layout_root: Option<&Path>,
+) -> Result<String> {
+    let paths: AppPaths = serde_json::from_str(paths_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| CoreError::InvalidInput(format!("invalid paths JSON: {error}")))?;
+    let selection = PrepareSelection::from_settings_json(&paths, settings_json)?;
+    let plan = prepare_runtime_with_layout(&paths, &selection, runtime_pack, runtime_layout_root)?;
+    serde_json::to_string(&plan)
+        .map_err(|error| CoreError::InvalidInput(format!("cannot serialize plan: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignored_names_match_the_python_filter() {
+        assert!(is_ignored_name(".git"));
+        assert!(is_ignored_name("__pycache__"));
+        assert!(is_ignored_name("module.pyc"));
+        assert!(is_ignored_name("module.PYO"));
+        assert!(!is_ignored_name("general.bat"));
+        assert!(!is_ignored_name("list-general.txt"));
+    }
+
+    #[test]
+    fn missing_settings_use_base_runtime_and_general_script() {
+        let paths = AppPaths::portable("/tmp/zapret-zen");
+        let selection =
+            PrepareSelection::from_settings_json(&paths, r#"{"selected_service_ids":[]}"#)
+                .expect("selection");
+        assert_eq!(selection.bundle_root, paths.base_zapret_runtime());
+        assert_eq!(selection.script_name, "general.bat");
+        assert!(selection.service_ids.is_empty());
+    }
+
+    #[test]
+    fn hosts_key_collapses_whitespace_and_case() {
+        assert_eq!(hosts_key("  1.2.3.4\tExample.COM "), "1.2.3.4 example.com");
+    }
+
+    #[test]
+    fn the_platform_pack_selects_the_base_runtime() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("zen-runtime-pack-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = AppPaths::portable(&root);
+        for (pack, engine) in [
+            (crate::paths::WINDOWS_RUNTIME_PACK, "winws2.exe"),
+            (crate::paths::LINUX_RUNTIME_PACK, "nfqws2"),
+        ] {
+            let base = paths.zapret_runtime(pack);
+            for folder in ["bin", "lists", "lua", "utils"] {
+                std::fs::create_dir_all(base.join(folder)).unwrap();
+            }
+            std::fs::write(
+                base.join("general.bat"),
+                "\"%BIN%winws2.exe\" --wf-tcp-out=80 --new\n",
+            )
+            .unwrap();
+            std::fs::write(base.join("bin").join(engine), b"").unwrap();
+        }
+
+        let selection = PrepareSelection {
+            bundle_root: paths.zapret_runtime(crate::paths::LINUX_RUNTIME_PACK),
+            bundle_id: "base".into(),
+            script_name: "general.bat".into(),
+            service_ids: Vec::new(),
+        };
+        let plan = prepare_runtime_with_pack(&paths, &selection, crate::paths::LINUX_RUNTIME_PACK)
+            .expect("linux runtime");
+        assert!(plan.active_root.join("bin").join("nfqws2").is_file());
+        assert!(!plan.active_root.join("bin").join("winws2.exe").exists());
+        assert_eq!(
+            plan.bundles.last().map(|bundle| bundle.path.clone()),
+            Some(paths.zapret_runtime(crate::paths::LINUX_RUNTIME_PACK))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

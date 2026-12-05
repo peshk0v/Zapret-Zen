@@ -1,0 +1,487 @@
+//! Windows implementation.
+//!
+//! Deliberately command-line based (`tasklist`, `taskkill`, `sc`, `netsh`,
+//! `schtasks`) to stay behaviour-compatible with the Python build during the
+//! migration. A later stage can replace these with `windows-sys` calls one
+//! implementation at a time, without touching the traits or callers.
+
+use std::collections::HashMap;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
+use zen_core::hosts;
+
+use crate::traits::{
+    Autostart, CaptureFirewall, ChildHandle, Firewall, FirewallRule, HostsFile,
+    PlatformCapabilities, PlatformError, PlatformSystem, ProcessControl, Result, ServiceControl,
+    SpawnSpec,
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+const ZAPRET_DRIVER_SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
+const AUTOSTART_TASK: &str = "ZapretZen";
+
+/// Job Object that keeps every child process tied to this core process.
+///
+/// The handle is stored as an integer so [`WindowsSystem`] stays `Send + Sync`;
+/// it is only touched through Win32 calls. `KILL_ON_JOB_CLOSE` makes the OS
+/// terminate the whole tree when the sidecar exits or crashes, which is the
+/// behaviour `_WindowsJob` provides in `services/components.py`.
+struct JobObject {
+    handle: isize,
+}
+
+impl JobObject {
+    fn new() -> Self {
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Self { handle: 0 };
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+        }
+        Self {
+            handle: handle as isize,
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        self.handle != 0
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.handle as HANDLE
+    }
+
+    fn assign(&self, process: HANDLE) {
+        if !self.is_valid() {
+            return;
+        }
+        unsafe {
+            AssignProcessToJobObject(self.raw(), process);
+        }
+    }
+}
+
+impl Drop for JobObject {
+    fn drop(&mut self) {
+        if self.is_valid() {
+            unsafe {
+                CloseHandle(self.raw());
+            }
+        }
+    }
+}
+
+pub struct WindowsSystem {
+    children: Mutex<HashMap<u32, Child>>,
+    job: JobObject,
+}
+
+impl WindowsSystem {
+    pub fn new() -> Self {
+        Self {
+            children: Mutex::new(HashMap::new()),
+            job: JobObject::new(),
+        }
+    }
+
+    fn children(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Child>> {
+        self.children
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn run(&self, program: &str, args: &[&str]) -> Result<Output> {
+        let mut command = Command::new(program);
+        command.args(args).creation_flags(CREATE_NO_WINDOW);
+        command.output().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                PlatformError::NotFound(program.to_string())
+            } else {
+                PlatformError::Io(error)
+            }
+        })
+    }
+
+    fn run_checked(&self, program: &str, args: &[&str]) -> Result<Output> {
+        let output = self.run(program, args)?;
+        if output.status.success() {
+            Ok(output)
+        } else {
+            Err(PlatformError::CommandFailed {
+                command: format!("{program} {}", args.join(" ")),
+                code: output.status.code().unwrap_or(-1),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            })
+        }
+    }
+
+    fn pid_running(&self, pid: u32) -> bool {
+        let filter = format!("PID eq {pid}");
+        let Ok(output) = self.run("tasklist", &["/NH", "/FI", &filter]) else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.split_whitespace()
+            .any(|token| token == pid.to_string())
+    }
+
+    /// Driver services that WinDivert / zapret may leave behind.
+    pub fn driver_service_names() -> &'static [&'static str] {
+        &ZAPRET_DRIVER_SERVICES
+    }
+}
+
+impl Default for WindowsSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProcessControl for WindowsSystem {
+    fn spawn(&self, spec: &SpawnSpec) -> Result<ChildHandle> {
+        let mut command = Command::new(&spec.program);
+        command.args(&spec.args);
+        if let Some(cwd) = &spec.cwd {
+            command.current_dir(cwd);
+        }
+        for (key, value) in &spec.env {
+            command.env(key, value);
+        }
+        let mut flags = CREATE_NO_WINDOW;
+        if spec.new_process_group {
+            flags |= DETACHED_PROCESS;
+        }
+        command.creation_flags(flags);
+
+        match &spec.stdout_log {
+            Some(path) => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)?;
+                let stderr = file.try_clone()?;
+                command
+                    .stdout(Stdio::from(file))
+                    .stderr(Stdio::from(stderr));
+            }
+            None => {
+                command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+            }
+        }
+
+        let child = command.spawn().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                PlatformError::NotFound(spec.program.display().to_string())
+            } else {
+                PlatformError::Io(error)
+            }
+        })?;
+        let pid = child.id();
+        self.job.assign(child.as_raw_handle());
+        self.children().insert(pid, child);
+        Ok(ChildHandle { pid })
+    }
+
+    fn is_alive(&self, child: &ChildHandle) -> bool {
+        let mut children = self.children();
+        let exited = match children.get_mut(&child.pid) {
+            Some(process) => matches!(process.try_wait(), Ok(Some(_))),
+            None => return self.pid_running(child.pid),
+        };
+        if exited {
+            children.remove(&child.pid);
+            false
+        } else {
+            true
+        }
+    }
+
+    fn terminate(&self, child: &ChildHandle, _grace: Duration) -> Result<()> {
+        if let Some(mut process) = self.children().remove(&child.pid) {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+        // Also kill descendants: winws2 may spawn helper processes.
+        let pid = child.pid.to_string();
+        match self.run("taskkill", &["/PID", &pid, "/F", "/T"]) {
+            Ok(_) => Ok(()),
+            Err(PlatformError::NotFound(_)) => Ok(()),
+            Err(error) => {
+                if self.pid_running(child.pid) {
+                    Err(error)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    fn image_running(&self, image: &str) -> Result<bool> {
+        let filter = format!("IMAGENAME eq {image}");
+        let Ok(output) = self.run("tasklist", &["/NH", "/FI", &filter]) else {
+            return Ok(false);
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let wanted = image.to_ascii_lowercase();
+        for line in text.lines() {
+            let mut fields = line.split_whitespace();
+            let Some(name) = fields.next() else {
+                continue;
+            };
+            let Some(pid) = fields.next() else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case(&wanted) && pid.parse::<u32>().is_ok() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn kill_image(&self, image: &str) -> Result<()> {
+        match self.run("taskkill", &["/IM", image, "/F", "/T"]) {
+            Ok(_) => Ok(()),
+            // "not found" is the normal case when nothing is running.
+            Err(PlatformError::NotFound(_)) => Ok(()),
+            Err(PlatformError::CommandFailed { .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl ServiceControl for WindowsSystem {
+    fn service_exists(&self, name: &str) -> bool {
+        matches!(self.run("sc", &["query", name]), Ok(output) if output.status.success())
+    }
+
+    fn service_state(&self, name: &str) -> Result<String> {
+        let output = self.run("sc", &["query", name])?;
+        if !output.status.success() {
+            return Ok(String::new());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if !line.contains("STATE") {
+                continue;
+            }
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 4 {
+                return Ok(parts[3].to_string());
+            }
+        }
+        Ok(String::new())
+    }
+
+    fn service_image_path(&self, name: &str) -> Result<Option<String>> {
+        let output = self.run("sc", &["qc", name])?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if !line.contains("BINARY_PATH_NAME") {
+                continue;
+            }
+            let value = line
+                .split_once(':')
+                .map(|(_, rest)| rest)
+                .unwrap_or("")
+                .trim();
+            return Ok(Some(value.trim_matches('"').to_string()));
+        }
+        Ok(None)
+    }
+
+    fn stop_service(&self, name: &str) -> Result<()> {
+        let output = self.run("sc", &["stop", name])?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(PlatformError::CommandFailed {
+            command: format!("sc stop {name}"),
+            code: output.status.code().unwrap_or(-1),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        })
+    }
+
+    fn delete_service(&self, name: &str) -> Result<()> {
+        let output = self.run("sc", &["delete", name])?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(PlatformError::CommandFailed {
+            command: format!("sc delete {name}"),
+            code: output.status.code().unwrap_or(-1),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        })
+    }
+}
+
+impl Firewall for WindowsSystem {
+    fn rule_exists(&self, name: &str) -> Result<bool> {
+        let filter = format!("name={name}");
+        let output = self.run(
+            "netsh",
+            &["advfirewall", "firewall", "show", "rule", &filter],
+        )?;
+        Ok(output.status.success())
+    }
+
+    fn add_rule(&self, rule: &FirewallRule) -> Result<()> {
+        let name = format!("name={}", rule.name);
+        let direction = format!("dir={}", rule.direction);
+        let action = format!("action={}", rule.action);
+        let protocol = format!("protocol={}", rule.protocol);
+        let ports = format!("remoteport={}", rule.remote_ports);
+        self.run_checked(
+            "netsh",
+            &[
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                &name,
+                &direction,
+                &action,
+                &protocol,
+                &ports,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn delete_rule(&self, name: &str) -> Result<()> {
+        let name = format!("name={name}");
+        self.run_checked(
+            "netsh",
+            &["advfirewall", "firewall", "delete", "rule", &name],
+        )?;
+        Ok(())
+    }
+}
+
+impl HostsFile for WindowsSystem {
+    fn hosts_path(&self) -> PathBuf {
+        hosts::system_hosts_path()
+    }
+
+    fn read_hosts(&self) -> Result<String> {
+        let path = self.hosts_path();
+        match std::fs::read_to_string(&path) {
+            Ok(content) => Ok(content),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(PlatformError::Io(error)),
+        }
+    }
+
+    fn write_hosts(&self, content: &str) -> Result<()> {
+        std::fs::write(self.hosts_path(), content)?;
+        Ok(())
+    }
+}
+
+impl Autostart for WindowsSystem {
+    fn is_autostart_enabled(&self) -> Result<bool> {
+        let output = self.run("schtasks", &["/Query", "/TN", AUTOSTART_TASK])?;
+        Ok(output.status.success())
+    }
+
+    fn set_autostart(&self, enabled: bool, command: &str) -> Result<bool> {
+        if enabled {
+            self.run_checked(
+                "schtasks",
+                &[
+                    "/Create",
+                    "/F",
+                    "/SC",
+                    "ONLOGON",
+                    "/TN",
+                    AUTOSTART_TASK,
+                    "/TR",
+                    command,
+                    "/RL",
+                    "HIGHEST",
+                    "/IT",
+                ],
+            )?;
+        } else {
+            let _ = self.run("schtasks", &["/Delete", "/F", "/TN", AUTOSTART_TASK]);
+        }
+        self.is_autostart_enabled()
+    }
+}
+
+/// Windows takes capture ports from `--wf-*` inside `argv`, so the netfilter
+/// capture trait is a no-op here.
+impl CaptureFirewall for WindowsSystem {}
+
+impl PlatformSystem for WindowsSystem {
+    fn name(&self) -> &'static str {
+        "windows"
+    }
+
+    fn is_elevated(&self) -> bool {
+        matches!(self.run("net", &["session"]), Ok(output) if output.status.success())
+    }
+
+    fn capabilities(&self) -> PlatformCapabilities {
+        PlatformCapabilities {
+            runtime_pack: zen_core::paths::WINDOWS_RUNTIME_PACK,
+            engine: zen_core::command::WINWS2_EXE,
+            capture: "windivert",
+            supports_system_service: true,
+            supports_user_autostart: true,
+        }
+    }
+}
+
+/// Path helper used by diagnostics and tests.
+pub fn exists(path: impl AsRef<Path>) -> bool {
+    path.as_ref().exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_reports_windows() {
+        let system = WindowsSystem::new();
+        assert_eq!(system.name(), "windows");
+    }
+
+    #[test]
+    fn hosts_path_points_into_system32() {
+        let system = WindowsSystem::new();
+        let path = system.hosts_path();
+        assert!(path.to_string_lossy().to_lowercase().contains("system32"));
+        assert!(path.ends_with("hosts"));
+    }
+}

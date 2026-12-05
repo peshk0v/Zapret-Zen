@@ -1,0 +1,527 @@
+"""Мост к нативному ядру ``zapret_zen_core``.
+
+Модуль импортируется лениво и никогда не пробрасывает ``ImportError`` наружу:
+пока Rust-ядро не собрано, :func:`available` возвращает ``False``, а обёртки
+возвращают ``None`` либо результат переданного ``fallback``. Благодаря этому
+импорт безопасен и в собранном, и в «чистом» окружении.
+
+Rust-путь разрешается переменной окружения ``ZAPRET_ZEN_CORE``: ``rust``
+включает его (если модуль собран), ``python`` принудительно выключает, а без
+переменной пакетная сборка использует нативное ядро при его наличии. Запуск
+из исходников без переменной остаётся на Python-реализации
+(``docs/rust-core-migration.md``, раздел 5). Сама проверка доступности модуля
+от флага не зависит — его печатает ``version()``.
+
+Этап 10 добавляет фасад для доменных функций этапов 8–9 (tg-ws-proxy,
+диагностика, автотюн, моды, обновления). Каждая обёртка сохраняет контракт
+``_invoke`` + ``fallback`` и возвращает ``None`` (или ``False``), когда Rust-путь
+выключен или модуль устарел.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import importlib
+import json
+import os
+from collections.abc import Callable, Mapping
+from typing import Any
+
+ENV_FLAG = "ZAPRET_ZEN_CORE"
+RUST_VALUE = "rust"
+
+_module: Any = None
+_resolved = False
+
+
+def _native_module() -> Any:
+    """Импортировать модуль один раз; ``None``, если он не собран."""
+    global _module, _resolved
+    if not _resolved:
+        try:
+            _module = importlib.import_module("zapret_zen_core")
+        except Exception:  # noqa: BLE001 - битый .pyd тоже не должен ломать UI
+            _module = None
+        _resolved = True
+    return _module
+
+
+def available() -> bool:
+    """Собран ли нативный модуль и импортируется ли он."""
+    return _native_module() is not None
+
+
+def version() -> str | None:
+    """Версия нативного ядра или ``None``, если модуль недоступен."""
+    module = _native_module()
+    if module is None:
+        return None
+    value = getattr(module, "__version__", None)
+    return str(value) if value else None
+
+
+def enabled() -> bool:
+    """Разрешён ли Rust-путь: флаг ``ZAPRET_ZEN_CORE`` и собранный модуль.
+
+    ``ZAPRET_ZEN_CORE=python`` принудительно выключает Rust, ``rust`` включает
+    его (если модуль собран). Без флага пакетная сборка использует нативное
+    ядро, если оно доступно; запуск из исходников остаётся на Python, пока
+    флаг не задан явно. Значения, отличные от ``rust``/``python``, выключают.
+    """
+    value = os.environ.get(ENV_FLAG, "").strip().lower()
+    if value == "python":
+        return False
+    if value == RUST_VALUE:
+        return available()
+    if value:
+        return False
+    # Без флага: packaged-сборка идёт на Rust, если модуль собран.
+    try:
+        from zapret_zen.runtime_env import is_packaged_runtime
+
+        return is_packaged_runtime() and available()
+    except Exception:  # noqa: BLE001 - старт UI не должен падать из-за проверки
+        return False
+
+
+def _invoke(
+    name: str,
+    args: tuple[Any, ...],
+    fallback: Callable[[], Any] | None,
+) -> Any:
+    """Вызвать функцию нативного модуля; при любой проблеме — fallback."""
+    if enabled():
+        module = _native_module()
+        function = getattr(module, name, None)
+        if function is not None:
+            try:
+                return function(*args)
+            except Exception:  # noqa: BLE001 - паритет важнее падения UI
+                pass
+    if fallback is not None:
+        return fallback()
+    return None
+
+
+def parse_strategy(
+    text: str,
+    variables: Mapping[str, str],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Аргументы ``winws2.exe`` из ``.bat`` (``StrategyCommand.argv``)."""
+    return _invoke("parse_strategy", (text, dict(variables)), fallback)
+
+
+def merge_lists(
+    filename: str,
+    existing: list[str],
+    incoming: list[str],
+    opposite: list[str] | None = None,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Слияние списка с учётом конфликтной таблицы ``list-*``/``ipset-*``."""
+    return _invoke(
+        "merge_lists",
+        (filename, list(existing), list(incoming), list(opposite or ())),
+        fallback,
+    )
+
+
+def normalize_domain(
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Нормализация пользовательского домена (``FilesManager._normalize_domain``)."""
+    return _invoke("normalize_domain", (value,), fallback)
+
+
+def normalize_ip(
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Нормализация IP/подсети (``FilesManager._normalize_ip``)."""
+    return _invoke("normalize_ip", (value,), fallback)
+
+
+def subtract_port_ranges(
+    value: str,
+    excluded: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Диапазоны портов минус исключённые, в компактной записи ``a,b-c``."""
+    return _invoke("subtract_port_ranges", (value, excluded), fallback)
+
+
+def exclude_udp_ports(
+    args: list[str],
+    excluded: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Переписать ``--wf-udp*``/``--filter-udp`` с учётом исключённых портов."""
+    return _invoke("exclude_udp_ports", (list(args), excluded), fallback)
+
+
+def apply_hosts_block(
+    content: str,
+    entries: list[str],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Заменить управляемый блок в ``hosts``, сохранив остальное содержимое."""
+    return _invoke("apply_hosts_block", (content, list(entries)), fallback)
+
+
+def action_source(
+    action: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Подсистема ошибки действия (``backend_worker._action_error_source``)."""
+    return _invoke("action_source", (action,), fallback)
+
+
+def settings_load_json(
+    path: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Настройки после миграций ``SettingsManager.load()`` как JSON-строка.
+
+    Возвращает ``None``, если Rust-путь выключен, модуль не собран или вызов
+    упал: вызывающая сторона обязана откатиться на Python.
+    """
+    return _invoke("settings_load_json", (str(path),), fallback)
+
+
+def settings_save_json(
+    path: str,
+    payload: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Записать полный объект настроек; возвращает предупреждения текстом.
+
+    ``None`` означает, что Rust-путь недоступен или запись не удалась и нужен
+    Python-fallback.
+    """
+    return _invoke("settings_save_json", (str(path), payload), fallback)
+
+
+def _python_default_settings() -> dict[str, Any]:
+    """Значения по умолчанию из dataclass ``AppSettings`` (Python-путь)."""
+    from zapret_zen.domain.models import AppSettings
+
+    values: dict[str, Any] = {}
+    for item in dataclasses.fields(AppSettings):
+        if item.default is not dataclasses.MISSING:
+            values[item.name] = copy.deepcopy(item.default)
+        elif item.default_factory is not dataclasses.MISSING:
+            values[item.name] = copy.deepcopy(item.default_factory())
+    return values
+def default_settings(
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Настройки по умолчанию как dict; Python-путь используется при отказе."""
+    payload = _invoke("default_settings_json", (), None)
+    if isinstance(payload, str):
+        try:
+            value = json.loads(payload)
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            return value
+    if fallback is not None:
+        result = fallback()
+        return result if isinstance(result, dict) else _python_default_settings()
+    return _python_default_settings()
+
+
+def serialize_paths(paths: Any, settings: Mapping[str, Any] | None = None) -> str:
+    """``AppPaths`` (and optional settings) as the JSON string Rust expects.
+
+    Path fields become strings; booleans stay booleans so ``AppPaths``
+    deserializes on the Rust side. ``settings`` is embedded under its own key
+    and is only read where the caller needs it (for example ``tg_proxy_host``
+    when a collection value is managed).
+    """
+    payload: dict[str, Any] = {}
+    for item in dataclasses.fields(paths):
+        value = getattr(paths, item.name)
+        payload[item.name] = value if isinstance(value, bool) else str(value)
+    if settings:
+        payload["settings"] = dict(settings)
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def prepare_runtime(
+    paths_json: str,
+    settings_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Build the active runtime; returns the JSON plan or ``None`` on refusal."""
+    return _invoke("prepare_runtime", (paths_json, settings_json), fallback)
+
+
+def compose_command(
+    paths_json: str,
+    settings_json: str,
+    script_name: str,
+    dialect: str,
+    options_json: str = "{}",
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Compile a zapret2 strategy into the JSON command plan.
+
+    The plan contains ``executable``, ``argv``, ``capture`` and ``warnings``.
+    ``None`` means the Rust path is disabled, the module is stale, or the call
+    failed; the caller must use its Python implementation.
+    """
+    return _invoke(
+        "compose_command",
+        (paths_json, settings_json, str(script_name), str(dialect), options_json),
+        fallback,
+    )
+
+
+def serialize_settings(settings: Any) -> str:
+    """Serialize an ``AppSettings`` dataclass (or mapping) for the Rust core."""
+    if dataclasses.is_dataclass(settings):
+        payload = dataclasses.asdict(settings)
+    elif isinstance(settings, Mapping):
+        payload = dict(settings)
+    else:
+        payload = dict(vars(settings))
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def read_collection(
+    paths_json: str,
+    kind: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Layered collection values (``FilesManager.read_collection``)."""
+    return _invoke("read_collection", (paths_json, str(kind)), fallback)
+
+
+def write_collection(
+    paths_json: str,
+    kind: str,
+    values: list[str],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Replace a collection; returns the resulting values on success."""
+    return _invoke("write_collection", (paths_json, str(kind), list(values)), fallback)
+
+
+def add_collection_values(
+    paths_json: str,
+    kind: str,
+    raw_text: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Append raw text values; returns the resulting collection."""
+    return _invoke(
+        "add_collection_values", (paths_json, str(kind), str(raw_text)), fallback
+    )
+
+
+def remove_collection_value(
+    paths_json: str,
+    kind: str,
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Remove one value; returns the resulting collection."""
+    return _invoke(
+        "remove_collection_value", (paths_json, str(kind), str(value)), fallback
+    )
+
+
+def rebuild_materialized_collections(
+    paths_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> bool | None:
+    """Rebuild ``merged_runtime/_materialized_lists``; ``True`` on success."""
+    return _invoke("rebuild_materialized_collections", (paths_json,), fallback)
+
+
+# ---------------------------------------------------------------------------
+# Domain facade: tg-ws-proxy, diagnostics, autotune, mods, updates
+# ---------------------------------------------------------------------------
+
+
+def tg_proxy_argv_json(
+    settings_json: str,
+    log_file: str | None = None,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """``tg-ws-proxy-rs`` argv as JSON: ``{secret, args, warnings}``.
+
+    Mirrors ``tg_proxy::build_argv``. ``None`` means the Rust path is off, the
+    module is stale, or the call failed; the caller must use its Python builder.
+    """
+    return _invoke("tg_proxy_argv_json", (str(settings_json), log_file), fallback)
+
+
+def tg_proxy_connect_links(
+    host: str,
+    port: int,
+    secret: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """``tg://proxy?…`` and ``https://t.me/…`` links with the ``dd`` prefix."""
+    return _invoke(
+        "tg_proxy_connect_links", (str(host), int(port), str(secret)), fallback
+    )
+
+
+def tg_proxy_normalize_secret(
+    raw: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> tuple[str, str | None] | None:
+    """Normalize a raw proxy secret; returns ``(secret, warning)``."""
+    result = _invoke("tg_proxy_normalize_secret", (str(raw),), fallback)
+    if result is None:
+        return None
+    secret, warning = result
+    return str(secret), (str(warning) if warning is not None else None)
+
+
+def diagnostics_aggregate_json(
+    entries_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Fold ``(target, status)`` rows into the diagnostics aggregate JSON."""
+    return _invoke("diagnostics_aggregate_json", (str(entries_json),), fallback)
+
+
+def diagnostics_build_result(
+    aggregate_json: str,
+    all_targets_json: str,
+    ws_mode: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Diagnostics result object for one strategy run, as JSON."""
+    return _invoke(
+        "diagnostics_build_result",
+        (str(aggregate_json), str(all_targets_json), str(ws_mode)),
+        fallback,
+    )
+
+
+def compare_versions(
+    left: str,
+    right: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> int | None:
+    """Return ``-1``, ``0`` or ``1`` when comparing two version strings."""
+    result = _invoke("compare_versions", (str(left), str(right)), fallback)
+    return None if result is None else int(result)
+
+
+def autotune_decide_json(
+    bridges_json: str,
+    direct_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """``decide_tuning`` over bridge/direct probe rows, as JSON."""
+    return _invoke(
+        "autotune_decide_json", (str(bridges_json), str(direct_json)), fallback
+    )
+
+
+def mods_normalize_index_json(
+    raw_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Normalize a raw mods index payload; entries as JSON."""
+    return _invoke("mods_normalize_index_json", (str(raw_json),), fallback)
+
+
+def mods_validate_relative_path(
+    relative_path: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> bool | None:
+    """``True`` for a safe mod-relative path, ``False`` for a rejected one.
+
+    The native function returns ``()`` and raises on an invalid path, so the
+    generic :func:`_invoke` cannot tell success from refusal; the check is done
+    here explicitly. ``None`` (or the ``fallback`` result) when the Rust path is
+    off or the module is stale.
+    """
+    if enabled():
+        module = _native_module()
+        function = getattr(module, "mods_validate_relative_path", None)
+        if function is not None:
+            try:
+                function(str(relative_path))
+                return True
+            except Exception:  # noqa: BLE001 - отказ валидации = False, не падение UI
+                return False
+    if fallback is not None:
+        return fallback()
+    return None
+
+
+def update_version_key(
+    version: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[int] | None:
+    """``_version_key(version)`` for release ordering."""
+    result = _invoke("update_version_key", (str(version),), fallback)
+    if result is None:
+        return None
+    return [int(part) for part in result]
+
+
+def normalize_release_entries_json(
+    payload_json: str,
+    include_prerelease: bool = False,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Normalize GitHub release entries (``_normalize_release_entries``) as JSON."""
+    return _invoke(
+        "normalize_release_entries_json",
+        (str(payload_json), bool(include_prerelease)),
+        fallback,
+    )
+
+
+def check_updates_rows_json(
+    current_version: str,
+    app_release_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """``check_updates`` rows for the application, as JSON."""
+    return _invoke(
+        "check_updates_rows_json",
+        (str(current_version), str(app_release_json)),
+        fallback,
+    )

@@ -1,0 +1,12 @@
+[package]
+name = "zen-core"
+description = "Platform-independent domain logic for Zapret Zen: settings, runtime layout, list merging, strategy parsing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

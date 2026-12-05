@@ -1340,6 +1340,16 @@ def _handle_silent_update_mods(context, payload, emit_progress):
 
 
 class BackendWorkerClient(QObject):
+    """Execute backend actions on the Python worker or the Rust sidecar.
+
+    Default behaviour is unchanged: a multiprocessing worker started in
+    ``__init__``. With ``ZAPRET_ZEN_CORE=rust`` and an available
+    ``zapret-zen-core`` binary, requests go to the sidecar instead; if the
+    sidecar cannot start or dies, the client fails over to a lazily created
+    Python worker so no request is silently dropped. ``ZAPRET_ZEN_CORE=python``
+    (or any value except ``rust``) forces the Python worker.
+    """
+
     task_finished = Signal(dict)
     task_failed = Signal(dict)
     task_progress = Signal(dict)
@@ -1350,20 +1360,67 @@ class BackendWorkerClient(QObject):
         bootstrap_tasks: list[tuple[str, dict[str, Any] | None]] | None = None,
     ) -> None:
         super().__init__(parent)
+        self._bootstrap_tasks = list(bootstrap_tasks or [])
+        self._cancel_paths: dict[str, str] = {}
+        self._task_queue = None
+        self._result_queue = None
+        self._process = None
+        self._python_started = False
+        self._sidecar = None
+
+        if _sidecar_requested():
+            self._sidecar = _create_sidecar(on_progress=self._on_sidecar_progress)
+        if self._sidecar is None:
+            # No Rust sidecar: keep the historical behaviour exactly.
+            self._start_python_worker()
+
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(40)
+        self._poll_timer.timeout.connect(self._poll_results)
+        self._poll_timer.start()
+
+    # -- backends ---------------------------------------------------------
+
+    def _start_python_worker(self) -> None:
+        """Create the multiprocessing worker and replay bootstrap tasks."""
         ctx = mp.get_context("spawn")
         self._task_queue = ctx.Queue()
         self._result_queue = ctx.Queue()
         # Enqueue bootstrap tasks before any other submit can land: FIFO
         # guarantees the worker executes them first thing after boot.
-        for action, payload in bootstrap_tasks or []:
+        for action, payload in self._bootstrap_tasks:
             self._task_queue.put({"id": uuid.uuid4().hex, "action": action, "payload": dict(payload or {})})
+        self._bootstrap_tasks = []
         self._process = ctx.Process(target=_worker_main, args=(self._task_queue, self._result_queue), daemon=True)
         self._process.start()
-        self._cancel_paths: dict[str, str] = {}
-        self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(40)
-        self._poll_timer.timeout.connect(self._poll_results)
-        self._poll_timer.start()
+        self._python_started = True
+
+    def _on_sidecar_progress(self, message: dict[str, Any]) -> None:
+        self.task_progress.emit(message)
+
+    def _failover_to_python(self) -> None:
+        """Drop a dead sidecar and switch to the Python worker (once)."""
+        sidecar = self._sidecar
+        self._sidecar = None
+        if sidecar is not None:
+            try:
+                sidecar.shutdown()
+            except Exception:
+                pass
+        self._start_python_worker()
+
+    def _ensure_python_worker(self) -> None:
+        if not self._python_started:
+            self._start_python_worker()
+
+    def _submit_python(self, task_id: str, action: str, payload: dict[str, Any]) -> None:
+        self._task_queue.put({"id": task_id, "action": action, "payload": payload})
+
+    def _sidecar_submit(self, task_id: str, action: str, payload: dict[str, Any]) -> None:
+        """Send one request through the sidecar, pinning the caller's task id."""
+        self._sidecar.submit(action, payload, task_id=task_id)
+
+    # -- public API -------------------------------------------------------
 
     def submit(self, action: str, payload: dict[str, Any] | None = None) -> str:
         task_id = uuid.uuid4().hex
@@ -1377,10 +1434,28 @@ class BackendWorkerClient(QObject):
                 pass
             self._cancel_paths[task_id] = cancel_path
             task_payload["cancel_path"] = cancel_path
-        self._task_queue.put({"id": task_id, "action": action, "payload": task_payload})
+        if self._sidecar is not None:
+            if self._sidecar.available:
+                try:
+                    self._sidecar_submit(task_id, action, task_payload)
+                    return task_id
+                except Exception:
+                    pass
+            # The sidecar is gone: fail over and keep the request.
+            self._failover_to_python()
+            self._submit_python(task_id, action, task_payload)
+            return task_id
+        self._ensure_python_worker()
+        self._submit_python(task_id, action, task_payload)
         return task_id
 
     def cancel(self, task_id: str) -> None:
+        if self._sidecar is not None:
+            try:
+                self._sidecar.cancel(task_id)
+            except Exception:
+                pass
+            return
         cancel_path = self._cancel_paths.get(task_id)
         if not cancel_path:
             return
@@ -1391,42 +1466,94 @@ class BackendWorkerClient(QObject):
             pass
 
     def _poll_results(self) -> None:
+        if self._sidecar is not None:
+            self._drain_sidecar()
+            if self._sidecar is not None and self._sidecar.at_eof():
+                # Reader hit EOF: pending requests already failed; new ones go
+                # to the Python worker.
+                self._failover_to_python()
+        if self._result_queue is not None:
+            self._drain_python()
+
+    def _drain_sidecar(self) -> None:
+        for message in self._sidecar.poll():
+            self._dispatch_message(message)
+
+    def _drain_python(self) -> None:
         while True:
             try:
                 message = self._result_queue.get_nowait()
             except queue.Empty:
                 break
-            if str(message.get("kind", "")) == "progress":
-                self.task_progress.emit(message)
-                continue
-            task_id = str(message.get("id", ""))
-            cancel_path = self._cancel_paths.pop(task_id, None)
-            if cancel_path:
-                try:
-                    if os.path.exists(cancel_path):
-                        os.remove(cancel_path)
-                except OSError:
-                    pass
-            if bool(message.get("ok")):
-                self.task_finished.emit(message)
-            else:
-                self.task_failed.emit(message)
+            self._dispatch_message(message)
+
+    def _dispatch_message(self, message: dict[str, Any]) -> None:
+        if str(message.get("kind", "")) == "progress":
+            self.task_progress.emit(message)
+            return
+        task_id = str(message.get("id", ""))
+        cancel_path = self._cancel_paths.pop(task_id, None)
+        if cancel_path:
+            try:
+                if os.path.exists(cancel_path):
+                    os.remove(cancel_path)
+            except OSError:
+                pass
+        if bool(message.get("ok")):
+            self.task_finished.emit(message)
+        else:
+            self.task_failed.emit(message)
 
     def stop(self) -> None:
-        try:
-            self._task_queue.put({"id": uuid.uuid4().hex, "action": "shutdown", "payload": {}})
-        except Exception:
-            pass
         self._poll_timer.stop()
-        if self._process.is_alive():
-            self._process.join(timeout=3)
-        if self._process.is_alive():
-            self._process.terminate()
-            self._process.join(timeout=2)
+        if self._sidecar is not None:
+            sidecar = self._sidecar
+            self._sidecar = None
+            try:
+                sidecar.shutdown()
+            except Exception:
+                pass
+        if self._task_queue is not None:
+            try:
+                self._task_queue.put({"id": uuid.uuid4().hex, "action": "shutdown", "payload": {}})
+            except Exception:
+                pass
+        if self._process is not None:
+            if self._process.is_alive():
+                self._process.join(timeout=3)
+            if self._process.is_alive():
+                self._process.terminate()
+                self._process.join(timeout=2)
 
     def request_shutdown_background(self) -> None:
-        try:
-            self._task_queue.put({"id": uuid.uuid4().hex, "action": "shutdown", "payload": {}})
-        except Exception:
-            pass
+        if self._sidecar is not None:
+            sidecar = self._sidecar
+            self._sidecar = None
+            try:
+                sidecar.request_shutdown_background()
+            except Exception:
+                pass
+        if self._task_queue is not None:
+            try:
+                self._task_queue.put({"id": uuid.uuid4().hex, "action": "shutdown", "payload": {}})
+            except Exception:
+                pass
         self._poll_timer.stop()
+
+
+def _sidecar_requested() -> bool:
+    """``ZAPRET_ZEN_CORE=rust`` opts into the sidecar; anything else stays Python."""
+    return os.environ.get("ZAPRET_ZEN_CORE", "").strip().lower() == "rust"
+
+
+def _create_sidecar(on_progress) -> Any:
+    """Try to spawn ``zapret-zen-core``; ``None`` on any failure."""
+    try:
+        from zapret_zen.services.rust_sidecar import RustSidecarTransport
+
+        return RustSidecarTransport.try_create(
+            install_root=None,
+            on_progress=on_progress,
+        )
+    except Exception:
+        return None

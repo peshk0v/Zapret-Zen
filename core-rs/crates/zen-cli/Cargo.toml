@@ -1,0 +1,16 @@
+[package]
+name = "zen-core-cli"
+description = "zapret-zen-core sidecar: newline-delimited JSON action server on stdin/stdout."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zapret-zen-core"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+zen-core.workspace = true
+zen-supervisor.workspace = true

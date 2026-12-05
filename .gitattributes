@@ -1,0 +1,7 @@
+# Shell scripts run on Linux (CI, build_nfqws2.sh); keep LF regardless of the
+# Windows checkout settings.
+*.sh text eol=lf
+
+# Rust and Python sources are normalised by their own tooling.
+*.rs text
+*.py text

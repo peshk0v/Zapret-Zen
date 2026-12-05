@@ -1,0 +1,14 @@
+{
+  "theme": "dark",
+  "language": "en",
+  "component_selection_initialized": true,
+  "tg_proxy_port": "not-a-port",
+  "tg_proxy_buf_kb": "512",
+  "notifications_enabled": "yes",
+  "pending_mod_welcome": [],
+  "update_backup_keep_count": "9",
+  "zapret_ipset_mode": 5,
+  "zapret_game_filter_mode": 7,
+  "selected_runtime_mode": "other",
+  "youtube_ws_mode": 3
+}

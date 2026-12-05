@@ -5,7 +5,7 @@ $dst = '{{DST}}'
 $launch = '{{LAUNCH}}'
 $tempRoot = '{{TEMP_ROOT}}'
 $logPath = '{{LOG_PATH}}'
-$preserve = @('data', 'mods', 'configs', 'cache', 'logs', 'backups')
+$preserve = @('data', 'mods', 'configs', 'cache', 'logs', 'backups', 'portable.flag')
 Add-Content -LiteralPath $logPath -Value ('[' + (Get-Date -Format s) + '] updater started')
 
 function Remove-PathRobust([string]$targetPath) {
@@ -100,7 +100,7 @@ if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
 # "stop"/"delete" с содержимым zapret вместо управления сервисом.
 try { sc.exe stop zapret *> $null } catch {}
 try { sc.exe delete zapret *> $null } catch {}
-foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'winws2.exe', 'winws.exe')) {
+foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'winws2.exe', 'winws.exe', 'zapret-zen-core.exe')) {
   try { taskkill /F /T /IM $image *> $null } catch {}
 }
 
@@ -146,6 +146,7 @@ if ($sourceIsStandalone -and -not (Test-InstalledStandalone $dst)) {
 
 if ($sourceIsStandalone -and -not (Test-InstalledStandalone $dst)) {
   Add-UpdateLog 'standalone validation failed, aborting relaunch to avoid broken install'
+  Remove-Item $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
   exit 2
 }
 
@@ -157,6 +158,7 @@ $qpaPlugin = Get-ChildItem -LiteralPath $dst -File -Recurse -ErrorAction Silentl
 if (-not $qpaPlugin) {
   Add-UpdateLog 'ERROR: Qt Windows platform plugin (platforms/qwindows.dll) missing after update'
   Start-Process -FilePath (Join-Path $dst 'zapret_zen.exe') -WorkingDirectory $dst
+  Remove-Item $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
   exit 3
 }
 Add-UpdateLog ('Qt platform plugin found: ' + $qpaPlugin.FullName)

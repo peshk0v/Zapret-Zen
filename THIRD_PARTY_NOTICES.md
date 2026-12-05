@@ -1,0 +1,118 @@
+# Сторонние компоненты и лицензии
+
+Этот файл перечисляет сторонние компоненты, которые входят в поставку Zapret Zen
+(и в репозиторий, и в собранный продукт), их лицензии и обязательства, которые мы
+выполняем. Полные тексты лицензий лежат в каталоге [`LICENSES/`](LICENSES/), а
+объяснение, какой файл к какому компоненту относится, — в
+[`LICENSES/NOTICE.md`](LICENSES/NOTICE.md).
+
+> [!IMPORTANT]
+> `zapret2` **не поставляется с файлом лицензии** в upstream-репозитории. Поэтому
+> мы **не называем его MIT** и не приписываем ему условия, которых у него нет:
+> авторам отдаётся атрибуция, а условия использования должны быть запрошены у
+> upstream. Подробности — в строке «zapret2» ниже.
+
+## Сводная таблица
+
+| Компонент | Что поставляем | Лицензия | Обязательства |
+| --- | --- | --- | --- |
+| **Zapret Zen** | `src/`, `core-rs/` — исходники приложения | MIT | Сохранить [`LICENSE`](LICENSE) (текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt)) |
+| **zapret2** (`winws2.exe`, `nfqws2`, Lua) | Исполняемое ядро для Windows/Linux + Lua-скрипты | Файла лицензии в upstream нет | Не называть MIT; атрибуция автору (`bol-van`), условия — запрашивать у upstream |
+| **Flowseal/zapret-discord-youtube** | Пак стратегий: `runtime/zapret-discord-youtube/` (`.bat`, `lists/`, `lua/`, `utils/`) | MIT (текст пака) | Сохранить `LICENSE.txt` пака; пометить происхождение бинарников |
+| **WinDivert** (`WinDivert.dll`, `WinDivert64.sys`) | Драйвер перехвата трафика (Windows) | LGPLv3 **или** GPLv2 (на выбор) | Текст лицензии, ссылка на исходники, без изменений |
+| **Cygwin** (`cygwin1.dll` 3.4.10) | Совместимостный слой POSIX (Windows-runtime) | GPLv3 + исключение (Cygwin special exception) | Текст лицензии и предложение исходников |
+| **tg-ws-proxy-rs** | Прокси для Telegram через WebSocket (`tg-ws-proxy`) | MIT | Уведомление об авторстве в этом файле и в разделе About |
+| **PySide6 / Qt** | GUI-библиотека | LGPLv3 | Динамическая линковка, текст лицензии, замена библиотеки пользователем |
+
+## Подробности по компонентам
+
+### Zapret Zen — MIT
+
+- **Что поставляем:** весь исходный код приложения — каталоги `src/` и `core-rs/`.
+- **Лицензия:** MIT. Полный текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt)
+  (совпадает с корневым [`LICENSE`](LICENSE)).
+- **Обязательство:** сохраняем уведомление об авторских правах и разрешение
+  (MIT требует включать их во все копии и существенные части ПО).
+- **Происхождение:** модификация проекта Zapret Hub (goshkow / klondike0x).
+
+### zapret2 (`winws2` / `nfqws2`, Lua) — лицензия не указана в upstream
+
+- **Что поставляем:** движок обхода DPI:
+  - Windows: `runtime/zapret-discord-youtube/bin/winws2.exe`;
+  - Linux: `nfqws2` (собирается `scripts/build_nfqws2.sh` из исходников upstream в
+    `runtime/zapret2-linux/bin/nfqws2`);
+  - Lua-скрипты движка в `runtime/zapret-discord-youtube/lua/`.
+- **Лицензия:** **в upstream-репозитории нет файла лицензии** (страница `/license` →
+  404). Мы **не называем zapret2 MIT** и не распространяем на него условия других
+  компонентов.
+- **Атрибуция:** автор — `bol-van`, проект доступен по адресу
+  <https://github.com/bol-van/zapret2> (сборки движка — в `zapret-win-bundle`:
+  <https://github.com/bol-van/zapret-win-bundle>).
+- **Условия:** должны быть запрошены у upstream-автора напрямую. До получения
+  явного разрешения от автора мы не перераспределяем zapret2 как самостоятельный
+  продукт.
+- **Замечание о MIT-тексте пака:** MIT-лицензия пака Flowseal
+  (`zapret-discord-youtube`) покрывает обвязку пака, но не переопределяет права на
+  сам двоичный файл `winws2.exe`/исходники zapret2.
+
+### Flowseal/zapret-discord-youtube — MIT (текст пака)
+
+- **Что поставляем:** `runtime/zapret-discord-youtube/` — набор `.bat`-стратегий,
+  списки доменов/IP (`lists/`), Lua (`lua/`), утилиты (`utils/`), а также
+  бинарники в `bin/` (см. ниже про происхождение).
+- **Лицензия:** MIT. Оригинальный `LICENSE.txt` пака сохраняется рядом со своей
+  копией (если он присутствует в каталоге пака). Текст — MIT, copyright
+  `2016-2026 bol-van`, `2024-2026 Flowseal`.
+- **Происхождение бинарников:** по заявлению самого пака, все исполняемые и
+  системные файлы в `bin/` и Lua-скрипты взяты из
+  [zapret-win-bundle/zapret-winws](https://github.com/bol-van/zapret-win-bundle) и
+  [zapret2 releases](https://github.com/bol-van/zapret2/releases). Файлы
+  поставляются **без изменений**.
+- **Ссылка на upstream:** <https://github.com/Flowseal/zapret-discord-youtube>.
+
+### WinDivert (DLL / SYS) — LGPLv3 или GPLv2
+
+- **Что поставляем:** `WinDivert.dll` и `WinDivert64.sys` из
+  `runtime/zapret-discord-youtube/bin/` — **без изменений** (binарные файлы).
+- **Лицензия:** на выбор пользователя — **GNU LGPL v3 или GPL v2** (двойное
+  лицензирование). Тексты: [`LICENSES/LGPL-3.0.txt`](LICENSES/LGPL-3.0.txt) и
+  [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt).
+- **Обязательства:**
+  - текст лицензии включён в поставку;
+  - предоставляем ссылку на исходники: <https://github.com/basil00/WinDivert>;
+  - файлы не модифицированы; изменения WinDivert мы не вносим.
+- **Ссылка на upstream:** <https://github.com/basil00/WinDivert>.
+
+### Cygwin (`cygwin1.dll` 3.4.10) — GPLv3 + исключение
+
+- **Что поставляем:** `runtime/zapret-discord-youtube/bin/cygwin1.dll`,
+  версия **3.4.10** (Copyright © Cygwin Authors 1996-2023, by Red Hat).
+- **Лицензия:** GNU GPL v3 — текст
+  [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt) — плюс стандартное исключение
+  Cygwin (Cygwin special exception), позволяющее циклическим программам,
+  использующим DLL, распространяться на своих собственных условиях.
+- **Обязательства:** включаем текст GPLv3; по запросу предоставляем исходный код
+  Cygwin (или точку, откуда его взять).
+- **Ссылка на upstream:** <https://cygwin.com/> (исходники — <https://cygwin.com/git/>).
+
+### tg-ws-proxy-rs — MIT
+
+- **Что поставляем:** бинарник/логика прокси Telegram через WebSocket
+  («tg-ws-proxy»), автор Flowseal.
+- **Лицензия:** MIT. Уведомление об авторстве приводится здесь и в разделе
+  «О проекте» README.
+- **Ссылка на upstream:** <https://github.com/Flowseal/tg-ws-proxy> (Rust-реализация —
+  <https://github.com/valnesfjord/tg-ws-proxy-rs>).
+
+### PySide6 / Qt — LGPLv3
+
+- **Что поставляем:** библиотеки PySide6/Qt (DLL) в составе GUI-сборки.
+- **Лицензия:** GNU LGPL v3 — [`LICENSES/LGPL-3.0.txt`](LICENSES/LGPL-3.0.txt).
+- **Обязательства:**
+  - **динамическая линковка** — Qt подключён как разделяемые библиотеки, а не
+    статически, поэтому замена библиотек на совместимые пользователем возможна;
+  - текст лицензии включён в поставку;
+  - пользователь вправе заменить Qt-библиотеки на самостоятельно собранные
+    совместимые версии.
+- **Ссылка на upstream:** <https://www.qt.io/licensing/>,
+  <https://doc.qt.io/qtforpython-6/>.

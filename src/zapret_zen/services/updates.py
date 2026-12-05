@@ -23,6 +23,8 @@ from zapret_zen.runtime_env import is_packaged_runtime, packaged_install_root
 from zapret_zen.services.github_network import DownloadCancelledError, GitHubNetworkClient, is_github_rate_limit_error
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.storage import StorageManager
+from zapret_zen.services.update_guard import clear_failed_update_state
+from zapret_zen.services.win_update_launch import launch_detached_cmd
 _PS1_TEMPLATE = """\
 $ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = {{PID}}
@@ -31,7 +33,7 @@ $dst = '{{DST}}'
 $launch = '{{LAUNCH}}'
 $tempRoot = '{{TEMP_ROOT}}'
 $logPath = '{{LOG_PATH}}'
-$preserve = @('data', 'mods', 'configs', 'cache', 'logs', 'backups')
+$preserve = @('data', 'mods', 'configs', 'cache', 'logs', 'backups', 'portable.flag')
 Add-Content -LiteralPath $logPath -Value ('[' + (Get-Date -Format s) + '] updater started')
 
 function Remove-PathRobust([string]$targetPath) {
@@ -126,7 +128,7 @@ if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
 # "stop"/"delete" с содержимым zapret вместо управления сервисом.
 try { sc.exe stop zapret *> $null } catch {}
 try { sc.exe delete zapret *> $null } catch {}
-foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'winws2.exe', 'winws.exe')) {
+foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'winws2.exe', 'winws.exe', 'zapret-zen-core.exe')) {
   try { taskkill /F /T /IM $image *> $null } catch {}
 }
 try { sc.exe stop zapret2 *> $null } catch {}
@@ -174,6 +176,7 @@ if ($sourceIsStandalone -and -not (Test-InstalledStandalone $dst)) {
 
 if ($sourceIsStandalone -and -not (Test-InstalledStandalone $dst)) {
   Add-UpdateLog 'standalone validation failed, aborting relaunch to avoid broken install'
+  Remove-Item $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
   exit 2
 }
 
@@ -185,6 +188,7 @@ $qpaPlugin = Get-ChildItem -LiteralPath $dst -File -Recurse -ErrorAction Silentl
 if (-not $qpaPlugin) {
   Add-UpdateLog 'ERROR: Qt Windows platform plugin (platforms/qwindows.dll) missing after update'
   Start-Process -FilePath (Join-Path $dst 'zapret_zen.exe') -WorkingDirectory $dst
+  Remove-Item $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
   exit 3
 }
 Add-UpdateLog ('Qt platform plugin found: ' + $qpaPlugin.FullName)
@@ -1036,28 +1040,7 @@ class UpdatesManager:
         ).strip() + "\n"
         launcher_path.write_text(launcher, encoding="utf-8")
 
-        startupinfo = None
-        creationflags = 0
-        if sys.platform.startswith("win"):
-            creationflags = (
-                getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                | getattr(subprocess, "DETACHED_PROCESS", 0)
-                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            )
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = 0
-
-        subprocess.Popen(
-            [
-                "cmd.exe",
-                "/c",
-                str(launcher_path),
-            ],
-            creationflags=creationflags,
-            startupinfo=startupinfo,
-            cwd=str(install_root),
-        )
+        launch_detached_cmd(launcher_path, cwd=str(install_root))
         self.logging.log("info", "App update launched", target_version=prepared_update.get("version", ""), source=str(extract_root))
 
     # ── Background staging (silent auto-update) ─────────────────────────────
@@ -1089,6 +1072,10 @@ class UpdatesManager:
             "version": str(prepared_update.get("version", "")),
         }
         self.storage.write_json(staging_root / "pending_update.json", staged)
+        # Новый пакет отменяет прежний failed/rolled_back: иначе после отката
+        # следующий скачанный релиз был бы пропущен как «тот же битый». Фазы
+        # installed/launching/healthy не трогаем — там может идти установка.
+        clear_failed_update_state()
         self.logging.log("info", "App update staged for next launch", version=staged["version"], staging=str(staged_temp))
         return staged
 
@@ -1128,13 +1115,18 @@ class UpdatesManager:
 
     @staticmethod
     def _version_key(version: str) -> tuple[int, ...]:
+        """Ключ сортировки версий: (major, minor, patch, build, вес, номер).
+
+        База дополняется нулями до четырёх компонентов, а вес префикса идёт
+        отдельным компонентом. Без этого ``3.0`` обрезалось до ``(3,)`` и
+        получало вес на месте minor, из-за чего ``3.1`` и ``3.0.1`` считались
+        старее ``3.0``.
+        """
         m = re.match(r"(\d+(?:\.\d+)*)", version)
         if not m:
-            return (0,)
-        base_parts = [int(p) for p in m.group(1).split(".")]
-        while len(base_parts) > 1 and base_parts[-1] == 0:
-            base_parts.pop()
-        base = tuple(base_parts)
+            return (0, 0, 0, 0, -1, 0)
+        base_parts = [int(p) for p in m.group(1).split(".")][:4]
+        base_parts += [0] * (4 - len(base_parts))
         remaining = version[m.end():]
         suffix_weights = {"": 3, "p": 2, "b": 1, "d": 0}
         suffix_letter = ""
@@ -1145,4 +1137,4 @@ class UpdatesManager:
                 suffix_letter = suffix_match.group(1)
                 suffix_num = int(suffix_match.group(2)) if suffix_match.group(2) else 0
         weight = suffix_weights.get(suffix_letter, -1)
-        return base + (weight, suffix_num)
+        return tuple(base_parts) + (weight, suffix_num)

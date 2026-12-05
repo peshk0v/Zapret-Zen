@@ -1,0 +1,10 @@
+{
+  "theme": "dark",
+  "language": "en",
+  "component_selection_initialized": true,
+  "zapret_ipset_mode": "loaded",
+  "zapret_game_filter_mode": "disabled",
+  "selected_runtime_mode": "zapret",
+  "youtube_ws_mode": "ws-disorder2",
+  "selected_service_ids": ["steam", "twitch", " youtube ", 5, null, "fortnite", "discord", "discord"]
+}
