@@ -14,6 +14,44 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $PythonExe = $Python
 
+$coreRoot = Join-Path $root 'core-rs'
+$coreManifest = Join-Path $coreRoot 'Cargo.toml'
+$rustDll = Join-Path $coreRoot 'target\release\zapret_zen_core.dll'
+$rustSidecar = Join-Path $coreRoot 'target\release\zapret-zen-core.exe'
+
+function Build-RustCore {
+    $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+    $rustc = Get-Command rustc -ErrorAction SilentlyContinue
+    if (-not $cargo -or -not $rustc) {
+        throw 'Rust toolchain not found (cargo/rustc). Install Rust from https://rustup.rs; Windows builds ship the Rust core.'
+    }
+    if (-not (Test-Path -LiteralPath $coreManifest)) {
+        throw "Rust workspace not found: $coreManifest"
+    }
+    $pythonArch = (& $PythonExe -c "import platform; print(platform.machine())" | Select-Object -First 1)
+    $pythonArch = "$pythonArch".Trim()
+    $hostArch = "$env:PROCESSOR_ARCHITECTURE"
+    Write-Host "Python architecture: $pythonArch (host: $hostArch)"
+    if (($hostArch -match 'ARM64') -and ($pythonArch -notmatch 'ARM64|aarch64')) {
+        throw "The ARM64 build needs an ARM64 Python interpreter for the PyO3 module (got $pythonArch)."
+    }
+    $env:PYO3_PYTHON = $PythonExe
+    Write-Host 'Building the Rust core (PyO3 extension, release)...'
+    & $cargo.Source build --release --manifest-path $coreManifest -p zapret-zen-core-py --features extension-module
+    if ($LASTEXITCODE -ne 0) { throw "cargo build zapret-zen-core-py failed with exit code $LASTEXITCODE" }
+    Write-Host 'Building the Rust sidecar (zen-core-cli, release)...'
+    & $cargo.Source build --release --manifest-path $coreManifest -p zen-core-cli
+    if ($LASTEXITCODE -ne 0) { throw "cargo build zen-core-cli failed with exit code $LASTEXITCODE" }
+    foreach ($artifact in @($rustDll, $rustSidecar)) {
+        if (-not (Test-Path -LiteralPath $artifact)) { throw "Rust artifact not found: $artifact" }
+    }
+    $sitePackages = (& $PythonExe -c "import sysconfig; print(sysconfig.get_paths()['purelib'])" | Select-Object -First 1)
+    if (-not $sitePackages) { throw "Cannot resolve site-packages for $PythonExe" }
+    $sitePackages = "$sitePackages".Trim()
+    Copy-Item -LiteralPath $rustDll -Destination (Join-Path $sitePackages 'zapret_zen_core.pyd') -Force
+    Write-Host "Installed zapret_zen_core.pyd into $sitePackages"
+}
+
 if (-not $Version) {
     $Version = & $PythonExe -c "import sys; sys.path.insert(0,'src'); from zapret_zen import __version__; print(__version__)"
 } else {
@@ -129,6 +167,8 @@ if ($missingPackages.Count -gt 0) {
     throw "tg-ws-proxy runtime packages are not importable in the build interpreter: $($missingPackages -join ', '). Add them to [project.dependencies] in pyproject.toml."
 }
 
+Build-RustCore
+
 if ($DependencyTool -eq "windepends") {
     $nuitkaArgs = $nuitkaArgs[0..($nuitkaArgs.Length - 2)] + @("--experimental=force-dependencies-windepends", "src\zapret_zen\main.py")
 }
@@ -148,6 +188,11 @@ $distDir = Get-ChildItem -Path $OutputDir -Directory -Filter "*.dist" | Select-O
 if (-not $distDir) {
     throw "Nuitka output directory (*.dist) not found in $OutputDir"
 }
+
+$distRoot = $distDir.FullName
+Copy-Item -LiteralPath $rustDll -Destination (Join-Path $distRoot 'zapret_zen_core.pyd') -Force
+Copy-Item -LiteralPath $rustSidecar -Destination (Join-Path $distRoot 'zapret-zen-core.exe') -Force
+Write-Host 'Rust core included: zapret_zen_core.pyd, zapret-zen-core.exe'
 
 $runtimeTarget = Join-Path $distDir.FullName "runtime"
 if (Test-Path $runtimeTarget) {

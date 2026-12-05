@@ -55,6 +55,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e .[dev]
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -69,6 +72,13 @@ jobs:
           }
           $version = $tag.TrimStart("v")
           .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $version
+
+      - name: Verify Rust core in the Windows dist
+        shell: pwsh
+        run: |
+          $dist = ".\dist_nuitka\main.dist"
+          if (-not (Test-Path "$dist\zapret_zen_core.pyd")) { throw "zapret_zen_core.pyd is missing from $dist" }
+          if (-not (Test-Path "$dist\zapret-zen-core.exe")) { throw "zapret-zen-core.exe is missing from $dist" }
 
       - name: Upload x64 artifact
         uses: actions/upload-artifact@v4
@@ -96,7 +106,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Rust fallback
+      - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install dependencies
@@ -121,6 +131,13 @@ jobs:
           }
           $version = $tag.TrimStart("v")
           .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $version
+
+      - name: Verify Rust core in the Windows dist
+        shell: pwsh
+        run: |
+          $dist = ".\dist_nuitka\main.dist"
+          if (-not (Test-Path "$dist\zapret_zen_core.pyd")) { throw "zapret_zen_core.pyd is missing from $dist" }
+          if (-not (Test-Path "$dist\zapret-zen-core.exe")) { throw "zapret-zen-core.exe is missing from $dist" }
 
       - name: Upload arm64 artifact
         uses: actions/upload-artifact@v4

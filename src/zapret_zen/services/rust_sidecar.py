@@ -52,7 +52,7 @@ def default_install_root() -> Path:
 
 
 def find_binary(install_root: Path | str | None = None) -> Path | None:
-    """Путь к sidecar или ``None``: env → release → debug → ``PATH``."""
+    """Путь к sidecar или ``None``: env → рядом с exe → target → ``PATH``."""
     override = os.environ.get(ENV_SIDECAR)
     if override:
         candidate = Path(override)
@@ -61,6 +61,11 @@ def find_binary(install_root: Path | str | None = None) -> Path | None:
         return None
     root = Path(install_root) if install_root is not None else default_install_root()
     name = _binary_filename()
+    # Packaged builds carry the sidecar next to the executable (and older
+    # layouts may keep it under ``core/``).
+    for candidate in (root / name, root / "core" / name):
+        if candidate.is_file():
+            return candidate
     for profile in ("release", "debug"):
         candidate = root / "core-rs" / "target" / profile / name
         if candidate.is_file():

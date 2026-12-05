@@ -219,6 +219,19 @@ class LocateBinaryTests(unittest.TestCase):
                     os.environ["ZAPRET_ZEN_CORE_SIDECAR"] = original
             self.assertEqual(Path(found), fake)
 
+    def test_binary_search_finds_the_packaged_sidecar_next_to_the_exe(self) -> None:
+        name = "zapret-zen-core.exe" if sys.platform.startswith("win") else "zapret-zen-core"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / name
+            fake.write_text("x", encoding="utf-8")
+            original = os.environ.pop("ZAPRET_ZEN_CORE_SIDECAR", None)
+            try:
+                self.assertEqual(find_binary(root), fake)
+            finally:
+                if original is not None:
+                    os.environ["ZAPRET_ZEN_CORE_SIDECAR"] = original
+
     def test_portable_flag_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

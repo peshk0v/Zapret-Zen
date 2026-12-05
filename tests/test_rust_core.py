@@ -261,6 +261,23 @@ class RustCoreParityTests(unittest.TestCase):
         self.assertIn("127.0.0.1 localhost", reverted)
 
 
+class CoreBridgeDefaultTests(unittest.TestCase):
+    def test_packaged_default_and_python_override(self) -> None:
+        from zapret_zen import runtime_env
+        from zapret_zen.services import core_bridge
+
+        with mock.patch.dict(os.environ, clear=False):
+            os.environ.pop(core_bridge.ENV_FLAG, None)
+            with mock.patch.object(core_bridge, "available", return_value=True):
+                with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=True):
+                    self.assertTrue(core_bridge.enabled())
+                with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=False):
+                    self.assertFalse(core_bridge.enabled())
+                os.environ[core_bridge.ENV_FLAG] = "python"
+                with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=True):
+                    self.assertFalse(core_bridge.enabled())
+
+
 @unittest.skipIf(zapret_zen_core is None, "zapret_zen_core is not built")
 class CoreBridgeTests(unittest.TestCase):
     def test_bridge_reports_built_module(self) -> None:
@@ -282,6 +299,21 @@ class CoreBridgeTests(unittest.TestCase):
             self.assertTrue(core_bridge.enabled())
             self.assertEqual(core_bridge.normalize_domain("Example.COM"), "example.com")
             self.assertEqual(core_bridge.parse_strategy("winws2.exe --new", {}), ["--new"])
+
+    def test_bridge_defaults_to_rust_in_a_packaged_build(self) -> None:
+        from zapret_zen import runtime_env
+        from zapret_zen.services import core_bridge
+
+        with mock.patch.dict(os.environ, clear=False):
+            os.environ.pop(core_bridge.ENV_FLAG, None)
+            with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=True):
+                self.assertTrue(core_bridge.enabled())
+            with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=False):
+                self.assertFalse(core_bridge.enabled())
+
+            os.environ[core_bridge.ENV_FLAG] = "python"
+            with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=True):
+                self.assertFalse(core_bridge.enabled())
 
     def test_bridge_matches_python_when_enabled(self) -> None:
         from zapret_zen.services import core_bridge

@@ -143,6 +143,15 @@ The binary answers newline-delimited JSON:
 {"id":"1","action":"ping","ok":true,"payload":{"pong":true}}
 ```
 
+## Windows packaging
+
+`scripts/build_nuitka.ps1` builds the Rust core before Nuitka and places
+`zapret_zen_core.pyd` and `zapret-zen-core.exe` next to `zapret_zen.exe` in
+`main.dist`. The packaged app therefore uses the Rust core for in-process
+functions by default; `ZAPRET_ZEN_CORE=python` forces the Python path. Rust is a
+build requirement (`cargo`/`rustc`), and the CI/release workflows install it
+with `dtolnay/rust-toolchain`.
+
 ## Build the Python module
 
 Quickest path on Windows (builds release, copies the `.pyd` into `.venv` and
