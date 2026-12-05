@@ -7,10 +7,18 @@
 //! to produce exactly the same file set and bytes.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use zen_core::paths::AppPaths;
 use zen_core::runtime::{PrepareSelection, prepare_runtime};
+
+/// Per-process counter so parallel tests never share a temp root.
+///
+/// `SystemTime::now().as_nanos()` is not unique on hosts with a coarse clock
+/// (macOS CI): two tests can take the same timestamp and clobber each other's
+/// `merged_runtime/zapret`, which looks like a partial visible runtime.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -24,7 +32,8 @@ fn unique_temp_root() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!("zen-runtime-{}-{stamp}", std::process::id()))
+    let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("zen-runtime-{}-{stamp}-{id}", std::process::id()))
 }
 
 fn copy_dir(source: &Path, target: &Path) {
