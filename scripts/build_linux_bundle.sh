@@ -30,7 +30,14 @@ print(match.group(1) if match else "0.0.0")
 PY
 )"
 fi
-log "Zapret-Zen $VERSION, arch $ARCH"
+NUITKA_VERSION="$("$PYTHON" - "$VERSION" <<'PY'
+import re
+import sys
+parts = (re.findall(r"[0-9]+", sys.argv[1]) + ["0", "0", "0", "0"])[:4]
+print(".".join(parts))
+PY
+)"
+log "Zapret-Zen $VERSION (Nuitka file version $NUITKA_VERSION), arch $ARCH"
 
 # --- dependencies -----------------------------------------------------------
 if ! "$PYTHON" -c "import PySide6" >/dev/null 2>&1; then
@@ -108,8 +115,8 @@ NUITKA_ARGS=(
   --linux-icon=ui_assets/icons/app.png
   --company-name=peshk0v
   --product-name=Zapret-Zen
-  --file-version="$VERSION"
-  --product-version="$VERSION"
+  --file-version="$NUITKA_VERSION"
+  --product-version="$NUITKA_VERSION"
   --output-dir="$OUTPUT_DIR"
   --output-filename=zapret-zen
   --report="$OUTPUT_DIR/nuitka-report.xml"
