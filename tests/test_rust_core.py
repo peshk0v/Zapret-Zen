@@ -382,5 +382,103 @@ class CoreBridgeFallbackTests(unittest.TestCase):
         self.assertEqual(values["youtube_ws_mode"], "ws-disorder")
 
 
+class CoreBridgeEnabledFlagTests(unittest.TestCase):
+    """``enabled()`` must treat any non-``rust`` flag value as off."""
+
+    def setUp(self) -> None:
+        from zapret_zen.services import core_bridge
+
+        self.bridge = core_bridge
+
+    def test_explicit_python_flag_is_off(self) -> None:
+        with mock.patch.dict(os.environ, {self.bridge.ENV_FLAG: "python"}):
+            self.assertFalse(self.bridge.enabled())
+
+    def test_unset_and_blank_and_other_values_are_off(self) -> None:
+        with mock.patch.dict(os.environ, clear=False):
+            os.environ.pop(self.bridge.ENV_FLAG, None)
+            self.assertFalse(self.bridge.enabled())
+            os.environ[self.bridge.ENV_FLAG] = ""
+            self.assertFalse(self.bridge.enabled())
+            os.environ[self.bridge.ENV_FLAG] = "rust-plus"
+            self.assertFalse(self.bridge.enabled())
+
+
+class CoreBridgeDomainFallbackTests(unittest.TestCase):
+    """The stage-8/9 domain wrappers degrade with the native module missing."""
+
+    def setUp(self) -> None:
+        from zapret_zen.services import core_bridge
+
+        self.bridge = core_bridge
+
+    def _without_module(self):
+        return (
+            mock.patch.object(self.bridge, "_resolved", True),
+            mock.patch.object(self.bridge, "_module", None),
+        )
+
+    def test_domain_wrappers_return_none_without_the_module(self) -> None:
+        resolved, module = self._without_module()
+        with resolved, module:
+            self.assertIsNone(self.bridge.tg_proxy_argv_json('{"tg_proxy_port":1443}'))
+            self.assertIsNone(self.bridge.tg_proxy_connect_links("127.0.0.1", 1443, "abc"))
+            self.assertIsNone(self.bridge.tg_proxy_normalize_secret("dd0011"))
+            self.assertIsNone(self.bridge.diagnostics_aggregate_json("[]"))
+            self.assertIsNone(self.bridge.diagnostics_build_result("{}", "[]", "ws-disorder"))
+            self.assertIsNone(self.bridge.compare_versions("1.2.3", "1.10.0"))
+            self.assertIsNone(self.bridge.autotune_decide_json("[]", "[]"))
+            self.assertIsNone(self.bridge.mods_normalize_index_json("{}"))
+            self.assertIsNone(self.bridge.mods_validate_relative_path("general.bat"))
+            self.assertIsNone(self.bridge.update_version_key("1.2.3"))
+            self.assertIsNone(self.bridge.normalize_release_entries_json("{}"))
+            self.assertIsNone(self.bridge.check_updates_rows_json("1.0.0", "{}"))
+
+    def test_domain_wrappers_call_the_given_fallback(self) -> None:
+        resolved, module = self._without_module()
+        with resolved, module:
+            self.assertEqual(
+                self.bridge.tg_proxy_connect_links("h", 1, "s", fallback=lambda: ["py"]),
+                ["py"],
+            )
+            self.assertEqual(self.bridge.compare_versions("1", "2", fallback=lambda: -1), -1)
+            self.assertTrue(
+                self.bridge.mods_validate_relative_path("x", fallback=lambda: True)
+            )
+
+
+@unittest.skipIf(zapret_zen_core is None, "zapret_zen_core is not built")
+class CoreBridgeDomainParityTests(unittest.TestCase):
+    """When the native module is present, the wrappers just delegate."""
+
+    def setUp(self) -> None:
+        from zapret_zen.services import core_bridge
+
+        self.bridge = core_bridge
+
+    def test_domain_wrappers_match_the_module(self) -> None:
+        with mock.patch.dict(os.environ, {self.bridge.ENV_FLAG: "rust"}):
+            self.assertEqual(
+                self.bridge.tg_proxy_connect_links("127.0.0.1", 1443, "abc"),
+                list(zapret_zen_core.tg_proxy_connect_links("127.0.0.1", 1443, "abc")),
+            )
+            secret, warning = self.bridge.tg_proxy_normalize_secret("dd0011223344")
+            rust_secret, rust_warning = zapret_zen_core.tg_proxy_normalize_secret(
+                "dd0011223344"
+            )
+            self.assertEqual(secret, rust_secret)
+            self.assertEqual(warning, rust_warning)
+            self.assertEqual(
+                self.bridge.compare_versions("1.2.3", "1.10.0"),
+                zapret_zen_core.compare_versions("1.2.3", "1.10.0"),
+            )
+            self.assertEqual(
+                self.bridge.update_version_key("1.2.3"),
+                list(zapret_zen_core.update_version_key("1.2.3")),
+            )
+            self.assertTrue(self.bridge.mods_validate_relative_path("general.bat"))
+            self.assertFalse(self.bridge.mods_validate_relative_path("../escape.bat"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
