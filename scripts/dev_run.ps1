@@ -8,14 +8,18 @@
       1. найдёт системный Python 3.11+;
       2. создаст .venv, если его нет;
       3. установит зависимости проекта (pip install -e .);
-      4. запустит приложение.
+      4. соберёт Rust-ядро (PyO3-модуль и sidecar), если его нет;
+      5. запустит приложение с Rust-ядром (по умолчанию).
 
     Флаги (можно передавать через dev_run.bat):
-      -Auto       пропустить меню, сразу запустить приложение;
-      -Reinstall  перевставить зависимости проекта;
-      -Rebuild    полностью пересоздать .venv;
-      -Console    запускать с консолью (python.exe вместо pythonw.exe),
-                  чтобы видеть логи приложения.
+      -Auto        пропустить меню, сразу запустить приложение;
+      -Reinstall   перевставить зависимости проекта;
+      -Rebuild     полностью пересоздать .venv (Rust-ядро соберётся заново);
+      -Console     запускать с консолью (python.exe вместо pythonw.exe),
+                   чтобы видеть логи приложения;
+      -PythonCore  запустить с Python-ядром вместо Rust;
+      -RebuildRust пересобрать нативное Rust-ядро и sidecar;
+      -Check       только проверить окружение и ядро, не запускать приложение.
       Любые остальные аргументы передаются приложению как есть.
 #>
 [CmdletBinding()]
@@ -24,6 +28,9 @@ param(
     [switch]$Rebuild,
     [switch]$Auto,
     [switch]$Console,
+    [switch]$PythonCore,
+    [switch]$RebuildRust,
+    [switch]$Check,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$AppArgs
 )
@@ -36,6 +43,12 @@ $Root     = Split-Path -Parent $PSScriptRoot          # корень репоз�
 $VenvDir  = Join-Path $Root '.venv'
 $VenvPy   = Join-Path $VenvDir 'Scripts\python.exe'
 $VenvPyw  = Join-Path $VenvDir 'Scripts\pythonw.exe'
+$CoreRoot = Join-Path $Root 'core-rs'
+$SitePackages = Join-Path $VenvDir 'Lib\site-packages'
+$RustModule   = Join-Path $SitePackages 'zapret_zen_core.pyd'
+$RustCdylib   = Join-Path $CoreRoot 'target\release\zapret_zen_core.dll'
+$RustSidecar  = Join-Path $CoreRoot 'target\release\zapret-zen-core.exe'
+$script:CargoExe = $null
 $MinMajor = 3
 $MinMinor = 11
 
@@ -258,9 +271,106 @@ function Install-Deps {
     Remove-AnimatedLogs
 }
 
+# --------------------------------------------------------------- Rust-ядро --
+function Test-RustToolchain {
+    $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+    $rustc = Get-Command rustc -ErrorAction SilentlyContinue
+    if (-not $cargo -or -not $rustc) {
+        Write-Fail 'Rust toolchain не найден (cargo/rustc).'
+        Write-Dim 'Установите Rust: https://rustup.rs и перезапустите терминал.'
+        Write-Dim 'Или запустите с Python-ядром: dev_run.bat -PythonCore'
+        throw 'Rust toolchain не найден'
+    }
+    $script:CargoExe = $cargo.Source
+    $version = (& $script:CargoExe --version 2>$null | Select-Object -First 1)
+    Write-Dim ('Rust: ' + $version)
+}
+
+function Invoke-Cargo {
+    param([string[]]$CargoArgs)
+    & $script:CargoExe @CargoArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw ('cargo завершился с кодом ' + $LASTEXITCODE)
+    }
+}
+
+function Ensure-RustCore {
+    param([switch]$Force)
+
+    if ($PythonCore) {
+        Write-Dim 'Rust-ядро отключено флагом -PythonCore'
+        return
+    }
+    if (-not (Test-Path -LiteralPath $CoreRoot)) {
+        throw "Rust workspace не найден: $CoreRoot"
+    }
+    if (-not (Test-Path -LiteralPath $SitePackages)) {
+        throw "site-packages не найден: $SitePackages (пересоздайте .venv)"
+    }
+
+    Test-RustToolchain
+
+    $needModule  = $Force -or -not (Test-Path -LiteralPath $RustModule)
+    $needSidecar = $Force -or -not (Test-Path -LiteralPath $RustSidecar)
+
+    if (-not $needModule) {
+        & $VenvPy -c "import zapret_zen_core" 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warn 'Установленный Rust-модуль не импортируется — пересобираю'
+            $needModule = $true
+        }
+    }
+
+    if ($needModule -or $needSidecar) {
+        $manifest = Join-Path $CoreRoot 'Cargo.toml'
+        # PyO3 должен линковаться с Python из .venv, а не с системным.
+        $env:PYO3_PYTHON = $VenvPy
+        if ($needModule) {
+            Write-Step 'Сборка Rust-ядра (PyO3, release)'
+            Invoke-Cargo @('build', '--release', '--manifest-path', $manifest, '-p', 'zapret-zen-core-py', '--features', 'extension-module')
+            if (-not (Test-Path -LiteralPath $RustCdylib)) {
+                throw "cargo не создал $RustCdylib"
+            }
+            Copy-Item -LiteralPath $RustCdylib -Destination $RustModule -Force
+            Write-Ok 'PyO3-модуль собран и установлен в .venv'
+        }
+        if ($needSidecar) {
+            Write-Step 'Сборка Rust-sidecar (zen-core-cli, release)'
+            Invoke-Cargo @('build', '--release', '--manifest-path', $manifest, '-p', 'zen-core-cli')
+            if (-not (Test-Path -LiteralPath $RustSidecar)) {
+                throw "cargo не создал $RustSidecar"
+            }
+            Write-Ok 'Rust-sidecar собран'
+        }
+    } else {
+        Write-Dim 'Rust-ядро уже собрано — пропускаю сборку'
+    }
+
+    $moduleVersion = (& $VenvPy -c "import zapret_zen_core; print(zapret_zen_core.__version__)" 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Rust-модуль не импортируется после сборки. Проверьте вывод cargo выше.'
+    }
+    Write-Ok ('Rust core: zapret_zen_core ' + $moduleVersion)
+    Write-Dim ('Sidecar: ' + $RustSidecar)
+    $env:ZAPRET_ZEN_CORE = 'rust'
+    $env:ZAPRET_ZEN_CORE_SIDECAR = $RustSidecar
+}
+
+function Disable-RustCore {
+    $env:ZAPRET_ZEN_CORE = 'python'
+    Remove-Item Env:ZAPRET_ZEN_CORE_SIDECAR -ErrorAction SilentlyContinue
+    Write-Dim 'Python core (Rust отключён: -PythonCore)'
+}
+
 # ------------------------------------------------------------------- запуск --
 function Start-App {
     $argList = @('-m', 'zapret_zen.main') + $AppArgs
+    if ($PythonCore) {
+        Write-Dim 'Core: Python'
+    } else {
+        Write-Dim 'Core: Rust (PyO3 + sidecar)'
+        Write-Warn 'Sidecar покрывает не все действия; при проблемах запустите с -PythonCore.'
+    }
     if ($Console) {
         Write-Step 'Запуск приложения (консольный режим, Ctrl+C — остановить)'
         & $VenvPy @argList
@@ -276,12 +386,19 @@ function Show-Menu {
     while ($true) {
         Write-Host ''
         Write-Host ('    ' + ('─' * 44)) -ForegroundColor DarkGray
+        $coreLabel = if ($PythonCore) { 'Python' } else { 'Rust (PyO3 + sidecar)' }
+        Write-Host ('    Core  : ' + $coreLabel) -ForegroundColor DarkGray
+        Write-Host ('    ' + ('─' * 44)) -ForegroundColor DarkGray
         Write-Host -NoNewline '    Enter ' -ForegroundColor Green
         Write-Host '— запустить приложение'
         Write-Host -NoNewline '    D     ' -ForegroundColor Yellow
         Write-Host '— перевставить зависимости'
         Write-Host -NoNewline '    R     ' -ForegroundColor Yellow
         Write-Host '— пересоздать .venv'
+        if (-not $PythonCore) {
+            Write-Host -NoNewline '    B     ' -ForegroundColor Yellow
+            Write-Host '— пересобрать Rust-ядро'
+        }
         Write-Host -NoNewline '    Q     ' -ForegroundColor Red
         Write-Host '— выход'
         Write-Host ('    ' + ('─' * 44)) -ForegroundColor DarkGray
@@ -296,6 +413,7 @@ function Show-Menu {
             81 { return 'QUIT' }       # Q
             68 { return 'DEPS' }       # D
             82 { return 'REBUILD' }    # R
+            66 { return 'RUST' }       # B
             default { }                # любая другая клавиша — показать меню снова
         }
     }
@@ -308,6 +426,17 @@ try {
 
     Ensure-Venv -ForceRebuild:$Rebuild
     Install-Deps -Force:$Reinstall
+
+    if ($PythonCore) {
+        Disable-RustCore
+    } else {
+        Ensure-RustCore -Force:$RebuildRust
+    }
+
+    if ($Check) {
+        Write-Ok 'Проверка окружения и ядра завершена.'
+        exit 0
+    }
 
     if (-not $Auto) {
         if ([Console]::IsInputRedirected) {
@@ -324,9 +453,18 @@ try {
                     Install-Deps -Force
                     Remove-AnimatedLogs
                 }
+                'RUST' {
+                    Ensure-RustCore -Force
+                    Remove-AnimatedLogs
+                }
                 'REBUILD' {
                     Ensure-Venv -ForceRebuild
                     Install-Deps -Force
+                    if ($PythonCore) {
+                        Disable-RustCore
+                    } else {
+                        Ensure-RustCore -Force
+                    }
                     Remove-AnimatedLogs
                 }
             }
