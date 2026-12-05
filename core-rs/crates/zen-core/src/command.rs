@@ -739,15 +739,27 @@ mod tests {
             }
         }
 
-        fn compile(&self, settings: &str, options: &CommandOptions) -> CommandPlan {
+        fn compile(
+            &self,
+            dialect: Dialect,
+            settings: &str,
+            options: &CommandOptions,
+        ) -> CommandPlan {
             compile(
                 &AppPaths::portable(&self.root),
                 settings,
                 "general.bat",
-                Dialect::Windows,
+                dialect,
                 options,
             )
             .expect("plan")
+        }
+
+        fn compile_linux(&self, settings: &str, options: &CommandOptions) -> CommandPlan {
+            let base = self.compile(Dialect::Linux, settings, options);
+            let mut dialect_options = options.dialect_options(Dialect::Linux);
+            dialect_options.base_dir = Some(self.root.join("bin"));
+            dialect::translate(base, Dialect::Linux, &dialect_options)
         }
     }
 
@@ -755,6 +767,12 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    /// Build the expected Windows path for a file under `fixture.root`, using
+    /// backslashes as separators no matter which host runs the test.
+    fn win_path(fixture: &Fixture, folder: &str, file: &str) -> String {
+        format!("{}\\{file}", fixture.root.join(folder).to_string_lossy())
     }
 
     #[test]
@@ -765,6 +783,7 @@ mod tests {
             include_str!("../tests/fixtures/command/continuation.bat"),
         );
         let plan = fixture.compile(
+            Dialect::Windows,
             r#"{"zapret_game_filter_mode":"disabled"}"#,
             &fixture.options(),
         );
@@ -773,20 +792,41 @@ mod tests {
             plan.argv,
             vec![
                 "--wf-tcp-out=80,443,12".to_string(),
-                format!(
-                    "--lua-init=@{}",
-                    fixture.root.join("lua").join("blobs.lua").display()
-                ),
+                format!("--lua-init=@{}", win_path(&fixture, "lua", "blobs.lua")),
                 format!(
                     "--hostlist={}",
-                    fixture
-                        .root
-                        .join("lists")
-                        .join("list-general.txt")
-                        .display()
+                    win_path(&fixture, "lists", "list-general.txt")
                 ),
             ]
         );
+        assert_eq!(plan.capture.tcp_out, vec![(80, 80), (443, 443), (12, 12)]);
+    }
+
+    #[test]
+    fn linux_dialect_keeps_profile_args_and_uses_forward_slashes() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "general.bat",
+            include_str!("../tests/fixtures/command/continuation.bat"),
+        );
+        let mut options = fixture.options();
+        options.qnum = Some(200);
+        let plan = fixture.compile_linux(r#"{"zapret_game_filter_mode":"disabled"}"#, &options);
+        // qnum is injected, `--wf-*` leaves argv, profile args survive.
+        assert_eq!(plan.argv[0], "--qnum=200");
+        assert!(!plan.argv.iter().any(|arg| arg.starts_with("--wf-")));
+        assert!(plan.argv.iter().any(|arg| arg.starts_with("--lua-init=@")));
+        let lua_init = plan
+            .argv
+            .iter()
+            .find(|arg| arg.starts_with("--lua-init=@"))
+            .expect("lua-init");
+        assert!(!lua_init.contains('\\'));
+        assert!(
+            lua_init.ends_with(r"/lua/blobs.lua"),
+            "expected forward-slash path, got {lua_init}"
+        );
+        // Capture moved out of argv into the plan.
         assert_eq!(plan.capture.tcp_out, vec![(80, 80), (443, 443), (12, 12)]);
     }
 
@@ -797,7 +837,7 @@ mod tests {
             "general.bat",
             include_str!("../tests/fixtures/command/quotes-and-comments.bat"),
         );
-        let plan = fixture.compile("{}", &fixture.options());
+        let plan = fixture.compile(Dialect::Windows, "{}", &fixture.options());
         assert_eq!(plan.argv, vec!["--name=Domain Quic", "--filter-udp=443"]);
     }
 
@@ -808,7 +848,7 @@ mod tests {
             "general.bat",
             include_str!("../tests/fixtures/command/no-winws2.bat"),
         );
-        let plan = fixture.compile("{}", &fixture.options());
+        let plan = fixture.compile(Dialect::Windows, "{}", &fixture.options());
         assert!(plan.argv.is_empty());
         assert_eq!(plan.warnings.len(), 1);
         assert!(plan.warnings[0].contains("no winws2.exe launch line"));
@@ -819,7 +859,7 @@ mod tests {
         let fixture = Fixture::new();
         std::fs::remove_file(fixture.root.join("bin").join(WINWS2_EXE)).unwrap();
         fixture.write("general.bat", "\"%BIN%winws2.exe\" --filter-tcp=443\n");
-        let plan = fixture.compile("{}", &fixture.options());
+        let plan = fixture.compile(Dialect::Windows, "{}", &fixture.options());
         assert_eq!(plan.argv, vec!["--filter-tcp=443"]);
         assert!(
             plan.warnings
@@ -836,6 +876,7 @@ mod tests {
             "\"%BIN%winws2.exe\" --wf-tcp-out=%GameFilterTCP% --wf-udp-out=%GameFilterUDP%\n",
         );
         let plan = fixture.compile(
+            Dialect::Windows,
             r#"{"zapret_game_filter_mode":"disabled","selected_service_ids":["fortnite"]}"#,
             &fixture.options(),
         );
@@ -860,6 +901,7 @@ mod tests {
             "\"%BIN%winws2.exe\" --wf-tcp-out=%GameFilterTCP% --wf-udp-out=%GameFilterUDP%\n",
         );
         let plan = fixture.compile(
+            Dialect::Windows,
             r#"{"zapret_game_filter_mode":"tcpudp"}"#,
             &fixture.options(),
         );
@@ -880,7 +922,7 @@ mod tests {
             "general.bat",
             "\"%BIN%winws2.exe\" %YoutubeWSOptions% %YoutubeWSProfile%\n",
         );
-        let plan = fixture.compile("{}", &fixture.options());
+        let plan = fixture.compile(Dialect::Windows, "{}", &fixture.options());
         assert!(plan.argv.iter().any(|arg| arg == "--wf-tcp-empty=1"));
         assert!(plan.argv.iter().any(|arg| arg == "--blob=gz:0x00000000"));
         assert!(plan.argv.iter().any(|arg| arg == "--name=GooglevideoWS"));
@@ -906,7 +948,7 @@ mod tests {
             "general.bat",
             "\"%BIN%winws2.exe\" %YoutubeWSOptions% %YoutubeWSProfile% --new\n",
         );
-        let plan = fixture.compile("{}", &fixture.options());
+        let plan = fixture.compile(Dialect::Windows, "{}", &fixture.options());
         assert_eq!(plan.argv, vec!["--new"]);
     }
 
@@ -925,6 +967,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write("general.bat", "\"%BIN%winws2.exe\" --new\n");
         let plan = fixture.compile(
+            Dialect::Windows,
             r#"{"selected_service_ids":["league-of-legends"]}"#,
             &fixture.options(),
         );
@@ -951,7 +994,7 @@ mod tests {
             udp_exclude_ports: Some("443,51820".into()),
             ..fixture.options()
         };
-        let plan = fixture.compile("{}", &options);
+        let plan = fixture.compile(Dialect::Windows, "{}", &options);
         assert_eq!(plan.argv[0], "--wf-udp-out=50000-50100");
         assert_eq!(plan.argv[1], "--filter-udp=12");
         assert!(plan.argv.contains(&"--wf-raw-part=((ifIdx != 3 and subIfIdx != 3) and (ifIdx != 7 and subIfIdx != 7))".to_string()));
@@ -975,6 +1018,7 @@ mod tests {
             ..fixture.options()
         };
         let plan = fixture.compile(
+            Dialect::Windows,
             r#"{"selected_service_ids":["league-of-legends"],"zapret_udp_exclude_ports":"443"}"#,
             &options,
         );
@@ -998,6 +1042,7 @@ mod tests {
             ..fixture.options()
         };
         let plan = fixture.compile(
+            Dialect::Windows,
             r#"{"selected_service_ids":["league-of-legends"]}"#,
             &options,
         );

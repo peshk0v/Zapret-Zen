@@ -1,0 +1,22 @@
+[
+  {
+    "id": "bundle-one",
+    "name": "Bundle One",
+    "source_type": "zapret_bundle",
+    "enabled": true,
+    "path": "mods/bundle-one"
+  },
+  {
+    "id": "bundle-two",
+    "source_type": "zapret_bundle",
+    "enabled": true,
+    "path": "mods/bundle-two"
+  },
+  {
+    "id": "bundle-disabled",
+    "name": "Disabled Bundle",
+    "source_type": "zapret_bundle",
+    "enabled": false,
+    "path": "mods/bundle-disabled"
+  }
+]

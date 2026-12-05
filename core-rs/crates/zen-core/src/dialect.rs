@@ -510,6 +510,30 @@ mod tests {
     }
 
     #[test]
+    fn lua_desync_and_regex_arguments_are_never_path_normalized() {
+        let input = plan(&[
+            "--lua-desync=fake:blob=0xdeadbeef:tcp_seq=-10000",
+            "--lua-desync=multidisorder:pos=1,midsld:ip_id=zero",
+            r"--hostlist-domains=^([a-z0-9]+\.)+example\.com$",
+            "--new",
+        ]);
+        let translated = translate(input.clone(), Dialect::Linux, &options());
+        for argument in &input.argv {
+            assert!(
+                translated.argv.contains(argument),
+                "argument must survive untouched: {argument}"
+            );
+        }
+        assert!(
+            !translated
+                .argv
+                .iter()
+                .any(|arg| arg.contains("\\/") || arg.contains("/.")),
+            "path normalization leaked into a regex argument"
+        );
+    }
+
+    #[test]
     fn qnum_is_not_duplicated_and_missing_qnum_warns() {
         let input = plan(&["--qnum=7", "--new"]);
         let translated = translate(input, Dialect::Linux, &options());

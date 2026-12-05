@@ -42,7 +42,31 @@ fn copy_dir(source: &Path, target: &Path) {
     }
 }
 
+const REQUIRED_FIXTURE_FILES: &[&str] = &[
+    "data/installed_mods.json",
+    "data/settings.json",
+    "cache/mods_index.json",
+    "mods/bundle-one/general.bat",
+    "mods/bundle-two/general2.bat",
+];
+
+fn assert_fixtures_present() {
+    let root = fixture_root();
+    let missing: Vec<String> = REQUIRED_FIXTURE_FILES
+        .iter()
+        .map(|relative| root.join(relative))
+        .filter(|path| !path.is_file())
+        .map(|path| path.display().to_string())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "runtime fixture files are missing (are data/, mods/, cache/ ignored by git?): {}",
+        missing.join(", ")
+    );
+}
+
 fn stage_fixture(root: &Path) {
+    assert_fixtures_present();
     let source = fixture_root();
     std::fs::create_dir_all(root).expect("create temp root");
     for entry in std::fs::read_dir(&source).expect("read fixture root") {
@@ -61,9 +85,16 @@ fn stage_fixture(root: &Path) {
     }
 
     let installed_path = root.join("data").join("installed_mods.json");
-    let mut installed: Value =
-        serde_json::from_str(&std::fs::read_to_string(&installed_path).expect("installed mods"))
-            .expect("installed mods JSON");
+    let mut installed: Value = {
+        let text = std::fs::read_to_string(&installed_path).unwrap_or_else(|error| {
+            panic!(
+                "missing fixture {} ({error}); regenerate with \
+                 `scripts/generate_runtime_golden.py` and commit data/ mods/ cache/",
+                installed_path.display()
+            )
+        });
+        serde_json::from_str(&text).expect("installed mods JSON")
+    };
     if let Some(items) = installed.as_array_mut() {
         for item in items {
             let Some(relative) = item.get("path").and_then(Value::as_str) else {

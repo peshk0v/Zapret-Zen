@@ -25,16 +25,16 @@ nuitka-crash-report.xml
 build_pyinstaller/
 build_installer/
 
-# runtime data
-logs/
-cache/
-data/
-mods/
-merged_runtime/
-backups/
-configs/
-core/
-default_packs/
+# runtime data (anchored so nested test fixtures are not hidden)
+/logs/
+/cache/
+/data/
+/mods/
+/merged_runtime/
+/backups/
+/configs/
+/core/
+/default_packs/
 
 # local tools
 *.zip
