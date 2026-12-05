@@ -10,6 +10,15 @@ on:
   workflow_dispatch:
 
 jobs:
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Verify licence notices
+        run: python3 scripts/check_licenses.py
+
   core-linux:
     runs-on: ubuntu-latest
     steps:
