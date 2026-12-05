@@ -147,6 +147,18 @@ impl Supervisor {
                     .unwrap_or_else(|| ComponentState::stopped(component.id))
             })
             .collect();
+        // A sidecar can be asked to start a component before components.json
+        // exists (for example the dedicated TG supervisor). Keep those states
+        // visible so `list_components` still reports them.
+        let known: std::collections::HashSet<String> = states
+            .iter()
+            .map(|state| state.component_id.clone())
+            .collect();
+        for (component_id, state) in &self.states {
+            if !known.contains(component_id) {
+                states.push(state.clone());
+            }
+        }
         // Reflect processes that died on their own.
         for state in &mut states {
             if !state.is_running() {
@@ -416,6 +428,7 @@ impl Supervisor {
     /// A missing file still yields the primary candidate so `spawn` produces
     /// the platform's own error instead of a hard-coded message.
     fn resolve_tg_proxy_binary(&self) -> PathBuf {
+        let mut configured: Option<PathBuf> = None;
         if let Some(component) = self
             .components()
             .into_iter()
@@ -431,7 +444,10 @@ impl Supervisor {
                     if relative.exists() {
                         return relative;
                     }
-                    return path.to_path_buf();
+                    // Keep the configured name as a PATH fallback, but still
+                    // look in runtime/ below: packaged builds store the binary
+                    // in `runtime/`, not next to the executable.
+                    configured = Some(path.to_path_buf());
                 }
             }
         }
@@ -447,7 +463,7 @@ impl Supervisor {
         if let Some(found) = candidates.iter().find(|path| path.is_file()) {
             return found.clone();
         }
-        self.paths.runtime_dir.join(names[0].clone())
+        configured.unwrap_or_else(|| self.paths.runtime_dir.join(names[0].clone()))
     }
 
     fn start_zapret(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
@@ -1819,6 +1835,18 @@ mod tests {
             resolved,
             supervisor.paths.runtime_dir.join(TG_WS_PROXY_BINARY)
         );
+    }
+
+    #[test]
+    fn configured_tg_binary_still_resolves_from_runtime_dir() {
+        let paths = temp_paths("tg-binary-command-runtime");
+        write_tg_components(&paths);
+        std::fs::create_dir_all(&paths.runtime_dir).unwrap();
+        let binary = paths.runtime_dir.join(TG_WS_PROXY_BINARY);
+        std::fs::write(&binary, b"").unwrap();
+        let fake = FakePlatform::linux();
+        let supervisor = Supervisor::with_platform(paths, Box::new(fake)).expect("supervisor");
+        assert_eq!(supervisor.resolve_tg_proxy_binary(), binary);
     }
 
     #[test]

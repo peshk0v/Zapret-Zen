@@ -23,6 +23,7 @@ from zapret_zen.runtime_env import is_packaged_runtime
 from zapret_zen.services import core_bridge
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.services import privileged_daemon
+from zapret_zen.services.tg_supervisor import TgProxySupervisor, TgProxySupervisorError
 from zapret_zen.services.github_network import GitHubNetworkClient, is_recoverable_github_error
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.process_compat import decode_process_output
@@ -201,6 +202,8 @@ class ProcessManager:
         self._hub_runtime_token = secrets.token_urlsafe(24)
         self._log_streams: dict[str, Any] = {}
         self._telegram_proxy_launch_info: dict[str, Any] | None = None
+        self._tg_supervisor: TgProxySupervisor | None = None
+        self._tg_supervisor_signature: tuple[Any, ...] | None = None
         self._diagnostic_runtime_override = False
         self._diagnostic_youtube_ws_mode = ""
         self._youtube_ws_mode_explicit = False
@@ -249,8 +252,63 @@ class ProcessManager:
         )
 
     def _tg_worker_alive(self) -> bool:
+        if self._tg_supervisor is not None:
+            status = self._tg_supervisor.status()
+            if status is not None:
+                return str(status.get("status") or "") == "running"
+            self._tg_supervisor = None
         worker = self._processes.get("tg-ws-proxy")
         return worker is not None and worker.poll() is None
+
+    @staticmethod
+    def _tg_settings_signature(settings) -> tuple[Any, ...]:
+        return (
+            str(settings.tg_proxy_host),
+            int(settings.tg_proxy_port),
+            str(settings.tg_proxy_secret),
+            str(settings.tg_proxy_dc_ip),
+            bool(settings.tg_proxy_cfproxy_enabled),
+            bool(settings.tg_proxy_cfproxy_priority),
+            str(settings.tg_proxy_cfproxy_domain),
+            str(settings.tg_proxy_fake_tls_domain),
+            int(settings.tg_proxy_buf_kb),
+            int(settings.tg_proxy_pool_size),
+        )
+
+    def _tg_supervisor_client(self, settings=None) -> TgProxySupervisor | None:
+        signature = self._tg_settings_signature(settings) if settings is not None else None
+        if self._tg_supervisor is not None:
+            if (
+                self._tg_supervisor.available
+                and (signature is None or signature == self._tg_supervisor_signature)
+            ):
+                return self._tg_supervisor
+            self._tg_supervisor.shutdown()
+            self._tg_supervisor = None
+            self._tg_supervisor_signature = None
+        try:
+            self._tg_supervisor = TgProxySupervisor.try_create(self.storage.paths)
+        except Exception as error:
+            self.logging.log("warning", "Rust TG supervisor unavailable", error=str(error))
+            self._tg_supervisor = None
+            return None
+        self._tg_supervisor_signature = signature
+        return self._tg_supervisor
+
+    def _after_tg_proxy_ready(self, settings, secret: str) -> None:
+        signature = (
+            f"{settings.tg_proxy_host}:{int(settings.tg_proxy_port)}:{secret}:"
+            f"{settings.tg_proxy_dc_ip}:{settings.tg_proxy_cfproxy_enabled}:"
+            f"{settings.tg_proxy_cfproxy_priority}:{settings.tg_proxy_cfproxy_domain}:"
+            f"{settings.tg_proxy_fake_tls_domain}:{settings.tg_proxy_buf_kb}:{settings.tg_proxy_pool_size}"
+        )
+        if settings.tg_proxy_link_prompt_signature != signature:
+            self._ensure_telegram_and_open_proxy_link(
+                host=settings.tg_proxy_host,
+                port=int(settings.tg_proxy_port),
+                secret=secret,
+            )
+            self.settings.update(tg_proxy_link_prompt_signature=signature)
 
     def list_components(self) -> list[ComponentDefinition]:
         raw_items = self.storage.read_json(self.storage.paths.data_dir / "components.json", default=[])
@@ -477,6 +535,21 @@ class ProcessManager:
             return state
 
         if component_id == "tg-ws-proxy":
+            if self._tg_supervisor is not None:
+                try:
+                    self._tg_supervisor.stop()
+                except TgProxySupervisorError as error:
+                    self.logging.log("warning", "Rust TG supervisor stop failed", error=str(error))
+                self._processes.pop(component_id, None)
+                self._kill_image("TgWsProxy_windows.exe")
+                self._kill_image("tg-ws-proxy-rs")
+                self._close_source_log_stream("tg-ws-proxy")
+                state.status = "stopped"
+                state.pid = None
+                self._states[component_id] = state
+                self.logging.log("info", "TG WS Proxy stopped")
+                self._invalidate_state_cache()
+                return state
             process = self._processes.get(component_id)
             if process and process.poll() is None:
                 process.terminate()
@@ -563,6 +636,10 @@ class ProcessManager:
 
     def stop_all(self) -> list[ComponentState]:
         stopped = [self.stop_component(component.id) for component in self.list_components()]
+        if self._tg_supervisor is not None:
+            self._tg_supervisor.shutdown()
+            self._tg_supervisor = None
+            self._tg_supervisor_signature = None
         self._cleanup_merged_runtime()
         return stopped
 
@@ -1436,6 +1513,24 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             secret = secrets.token_hex(16)
         if secret != settings.tg_proxy_secret:
             settings = self.settings.update(tg_proxy_secret=secret)
+        supervisor = self._tg_supervisor_client(settings)
+        if supervisor is not None and self._resolve_tg_proxy_rs_binary() is not None:
+            try:
+                state_data = supervisor.start()
+            except TgProxySupervisorError as error:
+                self.logging.log("warning", "Rust TG supervisor start failed", error=str(error))
+                self._tg_supervisor = None
+            else:
+                pid = int(state_data.get("pid") or 0)
+                if str(state_data.get("status") or "") == "running" or pid:
+                    self._processes.pop(component_id, None)
+                    state = ComponentState(component_id=component_id, status="running", pid=pid or None)
+                    self._states[component_id] = state
+                    self.logging.log("info", "TG WS Proxy started by Rust supervisor", pid=pid)
+                    self._after_tg_proxy_ready(settings, secret)
+                    return state
+                self.logging.log("warning", "Rust TG supervisor returned a non-running state", state=state_data)
+                self._tg_supervisor = None
         # подчищаем старый процесс, если он остался в трее
         self._kill_image("TgWsProxy_windows.exe")
         self._kill_image("tg-ws-proxy-rs")
@@ -1540,19 +1635,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         self._processes[component_id] = process
         self._states[component_id] = state
         self.logging.log("info", "TG WS Proxy worker started", pid=process.pid)
-        signature = (
-            f"{settings.tg_proxy_host}:{int(settings.tg_proxy_port)}:{secret}:"
-            f"{settings.tg_proxy_dc_ip}:{settings.tg_proxy_cfproxy_enabled}:"
-            f"{settings.tg_proxy_cfproxy_priority}:{settings.tg_proxy_cfproxy_domain}:"
-            f"{settings.tg_proxy_fake_tls_domain}:{settings.tg_proxy_buf_kb}:{settings.tg_proxy_pool_size}"
-        )
-        if settings.tg_proxy_link_prompt_signature != signature:
-            self._ensure_telegram_and_open_proxy_link(
-                host=settings.tg_proxy_host,
-                port=int(settings.tg_proxy_port),
-                secret=secret,
-            )
-            self.settings.update(tg_proxy_link_prompt_signature=signature)
+        self._after_tg_proxy_ready(settings, secret)
         return state
 
     def _import_dns_manager(self):

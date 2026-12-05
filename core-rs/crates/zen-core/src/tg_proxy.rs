@@ -162,11 +162,14 @@ pub fn build_argv(options: &TgProxyOptions) -> TgProxyInvocation {
     // Bridge-less mode: without cfproxy there is nothing to front, so neither
     // `--cf-domain` nor `--pinned-upstream` is passed.
     if options.cfproxy_enabled {
-        for domain in parse_domains(&options.cfproxy_domain) {
+        let domains = parse_domains(&options.cfproxy_domain);
+        for domain in &domains {
             args.push("--cf-domain".into());
-            args.push(domain);
+            args.push(domain.clone());
         }
-        if options.cfproxy_priority {
+        // Pinning cfproxy without any configured CF domain makes
+        // `tg-ws-proxy-rs` refuse to start; the default ladder is correct then.
+        if options.cfproxy_priority && !domains.is_empty() {
             args.push("--pinned-upstream".into());
             args.push(PINNED_UPSTREAM_CFPROXY.into());
         }
@@ -342,6 +345,15 @@ mod tests {
         let unpinned = build_argv(&opts);
         assert_eq!(flag_count(&unpinned.args, "--pinned-upstream"), 0);
         assert_eq!(flag_count(&unpinned.args, "--cf-domain"), 1);
+    }
+
+    #[test]
+    fn empty_cfproxy_domain_does_not_pin_cfproxy() {
+        let mut opts = options();
+        opts.cfproxy_domain = String::new();
+        let invocation = build_argv(&opts);
+        assert_eq!(flag_count(&invocation.args, "--cf-domain"), 0);
+        assert_eq!(flag_count(&invocation.args, "--pinned-upstream"), 0);
     }
 
     #[test]
