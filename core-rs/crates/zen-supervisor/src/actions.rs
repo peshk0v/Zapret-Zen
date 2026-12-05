@@ -320,4 +320,73 @@ mod tests {
         assert!(registry.handles("ensure_quic_firewall_state"));
         assert!(!registry.handles("rebuild_merge_runtime"));
     }
+
+    #[test]
+    fn start_and_stop_component_drive_tg_ws_proxy() {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = std::env::temp_dir().join(format!("zen-actions-tg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::portable(&root);
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(
+            paths.components_path(),
+            r#"[
+                {"id":"zapret","name":"Zapret","command":[]},
+                {"id":"tg-ws-proxy","name":"TG WS Proxy","command":["tg-ws-proxy-rs"]}
+            ]"#,
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("local addr").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !thread_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        });
+
+        let fake = FakePlatform::new();
+        fake.state
+            .ready_after_spawn
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut supervisor =
+            Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
+        supervisor
+            .settings
+            .update(|settings| settings.tg_proxy_port = port)
+            .unwrap();
+
+        let registry = Registry::new();
+        let mut progress = noop;
+        let start: ActionRequest = serde_json::from_str(
+            r#"{"id":"t1","action":"start_component","payload":{"component_id":"tg-ws-proxy"}}"#,
+        )
+        .unwrap();
+        let reply = registry.dispatch(&mut supervisor, &start, &mut progress);
+        assert!(reply.ok);
+        assert_eq!(reply.payload.unwrap()["state"]["status"], "running");
+
+        let stop_request: ActionRequest = serde_json::from_str(
+            r#"{"id":"t2","action":"stop_component","payload":{"component_id":"tg-ws-proxy"}}"#,
+        )
+        .unwrap();
+        let reply = registry.dispatch(&mut supervisor, &stop_request, &mut progress);
+        assert!(reply.ok);
+        let payload = reply.payload.unwrap();
+        assert_eq!(payload["state"]["status"], "stopped");
+        assert!(fake.state.terminated.lock().unwrap().contains(&4242));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = thread.join();
+    }
 }
