@@ -139,8 +139,7 @@ class InstallContext:
     @property
     def package_manager_hint(self) -> str:
         if self.managed_by_package_manager:
-            package = f" ({self.aur_package})" if self.aur_package else ""
-            return f"yay -Syu  (or paru -Syu){package}"
+            return "yay -Syu  (or paru -Syu)"
         return {
             InstallMethod.LINUX_DEB: "pkexec apt-get install -y <file>.deb",
             InstallMethod.LINUX_RPM: "pkexec dnf install -y <file>.rpm",
