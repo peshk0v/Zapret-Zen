@@ -253,6 +253,27 @@ fn has_qnum(argv: &[String]) -> bool {
     argv.iter().any(|argument| argument.starts_with("--qnum="))
 }
 
+/// Queue the reply direction for every intercepted outgoing port.
+///
+/// The WinDivert constructor on Windows adds inbound `SYN+ACK`, `FIN` and `RST`
+/// packets by itself, so `--wf-tcp-in` is only needed when the server speaks
+/// first. `nfqws2` receives whatever netfilter queues and nothing more, so
+/// upstream zapret2 always intercepts the reply direction too
+/// (`NFQWS2_TCP_PKT_IN`/`NFQWS2_UDP_PKT_IN` in `config.default`).
+///
+/// Without it the `prerouting` chain stays empty, and everything that depends
+/// on a reply packet silently degrades: `--in-range` markers counting server
+/// bytes, `wssize_first_retry` (needs the captured SYN+ACK sequence) and
+/// `wssize_compensate` (only acts on `not desync.outgoing`).
+fn capture_reply_direction(capture: &mut CapturePlan) {
+    for range in capture.tcp_out.clone() {
+        capture.add(CaptureField::TcpIn, vec![range]);
+    }
+    for range in capture.udp_out.clone() {
+        capture.add(CaptureField::UdpIn, vec![range]);
+    }
+}
+
 fn translate_linux(mut plan: CommandPlan, options: &DialectOptions) -> CommandPlan {
     let mut warnings = plan.warnings.clone();
     let mut capture = plan.capture.clone();
@@ -291,6 +312,8 @@ fn translate_linux(mut plan: CommandPlan, options: &DialectOptions) -> CommandPl
             ),
         }
     }
+
+    capture_reply_direction(&mut capture);
 
     plan.executable = options
         .nfqws2_path
@@ -441,9 +464,39 @@ mod tests {
         assert_eq!(translated.executable, PathBuf::from("nfqws2"));
         assert_eq!(translated.capture.tcp_out, vec![(80, 80), (443, 443)]);
         assert_eq!(translated.capture.udp_out, vec![(443, 500)]);
-        assert_eq!(translated.capture.tcp_in, vec![(8080, 8080)]);
-        assert_eq!(translated.capture.udp_in, vec![(9000, 9001)]);
+        assert_eq!(
+            translated.capture.tcp_in,
+            vec![(8080, 8080), (80, 80), (443, 443)]
+        );
+        assert_eq!(translated.capture.udp_in, vec![(9000, 9001), (443, 500)]);
         assert!(translated.warnings.is_empty());
+    }
+
+    // Windows relies on the WinDivert constructor to add inbound SYN+ACK/FIN/RST.
+    // nfqws2 gets only what netfilter queues, so every intercepted outgoing port
+    // must also be queued in the reply direction.
+    #[test]
+    fn linux_queues_the_reply_direction_for_every_outgoing_port() {
+        let input = plan(&[
+            "--wf-tcp-out=80,443,2053",
+            "--wf-udp-out=443,19294-19344",
+            "--filter-tcp=443",
+            "--new",
+        ]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert_eq!(
+            translated.capture.tcp_in,
+            vec![(80, 80), (443, 443), (2053, 2053)]
+        );
+        assert_eq!(translated.capture.udp_in, vec![(443, 443), (19294, 19344)]);
+    }
+
+    #[test]
+    fn windows_does_not_gain_a_reply_direction() {
+        let input = plan(&["--wf-tcp-out=443", "--new"]);
+        let translated = translate(input, Dialect::Windows, &options());
+        assert!(translated.capture.tcp_in.is_empty());
+        assert!(translated.capture.udp_in.is_empty());
     }
 
     #[test]
