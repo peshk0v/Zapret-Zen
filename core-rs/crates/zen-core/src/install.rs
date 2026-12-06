@@ -246,11 +246,7 @@ fn linux_asset_matches(lower: &str, extension: &str, arch: TargetArch) -> bool {
 }
 
 /// First asset matching the method and architecture.
-pub fn pick_asset<'a>(
-    assets: &'a [Value],
-    method: InstallMethod,
-    arch: TargetArch,
-) -> Option<&'a Value> {
+pub fn pick_asset(assets: &[Value], method: InstallMethod, arch: TargetArch) -> Option<&Value> {
     assets.iter().find(|asset| {
         asset
             .get("name")

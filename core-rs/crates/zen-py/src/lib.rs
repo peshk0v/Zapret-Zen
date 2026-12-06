@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use zen_core::collections::Collections;
 use zen_core::command as command_compiler;
+use zen_core::install::{self, InstallMethod, TargetArch};
 use zen_core::lists;
 use zen_core::ports;
 use zen_core::runtime;
@@ -355,6 +356,191 @@ fn check_updates_rows_json(current_version: &str, app_release_json: &str) -> PyR
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
+/// Current target architecture as used in release asset names.
+fn current_target_arch() -> TargetArch {
+    TargetArch::parse(std::env::consts::ARCH).unwrap_or(TargetArch::X86_64)
+}
+
+/// Installation method and self-update policy for this host, as JSON.
+///
+/// `os_name` lets the Python fallback ask for a non-host platform in tests.
+#[pyfunction]
+#[pyo3(signature = (install_root, executable, os_name = "linux", env_format = ""))]
+fn detect_install_method_json(
+    install_root: &str,
+    executable: &str,
+    os_name: &str,
+    env_format: &str,
+) -> String {
+    let linux = os_name.eq_ignore_ascii_case("linux");
+    let method = if linux {
+        #[cfg(target_os = "linux")]
+        {
+            zen_platform::linux::install::detect_install_method(
+                std::path::Path::new(install_root),
+                std::path::Path::new(executable),
+                env_format,
+                matches!(
+                    std::env::var("ZAPRET_ZEN_AUR_INSTALL")
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "1" | "true" | "yes" | "on"
+                ),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (install_root, executable, env_format);
+            InstallMethod::LinuxTarGz
+        }
+    } else {
+        InstallMethod::Windows
+    };
+    let aur_package = if method == InstallMethod::LinuxAur {
+        #[cfg(target_os = "linux")]
+        {
+            zen_platform::linux::install::aur_package_name(std::path::Path::new(install_root))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::env::var("ZAPRET_ZEN_AUR_PACKAGE").ok()
+        }
+    } else {
+        None
+    };
+    let arch = current_target_arch();
+    serde_json::to_string(&json!({
+        "method": method.as_str(),
+        "managed_by_package_manager": method.managed_by_package_manager(),
+        "self_update_allowed": method.self_update_allowed(),
+        "requires_elevation": method.requires_elevation(),
+        "package_manager_hint": method.package_manager_hint(),
+        "asset_kind": method.asset_kind(),
+        "asset_extension": method.asset_extension(),
+        "aur_package": aur_package.unwrap_or_default(),
+        "target_arch": arch.as_str(),
+        "install_root": install_root,
+        "executable": executable,
+    }))
+    .unwrap_or_default()
+}
+
+/// Select the release asset for a method and architecture; JSON or empty.
+#[pyfunction]
+fn select_release_asset_json(assets_json: &str, method: &str, arch: &str) -> String {
+    let Ok(assets) = serde_json::from_str::<Value>(assets_json.trim_start_matches('\u{feff}'))
+    else {
+        return String::new();
+    };
+    let Some(method) = InstallMethod::parse(method) else {
+        return String::new();
+    };
+    let Some(arch) = TargetArch::parse(arch) else {
+        return String::new();
+    };
+    let assets = assets.as_array().cloned().unwrap_or_default();
+    install::pick_asset(&assets, method, arch)
+        .cloned()
+        .map(|asset| serde_json::to_string(&asset).unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// Release asset name expected for a version, method and architecture.
+#[pyfunction]
+fn expected_asset_name(method: &str, arch: &str, version: &str) -> String {
+    match (InstallMethod::parse(method), TargetArch::parse(arch)) {
+        (Some(method), Some(arch)) => install::expected_asset_name(method, arch, version),
+        _ => String::new(),
+    }
+}
+
+/// Parse `SHA256SUMS.txt` and return the digest for one asset.
+#[pyfunction]
+fn parse_sha256sums(text: &str, asset_name: &str) -> Option<String> {
+    install::parse_sha256sums(text, asset_name)
+}
+
+/// SHA-256 of a file, lower-case hex.
+#[pyfunction]
+fn sha256_file(path: &str) -> PyResult<String> {
+    install::sha256_file(std::path::Path::new(path))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Whether the in-app updater may run for this installation method.
+#[pyfunction]
+fn update_action_allowed(method: &str) -> bool {
+    InstallMethod::parse(method)
+        .map(InstallMethod::self_update_allowed)
+        .unwrap_or(false)
+}
+
+/// Why the in-app updater is blocked, or `None`.
+#[pyfunction]
+fn update_block_reason(method: &str) -> Option<String> {
+    InstallMethod::parse(method)
+        .and_then(install::update_block_reason)
+        .map(str::to_string)
+}
+
+/// Normalize a settings channel to `stable` or `beta`.
+#[pyfunction]
+fn normalize_update_channel(value: &str) -> &'static str {
+    updates::normalize_channel(value)
+}
+
+/// Package-manager programs present on `PATH`.
+#[pyfunction]
+fn available_install_programs() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        zen_platform::linux::install::available_programs()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Privileged install command candidates for a `.deb`/`.rpm`.
+#[pyfunction]
+#[pyo3(signature = (method, package_path, available, elevated = true))]
+fn package_install_commands_json(
+    method: &str,
+    package_path: &str,
+    available: Vec<String>,
+    elevated: bool,
+) -> PyResult<String> {
+    let method = InstallMethod::parse(method)
+        .ok_or_else(|| PyValueError::new_err(format!("unknown install method: {method}")))?;
+    let commands = install::package_install_commands(method, package_path, &available, elevated);
+    serde_json::to_string(&commands).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Extract a release tar.gz safely and return `{payload_root}` as JSON.
+#[pyfunction]
+fn extract_tar_update_json(archive: &str, destination: &str) -> PyResult<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let payload = zen_platform::linux::install::extract_tar_gz(
+            std::path::Path::new(archive),
+            std::path::Path::new(destination),
+        )
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(serde_json::to_string(&json!({
+            "payload_root": payload.to_string_lossy(),
+        }))
+        .unwrap_or_default())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (archive, destination);
+        Err(PyValueError::new_err("tar.gz updates are Linux-only"))
+    }
+}
+
 #[pymodule]
 fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", zen_core::CORE_VERSION)?;
@@ -391,6 +577,17 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(update_version_key, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_release_entries_json, module)?)?;
     module.add_function(wrap_pyfunction!(check_updates_rows_json, module)?)?;
+    module.add_function(wrap_pyfunction!(detect_install_method_json, module)?)?;
+    module.add_function(wrap_pyfunction!(select_release_asset_json, module)?)?;
+    module.add_function(wrap_pyfunction!(expected_asset_name, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_sha256sums, module)?)?;
+    module.add_function(wrap_pyfunction!(sha256_file, module)?)?;
+    module.add_function(wrap_pyfunction!(update_action_allowed, module)?)?;
+    module.add_function(wrap_pyfunction!(update_block_reason, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize_update_channel, module)?)?;
+    module.add_function(wrap_pyfunction!(available_install_programs, module)?)?;
+    module.add_function(wrap_pyfunction!(package_install_commands_json, module)?)?;
+    module.add_function(wrap_pyfunction!(extract_tar_update_json, module)?)?;
     Ok(())
 }
 
@@ -485,6 +682,34 @@ mod tests {
         assert_eq!(compare_versions("1.2.3", "1.10.0"), -1);
         assert!(mods_validate_relative_path("general.bat").is_ok());
         assert!(mods_validate_relative_path("../escape.bat").is_err());
-        assert_eq!(update_version_key("1.2.3"), vec![1, 2, 3, 0, 3, 0]);
+        assert_eq!(update_version_key("1.2.3"), vec![1, 2, 3, 0, 0, 0]);
+        assert_eq!(update_version_key("2.2p1"), vec![2, 2, 0, 0, 1, 1]);
+        assert!(update_action_allowed("linux_deb"));
+        assert!(!update_action_allowed("linux_aur"));
+        assert!(update_block_reason("linux_aur").is_some());
+        assert_eq!(normalize_update_channel("prerelease"), "beta");
+        assert_eq!(
+            expected_asset_name("linux_deb", "x86_64", "3.0"),
+            "zapret-zen-v3.0-linux-x86_64.deb"
+        );
+        let sums = format!("{}  zapret-zen-v3.0-linux-x86_64.deb\n", "a".repeat(64));
+        assert_eq!(
+            parse_sha256sums(&sums, "zapret-zen-v3.0-linux-x86_64.deb").unwrap(),
+            "a".repeat(64)
+        );
+        let asset = select_release_asset_json(
+            r#"[{"name":"zapret-zen-v3.0-linux-x86_64.rpm","browser_download_url":"u"}]"#,
+            "linux_rpm",
+            "x86_64",
+        );
+        assert!(asset.contains("browser_download_url"));
+        let detected: serde_json::Value = serde_json::from_str(&detect_install_method_json(
+            "/tmp/x",
+            "/tmp/x/zapret-zen",
+            "linux",
+            "deb",
+        ))
+        .unwrap();
+        assert_eq!(detected["method"], "linux_deb");
     }
 }

@@ -12,7 +12,12 @@ use zen_core::paths::AppPaths;
 use zen_supervisor::{ActionRequest, Registry, Supervisor};
 
 fn main() -> std::process::ExitCode {
-    let options = match Options::parse(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "apply-update") {
+        return run_apply_update(&args[1..]);
+    }
+
+    let options = match Options::parse(args.into_iter()) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("{message}");
@@ -111,6 +116,110 @@ fn main() -> std::process::ExitCode {
 
     supervisor.stop_all();
     std::process::ExitCode::SUCCESS
+}
+
+/// `apply-update`: wait for the running UI to exit, swap in a tar.gz payload
+/// and relaunch the application.
+///
+/// The UI starts this command detached (optionally through `pkexec`), so the
+/// files being replaced are no longer mapped by the old process. Linux only:
+/// the rename-based swap and `/proc` wait live in `zen-platform`.
+fn run_apply_update(args: &[String]) -> std::process::ExitCode {
+    let mut archive: Option<PathBuf> = None;
+    let mut install_root: Option<PathBuf> = None;
+    let mut parent_pid: u32 = 0;
+    let mut relaunch: Option<PathBuf> = None;
+    let mut log: Option<PathBuf> = None;
+
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let mut next = || -> Option<String> {
+            index += 1;
+            args.get(index).cloned()
+        };
+        match arg {
+            "--archive" => archive = next().map(PathBuf::from),
+            "--install-root" => install_root = next().map(PathBuf::from),
+            "--parent-pid" => {
+                parent_pid = next()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .unwrap_or(0);
+            }
+            "--relaunch" => relaunch = next().map(PathBuf::from),
+            "--log" => log = next().map(PathBuf::from),
+            "--help" | "-h" => {
+                println!("{}", apply_update_usage());
+                return std::process::ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("apply-update: unknown argument: {other}");
+                eprintln!("{}", apply_update_usage());
+                return std::process::ExitCode::from(2);
+            }
+        }
+        index += 1;
+    }
+
+    let (Some(archive), Some(install_root)) = (archive, install_root) else {
+        eprintln!("{}", apply_update_usage());
+        return std::process::ExitCode::from(2);
+    };
+
+    #[cfg(target_os = "linux")]
+    {
+        use zen_platform::linux::install;
+
+        if let Some(path) = log.as_deref() {
+            install::append_log(path, "apply-update started");
+            install::append_log(path, &format!("archive: {}", archive.display()));
+            install::append_log(path, &format!("install root: {}", install_root.display()));
+        }
+        if parent_pid != 0 && !install::wait_for_process_exit(parent_pid) {
+            if let Some(path) = log.as_deref() {
+                install::append_log(path, "timed out waiting for the old process");
+            }
+            return std::process::ExitCode::from(3);
+        }
+        match install::apply_tar_update(&archive, &install_root) {
+            Ok(applied) => {
+                if let Some(path) = log.as_deref() {
+                    install::append_log(path, &format!("update applied to {}", applied.display()));
+                }
+                if let Some(executable) = relaunch.as_deref() {
+                    if let Err(error) = install::relaunch_detached(executable, log.as_deref()) {
+                        if let Some(path) = log.as_deref() {
+                            install::append_log(path, &format!("relaunch failed: {error}"));
+                        }
+                        return std::process::ExitCode::from(5);
+                    }
+                }
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                if let Some(path) = log.as_deref() {
+                    install::append_log(path, &format!("apply failed: {error}"));
+                }
+                // The old tree is restored by `apply_tar_update`; relaunch it
+                // so the user is not left without a running application.
+                if let Some(executable) = relaunch.as_deref() {
+                    let _ = install::relaunch_detached(executable, log.as_deref());
+                }
+                std::process::ExitCode::from(4)
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (archive, install_root, parent_pid, relaunch, log);
+        eprintln!("apply-update is only supported on Linux");
+        std::process::ExitCode::from(2)
+    }
+}
+
+fn apply_update_usage() -> &'static str {
+    "usage: zapret-zen-core apply-update --archive <tar.gz> --install-root <path> [--parent-pid <pid>] [--relaunch <exe>] [--log <file>]"
 }
 
 /// systemd `ExecStart`: start the zapret component and stay resident.

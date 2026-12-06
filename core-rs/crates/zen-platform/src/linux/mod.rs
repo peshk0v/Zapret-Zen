@@ -7,6 +7,7 @@
 
 pub mod cache;
 pub mod firewall;
+pub mod install;
 pub mod iptables;
 pub mod nftables;
 pub mod privileges;

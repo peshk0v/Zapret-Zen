@@ -7,7 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+flate2 = "1"
 serde.workspace = true
+tar = "0.4"
 thiserror.workspace = true
 zen-core.workspace = true
 

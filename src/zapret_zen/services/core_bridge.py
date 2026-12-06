@@ -525,3 +525,137 @@ def check_updates_rows_json(
         (str(current_version), str(app_release_json)),
         fallback,
     )
+
+
+# ---------------------------------------------------------------------------
+# Install method / release asset helpers (updater)
+# ---------------------------------------------------------------------------
+
+
+def detect_install_method_json(
+    install_root: str,
+    executable: str,
+    os_name: str = "linux",
+    env_format: str = "",
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Installation method and self-update policy, as JSON."""
+    return _invoke(
+        "detect_install_method_json",
+        (str(install_root), str(executable), str(os_name), str(env_format)),
+        fallback,
+    )
+
+
+def select_release_asset_json(
+    assets_json: str,
+    method: str,
+    arch: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Release asset matching the installation method and CPU, as JSON."""
+    return _invoke(
+        "select_release_asset_json",
+        (str(assets_json), str(method), str(arch)),
+        fallback,
+    )
+
+
+def expected_asset_name(
+    method: str,
+    arch: str,
+    version: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Exact release asset name for the method, CPU and version."""
+    return _invoke(
+        "expected_asset_name", (str(method), str(arch), str(version)), fallback
+    )
+
+
+def parse_sha256sums(
+    text: str,
+    asset_name: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Digest for one asset in a `SHA256SUMS.txt` payload."""
+    return _invoke("parse_sha256sums", (str(text), str(asset_name)), fallback)
+
+
+def sha256_file(
+    path: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """SHA-256 of a file, lower-case hex."""
+    return _invoke("sha256_file", (str(path),), fallback)
+
+
+def update_action_allowed(
+    method: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> bool | None:
+    """Whether the in-app updater may run for this installation method."""
+    return _invoke("update_action_allowed", (str(method),), fallback)
+
+
+def update_block_reason(
+    method: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Why the in-app updater is blocked, or `None`."""
+    return _invoke("update_block_reason", (str(method),), fallback)
+
+
+def normalize_update_channel(
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Normalize a settings channel to `stable` or `beta`."""
+    return _invoke("normalize_update_channel", (str(value),), fallback)
+
+
+def available_install_programs(
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> list[str] | None:
+    """Package-manager executables found on `PATH`."""
+    result = _invoke("available_install_programs", (), fallback)
+    if result is None:
+        return None
+    return [str(item) for item in result]
+
+
+def package_install_commands_json(
+    method: str,
+    package_path: str,
+    available: list[str],
+    elevated: bool = True,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Privileged install command candidates, as JSON."""
+    return _invoke(
+        "package_install_commands_json",
+        (str(method), str(package_path), [str(item) for item in available], bool(elevated)),
+        fallback,
+    )
+
+
+def extract_tar_update_json(
+    archive: str,
+    destination: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Extract a release tar.gz safely; returns `{payload_root}` as JSON."""
+    return _invoke(
+        "extract_tar_update_json", (str(archive), str(destination)), fallback
+    )

@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import textwrap
@@ -18,13 +16,32 @@ from pathlib import Path
 from typing import Callable
 
 from zapret_zen import __version__
-from zapret_zen.domain import AppPaths, UpdateInfo
+from zapret_zen.domain import UpdateInfo
 from zapret_zen.runtime_env import is_packaged_runtime, packaged_install_root
+from zapret_zen.services import linux_install
 from zapret_zen.services.github_network import DownloadCancelledError, GitHubNetworkClient, is_github_rate_limit_error
+from zapret_zen.services.install_method import (
+    InstallContext,
+    InstallMethod,
+    detect_install_context,
+    expected_asset_name,
+    normalize_channel,
+    parse_sha256sums,
+    select_release_asset,
+    verify_sha256_file,
+)
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.storage import StorageManager
 from zapret_zen.services.update_guard import clear_failed_update_state
 from zapret_zen.services.win_update_launch import launch_detached_cmd
+
+
+class UpdateManagedByPackageManager(RuntimeError):
+    """The installation is owned by AUR and must be upgraded externally."""
+
+
+class UpdateIntegrityError(RuntimeError):
+    """A downloaded update did not match the release checksum."""
 _PS1_TEMPLATE = """\
 $ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = {{PID}}
@@ -213,7 +230,7 @@ def record_installed_build_stamp() -> None:
     tell whether a similarly-versioned release asset is genuinely newer
     than the build currently installed.
     """
-    if not (is_packaged_runtime() and sys.platform.startswith("win")):
+    if not is_packaged_runtime():
         return
     try:
         cache_dir = packaged_install_root() / "cache"
@@ -260,12 +277,37 @@ class UpdatesManager:
     _DOWNLOAD_READ_TIMEOUT = 20
     _DOWNLOAD_BUDGET = 120
 
-    def __init__(self, storage: StorageManager, logging: LoggingManager, *, processes: object | None = None) -> None:
+    def __init__(
+        self,
+        storage: StorageManager,
+        logging: LoggingManager,
+        *,
+        processes: object | None = None,
+        install_context: InstallContext | None = None,
+    ) -> None:
         self.storage = storage
         self.logging = logging
+        self.install_context = install_context or detect_install_context()
         recovery = getattr(processes, "with_github_connectivity_recovery", None)
         self.github = GitHubNetworkClient(logging, recovery_runner=recovery if callable(recovery) else None)
         self._domain_bypass = getattr(processes, "with_domain_connectivity_recovery", None) if processes is not None else None
+
+    @property
+    def managed_by_package_manager(self) -> bool:
+        return self.install_context.managed_by_package_manager
+
+    @property
+    def self_update_allowed(self) -> bool:
+        return self.install_context.self_update_allowed
+
+    @property
+    def supports_silent_staging(self) -> bool:
+        """Background download-and-install-on-next-launch is Windows-only."""
+        return sys.platform.startswith("win") and not self.managed_by_package_manager
+
+    @property
+    def target_arch(self) -> str:
+        return self.install_context.target_arch
 
     def check_updates(self) -> list[UpdateInfo]:
         app_release = self.fetch_latest_application_release()
@@ -332,7 +374,7 @@ class UpdatesManager:
                 "html_url": self.REPO_URL + "/releases",
             }
 
-        releases = self._normalize_release_entries(payload, update_branch == "prerelease")
+        releases = self._normalize_release_entries(payload, normalize_channel(update_branch) == "beta")
         if not releases:
             codeberg_result = self._fetch_latest_via_codeberg(progress, update_branch)
             if codeberg_result is not None:
@@ -354,6 +396,8 @@ class UpdatesManager:
             self.logging.log("warning", "Failed to fetch app releases via atom feed", error=str(error))
             return None
         releases = self._normalize_atom_entries(text)
+        if normalize_channel(update_branch) != "beta":
+            releases = [item for item in releases if not self._is_prerelease_version(str(item["version"]))]
         if not releases:
             return None
         return self._compose_release_result(releases, update_branch=update_branch)
@@ -372,11 +416,13 @@ class UpdatesManager:
         if not html:
             return None
         versions = self._extract_sourceforge_versions(html)
+        if normalize_channel(update_branch) != "beta":
+            versions = [item for item in versions if not self._is_prerelease_version(item)]
         if not versions:
             self.logging.log("warning", "No versions found on SourceForge files page")
             return None
         latest_version = versions[0]
-        asset_name = self._detect_sourceforge_asset_name(html) or self._default_asset_name()
+        asset_name = self._detect_sourceforge_asset_name(html, latest_version) or self._default_asset_name(latest_version)
         result: dict[str, str] = {
             "status": "available",
             "current_version": __version__,
@@ -385,6 +431,14 @@ class UpdatesManager:
             "body": "SourceForge",
             "asset_name": asset_name,
             "asset_url": self._build_sourceforge_asset_url(asset_name),
+            "asset_kind": self.install_context.method.asset_kind,
+            "asset_digest": "",
+            "install_method": self.install_context.method.value,
+            "managed_by_package_manager": self.install_context.managed_by_package_manager,
+            "self_update_allowed": self.install_context.self_update_allowed,
+            "requires_elevation": self.install_context.requires_elevation,
+            "package_manager_hint": self.install_context.package_manager_hint,
+            "target_arch": self.target_arch,
             "is_hotfix": "",
             "source": "sourceforge",
         }
@@ -408,6 +462,10 @@ class UpdatesManager:
             f"{self.CODEBERG_PROJECT_URL}/releases/download/"
             f"{urllib.parse.quote(release_tag)}/{urllib.parse.quote(name)}"
         )
+
+    @staticmethod
+    def _is_prerelease_version(version: str) -> bool:
+        return bool(re.search(r"b\d+$", str(version or ""), re.IGNORECASE))
 
     @staticmethod
     def _extract_release_tag(url: str) -> str:
@@ -447,7 +505,7 @@ class UpdatesManager:
                 )
             except Exception as error:
                 self.logging.log("warning", "Codeberg mirror release lookup failed", tag=tag, error=str(error))
-                url = self._build_codeberg_asset_url(name or self._default_asset_name(), tag)
+                url = self._build_codeberg_asset_url(name or self._default_asset_name(str(release_info.get("latest_version") or "")), tag)
                 if url:
                     return url
                 continue
@@ -485,7 +543,7 @@ class UpdatesManager:
         except Exception as error:
             self.logging.log("warning", "Codeberg mirror releases API unavailable", error=str(error))
             return None
-        releases = self._normalize_release_entries(payload, update_branch == "prerelease")
+        releases = self._normalize_release_entries(payload, normalize_channel(update_branch) == "beta")
         if not releases:
             self.logging.log("warning", "No releases found on Codeberg mirror")
             return None
@@ -496,10 +554,12 @@ class UpdatesManager:
         self._cache_check_result(result, update_branch=update_branch)
         return result
 
-    def _default_asset_name(self) -> str:
-        machine = platform.machine().lower()
-        arch = "arm64" if ("arm" in machine or "aarch64" in machine) else "x64"
-        return f"Zapret-Zen-portable-win-{arch}.zip"
+    def _default_asset_name(self, version: str = "") -> str:
+        return expected_asset_name(
+            self.install_context.method,
+            self.target_arch,
+            version or __version__,
+        )
 
     def _download_text(self, url: str) -> str:
         data = self.github.github_bytes(url, timeout=self._METADATA_TIMEOUT, purpose="sourceforge-page", retry=False)
@@ -514,13 +574,24 @@ class UpdatesManager:
         valid = [item for item in candidates if self._version_key(item) > self._version_key("0.0.0")]
         return sorted(valid, key=self._version_key, reverse=True)
 
-    def _detect_sourceforge_asset_name(self, html: str) -> str:
-        arch = "arm64" if ("arm" in platform.machine().lower() or "aarch64" in platform.machine().lower()) else "x64"
-        pattern = re.compile(r"[^\"'<>\s]*zapret[^\"'<>\s]*win_(?:" + arch + r")\.zip", re.IGNORECASE)
+    def _detect_sourceforge_asset_name(self, html: str, version: str) -> str:
+        method = self.install_context.method
+        arch = self.target_arch
+        if method is InstallMethod.WINDOWS:
+            want = "arm64" if arch == "aarch64" else "x64"
+            pattern = re.compile(r"[^\"'<>\s]*zapret[^\"'<>\s]*win_(?:" + want + r")\.zip", re.IGNORECASE)
+            suffixes = (".zip",)
+        else:
+            extension = re.escape(method.asset_extension)
+            pattern = re.compile(
+                r"[^\"'<>\s]*zapret-zen-v?[0-9][^\"'<>\s]*-linux-(?:x86_64|aarch64|amd64)\." + extension,
+                re.IGNORECASE,
+            )
+            suffixes = (f".{method.asset_extension}",)
         for match in pattern.finditer(html):
             name = re.sub(r"^.*?/(?=[^/]*$)", "", match.group(0))
             name = re.sub(r"[?&].*$", "", name)
-            if name.lower().startswith(("zapret-", "zapret_")) and name.lower().endswith(".zip"):
+            if name.lower().startswith(("zapret-", "zapret_")) and name.lower().endswith(suffixes):
                 return name
         return ""
 
@@ -587,6 +658,21 @@ class UpdatesManager:
             for idx, item in enumerate(releases)
             if self._version_key(str(item["version"])) > self._version_key(__version__) or (idx == 0 and is_same_version_hotfix)
         ]
+        asset_digest = ""
+        if asset:
+            raw_digest = str(asset.get("digest") or "").strip().lower()
+            if raw_digest.startswith("sha256:"):
+                raw_digest = raw_digest[7:]
+            if len(raw_digest) == 64 and all(ch in "0123456789abcdef" for ch in raw_digest):
+                asset_digest = raw_digest
+        context = self.install_context
+        self_update_allowed = context.self_update_allowed and asset is not None
+        update_error = ""
+        if status == "available" and asset is None and not context.managed_by_package_manager:
+            update_error = (
+                "No update package is published for this installation method "
+                f"({context.method.value}, {self.target_arch})."
+            )
         result = {
             "status": status,
             "current_version": __version__,
@@ -595,6 +681,15 @@ class UpdatesManager:
             "body": body,
             "asset_name": str(asset.get("name", "")) if asset else "",
             "asset_url": str(asset.get("browser_download_url", "")) if asset else "",
+            "asset_kind": context.method.asset_kind,
+            "asset_digest": asset_digest,
+            "install_method": context.method.value,
+            "managed_by_package_manager": context.managed_by_package_manager,
+            "self_update_allowed": self_update_allowed,
+            "requires_elevation": context.requires_elevation,
+            "package_manager_hint": context.package_manager_hint,
+            "target_arch": self.target_arch,
+            "error": update_error,
             "is_hotfix": bool(is_same_version_hotfix),
             "hotfix_id": hotfix_id,
             "release_updated_at": latest_release_stamp.isoformat() if latest_release_stamp else "",
@@ -633,6 +728,9 @@ class UpdatesManager:
             return None
         cached_branch = str(raw.get("branch", "") or "")
         if update_branch and cached_branch != update_branch:
+            return None
+        cached_method = str(result.get("install_method", "") or "")
+        if cached_method and cached_method != self.install_context.method.value:
             return None
         if ignore_ttl:
             return dict(result)
@@ -748,9 +846,7 @@ class UpdatesManager:
         return max(valid) if valid else None
 
     def _installed_build_timestamp(self) -> datetime | None:
-        if not is_packaged_runtime():
-            return None
-        if sys.platform.startswith("win"):
+        if is_packaged_runtime():
             try:
                 stamp_path = packaged_install_root() / "cache" / _INSTALL_BUILD_STAMP_FILE
                 if stamp_path.exists():
@@ -801,19 +897,123 @@ class UpdatesManager:
         *,
         is_cancelled: Callable[[], bool] | None = None,
     ) -> dict[str, str]:
+        context = self.install_context
+        if context.managed_by_package_manager:
+            raise UpdateManagedByPackageManager(context.block_reason)
         asset_url = str(release_info.get("asset_url") or "").strip()
-        asset_name = str(release_info.get("asset_name") or "").strip() or self._default_asset_name()
+        version = str(release_info.get("latest_version") or "").strip()
+        asset_name = str(release_info.get("asset_name") or "").strip() or self._default_asset_name(version)
+        asset_name = Path(asset_name).name
+        if not asset_name:
+            raise ValueError("No update asset is published for this installation method.")
         if not asset_url and not self._build_sourceforge_asset_url(asset_name):
             raise ValueError("No downloadable asset was found for this platform.")
 
         temp_root = Path(tempfile.mkdtemp(prefix="zapret_zen_update_"))
         try:
-            zip_path = temp_root / asset_name
-            self._download_update_asset(release_info, zip_path, progress, is_cancelled=is_cancelled)
-            return self._extract_update_package(zip_path, temp_root, release_info, progress=progress, is_cancelled=is_cancelled)
+            package_path = temp_root / asset_name
+            self._download_update_asset(release_info, package_path, progress, is_cancelled=is_cancelled)
+            digest = self._release_checksum(release_info, asset_name, progress=progress)
+            if digest:
+                if progress is not None:
+                    progress(None, 0, 0, "verify", asset_name)
+                if not verify_sha256_file(package_path, digest):
+                    raise UpdateIntegrityError(
+                        f"The downloaded update failed SHA-256 verification: {asset_name}"
+                    )
+                self.logging.log("info", "Update checksum verified", asset=asset_name, sha256=digest)
+            else:
+                self.logging.log("warning", "No SHA256SUMS entry for the update asset", asset=asset_name)
+            return self._prepare_downloaded_update(
+                package_path,
+                temp_root,
+                release_info,
+                digest,
+                progress=progress,
+                is_cancelled=is_cancelled,
+            )
         except Exception:
             shutil.rmtree(temp_root, ignore_errors=True)
             raise
+
+    def _release_checksum(
+        self,
+        release_info: dict[str, str],
+        asset_name: str,
+        *,
+        progress: Callable[[float | None, int, int, str, str], None] | None = None,
+    ) -> str:
+        """Digest from the GitHub asset metadata or the release SHA256SUMS.txt."""
+        digest = str(release_info.get("asset_digest") or "").strip().lower()
+        if digest.startswith("sha256:"):
+            digest = digest[7:]
+        if len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest):
+            return digest
+        asset_url = str(release_info.get("asset_url") or "").strip()
+        if not asset_url:
+            return ""
+        sums_url = asset_url.rsplit("/", 1)[0] + "/SHA256SUMS.txt"
+        if progress is not None:
+            progress(None, 0, 0, "checksums", "")
+        try:
+            data = self.github.github_bytes(
+                sums_url,
+                timeout=self._METADATA_TIMEOUT,
+                purpose="app-update-checksums",
+                retry=False,
+            )
+        except Exception as error:
+            self.logging.log("warning", "Failed to fetch update checksums", url=sums_url, error=str(error))
+            return ""
+        return parse_sha256sums(data.decode("utf-8", errors="replace"), asset_name)
+
+    def _prepare_downloaded_update(
+        self,
+        package_path: Path,
+        temp_root: Path,
+        release_info: dict[str, str],
+        digest: str,
+        *,
+        progress: Callable[[float | None, int, int, str, str], None] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, str]:
+        context = self.install_context
+        version = str(release_info.get("latest_version", ""))
+        if context.method is InstallMethod.WINDOWS:
+            return self._extract_update_package(
+                package_path,
+                temp_root,
+                release_info,
+                progress=progress,
+                is_cancelled=is_cancelled,
+            )
+        if context.method is InstallMethod.LINUX_TAR_GZ:
+            if progress is not None:
+                progress(0.0, 0, 0, "verify", package_path.name)
+            linux_install.validate_tar_archive(package_path)
+            if progress is not None:
+                progress(1.0, 0, 0, "verify", package_path.name)
+            return {
+                "kind": "tar_gz",
+                "install_method": context.method.value,
+                "archive_path": str(package_path),
+                "package_path": str(package_path),
+                "temp_root": str(temp_root),
+                "version": version,
+                "asset_name": package_path.name,
+                "sha256": digest,
+            }
+        if context.method in (InstallMethod.LINUX_DEB, InstallMethod.LINUX_RPM):
+            return {
+                "kind": "package",
+                "install_method": context.method.value,
+                "package_path": str(package_path),
+                "temp_root": str(temp_root),
+                "version": version,
+                "asset_name": package_path.name,
+                "sha256": digest,
+            }
+        raise ValueError(f"The in-app updater does not support {context.method.value}.")
 
     def _download_update_asset(
         self,
@@ -828,7 +1028,7 @@ class UpdatesManager:
                 raise DownloadCancelledError()
 
         asset_url = str(release_info.get("asset_url") or "").strip()
-        asset_name = str(release_info.get("asset_name") or "").strip() or self._default_asset_name()
+        asset_name = str(release_info.get("asset_name") or "").strip() or self._default_asset_name(str(release_info.get("latest_version") or ""))
         sf_url = self._build_sourceforge_asset_url(asset_name)
         github_domains = ("github.com", "api.github.com", "codeload.github.com")
         errors: list[str] = []
@@ -950,14 +1150,54 @@ class UpdatesManager:
             is_cancelled=is_cancelled,
         )
 
-    def prepare_local_update(self, zip_path: str) -> dict[str, str]:
-        src = Path(zip_path).resolve()
+    def prepare_local_update(self, update_path: str) -> dict[str, str]:
+        if self.install_context.managed_by_package_manager:
+            raise UpdateManagedByPackageManager(self.install_context.block_reason)
+        src = Path(update_path).resolve()
         if not src.exists():
-            raise FileNotFoundError(f"Update file not found: {zip_path}")
+            raise FileNotFoundError(f"Update file not found: {update_path}")
+        name = src.name.lower()
+        if name.endswith(".deb"):
+            file_method = InstallMethod.LINUX_DEB
+        elif name.endswith(".rpm"):
+            file_method = InstallMethod.LINUX_RPM
+        elif name.endswith((".tar.gz", ".tgz")):
+            file_method = InstallMethod.LINUX_TAR_GZ
+        elif name.endswith(".zip"):
+            file_method = InstallMethod.WINDOWS
+        else:
+            raise ValueError("Select a .deb, .rpm, .tar.gz or .zip update package.")
+        if file_method is not self.install_context.method:
+            raise ValueError(
+                f"This build is installed as {self.install_context.method.value}; "
+                f"the selected package is {file_method.value}."
+            )
 
         temp_root = Path(tempfile.mkdtemp(prefix="zapret_zen_local_update_"))
         try:
-            return self._extract_update_package(src, temp_root, {"latest_version": ""})
+            if file_method is InstallMethod.WINDOWS:
+                return self._extract_update_package(src, temp_root, {"latest_version": ""})
+            if file_method is InstallMethod.LINUX_TAR_GZ:
+                linux_install.validate_tar_archive(src)
+                return {
+                    "kind": "tar_gz",
+                    "install_method": file_method.value,
+                    "archive_path": str(src),
+                    "package_path": str(src),
+                    "temp_root": str(temp_root),
+                    "version": "",
+                    "asset_name": src.name,
+                    "sha256": "",
+                }
+            return {
+                "kind": "package",
+                "install_method": file_method.value,
+                "package_path": str(src),
+                "temp_root": str(temp_root),
+                "version": "",
+                "asset_name": src.name,
+                "sha256": "",
+            }
         except Exception:
             shutil.rmtree(temp_root, ignore_errors=True)
             raise
@@ -976,7 +1216,12 @@ class UpdatesManager:
             progress(0.0, 0, 0, "extract", "")
         extract_root = temp_root / "payload"
         extract_root.mkdir(parents=True, exist_ok=True)
+        root_resolved = extract_root.resolve()
         with zipfile.ZipFile(zip_path, "r") as archive:
+            for member in archive.infolist():
+                target = (extract_root / member.filename).resolve()
+                if target != root_resolved and root_resolved not in target.parents:
+                    raise ValueError(f"Unsafe path in the update archive: {member.filename}")
             archive.extractall(extract_root)
 
         payload_root = self._resolve_payload_root(extract_root)
@@ -987,10 +1232,13 @@ class UpdatesManager:
         if progress is not None:
             progress(1.0, 0, 0, "extract", "")
         return {
+            "kind": "windows_zip",
+            "install_method": InstallMethod.WINDOWS.value,
             "temp_root": str(temp_root),
             "extract_root": str(payload_root),
             "launch_exe": str(launch_exe),
             "version": str(release_info.get("latest_version", "")),
+            "asset_name": zip_path.name,
         }
 
     def _resolve_payload_root(self, extract_root: Path) -> Path:
@@ -1005,27 +1253,69 @@ class UpdatesManager:
                 return candidate
         return extract_root
 
-    def launch_update(self, prepared_update: dict[str, str]) -> None:
-        extract_root = Path(prepared_update["extract_root"])
+    def launch_update(
+        self,
+        prepared_update: dict[str, object],
+        progress: Callable[[float | None, int, int, str, str], None] | None = None,
+    ) -> dict[str, object] | None:
+        context = self.install_context
+        if context.managed_by_package_manager:
+            raise UpdateManagedByPackageManager(context.block_reason)
+        kind = str(prepared_update.get("kind") or "")
+        method = InstallMethod.parse(prepared_update.get("install_method") or context.method.value)
+        if kind == "package" and method in (InstallMethod.LINUX_DEB, InstallMethod.LINUX_RPM):
+            package_path = str(prepared_update.get("package_path") or "")
+            result = linux_install.run_package_install(context, package_path, progress=progress)
+            result["relaunch_pid"] = linux_install.spawn_relaunch(context)
+            self.logging.log(
+                "info",
+                "Linux package update installed",
+                method=method.value,
+                package=package_path,
+            )
+            return result
+        if kind == "tar_gz":
+            archive_path = str(
+                prepared_update.get("archive_path") or prepared_update.get("package_path") or ""
+            )
+            result = linux_install.spawn_tar_apply(context, archive_path)
+            self.logging.log(
+                "info",
+                "Linux tar.gz update helper started",
+                archive=archive_path,
+                log=str(result.get("log", "")),
+            )
+            return result
+        if not sys.platform.startswith("win"):
+            raise RuntimeError(
+                "This update package is for Windows and cannot be applied on this system."
+            )
+        return self._launch_windows_update(prepared_update)
+
+    def _launch_windows_update(self, prepared_update: dict[str, object]) -> dict[str, object]:
+        extract_root = Path(str(prepared_update["extract_root"]))
         install_root = self.storage.paths.install_root
         current_executable = Path(sys.executable).resolve()
         current_pid = os.getpid()
         script_root = Path(tempfile.gettempdir()) / "zapret_zen_updates"
         script_root.mkdir(parents=True, exist_ok=True)
-        script_path = script_root / f"apply_update_{int(datetime.now(timezone.utc).timestamp() * 1000)}.ps1"
-        launcher_path = script_root / f"apply_update_{int(datetime.now(timezone.utc).timestamp() * 1000)}.cmd"
-        log_path = script_root / f"apply_update_{int(datetime.now(timezone.utc).timestamp() * 1000)}.log"
+        stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+        script_path = script_root / f"apply_update_{stamp}.ps1"
+        launcher_path = script_root / f"apply_update_{stamp}.cmd"
+        log_path = script_root / f"apply_update_{stamp}.log"
 
         template = _PS1_TEMPLATE
+
         def _esc(val: str) -> str:
             return str(val).replace("'", "''")
+
         script = (
             template
             .replace("{{PID}}", str(current_pid))
             .replace("{{SRC}}", _esc(extract_root))
             .replace("{{DST}}", _esc(install_root))
             .replace("{{LAUNCH}}", _esc(current_executable))
-            .replace("{{TEMP_ROOT}}", _esc(Path(prepared_update["temp_root"])))
+            .replace("{{TEMP_ROOT}}", _esc(Path(str(prepared_update["temp_root"]))))
             .replace("{{LOG_PATH}}", _esc(log_path))
             .replace("{{SCRIPT_ROOT}}", _esc(script_root))
             .replace("{{SELF_DELETE}}", _esc(script_path))
@@ -1041,7 +1331,13 @@ class UpdatesManager:
         launcher_path.write_text(launcher, encoding="utf-8")
 
         launch_detached_cmd(launcher_path, cwd=str(install_root))
-        self.logging.log("info", "App update launched", target_version=prepared_update.get("version", ""), source=str(extract_root))
+        self.logging.log(
+            "info",
+            "App update launched",
+            target_version=prepared_update.get("version", ""),
+            source=str(extract_root),
+        )
+        return {"mode": "detached", "helper": "powershell", "script": str(script_path)}
 
     # ── Background staging (silent auto-update) ─────────────────────────────
     # Фоновая загрузка складывает prepared-пакет в cache/pending_update/ и
@@ -1052,6 +1348,12 @@ class UpdatesManager:
 
     def stage_prepared_update(self, prepared_update: dict[str, str]) -> dict[str, str]:
         """Перемещает подготовленный пакет из temp в staging до следующего запуска."""
+        if not self.supports_silent_staging:
+            raise RuntimeError(
+                "Background update staging is only supported for the Windows portable build."
+            )
+        if str(prepared_update.get("kind") or "windows_zip") != "windows_zip":
+            raise RuntimeError("Only the Windows portable package can be staged for the next launch.")
         staging_root = self._staging_dir()
         if staging_root.exists():
             shutil.rmtree(staging_root, ignore_errors=True)
@@ -1081,6 +1383,9 @@ class UpdatesManager:
 
     def staged_update_info(self) -> dict[str, str] | None:
         """Валидирует staged-пакет: метаданные + exe на месте."""
+        if not self.supports_silent_staging:
+            self.discard_staged_update()
+            return None
         info = self.storage.read_json(self._staging_dir() / "pending_update.json", default=None)
         if not isinstance(info, dict):
             return None
@@ -1104,14 +1409,11 @@ class UpdatesManager:
             self.logging.log("info", "Staged app update discarded")
 
     def _pick_release_asset(self, assets: list[dict[str, object]]) -> dict[str, object] | None:
-        machine = platform.machine().lower()
-        want_arm = "arm" in machine or "aarch64" in machine
-        pattern = re.compile(r"portable.*win_arm64\.zip$", re.IGNORECASE) if want_arm else re.compile(r"portable.*win_x64\.zip$", re.IGNORECASE)
-        for asset in assets:
-            name = str(asset.get("name") or "")
-            if pattern.search(name):
-                return asset
-        return None
+        return select_release_asset(
+            assets,
+            self.install_context.method,
+            self.target_arch,
+        )
 
     @staticmethod
     def _version_key(version: str) -> tuple[int, ...]:
@@ -1128,7 +1430,7 @@ class UpdatesManager:
         base_parts = [int(p) for p in m.group(1).split(".")][:4]
         base_parts += [0] * (4 - len(base_parts))
         remaining = version[m.end():]
-        suffix_weights = {"": 3, "p": 2, "b": 1, "d": 0}
+        suffix_weights = {"": 0, "p": 1, "b": -1, "d": -2}
         suffix_letter = ""
         suffix_num = 0
         if remaining:
@@ -1136,5 +1438,5 @@ class UpdatesManager:
             if suffix_match:
                 suffix_letter = suffix_match.group(1)
                 suffix_num = int(suffix_match.group(2)) if suffix_match.group(2) else 0
-        weight = suffix_weights.get(suffix_letter, -1)
+        weight = suffix_weights.get(suffix_letter, -3)
         return tuple(base_parts) + (weight, suffix_num)
