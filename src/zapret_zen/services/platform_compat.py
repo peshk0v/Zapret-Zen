@@ -20,6 +20,10 @@ IS_LINUX = sys.platform.startswith("linux")
 IS_MACOS = sys.platform == "darwin"
 
 APP_DIR_NAME = "Zapret-Zen"
+# Linux-профиль: один скрытый каталог в home, как %APPDATA%\Zapret-Zen на
+# Windows. Все изменяемые данные (settings, logs, cache, runtime, configs)
+# лежат здесь, чтобы установка в /usr оставалась только для чтения.
+LINUX_APP_DIR_NAME = ".zapret-zen"
 
 # Имя движка в runtime-паке: Windows — winws2.exe, Linux — nfqws2.
 ENGINE_EXE = "winws2.exe" if IS_WINDOWS else "nfqws2"
@@ -63,23 +67,35 @@ def xdg_cache_home() -> Path:
 
 
 def user_data_root() -> Path:
-    """Каталог состояния приложения (совпадает с ``zen-core::paths``)."""
+    """Каталог состояния приложения (совпадает с ``zen-core::paths``).
+
+    Windows: ``%APPDATA%\\Zapret-Zen``. Linux: ``~/.zapret-zen`` — один
+    профиль на пользователя независимо от способа установки.
+    """
     if IS_WINDOWS:
         appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         return Path(appdata) / APP_DIR_NAME
-    return xdg_data_home() / APP_DIR_NAME
+    return Path.home() / LINUX_APP_DIR_NAME
 
 
 def user_config_root() -> Path:
-    if IS_WINDOWS:
-        return user_data_root()
-    return xdg_config_home() / APP_DIR_NAME
+    """Каталог конфигов и тем: на обеих ОС совпадает с профилем."""
+    return user_data_root()
 
 
 def user_cache_root() -> Path:
-    if IS_WINDOWS:
-        return user_data_root()
-    return xdg_cache_home() / "zapret-zen"
+    """Корень кэша; подкаталог ``cache/`` создаёт bootstrap."""
+    return user_data_root()
+
+
+def legacy_linux_data_root() -> Path:
+    """Профиль Linux-сборок до перехода на ``~/.zapret-zen``."""
+    return xdg_data_home() / APP_DIR_NAME
+
+
+def legacy_linux_config_root() -> Path:
+    """Каталог конфигов Linux-сборок до перехода на ``~/.zapret-zen``."""
+    return xdg_config_home() / APP_DIR_NAME
 
 
 def system_hosts_path() -> Path:

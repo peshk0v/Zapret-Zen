@@ -52,8 +52,9 @@ def _resolve_cache_dir() -> Path:
     if is_portable:
         data_root = install_root
     else:
-        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        data_root = Path(appdata) / "Zapret-Zen"
+        from zapret_zen.services import platform_compat
+
+        data_root = platform_compat.user_data_root()
     return data_root / "cache"
 
 

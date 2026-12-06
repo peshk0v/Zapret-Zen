@@ -88,6 +88,58 @@ def _migrate_legacy_portable_data(install_root: Path, data_root: Path) -> bool:
         return False
 
 
+def _migrate_linux_legacy_xdg(data_root: Path) -> bool:
+    """Копирует старый XDG-профиль Linux в ``~/.zapret-zen``.
+
+    До перехода на единый профиль данные лежали в
+    ``~/.local/share/Zapret-Zen``, конфиги — в ``~/.config/Zapret-Zen``,
+    кэш — в ``~/.cache/zapret-zen``. Переносим отсутствующие элементы, не
+    перетирая новый профиль; кэш не копируем — он пересоздаётся.
+    """
+    if not platform.IS_LINUX:
+        return False
+    marker = data_root / ".legacy_xdg_migrated"
+    if marker.exists():
+        return False
+    sources = [
+        source
+        for source in (
+            platform.legacy_linux_data_root(),
+            platform.legacy_linux_config_root(),
+        )
+        if source.is_dir()
+    ]
+    if not sources:
+        return False
+    try:
+        data_root.mkdir(parents=True, exist_ok=True)
+        copied = False
+        for source in sources:
+            if source.resolve() == data_root.resolve():
+                continue
+            for entry in source.iterdir():
+                if entry.name == "cache":
+                    continue
+                destination = data_root / entry.name
+                if destination.exists():
+                    continue
+                try:
+                    if entry.is_dir():
+                        shutil.copytree(entry, destination, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(entry, destination)
+                    copied = True
+                except OSError as error:
+                    logger.warning(
+                        "legacy XDG migration: failed to copy %s: %s", entry, error
+                    )
+        marker.write_text("", encoding="utf-8")
+        return copied
+    except OSError as error:
+        logger.warning("legacy XDG migration failed: %s", error)
+        return False
+
+
 @dataclass(slots=True)
 class ApplicationContext:
     paths: AppPaths
@@ -134,11 +186,12 @@ def bootstrap_application() -> ApplicationContext:
         config_root = install_root
         _migrate_legacy_portable_data(install_root, data_root)
     else:
-        # Linux: состояние в XDG, установочный каталог (/usr/lib) только для
-        # чтения. runtime/configs/mods обязаны быть записываемыми.
+        # Linux: состояние в ~/.zapret-zen, установочный каталог (/usr/lib)
+        # только для чтения. runtime/configs/mods обязаны быть записываемыми.
         data_root = platform.user_data_root()
         writable_root = data_root
         config_root = platform.user_config_root()
+        _migrate_linux_legacy_xdg(data_root)
         _migrate_legacy_portable_data(install_root, data_root)
 
     runtime_dir = writable_root / "runtime"
