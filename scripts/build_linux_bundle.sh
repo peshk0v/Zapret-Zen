@@ -274,8 +274,9 @@ log "packaging ($PACKAGE_FORMATS)"
 
 if [[ "$PACKAGE_FORMATS" == "all" && "${ALLOW_MISSING_PACKAGERS:-0}" != "1" ]]; then
   for suffix in tar.gz deb rpm; do
-    [[ -f "$RELEASE_DIR/zapret-zen-linux-$ARCH.$suffix" ]] || {
-      echo "error: missing package: $RELEASE_DIR/zapret-zen-linux-$ARCH.$suffix" >&2
+    pkg="$RELEASE_DIR/zapret-zen-v$VERSION-linux-$ARCH.$suffix"
+    [[ -f "$pkg" ]] || {
+      echo "error: missing package: $pkg" >&2
       exit 1
     }
   done
@@ -283,4 +284,5 @@ fi
 
 log "done"
 find "$RELEASE_DIR" -maxdepth 1 -type f \
-  \( -name 'zapret-zen-linux-*' \) -printf '  %p\n' | sort
+  \( -name 'zapret-zen-*.tar.gz' -o -name 'zapret-zen-*.deb' -o -name 'zapret-zen-*.rpm' \) \
+  -printf '  %p\n' | sort

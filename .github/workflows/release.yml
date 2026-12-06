@@ -4,31 +4,90 @@ on:
   push:
     tags:
       - 'v*'
+      - '[0-9]*'
   workflow_dispatch:
     inputs:
       tag:
-        description: "Version tag (e.g. v2.2.0)"
+        description: "Version tag (e.g. v3.0). Must exist or is created from the dispatched commit."
         required: true
-        default: "v2.2.0"
+        type: string
       release_name:
-        description: "Release title (e.g. Zapret-Zen 2.2.0)"
+        description: "Release title (default: Zapret-Zen <version>)"
         required: false
+        type: string
         default: ""
       prerelease:
         description: "Mark as prerelease"
-        type: boolean
         required: false
+        type: boolean
         default: false
       body:
-        description: "Release notes (Markdown). If empty, reads from release_note.md"
+        description: "Release notes (Markdown). Empty: .github/release-notes/<version>.md, then release_note.md, then the existing release body"
         required: false
+        type: string
         default: ""
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
-  SF_PROJECT: zapret-zen
+  APP_SLUG: zapret-zen
 
 jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      name: ${{ steps.meta.outputs.name }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Resolve release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_NAME: ${{ inputs.release_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            tag="$REF_NAME"
+          fi
+          tag="${tag#refs/tags/}"
+          tag="$(printf '%s' "$tag" | tr -d '[:space:]')"
+          if [ -z "$tag" ]; then
+            echo "::error::Cannot resolve the release tag"
+            exit 1
+          fi
+          version="${tag#v}"
+          case "$version" in
+            [0-9]*) ;;
+            *)
+              echo "::error::Tag '$tag' is not a version tag (expected vX.Y.Z or X.Y.Z)"
+              exit 1
+              ;;
+          esac
+          name="${INPUT_NAME:-Zapret-Zen $version}"
+          prerelease="${INPUT_PRERELEASE:-false}"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "name=$name"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release tag=$tag version=$version prerelease=$prerelease"
+
   build-windows-x64:
+    name: Build Windows x64
+    needs: prepare
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -65,13 +124,9 @@ jobs:
 
       - name: Build Nuitka x64
         shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}"
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "${{ inputs.tag }}"
-          }
-          $version = $tag.TrimStart("v")
-          .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $version
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $env:APP_VERSION
 
       - name: Verify Rust core in the Windows dist
         shell: pwsh
@@ -88,6 +143,8 @@ jobs:
           if-no-files-found: error
 
   build-windows-arm64:
+    name: Build Windows arm64
+    needs: prepare
     runs-on: windows-11-arm
     steps:
       - name: Checkout
@@ -124,13 +181,9 @@ jobs:
 
       - name: Build Nuitka arm64
         shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}"
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "${{ inputs.tag }}"
-          }
-          $version = $tag.TrimStart("v")
-          .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $version
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $env:APP_VERSION
 
       - name: Verify Rust core in the Windows dist
         shell: pwsh
@@ -146,8 +199,9 @@ jobs:
           path: dist_nuitka/main.dist/**
           if-no-files-found: error
 
-
   build-linux-x64:
+    name: Build Linux x86_64
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -181,304 +235,226 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Resolve version
-        id: version
-        shell: bash
-        run: |
-          tag="${{ github.ref_name }}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.tag }}"
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-
       - name: Build Linux bundle and packages
         env:
           PYTHON: python
           PACKAGE_FORMATS: all
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           ZAPRET2_REF: v1.0.8
         run: bash scripts/build_linux_bundle.sh
 
       - name: Verify Linux artifacts
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          set -euo pipefail
           BUNDLE="$(cat dist_linux/bundle-path.txt)"
           echo "bundle: $BUNDLE"
           ls -la "$BUNDLE" | head -40
           test -x "$BUNDLE/zapret-zen"
-          test -f release/zapret-zen-linux-x86_64.tar.gz
-          test -f release/zapret-zen-linux-x86_64.deb
-          test -f release/zapret-zen-linux-x86_64.rpm
+          test -f "$BUNDLE/runtime/zapret2-linux/lib/libnetfilter_queue.so.1"
+          test -f "$BUNDLE/runtime/zapret2-linux/bin/stun.bin"
+          for suffix in tar.gz deb rpm; do
+            test -f "release/zapret-zen-v${VERSION}-linux-x86_64.${suffix}"
+          done
+          TAR="release/zapret-zen-v${VERSION}-linux-x86_64.tar.gz"
+          tar -tzf "$TAR" | grep -q 'runtime/zapret2-linux/lib/libnetfilter_queue.so.1'
+          tar -tzf "$TAR" | grep -q 'runtime/zapret2-linux/bin/stun.bin'
+          tar -tzf "$TAR" | grep -q '/LICENSE$'
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
           name: zapret-zen-linux-x64
           path: |
-            release/zapret-zen-linux-x86_64.tar.gz
-            release/zapret-zen-linux-x86_64.deb
-            release/zapret-zen-linux-x86_64.rpm
+            release/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
+            release/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.deb
+            release/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm
           if-no-files-found: error
 
-  package-and-release:
+  package-windows:
+    name: Package Windows release
     needs:
+      - prepare
       - build-windows-x64
       - build-windows-arm64
-      - build-linux-x64
     runs-on: windows-latest
-    permissions:
-      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Clean workspace
-        shell: pwsh
-        run: |
-          Remove-Item .\dist_nuitka -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item .\dist_installer -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item .\.nuitka_staging -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item .\.artifacts -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item .\installer_payload -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item .\release_* -Recurse -Force -ErrorAction SilentlyContinue
-
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
-        shell: pwsh
-        env:
-          PIP_PREFER_BINARY: "1"
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e .[dev]
-
-      - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Download x64 artifact
+      - name: Download x64 bundle
         uses: actions/download-artifact@v4
         with:
           name: nuitka-win-x64
           path: .artifacts/win_x64
 
-      - name: Download arm64 artifact
+      - name: Download arm64 bundle
         uses: actions/download-artifact@v4
         with:
           name: nuitka-win-arm64
           path: .artifacts/win_arm64
 
-      - name: Download Linux artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: zapret-zen-linux-x64
-          path: .artifacts/linux
-
-      - name: Resolve version
-        id: meta
+      - name: Prepare portable archives
         shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "${{ inputs.tag }}"
-          }
-          if (-not $tag -or $tag -eq "") { $tag = "v0.0.0" }
-          $tag = $tag.Trim()
-          $version = $tag.TrimStart("v")
-          $name = "${{ inputs.release_name }}"
-          if (-not $name -or $name -eq "") { $name = "Zapret-Zen $version" }
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "name=$name" >> $env:GITHUB_OUTPUT
-
-      - name: Inject version into pyproject.toml
-        shell: pwsh
-        run: |
-          $version = "${{ steps.meta.outputs.version }}"
-          $content = Get-Content pyproject.toml -Raw -Encoding UTF8
-          $content = $content -replace 'version = ".*"', "version = `"$version`""
-          Set-Content pyproject.toml $content -Encoding UTF8 -NoNewline
-          Write-Host "Set version to $version in pyproject.toml"
-
-      - name: Prepare release payloads
-        shell: pwsh
-        run: |
-          $version = "${{ steps.meta.outputs.version }}"
           python .\scripts\prepare_nuitka_release.py `
             --x64-source .\.artifacts\win_x64 `
             --arm64-source .\.artifacts\win_arm64 `
             --payload-dir .\installer_payload `
-            --release-dir ".\release_$version" `
-            --version $version
+            --release-dir ".\release_$env:APP_VERSION" `
+            --version $env:APP_VERSION
 
       - name: Install Inno Setup
         shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress
+        run: choco install innosetup -y --no-progress
 
       - name: Build Inno Setup installer
         shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $version = "${{ steps.meta.outputs.version }}"
-          .\scripts\build_inno_installer.ps1 -Python python -ReleaseDir ".\release_$version" -OutputDir dist_installer -Version $version
-
-      - name: Place installer into release folder
-        shell: pwsh
-        run: |
-          $version = "${{ steps.meta.outputs.version }}"
+          .\scripts\build_inno_installer.ps1 -Python python `
+            -ReleaseDir ".\release_$env:APP_VERSION" -OutputDir dist_installer -Version $env:APP_VERSION
           $installer = Get-ChildItem ".\dist_installer\install_zapretzen_*_universal.exe" | Select-Object -First 1
-          if ($installer) {
-            Copy-Item $installer.FullName ".\release_$version\" -Force
-          }
+          if (-not $installer) { throw "Inno Setup produced no installer" }
+          Copy-Item $installer.FullName ".\release_$env:APP_VERSION\" -Force
 
-      - name: Place Linux packages into release folder
-        shell: pwsh
-        run: |
-          $version = "${{ steps.meta.outputs.version }}"
-          $linux = Get-ChildItem ".\artifacts\linux\*" -File -ErrorAction SilentlyContinue
-          foreach ($file in $linux) {
-            Copy-Item $file.FullName ".\release_$version\" -Force
-            Write-Host "Added Linux asset: $($file.Name)"
-          }
-
-      - name: Check if release exists
-        id: release_check
+      - name: Verify Windows assets
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $exists = "false"
-          try {
-            $list = gh release list --json tagName --limit 200 2>$null | ConvertFrom-Json
-            if ($null -ne $list -and $list.tagName -contains $tag) {
-              $exists = "true"
-              Write-Host "Release $tag already exists"
-            } else {
-              Write-Host "Release $tag does not exist"
-            }
-          } catch {
-            Write-Host "Could not check releases, assuming does not exist"
-          }
-          "exists=$exists" >> $env:GITHUB_OUTPUT
-
-      - name: Prepare release body
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DISPATCH_BODY: ${{ inputs.body }}
-          RELEASE_EXISTS: ${{ steps.release_check.outputs.exists }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $version = "${{ steps.meta.outputs.version }}"
-          $tag = "${{ steps.meta.outputs.tag }}"
-
-          $body = ""
-          if ($env:DISPATCH_BODY -and $env:DISPATCH_BODY.Trim()) {
-            $body = $env:DISPATCH_BODY
-          } elseif (Test-Path "release_note.md") {
-            $fileBody = Get-Content "release_note.md" -Raw -Encoding UTF8
-            if ($fileBody -and $fileBody.Trim()) {
-              $body = $fileBody.TrimEnd()
-            }
-          }
-
-          if (-not $body.Trim() -and $env:RELEASE_EXISTS -eq "true") {
-            $existing = gh release view $tag --json body --jq .body 2>$null
-            if ($LASTEXITCODE -eq 0 -and $existing -and $existing.Trim()) {
-              $body = $existing -replace "`r`n", "`n"
-            }
-          }
-
-          if (-not $body.Trim()) {
-            $body = "Zapret-Zen $version release."
-          }
-
-          if ($body -notmatch "sourceforge\.net/projects/$env:SF_PROJECT") {
-            $repoUrl = "https://github.com/${{ github.repository }}/releases/tag/$tag"
-            $sfFiles = "https://sourceforge.net/projects/$env:SF_PROJECT/files/$version/"
-            $body += "`n`n---`n`n## Зеркала загрузки`n" +
-              "- [GitHub Releases]($repoUrl)`n" +
-              "- [SourceForge]($sfFiles)"
-          }
-
-          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-          [System.IO.File]::WriteAllText("release_body.txt", $body, $utf8NoBom)
-          Write-Host "Release body prepared (length: $($body.Length) chars)"
-
-      - name: Create new GitHub release
-        if: steps.release_check.outputs.exists == 'false'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $name = "${{ steps.meta.outputs.name }}"
-          $prerelease = "${{ inputs.prerelease }}"
-
-          $args = @(
-            "release", "create", $tag,
-            "--title", $name,
-            "--notes-file", "release_body.txt"
+          $dir = ".\release_$env:APP_VERSION"
+          $expected = @(
+            "zapret_zen_$($env:APP_VERSION)_portable_win_x64.zip",
+            "zapret_zen_$($env:APP_VERSION)_portable_win_arm64.zip",
+            "install_zapretzen_$($env:APP_VERSION)_universal.exe"
           )
-
-          if ($prerelease -eq "true") {
-            $args += "--prerelease"
+          foreach ($name in $expected) {
+            if (-not (Test-Path (Join-Path $dir $name))) { throw "missing release asset: $name" }
           }
+          Get-ChildItem $dir -File | Select-Object Name, Length | Format-Table
 
-          # Add all release files
-          $version = "${{ steps.meta.outputs.version }}"
-          $files = Get-ChildItem ".\release_$version\*" -File
-          foreach ($file in $files) {
-            $args += $file.FullName
-          }
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            release_${{ needs.prepare.outputs.version }}/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip
+            release_${{ needs.prepare.outputs.version }}/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip
+            release_${{ needs.prepare.outputs.version }}/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
+            release_${{ needs.prepare.outputs.version }}/README_RELEASE.txt
+          if-no-files-found: error
 
-          Write-Host "Creating release $tag with title '$name'"
-          & gh @args
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "Failed to create release"
-            exit 1
-          }
+  release:
+    name: Publish GitHub release
+    needs:
+      - prepare
+      - package-windows
+      - build-linux-x64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Update existing release assets
-        if: steps.release_check.outputs.exists == 'true'
-        shell: pwsh
+      - name: Download Windows assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: dist
+
+      - name: Download Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-linux-x64
+          path: dist
+
+      - name: Verify every asset is present
         env:
-          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $version = "${{ steps.meta.outputs.version }}"
+          set -euo pipefail
+          ls -l dist
+          for suffix in tar.gz deb rpm; do
+            test -f "dist/zapret-zen-v${VERSION}-linux-x86_64.${suffix}"
+          done
+          test -f "dist/zapret_zen_${VERSION}_portable_win_x64.zip"
+          test -f "dist/zapret_zen_${VERSION}_portable_win_arm64.zip"
+          test -f "dist/install_zapretzen_${VERSION}_universal.exe"
 
-          Write-Host "Updating release $tag (body from prepared release_body.txt)"
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+            | sort | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-          gh release edit $tag --notes-file "release_body.txt"
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "Failed to update release body"
-            exit 1
-          }
+      - name: Prepare release notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          DISPATCH_BODY: ${{ inputs.body }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          body=""
+          if [ -n "${DISPATCH_BODY// /}" ]; then
+            body="$DISPATCH_BODY"
+          elif [ -f ".github/release-notes/${VERSION}.md" ]; then
+            body="$(cat ".github/release-notes/${VERSION}.md")"
+          elif [ -f release_note.md ]; then
+            body="$(cat release_note.md)"
+          elif gh release view "$TAG" --json body --jq .body >/dev/null 2>&1; then
+            body="$(gh release view "$TAG" --json body --jq .body)"
+          fi
+          if [ -z "${body// /}" ]; then
+            body="Zapret-Zen ${VERSION} release."
+          fi
+          if ! grep -q 'sourceforge\.net/projects/' <<<"$body"; then
+            body+=$'\n\n---\n\n## Зеркала загрузки\n'
+            body+="- [GitHub Releases](https://github.com/${REPOSITORY}/releases/tag/${TAG})"$'\n'
+            body+="- [SourceForge](https://sourceforge.net/projects/zapret-zen/files/${VERSION}/)"
+          fi
+          printf '%s\n' "$body" > release_body.md
 
-          # Upload all files with --clobber to replace existing assets
-          $files = Get-ChildItem ".\release_$version\*" -File
-          foreach ($file in $files) {
-            Write-Host "Uploading $($file.Name)..."
-            gh release upload $tag $file.FullName --clobber
-            if ($LASTEXITCODE -ne 0) {
-              Write-Error "Failed to upload $($file.Name)"
-              exit 1
-            }
-          }
-
-          Write-Host "All assets updated successfully"
+      - name: Publish release with all assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.prepare.outputs.name }}
+          body_path: release_body.md
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          draft: false
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          files: |
+            dist/SHA256SUMS.txt
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.deb
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm
+            dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip
+            dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip
+            dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
+            dist/README_RELEASE.txt
 
   publish-aur:
     needs:
-      - package-and-release
+      - release
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     container:
@@ -487,7 +463,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
       AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

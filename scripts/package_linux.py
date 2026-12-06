@@ -93,6 +93,11 @@ RPM_REQUIRES = " ".join(
 )
 
 
+def artifact_name(version: str, arch: str, suffix: str) -> str:
+    """Release asset name: version and architecture, so assets never collide."""
+    return f"{APP_NAME}-v{version}-linux-{arch}.{suffix}"
+
+
 def read_version() -> str:
     init = ROOT / "src" / "zapret_zen" / "__init__.py"
     try:
@@ -208,7 +213,7 @@ def stage_payload(bundle: Path, stage: Path, version: str) -> Path:
 def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
     ensure_bundle(bundle)
     out.mkdir(parents=True, exist_ok=True)
-    folder = f"{APP_NAME}-linux-{arch}"
+    folder = f"{APP_NAME}-{version}-linux-{arch}"
     with tempfile.TemporaryDirectory(prefix="zapret-zen-tar-") as temp:
         release_root = Path(temp) / folder
         copy_tree(bundle, release_root)
@@ -219,7 +224,13 @@ def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
         (helper_dir / f"{APP_NAME}-privileged").chmod(0o755)
         shutil.copy2(PACKAGING / f"{APP_NAME}.desktop", release_root / f"{APP_NAME}.desktop")
         shutil.copy2(PACKAGING / "org.zapretzen.policy", release_root / "org.zapretzen.policy")
-        target = out / f"{APP_NAME}-linux-{arch}.tar.gz"
+        # Архив — единственный источник для AUR (-bin) и для ручной установки,
+        # поэтому документы лицензии должны ехать внутри.
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            source = ROOT / name
+            if source.is_file():
+                shutil.copy2(source, release_root / name)
+        target = out / artifact_name(version, arch, "tar.gz")
         run(["tar", "-czf", str(target), "-C", temp, folder])
     return target
 
@@ -291,7 +302,7 @@ def build_deb(bundle: Path, version: str, arch: str, out: Path) -> Path:
         )
         for script in ("postinst", "prerm", "postrm"):
             (debian / script).chmod(0o755)
-        target = out / f"{APP_NAME}-linux-{arch}.deb"
+        target = out / artifact_name(version, arch, "deb")
         run(["dpkg-deb", "--build", "--root-owner-group", str(stage), str(target)])
     return target
 
@@ -400,7 +411,7 @@ def build_rpm(bundle: Path, version: str, arch: str, out: Path) -> Path:
         produced = list((topdir / "RPMS" / rpm_arch).glob("*.rpm"))
         if not produced:
             raise SystemExit("rpmbuild produced no package")
-        target = out / f"{APP_NAME}-linux-{arch}.rpm"
+        target = out / artifact_name(version, arch, "rpm")
         shutil.copy2(produced[0], target)
     return target
 
