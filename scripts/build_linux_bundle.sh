@@ -69,6 +69,24 @@ if [[ ! -x runtime/zapret2-linux/bin/nfqws2 ]]; then
   fi
 fi
 
+# --- bundle nfqws2 runtime libraries ---------------------------------------
+# The portable tar.gz cannot rely on distro packages; deb/rpm/AUR also carry
+# the pack, so keep one layout everywhere.
+NFQWS2_BIN="runtime/zapret2-linux/bin/nfqws2"
+if [[ -x "$NFQWS2_BIN" ]] && command -v ldd >/dev/null 2>&1; then
+  mkdir -p runtime/zapret2-linux/lib
+  while IFS= read -r lib; do
+    [[ -n "$lib" ]] || continue
+    base="$(basename "$lib")"
+    case "$base" in
+      libc.so*|libm.so*|libpthread.so*|libdl.so*|librt.so*|libgcc_s.so*|ld-linux*) continue ;;
+    esac
+    cp -Lf "$lib" "runtime/zapret2-linux/lib/$base"
+    chmod 0644 "runtime/zapret2-linux/lib/$base"
+  done < <(ldd "$NFQWS2_BIN" | awk '$2 == "=>" && $3 ~ /^\// {print $3}')
+  log "bundled nfqws2 libraries: $(ls runtime/zapret2-linux/lib 2>/dev/null | tr '\n' ' ')"
+fi
+
 # --- tg-ws-proxy-rs ---------------------------------------------------------
 TG_WS_PROXY_RS_VERSION="${TG_WS_PROXY_RS_VERSION:-v2.7.3}"
 case "$ARCH" in

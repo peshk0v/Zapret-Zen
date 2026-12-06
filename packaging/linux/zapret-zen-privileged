@@ -233,6 +233,19 @@ def _stage_runtime(command: list[str], active_root: Path) -> tuple[list[str], Pa
         return command, None
 
 
+def _engine_env(command: list[str]) -> dict[str, str]:
+    """Окружение nfqws2: bundled lib/ из runtime-пака."""
+    env = os.environ.copy()
+    try:
+        lib_dir = Path(command[0]).resolve().parent.parent / "lib"
+    except OSError:
+        return env
+    if lib_dir.is_dir():
+        previous = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = str(lib_dir) + (f":{previous}" if previous else "")
+    return env
+
+
 def _run_engine(
     command: list[str],
     log_path: Path | None,
@@ -271,6 +284,7 @@ def _run_engine(
         child = subprocess.Popen(
             command,
             cwd=str(bin_dir) if bin_dir else None,
+            env=_engine_env(command),
             stdout=stdout,
             stderr=subprocess.STDOUT if stdout is not None else None,
             start_new_session=True,
@@ -359,6 +373,7 @@ class _EngineState:
                 self.child = subprocess.Popen(
                     command,
                     cwd=cwd,
+                    env=_engine_env(command),
                     stdout=self.log_stream,
                     stderr=subprocess.STDOUT if self.log_stream is not None else None,
                     start_new_session=True,

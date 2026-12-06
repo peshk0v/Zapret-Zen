@@ -681,11 +681,20 @@ impl Supervisor {
             }
         }
 
+        let mut env: Vec<(String, String)> = Vec::new();
+        if let Some(lib_dir) = bin_dir.parent().map(|root| root.join("lib")) {
+            if lib_dir.is_dir() {
+                env.push((
+                    "LD_LIBRARY_PATH".to_string(),
+                    lib_dir.to_string_lossy().into_owned(),
+                ));
+            }
+        }
         let spec = SpawnSpec {
             program,
             args: command_plan.argv.clone(),
             cwd: Some(bin_dir.clone()),
-            env: Vec::new(),
+            env,
             stdout_log: Some(log_path.clone()),
             new_process_group: true,
         };
