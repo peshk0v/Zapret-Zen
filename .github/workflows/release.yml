@@ -463,7 +463,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-      AUR_PACKAGE: ${{ vars.AUR_PACKAGE || 'zapret-zen-bin' }}
+      AUR_PACKAGE: ${{ vars.AUR_PACKAGE || 'zapret-zen' }}
       AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
       AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
@@ -509,9 +509,9 @@ jobs:
             -e "s|^_tag=.*|_tag=${RELEASE_TAG}|" \
             "$pkgdir/PKGBUILD"
 
-          if [[ "$AUR_PACKAGE" == *-bin ]]; then
-            # Binary package: the checksum of the release archive is the single
-            # source of truth. No compilation happens on the user's machine.
+          # Prebuilt packages point at the release archive and declare _aursrc;
+          # source packages build locally and need updpkgsums.
+          if grep -q '^_aursrc=' "$pkgdir/PKGBUILD"; then
             asset="zapret-zen-v${RELEASE_VERSION}-linux-x86_64.tar.gz"
             sums_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/SHA256SUMS.txt"
             checksums="$(curl -fsSL "$sums_url")"
