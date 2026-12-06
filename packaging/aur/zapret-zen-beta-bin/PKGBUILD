@@ -61,11 +61,18 @@ package() {
   # Обёртка повторяет раскладку .deb: бинарник запускается из /usr/lib,
   # поэтому sys.executable указывает на каталог с runtime/ и lib/.
   install -d "$pkgdir/usr/bin"
-  cat > "$pkgdir/usr/bin/zapret-zen" <<'EOF'
+  cat > "$pkgdir/usr/bin/zapret-zen" <<EOF
 #!/bin/sh
-exec /usr/lib/zapret-zen/zapret-zen "$@"
+export ZAPRET_ZEN_AUR_INSTALL=1
+export ZAPRET_ZEN_AUR_PACKAGE="$pkgname"
+exec /usr/lib/zapret-zen/zapret-zen "\$@"
 EOF
   chmod 0755 "$pkgdir/usr/bin/zapret-zen"
+
+  # Explicit AUR marker: the built-in updater must not replace package files.
+  install -d "$pkgdir/usr/share/zapret-zen"
+  printf 'pkgname=%s\nversion=%s\n' "$pkgname" "$pkgver" \
+    > "$pkgdir/usr/share/zapret-zen/.aur-install"
 
   install -Dm755 "$_bundle/libexec/zapret-zen-privileged" \
     "$pkgdir/usr/libexec/zapret-zen/zapret-zen-privileged"

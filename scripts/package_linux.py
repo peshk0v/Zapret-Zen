@@ -149,7 +149,7 @@ def copy_tree(source: Path, target: Path) -> None:
     shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
 
 
-def stage_payload(bundle: Path, stage: Path, version: str) -> Path:
+def stage_payload(bundle: Path, stage: Path, version: str, package_format: str = "") -> Path:
     """Собрать FHS-раскладку пакета в ``stage`` и вернуть корень."""
     ensure_bundle(bundle)
     appdir = stage / "usr" / "lib" / APP_NAME
@@ -159,12 +159,26 @@ def stage_payload(bundle: Path, stage: Path, version: str) -> Path:
     # чтобы sys.executable указывал на каталог с runtime/ и lib/.
     wrapper = stage / "usr" / "bin" / APP_NAME
     wrapper.parent.mkdir(parents=True, exist_ok=True)
+    env_lines = ""
+    if package_format in {"deb", "rpm"}:
+        env_lines = (
+            f"export ZAPRET_ZEN_PACKAGE_FORMAT={package_format}\n"
+        )
     wrapper.write_text(
         "#!/bin/sh\n"
+        f"{env_lines}"
         f'exec /usr/lib/{APP_NAME}/{APP_NAME} "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
+
+    if package_format in {"deb", "rpm"}:
+        marker_dir = stage / "usr" / "share" / APP_NAME
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        (marker_dir / f".{package_format}-install").write_text(
+            f"format={package_format}\nversion={version}\n",
+            encoding="utf-8",
+        )
 
     desktop = stage / "usr" / "share" / "applications" / f"{APP_NAME}.desktop"
     desktop.parent.mkdir(parents=True, exist_ok=True)
@@ -242,7 +256,7 @@ def build_deb(bundle: Path, version: str, arch: str, out: Path) -> Path:
     deb_arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(arch, arch)
     with tempfile.TemporaryDirectory(prefix="zapret-zen-deb-") as temp:
         stage = Path(temp) / "stage"
-        stage_payload(bundle, stage, version)
+        stage_payload(bundle, stage, version, package_format="deb")
         debian = stage / "DEBIAN"
         debian.mkdir(parents=True, exist_ok=True)
         installed_size = sum(
@@ -314,6 +328,7 @@ def _rpm_quote(path: str) -> str:
 
 _RPM_OWNED_DIRS = (
     "/usr/lib/zapret-zen",
+    "/usr/share/zapret-zen",
     "/usr/libexec/zapret-zen",
     "/usr/share/doc/zapret-zen",
     "/usr/share/licenses/zapret-zen",
@@ -344,7 +359,7 @@ def build_rpm(bundle: Path, version: str, arch: str, out: Path) -> Path:
     with tempfile.TemporaryDirectory(prefix="zapret-zen-rpm-") as temp:
         temp_root = Path(temp)
         stage = temp_root / "stage"
-        stage_payload(bundle, stage, version)
+        stage_payload(bundle, stage, version, package_format="rpm")
         topdir = temp_root / "rpmbuild"
         for name in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
             (topdir / name).mkdir(parents=True, exist_ok=True)

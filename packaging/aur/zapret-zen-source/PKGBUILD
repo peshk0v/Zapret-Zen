@@ -132,6 +132,11 @@ package() {
     "$pkgdir/usr/share/icons/hicolor/256x256/apps/zapret-zen.png"
   install -Dm644 packaging/linux/org.zapretzen.policy \
     "$pkgdir/usr/share/polkit-1/actions/org.zapretzen.policy"
+
+  # Source package is also an AUR installation: never self-update over it.
+  install -d "$pkgdir/usr/share/zapret-zen"
+  printf 'pkgname=%s\nversion=%s\n' "$pkgname" "$pkgver" \
+    > "$pkgdir/usr/share/zapret-zen/.aur-install"
   install -Dm755 packaging/linux/zapret-zen-privileged \
     "$pkgdir/usr/libexec/zapret-zen/zapret-zen-privileged"
 

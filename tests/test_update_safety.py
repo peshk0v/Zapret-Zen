@@ -200,6 +200,8 @@ class VersionKeyTests(unittest.TestCase):
         self.assertGreater(key("3.0.1"), key("3.0"))
         self.assertGreater(key("4.0"), key("3.0"))
         self.assertGreater(key("2.2"), key("2.1d"))
+        self.assertGreater(key("2.2p1"), key("2.2"))
+        self.assertGreater(key("2.2p2"), key("2.2p1"))
 
     def test_equal_releases_and_pre_releases(self) -> None:
         key = updates.UpdatesManager._version_key
