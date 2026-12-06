@@ -7,6 +7,5 @@ PYTHONPATH="${APP_ROOT}/site-packages${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONPATH
 export ZAPRET_ZEN_APP_ROOT="$APP_ROOT"
 export ZAPRET_ZEN_INSTALLED=1
-export ZAPRET_ZEN_CORE="${ZAPRET_ZEN_CORE:-rust}"
 
 exec /usr/bin/python3 -m zapret_zen.main "$@"

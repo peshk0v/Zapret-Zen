@@ -699,6 +699,15 @@ class ProcessManager:
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            if platform.IS_LINUX:
+                self.logging.log(
+                    "info",
+                    "Linux zapret launch",
+                    executable=zapret2_command[0] if zapret2_command else "",
+                    argv=zapret2_command[1:],
+                    capture_tcp=self._linux_capture_tcp,
+                    capture_udp=self._linux_capture_udp,
+                )
             if not zapret2_command:
                 state = ComponentState(
                     component_id=component_id,
@@ -859,6 +868,15 @@ class ProcessManager:
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            if platform.IS_LINUX:
+                self.logging.log(
+                    "info",
+                    "Linux zapret launch",
+                    executable=zapret2_command[0] if zapret2_command else "",
+                    argv=zapret2_command[1:],
+                    capture_tcp=self._linux_capture_tcp,
+                    capture_udp=self._linux_capture_udp,
+                )
             if not zapret2_command:
                 state = ComponentState(
                     component_id=component_id,
