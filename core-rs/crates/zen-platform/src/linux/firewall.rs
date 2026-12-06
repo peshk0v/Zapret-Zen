@@ -72,6 +72,65 @@ impl CommandRunner for SystemCommandRunner {
     }
 }
 
+/// Wraps a runner and appends every command plus its outcome to a log file.
+///
+/// The capture rules live only inside nftables/iptables, so the exact command
+/// sequence and its `stderr` are the only way to see why a queue rule was not
+/// installed - which is invisible from the engine log, because `nfqws2` never
+/// starts in that case.
+pub struct LoggedCommandRunner {
+    inner: Arc<dyn CommandRunner>,
+    path: std::path::PathBuf,
+}
+
+impl LoggedCommandRunner {
+    pub fn new(inner: Arc<dyn CommandRunner>, path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            inner,
+            path: path.into(),
+        }
+    }
+
+    fn record(&self, line: &str) {
+        use std::io::Write;
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+impl CommandRunner for LoggedCommandRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput> {
+        if args.is_empty() {
+            self.record(&format!("$ {program}"));
+        } else {
+            self.record(&format!("$ {program} {}", args.join(" ")));
+        }
+        let result = self.inner.run(program, args);
+        match &result {
+            Ok(output) if output.success => self.record("  -> ok"),
+            Ok(output) => {
+                let stderr = output.stderr.trim();
+                let detail = if stderr.is_empty() {
+                    output.stdout.trim()
+                } else {
+                    stderr
+                };
+                self.record(&format!("  -> failed: {detail}"));
+            }
+            Err(error) => self.record(&format!("  -> error: {error}")),
+        }
+        result
+    }
+}
+
 /// A firewall implementation that owns one NFQUEUE table/chain set.
 pub trait FirewallBackend: Send + Sync {
     fn name(&self) -> &'static str;
@@ -585,5 +644,53 @@ mod tests {
             crate::linux::nftables::port_set(&[(1000, 2000)]),
             "{1000-2000}"
         );
+    }
+
+    #[test]
+    fn logged_runner_records_the_command_and_its_stderr() {
+        let log = std::env::temp_dir().join(format!(
+            "zen-capture-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_file(&log);
+
+        let mut responses = HashMap::new();
+        responses.insert(
+            "add rule".to_string(),
+            CommandOutput::failed("Error: could not process rule"),
+        );
+        let runner = LoggedCommandRunner::new(Arc::new(StaticRunner { responses }), log.clone());
+        let failed = runner
+            .run("nft", &["add".to_string(), "rule".to_string()])
+            .unwrap();
+        assert!(!failed.success);
+        runner.run("nft", &["--version".to_string()]).unwrap();
+
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("$ nft add rule"), "{text}");
+        assert!(
+            text.contains("-> failed: Error: could not process rule"),
+            "{text}"
+        );
+        assert!(text.contains("$ nft --version\n  -> ok"), "{text}");
+        let _ = std::fs::remove_file(log);
+    }
+
+    struct StaticRunner {
+        responses: HashMap<String, CommandOutput>,
+    }
+
+    impl CommandRunner for StaticRunner {
+        fn run(&self, _program: &str, args: &[String]) -> Result<CommandOutput> {
+            Ok(self
+                .responses
+                .get(&args.join(" "))
+                .cloned()
+                .unwrap_or_else(|| CommandOutput::ok("")))
+        }
     }
 }

@@ -49,6 +49,16 @@ impl LinuxSystem {
             service: service::SystemdService::with_runner(runner),
         }
     }
+
+    /// [`Self::new`] plus a log of every `nft`/`iptables`/`sysctl` invocation,
+    /// including the `stderr` of the ones that failed.
+    pub fn with_command_log(log_path: PathBuf) -> Self {
+        let runner: Arc<dyn CommandRunner> = Arc::new(firewall::LoggedCommandRunner::new(
+            Arc::new(SystemCommandRunner),
+            log_path,
+        ));
+        Self::with_runner(runner)
+    }
 }
 
 impl Default for LinuxSystem {

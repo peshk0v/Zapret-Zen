@@ -51,6 +51,8 @@ const TG_PROXY_STDOUT_LOG: &str = "tg-ws-proxy.log";
 const TG_PROXY_RS_LOG: &str = "tg-ws-proxy-rs.log";
 const DEFAULT_GAME_FILTER_RANGE: &str = "1024-65535";
 const SESSION_MARKER_PREFIX: &str = "[session-start ";
+/// Every `nft`/`iptables`/`sysctl` the Linux platform runs, with its `stderr`.
+const CAPTURE_LOG: &str = "zapret-capture.log";
 const USER_LIST_FILES: [&str; 4] = [
     "ipset-all-user.txt",
     "ipset-exclude-user.txt",
@@ -97,7 +99,8 @@ pub struct Supervisor {
 
 impl Supervisor {
     pub fn new(paths: AppPaths) -> Result<Self, ActionError> {
-        Self::with_platform(paths, zen_platform::system())
+        let command_log = paths.logs_dir.join(CAPTURE_LOG);
+        Self::with_platform(paths, zen_platform::system_with_command_log(command_log))
     }
 
     /// Inject the platform implementation. Production code uses [`Self::new`];
@@ -652,6 +655,14 @@ impl Supervisor {
         }
 
         let log_path = self.paths.logs_dir.join("zapret.log");
+        if dialect == Dialect::Linux {
+            append_launch_banner(
+                &log_path,
+                self.platform.capture_backend(),
+                qnum,
+                &command_plan,
+            );
+        }
         let log_offset = append_session_marker(&log_path);
         let program = if command_plan.executable.is_absolute() {
             command_plan.executable.clone()
@@ -1281,6 +1292,40 @@ fn log_has_queue_binding(path: &Path, offset: u64) -> bool {
     ["queue", "qnum", "nfqueue", "listening"]
         .iter()
         .any(|phrase| lowered.contains(phrase))
+}
+
+/// Record what is about to be launched, before the session marker.
+///
+/// Written ahead of the marker on purpose: the readiness scan only looks at
+/// bytes after it, so our own diagnostic lines must not look like an NFQUEUE
+/// binding. Every line starts with `[`, which `recent_log_error` skips too.
+///
+/// The firewall side of the same launch goes to `zapret-capture.log`, one
+/// command per line with its `stderr` - `nfqws2` never starts when a queue rule
+/// is rejected, so the engine log alone cannot explain it.
+fn append_launch_banner(path: &Path, backend: &str, qnum: u16, plan: &command::CommandPlan) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    let _ = writeln!(
+        file,
+        "[zapret-zen] launch dialect=linux capture_backend={backend} qnum={qnum}"
+    );
+    let _ = writeln!(file, "[zapret-zen] plan {}", plan.capture);
+    let _ = writeln!(file, "[zapret-zen] exec {}", plan.executable.display());
+    for argument in &plan.argv {
+        let _ = writeln!(file, "[zapret-zen] argv {argument}");
+    }
+    for warning in &plan.warnings {
+        let _ = writeln!(file, "[zapret-zen] warning {warning}");
+    }
 }
 
 /// Append the session marker and return the file length after it.
@@ -1943,5 +1988,43 @@ mod tests {
         let secret = generate_secret();
         assert_eq!(secret.len(), 32);
         assert!(secret.chars().all(|ch| ch.is_ascii_hexdigit()));
+    }
+
+    // The banner must stay out of the readiness window: every line is written
+    // before the session marker and is skipped by the error scanner.
+    #[test]
+    fn launch_banner_records_the_plan_before_the_session_marker() {
+        let path = std::env::temp_dir().join(format!(
+            "zen-banner-{}-{}.log",
+            std::process::id(),
+            unix_timestamp()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let plan = command::CommandPlan {
+            executable: PathBuf::from("/opt/zapret-zen/bin/nfqws2"),
+            argv: vec!["--qnum=201".to_string(), "--filter-tcp=443".to_string()],
+            capture: zen_core::command::CapturePlan {
+                tcp_out: vec![(80, 80), (443, 443)],
+                tcp_in: vec![(80, 80), (443, 443)],
+                ..zen_core::command::CapturePlan::default()
+            },
+            warnings: vec!["youtube ws mode 'ws-disorder' is Windows-only".to_string()],
+        };
+        append_launch_banner(&path, "nftables", 201, &plan);
+        let offset = append_session_marker(&path);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("capture_backend=nftables qnum=201"), "{text}");
+        assert!(text.contains("tcp_out=80,443"), "{text}");
+        assert!(text.contains("tcp_in=80,443"), "{text}");
+        assert!(
+            text.contains("[zapret-zen] argv --filter-tcp=443"),
+            "{text}"
+        );
+        assert!(text.contains("[zapret-zen] warning "), "{text}");
+        assert!(!log_has_queue_binding(&path, offset));
+        assert!(recent_log_error(&path).is_empty());
+        let _ = std::fs::remove_file(path);
     }
 }

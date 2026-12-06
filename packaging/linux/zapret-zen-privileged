@@ -254,6 +254,34 @@ def _engine_env(command: list[str]) -> dict[str, str]:
     return env
 
 
+def _log_launch(
+    log_path: Path | None,
+    command: list[str],
+    tcp: list[str],
+    udp: list[str],
+    qnum: str,
+) -> None:
+    """Записать в лог то, что реально запускается.
+
+    nfqws2 не стартует, если nft отклонил правило, поэтому без этого блока
+    единственный видимый симптом — пустой лог движка.
+    """
+    if log_path is None:
+        return
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8", errors="replace") as stream:
+            stream.write(
+                f"[zapret-zen] helper launch qnum={qnum} "
+                f"tcp={','.join(tcp) or '-'} udp={','.join(udp) or '-'}\n"
+            )
+            stream.write(f"[zapret-zen] exec {' '.join(command)}\n")
+            for line in _nft_script(tcp, udp, qnum).splitlines():
+                stream.write(f"[zapret-zen] nft {line}\n")
+    except OSError:
+        return
+
+
 def _run_engine(
     command: list[str],
     log_path: Path | None,
@@ -274,6 +302,7 @@ def _run_engine(
     if bin_dir is not None and bin_dir.parent != bin_dir:
         command, staged_root = _stage_runtime(command, bin_dir.parent)
         bin_dir = Path(command[0]).parent
+    _log_launch(log_path, command, tcp, udp, qnum)
     try:
         apply_capture(tcp, udp, qnum)
     except RuntimeError as error:
