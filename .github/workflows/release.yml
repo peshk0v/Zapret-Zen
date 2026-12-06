@@ -34,9 +34,6 @@ concurrency:
   group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
-env:
-  APP_SLUG: zapret-zen
-
 jobs:
   prepare:
     name: Resolve version
@@ -453,9 +450,10 @@ jobs:
             dist/README_RELEASE.txt
 
   publish-aur:
+    name: Publish AUR package
     needs:
+      - prepare
       - release
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
@@ -464,14 +462,15 @@ jobs:
       contents: read
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      AUR_PACKAGE: ${{ vars.AUR_PACKAGE || 'zapret-zen-bin' }}
       AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
       AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
     steps:
       - name: Install tooling
         run: |
-          pacman -Syu --noconfirm --needed \
-            base-devel git openssh curl sudo pacman-contrib
+          pacman -Syu --noconfirm --needed base-devel git openssh curl sudo pacman-contrib
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -484,52 +483,96 @@ jobs:
           echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
 
-      - name: Update pkgver and checksums
+      - name: Update PKGBUILD
         shell: bash
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/packaging/aur"
-          tag="${RELEASE_TAG}"
-          if [ -z "$tag" ]; then
-            echo "RELEASE_TAG is empty" >&2
+          if [ -z "${AUR_SSH_PRIVATE_KEY}" ]; then
+            echo "::error::AUR_SSH_PRIVATE_KEY is not configured in the repository secrets"
             exit 1
           fi
-          pkgver="${tag#v}"
-          sed -i "s/^pkgver=.*/pkgver=${pkgver}/" PKGBUILD
-          sed -i "s|^_tag=.*|_tag=${tag}|" PKGBUILD
-          chown -R builder:builder "$GITHUB_WORKSPACE/packaging/aur"
-          sudo -u builder env HOME=/home/builder updpkgsums
-          sudo -u builder env HOME=/home/builder sh -c 'makepkg --printsrcinfo > .SRCINFO'
-          echo "PKGBUILD updated to ${pkgver} (tag ${tag})"
-          grep -E '^(pkgver|_tag|sha256sums)' PKGBUILD
+          pkgdir="$GITHUB_WORKSPACE/packaging/aur/${AUR_PACKAGE}"
+          test -f "$pkgdir/PKGBUILD" || {
+            echo "::error::no PKGBUILD in $pkgdir (set the AUR_PACKAGE repository variable)"
+            exit 1
+          }
+          if ! grep -qx "pkgname=${AUR_PACKAGE}" "$pkgdir/PKGBUILD"; then
+            echo "::error::pkgname in $pkgdir/PKGBUILD does not match AUR_PACKAGE=${AUR_PACKAGE}"
+            exit 1
+          fi
+
+          sed -i \
+            -e "s/^pkgver=.*/pkgver=${RELEASE_VERSION}/" \
+            -e "s/^pkgrel=.*/pkgrel=1/" \
+            -e "s|^_tag=.*|_tag=${RELEASE_TAG}|" \
+            "$pkgdir/PKGBUILD"
+
+          if [[ "$AUR_PACKAGE" == *-bin ]]; then
+            # Binary package: the checksum of the release archive is the single
+            # source of truth. No compilation happens on the user's machine.
+            asset="zapret-zen-v${RELEASE_VERSION}-linux-x86_64.tar.gz"
+            sums_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/SHA256SUMS.txt"
+            checksums="$(curl -fsSL "$sums_url")"
+            sum="$(printf '%s\n' "$checksums" | awk -v a="$asset" '$2 == a || $2 == "./" a { print $1; exit }')"
+            if [ -z "$sum" ]; then
+              echo "::error::no sha256 for $asset in $sums_url"
+              printf '%s\n' "$checksums" >&2
+              exit 1
+            fi
+            echo "sha256($asset) = $sum"
+            sed -i -E "s|^sha256sums=.*|sha256sums=('${sum}')|" "$pkgdir/PKGBUILD"
+          else
+            # Source package: let makepkg fetch the tarballs and fill the sums.
+            chown -R builder:builder "$pkgdir"
+            sudo -u builder env HOME=/home/builder bash -c \
+              "cd '$pkgdir' && updpkgsums"
+          fi
+
+          chown -R builder:builder "$pkgdir"
+          sudo -u builder env HOME=/home/builder bash -c \
+            "cd '$pkgdir' && makepkg --printsrcinfo > .SRCINFO"
+          grep -E '^(pkgver|pkgrel|_tag|sha256sums)=' "$pkgdir/PKGBUILD"
+          head -5 "$pkgdir/.SRCINFO"
 
       - name: Push to AUR
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${AUR_SSH_PRIVATE_KEY}" ]; then
-            echo "AUR_SSH_PRIVATE_KEY secret is not set" >&2
-            exit 1
-          fi
+          pkgdir="$GITHUB_WORKSPACE/packaging/aur/${AUR_PACKAGE}"
+          aur_url="ssh://aur@aur.archlinux.org/${AUR_PACKAGE}.git"
+
           install -d -m 700 /root/.ssh
+          umask 077
           printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > /root/.ssh/aur
-          chmod 600 /root/.ssh/aur
-          ssh-keyscan aur.archlinux.org >> /root/.ssh/known_hosts 2>/dev/null
+          ssh-keyscan -H aur.archlinux.org >> /root/.ssh/known_hosts 2>/dev/null
           export GIT_SSH_COMMAND="ssh -i /root/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 
-          rm -rf /tmp/aur-zapret-zen
-          git clone ssh://aur@aur.archlinux.org/zapret-zen.git /tmp/aur-zapret-zen
-          cp "$GITHUB_WORKSPACE/packaging/aur/PKGBUILD" /tmp/aur-zapret-zen/PKGBUILD
-          cp "$GITHUB_WORKSPACE/packaging/aur/.SRCINFO" /tmp/aur-zapret-zen/.SRCINFO
-          cp "$GITHUB_WORKSPACE/packaging/aur/zapret-zen.install" /tmp/aur-zapret-zen/zapret-zen.install
+          if ! ls_remote="$(git ls-remote "$aur_url" 2>&1)"; then
+            echo "::error::cannot reach $aur_url"
+            printf '%s\n' "$ls_remote" >&2
+            echo "Check that the AUR package exists (push an initial PKGBUILD from a machine with your AUR SSH key) and that AUR_SSH_PRIVATE_KEY is registered in your AUR account." >&2
+            exit 1
+          fi
 
-          cd /tmp/aur-zapret-zen
-          git config user.name "${AUR_USERNAME:-peshk0v}"
-          git config user.email "${AUR_EMAIL:-peshk0v@users.noreply.github.com}"
-          git add PKGBUILD .SRCINFO zapret-zen.install
+          rm -rf /tmp/aur-repo
+          git clone "$aur_url" /tmp/aur-repo
+          cp "$pkgdir/PKGBUILD" "$pkgdir/.SRCINFO" /tmp/aur-repo/
+          if [ -f "$pkgdir/${AUR_PACKAGE}.install" ]; then
+            cp "$pkgdir/${AUR_PACKAGE}.install" /tmp/aur-repo/
+          fi
+
+          cd /tmp/aur-repo
+          git config user.name "${AUR_USERNAME:-${GITHUB_ACTOR}}"
+          git config user.email "${AUR_EMAIL:-${GITHUB_ACTOR}@users.noreply.github.com}"
+          git add PKGBUILD .SRCINFO
+          if [ -f "${AUR_PACKAGE}.install" ]; then
+            git add "${AUR_PACKAGE}.install"
+          fi
           if git diff --cached --quiet; then
             echo "AUR package is already up to date"
             exit 0
           fi
-          git commit -m "Update to ${RELEASE_TAG#v}"
+          git commit -m "Update to ${RELEASE_VERSION}"
           git push origin master
