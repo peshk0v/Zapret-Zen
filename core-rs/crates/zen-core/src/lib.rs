@@ -12,6 +12,7 @@ pub mod diagnostics;
 pub mod dialect;
 pub mod error;
 pub mod hosts;
+pub mod install;
 pub mod jsonio;
 pub mod lists;
 pub mod mods;
