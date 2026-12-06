@@ -254,9 +254,13 @@ jobs:
           test -f release/zapret-zen-v*-linux-x86_64.tar.gz
           test -f release/zapret-zen-v*-linux-x86_64.deb
           test -f release/zapret-zen-v*-linux-x86_64.rpm
-          tar -tzf release/zapret-zen-v*-linux-x86_64.tar.gz | grep -q 'runtime/zapret2-linux/lib/libnetfilter_queue.so.1'
-          tar -tzf release/zapret-zen-v*-linux-x86_64.tar.gz | grep -q 'runtime/zapret2-linux/bin/stun.bin'
-          tar -tzf release/zapret-zen-v*-linux-x86_64.tar.gz | grep -q '/LICENSE$'
+          TAR="$(ls release/zapret-zen-v*-linux-x86_64.tar.gz)"
+          # Listing goes to a file: `tar | grep -q` under pipefail fails with
+          # "tar: stdout: write error" once grep exits on the first match.
+          tar -tzf "$TAR" > "$RUNNER_TEMP/tar-list.txt"
+          grep -q 'runtime/zapret2-linux/lib/libnetfilter_queue.so.1' "$RUNNER_TEMP/tar-list.txt"
+          grep -q 'runtime/zapret2-linux/bin/stun.bin' "$RUNNER_TEMP/tar-list.txt"
+          grep -q '/LICENSE$' "$RUNNER_TEMP/tar-list.txt"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v6
