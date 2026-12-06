@@ -4,7 +4,7 @@
 # PySide6/Rust are not needed at all — the archive already carries the Qt
 # runtime, the Rust core and nfqws2. The GitHub release also ships the same
 # bundle as .deb/.rpm, produced by scripts/build_linux_bundle.sh.
-pkgname=zapret-zen
+pkgname=zapret-zen-bin
 pkgver=3.0
 pkgrel=1
 pkgdesc="Desktop manager for zapret2/nfqws2 DPI bypass strategies, Telegram WS proxy and runtime updates (prebuilt bundle)"
@@ -29,6 +29,8 @@ depends=(
   'libmnl'
   'libcap'
 )
+provides=('zapret-zen')
+conflicts=('zapret-zen')
 options=('!strip' '!debug')
 install="$pkgname.install"
 
