@@ -247,9 +247,11 @@ jobs:
           echo "bundle: $BUNDLE"
           ls -la "$BUNDLE" | head -40
           test -x "$BUNDLE/zapret-zen"
+          test -f "$BUNDLE/runtime/zapret2-linux/lib/libnetfilter_queue.so.1"
           test -f release/zapret-zen-linux-x86_64.tar.gz
           test -f release/zapret-zen-linux-x86_64.deb
           test -f release/zapret-zen-linux-x86_64.rpm
+          tar -tzf release/zapret-zen-linux-x86_64.tar.gz | grep -q 'runtime/zapret2-linux/lib/libnetfilter_queue.so.1'
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v6

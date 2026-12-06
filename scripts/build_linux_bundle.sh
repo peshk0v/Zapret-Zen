@@ -86,6 +86,11 @@ if [[ -x "$NFQWS2_BIN" ]] && command -v ldd >/dev/null 2>&1; then
   done < <(ldd "$NFQWS2_BIN" | awk '$2 == "=>" && $3 ~ /^\// {print $3}')
   log "bundled nfqws2 libraries: $(ls runtime/zapret2-linux/lib 2>/dev/null | tr '\n' ' ')"
 fi
+if [[ -x "$NFQWS2_BIN" && ! -f runtime/zapret2-linux/lib/libnetfilter_queue.so.1 ]]; then
+  echo "error: libnetfilter_queue.so.1 was not bundled; nfqws2 cannot start on a clean system" >&2
+  echo "hint: install libnetfilter-queue1 (deb) / libnetfilter_queue (Arch) on the build host" >&2
+  exit 1
+fi
 
 # --- tg-ws-proxy-rs ---------------------------------------------------------
 TG_WS_PROXY_RS_VERSION="${TG_WS_PROXY_RS_VERSION:-v2.7.3}"
@@ -181,6 +186,18 @@ mkdir -p "$DIST/libexec"
 install -m 0755 packaging/linux/zapret-zen-privileged "$DIST/libexec/zapret-zen-privileged"
 install -m 0644 packaging/linux/org.zapretzen.policy "$DIST/org.zapretzen.policy"
 install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
+
+# Nuitka's --include-data-dir does not reliably carry the shared libraries
+# from runtime/zapret2-linux/lib, so copy them into the finished bundle here.
+if [[ -d runtime/zapret2-linux/lib ]]; then
+  log "copying bundled nfqws2 libraries into the bundle"
+  mkdir -p "$DIST/runtime/zapret2-linux/lib"
+  cp -a runtime/zapret2-linux/lib/. "$DIST/runtime/zapret2-linux/lib/"
+fi
+if [[ -x "$DIST/runtime/zapret2-linux/bin/nfqws2" && ! -f "$DIST/runtime/zapret2-linux/lib/libnetfilter_queue.so.1" ]]; then
+  echo "error: bundle is missing runtime/zapret2-linux/lib/libnetfilter_queue.so.1" >&2
+  exit 1
+fi
 
 SITE_DIR="$("$PYTHON" - <<'PY'
 import pathlib, zapret_zen_core
