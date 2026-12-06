@@ -69,6 +69,18 @@ if [[ ! -x runtime/zapret2-linux/bin/nfqws2 ]]; then
   fi
 fi
 
+# --- strategy blobs ---------------------------------------------------------
+# The Windows strategies load payload blobs by name (blobs.lua). They are
+# platform-neutral, so ship them inside the Linux pack's bin/ as well.
+if [[ -d runtime/zapret-discord-youtube/bin ]]; then
+  log "copying strategy blobs into the Linux pack"
+  for blob in runtime/zapret-discord-youtube/bin/*.bin; do
+    [[ -f "$blob" ]] || continue
+    cp -f "$blob" runtime/zapret2-linux/bin/
+  done
+  chmod 0644 runtime/zapret2-linux/bin/*.bin 2>/dev/null || true
+fi
+
 # --- bundle nfqws2 runtime libraries ---------------------------------------
 # The portable tar.gz cannot rely on distro packages; deb/rpm/AUR also carry
 # the pack, so keep one layout everywhere.
@@ -196,6 +208,10 @@ if [[ -d runtime/zapret2-linux/lib ]]; then
 fi
 if [[ -x "$DIST/runtime/zapret2-linux/bin/nfqws2" && ! -f "$DIST/runtime/zapret2-linux/lib/libnetfilter_queue.so.1" ]]; then
   echo "error: bundle is missing runtime/zapret2-linux/lib/libnetfilter_queue.so.1" >&2
+  exit 1
+fi
+if [[ -x "$DIST/runtime/zapret2-linux/bin/nfqws2" && ! -f "$DIST/runtime/zapret2-linux/bin/stun.bin" ]]; then
+  echo "error: bundle is missing strategy blobs in runtime/zapret2-linux/bin" >&2
   exit 1
 fi
 
