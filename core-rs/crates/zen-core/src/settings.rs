@@ -59,7 +59,8 @@ pub const SERVICE_PRESET_IDS: [&str; 21] = [
 
 const DEFAULT_ACCENT: &str = "#7380ff";
 const LIGHT_BLUE_ACCENT: &str = "#3b82f6";
-const DEFAULT_DC_IP: &str = "2:149.154.167.51\n4:149.154.167.91";
+const DEFAULT_DC_IP: &str = "2:149.154.167.220\n4:149.154.167.220";
+const LEGACY_DC_IP: &str = "2:149.154.167.51\n4:149.154.167.91";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -299,10 +300,16 @@ impl AppSettings {
             changed = true;
         }
 
-        let dc_ips = parse_dc_ids(&self.tg_proxy_dc_ip);
-        if !dc_ips.contains(&2) && dc_ips.contains(&4) {
+        let dc_raw = self.tg_proxy_dc_ip.trim().to_string();
+        if dc_raw.is_empty() || dc_raw == LEGACY_DC_IP {
             self.tg_proxy_dc_ip = DEFAULT_DC_IP.into();
             changed = true;
+        } else {
+            let dc_ips = parse_dc_ids(&dc_raw);
+            if !dc_ips.contains(&2) && dc_ips.contains(&4) {
+                self.tg_proxy_dc_ip = DEFAULT_DC_IP.into();
+                changed = true;
+            }
         }
 
         changed
@@ -1030,7 +1037,7 @@ mod tests {
         assert_eq!(settings.youtube_ws_mode, "ws-disorder");
         assert_eq!(
             settings.tg_proxy_dc_ip,
-            "2:149.154.167.51\n4:149.154.167.91"
+            "2:149.154.167.220\n4:149.154.167.220"
         );
         assert!(!settings.check_updates_on_start);
         assert!(settings.auto_update_enabled);

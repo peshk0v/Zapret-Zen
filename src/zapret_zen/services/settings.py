@@ -24,6 +24,11 @@ if sys.platform.startswith("win"):
 
 logger = logging.getLogger(__name__)
 
+# Telegram proxy DC targets. The legacy defaults (.51/.91) are blocked on many
+# networks; tg-ws-proxy-rs itself defaults to the reachable proxy endpoint .220.
+LEGACY_TG_DC_IP = "2:149.154.167.51\n4:149.154.167.91"
+DEFAULT_TG_DC_IP = "2:149.154.167.220\n4:149.154.167.220"
+
 
 class SettingsManager:
     def __init__(self, storage: StorageManager) -> None:
@@ -226,14 +231,18 @@ class SettingsManager:
             changed = True
 
         dc_ip_raw = str(settings.tg_proxy_dc_ip or "").strip()
-        dc_ips_present = set()
-        for part in dc_ip_raw.replace("\n", ",").split(","):
-            token = part.strip()
-            if token and ":" in token:
-                dc_ips_present.add(token.split(":")[0])
-        if "2" not in dc_ips_present and "4" in dc_ips_present:
-            settings.tg_proxy_dc_ip = "2:149.154.167.51\n4:149.154.167.91"
+        if not dc_ip_raw or dc_ip_raw == LEGACY_TG_DC_IP:
+            settings.tg_proxy_dc_ip = DEFAULT_TG_DC_IP
             changed = True
+        else:
+            dc_ips_present = set()
+            for part in dc_ip_raw.replace("\n", ",").split(","):
+                token = part.strip()
+                if token and ":" in token:
+                    dc_ips_present.add(token.split(":")[0])
+            if "2" not in dc_ips_present and "4" in dc_ips_present:
+                settings.tg_proxy_dc_ip = DEFAULT_TG_DC_IP
+                changed = True
 
         selected_service_ids = raw.get("selected_service_ids", [])
         if not isinstance(selected_service_ids, list):

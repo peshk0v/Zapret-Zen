@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Default Telegram DC IPs (`DEFAULT_TG_DC_IPS`).
-pub const DEFAULT_TG_DC_IPS: [&str; 2] = ["149.154.167.51", "149.154.167.91"];
+pub const DEFAULT_TG_DC_IPS: [&str; 1] = ["149.154.167.220"];
 /// DC ids used when the setting does not name any (`_DEFAULT_DC_IDS`).
 pub const DEFAULT_DC_IDS: [u32; 2] = [2, 4];
 /// Minimum fresh domains before they replace the local list (`_MIN_FRESH_DOMAINS`).

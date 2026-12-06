@@ -239,7 +239,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 1443,
             secret: "00112233445566778899aabbccddeeff".into(),
-            dc_ip: "2:149.154.167.51\n4:149.154.167.91".into(),
+            dc_ip: "2:149.154.167.220\n4:149.154.167.220".into(),
             cfproxy_enabled: true,
             cfproxy_priority: true,
             cfproxy_domain: String::new(),
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(flag_count(&invocation.args, "--dc-ip"), 2);
         assert_eq!(
             arg_value(&invocation.args, "--dc-ip"),
-            Some("2:149.154.167.51")
+            Some("2:149.154.167.220")
         );
     }
 

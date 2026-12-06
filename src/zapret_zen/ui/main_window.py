@@ -8561,11 +8561,11 @@ class MainWindow(QMainWindow):
                 return
             mode = str(getattr(btn, "_seg_value", "default"))
             if mode == "media_fix":
-                tg_dc.setPlainText("4:149.154.167.91")
+                tg_dc.setPlainText("4:149.154.167.220")
             elif mode == "empty":
                 tg_dc.setPlainText("")
             else:
-                tg_dc.setPlainText("2:149.154.167.51\n4:149.154.167.91")
+                tg_dc.setPlainText("2:149.154.167.220\n4:149.154.167.220")
 
         media_grp.idClicked.connect(_apply_tg_media_preset)
 
