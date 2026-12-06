@@ -30,7 +30,7 @@ depends=(
   'libcap'
 )
 provides=('zapret-zen')
-conflicts=('zapret-zen')
+conflicts=('zapret-zen' 'zapret-zen-beta-bin')
 options=('!strip' '!debug')
 install="$pkgname.install"
 

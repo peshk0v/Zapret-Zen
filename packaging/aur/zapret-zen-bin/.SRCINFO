@@ -24,6 +24,7 @@ pkgbase = zapret-zen-bin
 	depends = libcap
 	provides = zapret-zen
 	conflicts = zapret-zen
+	conflicts = zapret-zen-beta-bin
 	options = !strip
 	options = !debug
 	source = zapret-zen-bin-3.0.tar.gz::https://github.com/peshk0v/Zapret-Zen/releases/download/v3.0/zapret-zen-v3.0-linux-x86_64.tar.gz
