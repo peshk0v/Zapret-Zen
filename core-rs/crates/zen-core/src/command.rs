@@ -33,9 +33,11 @@ pub const YOUTUBE_WS_FILENAME: &str = "youtube_ws.enabled";
 pub const DEFAULT_YOUTUBE_WS_MODE: &str = "ws-disorder";
 pub const YOUTUBE_WS_MODES: [&str; 4] = ["disabled", "ws-fake", "ws-disorder", "ws-disorder2"];
 
+const YOUTUBE_WS_IPCACHE: &str = "--ipcache-hostname=1";
+
 const YOUTUBE_WS_OPTIONS: [&str; 4] = [
     "--wf-tcp-empty=1",
-    "--ipcache-hostname=1",
+    YOUTUBE_WS_IPCACHE,
     r#"--lua-init=@"..\lua\wssize-compensate.lua""#,
     r#"--lua-init=@"..\lua\wssize-retry.lua""#,
 ];
@@ -458,7 +460,21 @@ fn read_youtube_ws_mode(path: &Path) -> String {
     }
 }
 
-fn resolve_youtube_ws_args(mode: &str) -> (Vec<String>, Vec<String>) {
+/// Expand the YouTube WS preset into global options and one profile.
+///
+/// The `GooglevideoWS` profile is a Windows technique. nfqws2 applies exactly
+/// one profile per flow - the first one whose filters match - and the WS
+/// profile is written in front of the generic profiles, so on Linux it won the
+/// race for `*.googlevideo.com` and pre-empted the `Youtube` profile, whose
+/// `multisplit:seqovl=...:seqovl_pattern=tls_google` split is what actually
+/// defeats the DPI for the video CDN. Its `wssize` instances rewrite the
+/// client window and only lift it when the reply direction is seen, so on a
+/// capture plan without inbound ports they throttle the download.
+///
+/// `posix` therefore keeps only the hostname cache, which is useful on its own
+/// (`--ipcache-hostname` lets hostlists match by IP for zero-phase strategies),
+/// and leaves `googlevideo.com` to the strategy's own TLS-desync profile.
+fn resolve_youtube_ws_args(mode: &str, posix: bool) -> (Vec<String>, Vec<String>) {
     let normalized = normalize_youtube_ws_mode(mode);
     let (actions, extra): (&[&str], &[&str]) = match normalized.as_str() {
         "ws-fake" => (&WS_FAKE_ACTIONS, &WS_FAKE_EXTRA),
@@ -466,6 +482,9 @@ fn resolve_youtube_ws_args(mode: &str) -> (Vec<String>, Vec<String>) {
         "ws-disorder2" => (&WS_DISORDER2_ACTIONS, &[]),
         _ => return (Vec::new(), Vec::new()),
     };
+    if posix {
+        return (vec![YOUTUBE_WS_IPCACHE.to_string()], Vec::new());
+    }
     let mut options: Vec<String> = YOUTUBE_WS_OPTIONS
         .iter()
         .map(|value| value.to_string())
@@ -489,8 +508,10 @@ fn strategy_variables(
     settings: &Value,
     options: &CommandOptions,
     dialect: Dialect,
+    warnings: &mut Vec<String>,
 ) -> HashMap<String, String> {
     let separator = dialect.separator();
+    let posix = dialect.is_posix_engine();
     let (game_filter, game_filter_tcp, game_filter_udp) =
         get_game_filter_values(&context.script_dir, settings, options);
     let youtube_mode = options
@@ -500,7 +521,14 @@ fn strategy_variables(
         .unwrap_or_else(|| {
             read_youtube_ws_mode(&context.script_dir.join("utils").join(YOUTUBE_WS_FILENAME))
         });
-    let (youtube_options, youtube_profile) = resolve_youtube_ws_args(&youtube_mode);
+    let (youtube_options, youtube_profile) = resolve_youtube_ws_args(&youtube_mode, posix);
+    if posix && youtube_mode != "disabled" {
+        warnings.push(format!(
+            "youtube ws mode '{youtube_mode}' is Windows-only and is not applied to nfqws2: \
+             the GooglevideoWS profile is matched first and would pre-empt the strategy's own \
+             TLS-desync profile for googlevideo.com"
+        ));
+    }
 
     let mut variables = HashMap::new();
     variables.insert(
@@ -619,7 +647,7 @@ pub fn compile(
         }
     } else {
         let text = read_text_lossy(&context.script_path)?;
-        let variables = strategy_variables(&context, &settings, options, dialect);
+        let variables = strategy_variables(&context, &settings, options, dialect, &mut warnings);
         let executable = compiled_executable(&context, options);
         match strategy::parse_strategy_text(&text, &variables) {
             Some(command) => (executable, command.argv),
@@ -930,7 +958,7 @@ mod tests {
             == "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5"));
         assert_eq!(plan.argv.last().map(String::as_str), Some("--new"));
 
-        let (options, profile) = resolve_youtube_ws_args("ws-disorder2");
+        let (options, profile) = resolve_youtube_ws_args("ws-disorder2", false);
         assert!(profile.iter().any(|arg| arg.contains("endhost-3")));
         assert!(!options.iter().any(|arg| arg == "--blob=gz:0x00000000"));
         assert!(
@@ -938,6 +966,46 @@ mod tests {
                 .iter()
                 .any(|arg| arg.contains("wssize-compensate.lua"))
         );
+    }
+
+    // nfqws2 applies one profile per flow - the first one whose filters match.
+    // The GooglevideoWS profile is written in front of the generic ones, so on
+    // Linux it must not be emitted at all: it would take `*.googlevideo.com`
+    // away from the strategy profile whose `seqovl`+`tls_google` split works.
+    #[test]
+    fn linux_leaves_googlevideo_to_the_strategy_profile() {
+        let fixture = Fixture::new();
+        fixture.write("utils/youtube_ws.enabled", "mode=ws-disorder\n");
+        fixture.write(
+            "general.bat",
+            "\"%BIN%winws2.exe\" %YoutubeWSOptions% \
+             --name=Youtube --filter-tcp=443 --lua-desync=multisplit:pos=1:seqovl=681 \
+             %YoutubeWSProfile%\n",
+        );
+        let plan = fixture.compile(Dialect::Linux, "{}", &fixture.options());
+        assert!(!plan.argv.iter().any(|arg| arg.contains("GooglevideoWS")));
+        assert!(!plan.argv.iter().any(|arg| arg.contains("wssize")));
+        assert!(!plan.argv.iter().any(|arg| arg == "--wf-tcp-empty=1"));
+        assert!(plan.argv.iter().any(|arg| arg == YOUTUBE_WS_IPCACHE));
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|line| line.contains("Windows-only") && line.contains("ws-disorder"))
+        );
+    }
+
+    #[test]
+    fn windows_still_expands_the_youtube_ws_profile() {
+        let fixture = Fixture::new();
+        fixture.write("utils/youtube_ws.enabled", "mode=ws-disorder\n");
+        fixture.write(
+            "general.bat",
+            "\"%BIN%winws2.exe\" %YoutubeWSOptions% %YoutubeWSProfile%\n",
+        );
+        let plan = fixture.compile(Dialect::Windows, "{}", &fixture.options());
+        assert!(plan.argv.iter().any(|arg| arg == "--name=GooglevideoWS"));
+        assert!(plan.argv.iter().any(|arg| arg == "--wf-tcp-empty=1"));
+        assert!(plan.warnings.is_empty());
     }
 
     #[test]

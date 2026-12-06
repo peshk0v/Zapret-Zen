@@ -319,8 +319,10 @@ class LinuxDialectTests(unittest.TestCase):
                 split_ports(capture["udp_out"]),
                 ["443", "19294-19344", "50000-50100", "1024-65535"],
             )
-            self.assertEqual(capture["tcp_in"], "")
-            self.assertEqual(capture["udp_in"], "")
+            # nfqws2 receives only what netfilter queues: the reply direction
+            # must mirror the outgoing ports (WinDivert adds it by itself).
+            self.assertEqual(split_ports(capture["tcp_in"]), split_ports(capture["tcp_out"]))
+            self.assertEqual(split_ports(capture["udp_in"]), split_ports(capture["udp_out"]))
             self.assertEqual(capture["raw_parts"], [])
 
             argv = plan["argv"]
@@ -357,8 +359,10 @@ class LinuxDialectTests(unittest.TestCase):
             self.assertTrue(
                 any(arg == f"--ipset={(lists_dir / 'ipset-lol.txt').as_posix()}" for arg in argv)
             )
+            self.assertFalse(any(arg == "--name=GooglevideoWS" for arg in argv))
+            self.assertFalse(any("wssize" in arg for arg in argv))
             self.assertTrue(
-                any("--wf-tcp-empty=1" in warning for warning in plan["warnings"])
+                any("Windows-only" in warning and "ws-disorder" in warning for warning in plan["warnings"])
             )
 
     def test_vpn_raw_part_is_reported_and_removed_on_linux(self) -> None:
