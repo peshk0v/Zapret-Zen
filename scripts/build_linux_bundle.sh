@@ -199,19 +199,49 @@ install -m 0755 packaging/linux/zapret-zen-privileged "$DIST/libexec/zapret-zen-
 install -m 0644 packaging/linux/org.zapretzen.policy "$DIST/org.zapretzen.policy"
 install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
 
-# Nuitka's --include-data-dir does not reliably carry the shared libraries
-# from runtime/zapret2-linux/lib, so copy them into the finished bundle here.
-if [[ -d runtime/zapret2-linux/lib ]]; then
-  log "copying bundled nfqws2 libraries into the bundle"
-  mkdir -p "$DIST/runtime/zapret2-linux/lib"
-  cp -a runtime/zapret2-linux/lib/. "$DIST/runtime/zapret2-linux/lib/"
+# Nuitka's --include-data-dir cannot be trusted for the runtime pack:
+#
+# * identical payloads are collapsed by its data composer, so the strategy
+#   blobs copied into runtime/zapret2-linux/bin (byte-for-byte twins of the
+#   Windows pack) never reached the bundle even though Nuitka counted them;
+# * a nested tree that carries its own .gitignore (runtime/tg-ws-proxy) is
+#   skipped entirely;
+# * the executable bit of nfqws2 is not preserved.
+#
+# Sync the pack from the build tree instead and restore the modes nfqws2 needs
+# after it drops privileges.
+log "copying the runtime pack into the bundle"
+mkdir -p "$DIST/runtime"
+cp -a runtime/. "$DIST/runtime/"
+if [[ -d "$DIST/runtime/zapret2-linux/bin" ]]; then
+  find "$DIST/runtime/zapret2-linux/bin" -type f ! -name nfqws2 -exec chmod 0644 {} +
+  nfqws2_bin="$DIST/runtime/zapret2-linux/bin/nfqws2"
+  if [[ -f "$nfqws2_bin" ]]; then
+    chmod 0755 "$nfqws2_bin"
+  fi
 fi
+tg_rs_bin="$DIST/runtime/tg-ws-proxy-rs"
+if [[ -f "$tg_rs_bin" ]]; then
+  chmod 0755 "$tg_rs_bin"
+fi
+
+# Every file of the pack must be present: the engine needs general.bat, the
+# lua desync library, the hostlists and the payload blobs, and all of them are
+# duplicated by the Windows pack, which is what made Nuitka drop them.
+runtime_files="$(find runtime -type f | wc -l)"
+bundle_runtime_files="$(find "$DIST/runtime" -type f | wc -l)"
+if (( bundle_runtime_files < runtime_files )); then
+  echo "error: bundle runtime is incomplete: $bundle_runtime_files of $runtime_files files" >&2
+  exit 1
+fi
+
 if [[ -x "$DIST/runtime/zapret2-linux/bin/nfqws2" && ! -f "$DIST/runtime/zapret2-linux/lib/libnetfilter_queue.so.1" ]]; then
   echo "error: bundle is missing runtime/zapret2-linux/lib/libnetfilter_queue.so.1" >&2
   exit 1
 fi
 if [[ -x "$DIST/runtime/zapret2-linux/bin/nfqws2" && ! -f "$DIST/runtime/zapret2-linux/bin/stun.bin" ]]; then
   echo "error: bundle is missing strategy blobs in runtime/zapret2-linux/bin" >&2
+  ls -la "$DIST/runtime/zapret2-linux/bin" >&2 || true
   exit 1
 fi
 
