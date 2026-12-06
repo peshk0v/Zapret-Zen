@@ -720,21 +720,10 @@ class ProcessManager:
             process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
             if process is not None:
                 self._processes[component_id] = process
-            running = False
             # Linux: nfqws2 уже запущен воркером, ждём привязку к NFQUEUE.
             attempts = 24 if platform.IS_WINDOWS else 120
             delay = 0.25 if platform.IS_WINDOWS else 0.5
-            for index in range(attempts):
-                if self._zapret_process_running():
-                    running = True
-                    break
-                if process is not None and process.poll() is not None:
-                    break
-                if process is None and index % 4 == 0:
-                    status = privileged_daemon.engine_status()
-                    if status is not None and not status.get("running"):
-                        break
-                time.sleep(delay)
+            running = self._await_engine_ready(process, attempts, delay)
             if running:
                 try:
                     (active_root / ".driver_path_in_use").write_text(datetime.utcnow().isoformat(), encoding="utf-8")
@@ -888,20 +877,9 @@ class ProcessManager:
             process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
             if process is not None:
                 self._processes[component_id] = process
-            running = False
             attempts = 10 if platform.IS_WINDOWS else 40
             delay = 0.2 if platform.IS_WINDOWS else 0.5
-            for index in range(attempts):
-                if self._zapret_process_running():
-                    running = True
-                    break
-                if process is not None and process.poll() is not None:
-                    break
-                if process is None and index % 4 == 0:
-                    status = privileged_daemon.engine_status()
-                    if status is not None and not status.get("running"):
-                        break
-                time.sleep(delay)
+            running = self._await_engine_ready(process, attempts, delay)
             if running:
                 try:
                     (active_root / ".driver_path_in_use").write_text(datetime.utcnow().isoformat(), encoding="utf-8")
@@ -2985,6 +2963,23 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         # поэтому одного поиска имени в выводе мало: фильтр по IMAGENAME eq вернёт
         # строки только с нужным образом, но имя должно стоять отдельным полем.
         return re.search(rf"\b{re.escape(image_name.lower())}\s+\d+\b", output) is not None
+
+    def _await_engine_ready(self, process, attempts: int, delay: float) -> bool:
+        """Дождаться реальной привязки движка к NFQUEUE на Linux."""
+        for index in range(attempts):
+            if platform.IS_LINUX:
+                status = privileged_daemon.engine_status() if index % 4 == 0 else None
+                if status is not None:
+                    if not status.get("running"):
+                        return False
+                    if status.get("queue_bound"):
+                        return True
+            elif self._zapret_process_running():
+                return True
+            if process is not None and process.poll() is not None:
+                return False
+            time.sleep(delay)
+        return False
 
     def _zapret_process_running(self) -> bool:
         return self._is_image_running(WINWS2_EXE)

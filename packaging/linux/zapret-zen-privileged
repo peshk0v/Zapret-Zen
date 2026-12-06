@@ -159,7 +159,15 @@ table inet {TABLE} {{
 }}
 """
 
+def _ensure_queue_module() -> None:
+    """nfnetlink_queue may not be autoloaded on every kernel."""
+    if Path("/proc/net/netfilter/nfnetlink_queue").exists():
+        return
+    _run(["modprobe", "nfnetlink_queue"])
+
+
 def apply_capture(tcp: list[str], udp: list[str], qnum: str) -> None:
+    _ensure_queue_module()
     if not _nft_available():
         raise RuntimeError("nftables is required (install the 'nftables' package)")
     # Идемпотентно: старая таблица может отсутствовать.
