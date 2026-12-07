@@ -81,6 +81,15 @@ if [[ -d runtime/zapret-discord-youtube/bin ]]; then
   chmod 0644 runtime/zapret2-linux/bin/*.bin 2>/dev/null || true
 fi
 
+# --- NetZapret Lua + YouTube strategy --------------------------------------
+# The window trick (nz_first2) restores YouTube when the provider cuts the
+# first server response; it is MIT (RixyPow/netzapret), see THIRD_PARTY_NOTICES.
+if [[ -d runtime/zapret2-linux/lua ]]; then
+  log "installing nz-video.lua and the YouTube strategy"
+  install -m 0644 packaging/linux/nz-video.lua runtime/zapret2-linux/lua/nz-video.lua
+  install -m 0644 packaging/linux/zapret-zen-youtube.bat runtime/zapret2-linux/zapret-zen-youtube.bat
+fi
+
 # --- bundle nfqws2 runtime libraries ---------------------------------------
 # The portable tar.gz cannot rely on distro packages; deb/rpm/AUR also carry
 # the pack, so keep one layout everywhere.

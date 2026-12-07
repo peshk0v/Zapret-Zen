@@ -121,9 +121,20 @@ def _queue_entries() -> set[int]:
     return entries
 
 
-def _nft_script(tcp: list[str], udp: list[str], qnum: str) -> str:
+def _wants_full_flow(command: list[str]) -> bool:
+    """True when the strategy needs every packet of the flow, not only the first.
+
+    The window trick (``nz_first2``) rewrites the receive window and watches
+    empty acknowledgements, so the queue must not stop at the first packets.
+    """
+    return any("nz_first2" in arg for arg in command)
+
+
+def _nft_script(tcp: list[str], udp: list[str], qnum: str, full_flow: bool = False) -> str:
     tcp_set = "{" + (",".join(sorted(set(tcp))) or DEFAULT_TCP) + "}"
     udp_set = "{" + (",".join(sorted(set(udp))) or DEFAULT_UDP) + "}"
+    orig_cap = "" if full_flow else " ct original packets 1-12"
+    reply_cap = "" if full_flow else " ct reply packets 1-12"
     local = {
         "ipv4": ("ip daddr", "ip saddr", "{10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,127.0.0.0/8}"),
         "ipv6": ("ip6 daddr", "ip6 saddr", "{::1,fe80::/10}"),
@@ -136,12 +147,12 @@ def _nft_script(tcp: list[str], udp: list[str], qnum: str) -> str:
             post_lines.append(
                 f'        meta mark and 0x40000000 == 0 meta oifname != "lo" '
                 f'meta nfproto {proto} {dst} != {local_set} '
-                f'{key} dport {port_set} ct original packets 1-12 counter queue num {qnum} bypass'
+                f'{key} dport {port_set}{orig_cap} counter queue num {qnum} bypass'
             )
             pre_lines.append(
                 f'        meta mark and 0x40000000 == 0 meta iifname != "lo" '
                 f'meta nfproto {proto} {src} != {local_set} '
-                f'{key} sport {port_set} ct reply packets 1-12 counter queue num {qnum} bypass'
+                f'{key} sport {port_set}{reply_cap} counter queue num {qnum} bypass'
             )
     body = "\n".join(post_lines)
     pre_body = "\n".join(pre_lines)
@@ -169,13 +180,13 @@ def _ensure_queue_module() -> None:
     _run(["modprobe", "nfnetlink_queue"])
 
 
-def apply_capture(tcp: list[str], udp: list[str], qnum: str) -> None:
+def apply_capture(tcp: list[str], udp: list[str], qnum: str, full_flow: bool = False) -> None:
     _ensure_queue_module()
     if not _nft_available():
         raise RuntimeError("nftables is required (install the 'nftables' package)")
     # Идемпотентно: старая таблица может отсутствовать.
     _run(["nft", "delete", "table", "inet", TABLE])
-    result = _run(["nft", "-f", "-"], input_text=_nft_script(tcp, udp, qnum))
+    result = _run(["nft", "-f", "-"], input_text=_nft_script(tcp, udp, qnum, full_flow))
     if result.returncode != 0:
         raise RuntimeError(f"nft failed: {(result.stderr or result.stdout).strip()}")
     # nfqws2 сбрасывает CAP_DAC_OVERRIDE — списки должны быть читаемы всем.
@@ -287,6 +298,7 @@ def _log_launch(
     tcp: list[str],
     udp: list[str],
     qnum: str,
+    full_flow: bool = False,
 ) -> None:
     """Записать в лог то, что реально запускается.
 
@@ -299,11 +311,11 @@ def _log_launch(
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8", errors="replace") as stream:
             stream.write(
-                f"[zapret-zen] helper launch qnum={qnum} "
+                f"[zapret-zen] helper launch qnum={qnum} full_flow={int(full_flow)} "
                 f"tcp={','.join(tcp) or '-'} udp={','.join(udp) or '-'}\n"
             )
             stream.write(f"[zapret-zen] exec {' '.join(command)}\n")
-            for line in _nft_script(tcp, udp, qnum).splitlines():
+            for line in _nft_script(tcp, udp, qnum, full_flow).splitlines():
                 stream.write(f"[zapret-zen] nft {line}\n")
     except OSError:
         return
@@ -329,9 +341,10 @@ def _run_engine(
     if bin_dir is not None and bin_dir.parent != bin_dir:
         command, staged_root = _stage_runtime(command, bin_dir.parent)
         bin_dir = Path(command[0]).parent
-    _log_launch(log_path, command, tcp, udp, qnum)
+    full_flow = _wants_full_flow(command)
+    _log_launch(log_path, command, tcp, udp, qnum, full_flow)
     try:
-        apply_capture(tcp, udp, qnum)
+        apply_capture(tcp, udp, qnum, full_flow)
     except RuntimeError as error:
         _die(str(error), 3)
 
@@ -414,12 +427,13 @@ class _EngineState:
             tcp = _split_ports(str(payload.get("capture_tcp") or "")) or parsed_tcp
             udp = _split_ports(str(payload.get("capture_udp") or "")) or parsed_udp
             self.tcp, self.udp, self.qnum = tcp, udp, qnum
+            full_flow = _wants_full_flow(command)
 
             if bin_dir is not None and bin_dir.parent != bin_dir:
                 command, self.staged_root = _stage_runtime(command, bin_dir.parent)
                 bin_dir = Path(command[0]).parent
             try:
-                apply_capture(tcp, udp, qnum)
+                apply_capture(tcp, udp, qnum, full_flow)
             except Exception:
                 self._stop_locked()
                 raise

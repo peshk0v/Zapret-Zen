@@ -19,6 +19,7 @@
 | **Zapret Zen** | `src/`, `core-rs/` — исходники приложения | MIT | Сохранить [`LICENSE`](LICENSE) (текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt)) |
 | **zapret2** (`winws2.exe`, `nfqws2`, Lua) | Исполняемое ядро для Windows/Linux + Lua-скрипты | Файла лицензии в upstream нет | Не называть MIT; атрибуция автору (`bol-van`), условия — запрашивать у upstream |
 | **Flowseal/zapret-discord-youtube** | Пак стратегий: `runtime/zapret-discord-youtube/` (`.bat`, `lists/`, `lua/`, `utils/`) | MIT (текст пака) | Сохранить `LICENSE.txt` пака; пометить происхождение бинарников |
+| **RixyPow/netzapret** | Lua-модуль малого окна приёма `nz-video.lua` (Linux-пак) | MIT | Уведомление об авторстве в этом файле; текст MIT |
 | **WinDivert** (`WinDivert.dll`, `WinDivert64.sys`) | Драйвер перехвата трафика (Windows) | LGPLv3 **или** GPLv2 (на выбор) | Текст лицензии, ссылка на исходники, без изменений |
 | **Cygwin** (`cygwin1.dll` 3.4.10) | Совместимостный слой POSIX (Windows-runtime) | GPLv3 + исключение (Cygwin special exception) | Текст лицензии и предложение исходников |
 | **tg-ws-proxy-rs** | Прокси для Telegram через WebSocket (`tg-ws-proxy`) | MIT | Уведомление об авторстве в этом файле и в разделе About |
@@ -54,6 +55,17 @@
 - **Замечание о MIT-тексте пака:** MIT-лицензия пака Flowseal
   (`zapret-discord-youtube`) покрывает обвязку пака, но не переопределяет права на
   сам двоичный файл `winws2.exe`/исходники zapret2.
+
+### RixyPow/netzapret — MIT
+
+- **Что поставляем:** `packaging/linux/nz-video.lua` — модуль `nz_first2`
+  (малое окно приёма против обрезки первого ответа сервера на узлах видео
+  Google). В бандл попадает как `runtime/zapret2-linux/lua/nz-video.lua`.
+- **Лицензия:** MIT, © 2026 RixyPow. Полный текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
+- **Происхождение:** <https://github.com/RixyPow/netzapret>, файл
+  `config/lua/video.lua`; код не изменён, добавлен только заголовок с атрибуцией.
+- **Стратегия:** `packaging/linux/zapret-zen-youtube.bat` — наша композиция
+  профилей на основе этого модуля, а не файл upstream.
 
 ### Flowseal/zapret-discord-youtube — MIT (текст пака)
 
