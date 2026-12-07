@@ -7,11 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-flate2 = "1"
 serde.workspace = true
-tar = "0.4"
 thiserror.workspace = true
 zen-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+flate2 = "1"
+tar = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

@@ -361,6 +361,21 @@ fn current_target_arch() -> TargetArch {
     TargetArch::parse(std::env::consts::ARCH).unwrap_or(TargetArch::X86_64)
 }
 
+/// Linux classification when the native package-owner probes are unavailable
+/// (cross-platform tests and non-Linux hosts building the Python module).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn classify_linux_without_host(env_format: &str, env_aur: bool) -> InstallMethod {
+    if env_aur {
+        return InstallMethod::LinuxAur;
+    }
+    if let Some(method) = InstallMethod::parse(env_format) {
+        if method.is_linux() {
+            return method;
+        }
+    }
+    InstallMethod::LinuxTarGz
+}
+
 /// Installation method and self-update policy for this host, as JSON.
 ///
 /// `os_name` lets the Python fallback ask for a non-host platform in tests.
@@ -373,6 +388,14 @@ fn detect_install_method_json(
     env_format: &str,
 ) -> String {
     let linux = os_name.eq_ignore_ascii_case("linux");
+    let env_aur = matches!(
+        std::env::var("ZAPRET_ZEN_AUR_INSTALL")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes" | "on"
+    );
     let method = if linux {
         #[cfg(target_os = "linux")]
         {
@@ -380,20 +403,13 @@ fn detect_install_method_json(
                 std::path::Path::new(install_root),
                 std::path::Path::new(executable),
                 env_format,
-                matches!(
-                    std::env::var("ZAPRET_ZEN_AUR_INSTALL")
-                        .unwrap_or_default()
-                        .trim()
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "1" | "true" | "yes" | "on"
-                ),
+                env_aur,
             )
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (install_root, executable, env_format);
-            InstallMethod::LinuxTarGz
+            let _ = (install_root, executable);
+            classify_linux_without_host(env_format, env_aur)
         }
     } else {
         InstallMethod::Windows
@@ -711,5 +727,23 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(detected["method"], "linux_deb");
+        // The same classification path is used on Windows/macOS hosts, where
+        // package-owner probes are unavailable.
+        assert_eq!(
+            classify_linux_without_host("deb", false),
+            InstallMethod::LinuxDeb
+        );
+        assert_eq!(
+            classify_linux_without_host("rpm", false),
+            InstallMethod::LinuxRpm
+        );
+        assert_eq!(
+            classify_linux_without_host("tar.gz", false),
+            InstallMethod::LinuxTarGz
+        );
+        assert_eq!(
+            classify_linux_without_host("", true),
+            InstallMethod::LinuxAur
+        );
     }
 }
