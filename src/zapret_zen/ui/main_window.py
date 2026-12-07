@@ -6175,18 +6175,13 @@ class MainWindow(QMainWindow):
 
     def _show_tg_proxy_connect_dialog(self, links: list[str]) -> None:
         from PySide6.QtWidgets import (
-            QDialog,
             QHBoxLayout,
             QLineEdit,
             QPushButton,
-            QVBoxLayout,
         )
 
-        dlg = QDialog(self)
-        dlg.setWindowTitle(self._t("Подключение к Telegram", "Connect to Telegram"))
+        dlg = AppDialog(self, self.context, self._t("Подключение к Telegram", "Connect to Telegram"))
         dlg.setMinimumWidth(540)
-        layout = QVBoxLayout(dlg)
-        layout.setSpacing(10)
 
         info = QLabel(
             self._t(
@@ -6199,7 +6194,7 @@ class MainWindow(QMainWindow):
             )
         )
         info.setWordWrap(True)
-        layout.addWidget(info)
+        dlg.body_layout.addWidget(info)
 
         def _copy(row_edit: QLineEdit, btn: QPushButton) -> None:
             btn.setText(self._t("Скопировано", "Copied"))
@@ -6218,16 +6213,17 @@ class MainWindow(QMainWindow):
                 _copy(e, b),
             ))
             row.addWidget(btn)
-            layout.addLayout(row)
+            dlg.body_layout.addLayout(row)
 
         close_btn = QPushButton(self._t("Закрыть", "Close"))
         close_btn.clicked.connect(dlg.accept)
-        layout.addWidget(close_btn)
+        dlg.body_layout.addWidget(close_btn)
 
-        # Немодальное окно: не блокирует интерфейс, закрывается крестиком.
+        # Немодальное окно в теме приложения: не блокирует интерфейс.
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._tg_proxy_connect_dlg = dlg
         dlg.finished.connect(lambda _r, d=dlg: self._clear_tg_proxy_connect_dlg(d))
+        dlg.prepare_and_center()
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()

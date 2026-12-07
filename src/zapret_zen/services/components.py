@@ -561,7 +561,7 @@ class ProcessManager:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         pass
-            if process and process.pid:
+            if process and process.pid and platform.IS_WINDOWS:
                 self._run_quiet(["taskkill", "/PID", str(process.pid), "/F"])
             self._processes.pop(component_id, None)
             self._kill_image("TgWsProxy_windows.exe")
@@ -3435,14 +3435,52 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return info
 
     def _open_telegram_proxy_link(self, host: str, port: int, secret: str) -> bool:
-        link = f"tg://proxy?server={host}&port={port}&secret=dd{secret}"
+        tg_link = f"tg://proxy?server={host}&port={port}&secret=dd{secret}"
+        web_link = f"https://t.me/proxy?server={host}&port={port}&secret=dd{secret}"
+
+        # 1) Prefer a known Telegram Desktop binary: hand it the tg:// URL.
+        for candidate in self._telegram_desktop_candidates():
+            try:
+                subprocess.Popen([str(candidate), tg_link], **self._popen_kwargs)
+                self.logging.log("info", "Telegram proxy link handed to Telegram", link=tg_link, path=str(candidate))
+                return True
+            except Exception as error:
+                self.logging.log("warning", "Failed to launch Telegram with the proxy link", path=str(candidate), error=str(error))
+
         try:
-            if sys.platform.startswith("win"):
-                os.startfile(link)  # type: ignore[attr-defined]
-            else:
-                webbrowser.open(link)
-            self.logging.log("info", "Telegram proxy link opened", link=link)
+            if platform.IS_WINDOWS:
+                os.startfile(tg_link)  # type: ignore[attr-defined]
+                self.logging.log("info", "Telegram proxy link opened", link=tg_link)
+                return True
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", tg_link])
+                self.logging.log("info", "Telegram proxy link opened", link=tg_link)
+                return True
+            # Linux: only hand tg:// to xdg-open when a handler exists. Without
+            # one, the default browser (Chrome) opens a blank tab for the scheme.
+            if self._has_tg_scheme_handler():
+                result = subprocess.run(["xdg-open", tg_link], capture_output=True, check=False)
+                if result.returncode == 0:
+                    self.logging.log("info", "Telegram proxy link opened", link=tg_link)
+                    return True
+            # No Telegram handler: open the https:// link the browser understands.
+            webbrowser.open(web_link)
+            self.logging.log("info", "Telegram proxy web link opened", link=web_link)
             return True
         except Exception as error:
-            self.logging.log("warning", "Failed to open Telegram proxy link", link=link, error=str(error))
+            self.logging.log("warning", "Failed to open Telegram proxy link", link=tg_link, error=str(error))
             return False
+
+    @staticmethod
+    def _has_tg_scheme_handler() -> bool:
+        """True, если в системе зарегистрирован обработчик схемы tg://."""
+        try:
+            result = subprocess.run(
+                ["xdg-mime", "query", "default", "x-scheme-handler/tg"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            return False
+        return result.returncode == 0 and bool((result.stdout or "").strip())
