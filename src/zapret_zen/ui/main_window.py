@@ -11526,6 +11526,11 @@ class MainWindow(QMainWindow):
             options,
             key=lambda item: (
                 0 if item["id"] in favorites else 1,
+                # Strategies from the Windows pack are translated for nfqws2 and
+                # must never outrank the native pack: autotune stops on the first
+                # working config and otherwise keeps the first one, so a translated
+                # ALT* profile used to win over the native strategy that works.
+                1 if str(item.get("bundle_id", "")) == "windows-strategies" else 0,
                 0 if str(item.get("bundle_id", "")) == "unified-general" else 2 if str(item.get("bundle_id", "")) == "base" else 1,
                 installed_order.get(str(item.get("bundle_id", "")), 9999),
                 -general_number(str(item.get("name", ""))),
