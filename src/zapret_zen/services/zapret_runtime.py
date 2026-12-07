@@ -47,9 +47,59 @@ class ZapretRuntimeBuilder:
         self.logging = logging
         self.settings = settings
 
+    def strategies_root(self) -> Path:
+        return self.storage.paths.install_root / "strategies"
+
+    def _strategy_pack_dir(self) -> Path:
+        name = "zapret2-linux" if platform.IS_LINUX else "zapret"
+        return self.strategies_root() / name
+
+    def _strategy_bundle_title(self, root: Path) -> str:
+        metadata = root / "mod.json"
+        try:
+            payload = self.storage.read_json(metadata, default={}) or {}
+        except Exception:
+            payload = {}
+        if isinstance(payload, dict):
+            title = str(payload.get("name") or "").strip()
+            if title:
+                return title
+        return root.name
+
     def get_zapret_bundles(self, enabled_only: bool, *, include_hidden_generals: bool = False) -> list[dict[str, Any]]:
         bundles: list[dict[str, Any]] = []
-        base = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
+        strategies_root = self.strategies_root()
+        native = self._strategy_pack_dir()
+        if native.is_dir():
+            bundles.append({"id": "base", "title": "", "path": native})
+        else:
+            # Old trees keep the strategies inside the engine pack.
+            legacy = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
+            if legacy.is_dir():
+                bundles.append({"id": "base", "title": "", "path": legacy})
+        if platform.IS_LINUX:
+            windows = strategies_root / "zapret"
+            if windows.is_dir() and windows != native:
+                bundles.append(
+                    {
+                        "id": "windows-strategies",
+                        "title": "Zapret 2 (Windows strategies)",
+                        "path": windows,
+                    }
+                )
+        if strategies_root.is_dir():
+            for root in sorted(strategies_root.iterdir(), key=lambda item: item.name.lower()):
+                if not root.is_dir() or root in (native, strategies_root / "zapret"):
+                    continue
+                if not any(root.glob("*.bat")) and not any(root.glob("*.sh")) and not any(root.glob("*.conf")):
+                    continue
+                bundles.append(
+                    {
+                        "id": root.name,
+                        "title": self._strategy_bundle_title(root),
+                        "path": root,
+                    }
+                )
         index_map = {
             str(item.get("id", "")): str(item.get("name", "")).strip()
             for item in (self.storage.read_json(self.storage.paths.cache_dir / "mods_index.json", default=[]) or [])
@@ -67,8 +117,6 @@ class ZapretRuntimeBuilder:
             mod_id = str(raw.get("id", "bundle"))
             title = str(raw.get("name") or "").strip() or index_map.get(mod_id) or mod_id
             bundles.append({"id": mod_id, "title": title, "path": path})
-        if base.exists():
-            bundles.append({"id": "base", "title": "", "path": base})
         return bundles
 
     def general_option_sort_key(self, item: dict[str, str]) -> tuple[int, int, str]:

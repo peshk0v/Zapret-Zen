@@ -346,29 +346,6 @@ class ProcessManager:
                         "path": str(script),
                     }
                 )
-        if platform.IS_LINUX:
-            # nfqws2 умеет исполнять стратегии zapret2, поэтому даём выбрать
-            # варианты из Windows-пака: их аргументы переводит Rust dialect.
-            windows_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
-            if windows_root.is_dir() and windows_root != self.storage.paths.runtime_dir / platform.RUNTIME_PACK:
-                scripts = [
-                    script
-                    for pattern in ("*.bat", "*.sh", "*.conf")
-                    for script in windows_root.glob(pattern)
-                ]
-                for script in sorted(scripts, key=lambda item: item.name.lower()):
-                    name = script.name.lower()
-                    if name.startswith("service"):
-                        continue
-                    options.append(
-                        {
-                            "id": f"windows-strategies|{script.name}",
-                            "name": script.name,
-                            "bundle": "Zapret 2 (Windows strategies)",
-                            "bundle_id": "windows-strategies",
-                            "path": str(script),
-                        }
-                    )
         return sorted(options, key=self._general_option_sort_key)
 
     def prompt_telegram_proxy_link(self) -> None:
@@ -2255,23 +2232,6 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _prepare_active_zapret_runtime(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:
         return self.runtime_builder.prepare_active_zapret_runtime(selected_bundle_root, selected_bundle_id, selected_script_name)
-
-    def _overlay_zapret_bundle_runtime(self, active_root: Path, bundle_root: Path) -> None:
-        for pattern in ("*.bat", "*.sh", "*.conf"):
-            for script in bundle_root.glob(pattern):
-                if script.name.lower().startswith("service"):
-                    continue
-                shutil.copy2(script, active_root / script.name)
-
-        for folder_name in ("bin", "lua", "utils"):
-            source_dir = bundle_root / folder_name
-            target_dir = active_root / folder_name
-            if not source_dir.exists():
-                continue
-            target_dir.mkdir(parents=True, exist_ok=True)
-            for source in source_dir.glob("*"):
-                if source.is_file():
-                    shutil.copy2(source, target_dir / source.name)
 
     def _materialize_visible_merged_runtime(self, active_root: Path) -> None:
         target_root = self.storage.paths.merged_runtime_dir / "zapret"

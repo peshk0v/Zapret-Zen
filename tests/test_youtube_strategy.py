@@ -28,7 +28,7 @@ from zapret_zen.services.strategy_parser import (  # noqa: E402
     read_strategy_text,
 )
 
-STRATEGY = Path(__file__).resolve().parents[1] / "packaging" / "strategies" / "zapret-zen-youtube.bat"
+STRATEGY = Path(__file__).resolve().parents[1] / "strategies" / "zapret2-linux" / "zapret-zen-youtube.bat"
 
 
 class YoutubeStrategyTests(unittest.TestCase):

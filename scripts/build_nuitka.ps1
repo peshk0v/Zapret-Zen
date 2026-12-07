@@ -124,15 +124,10 @@ foreach ($pattern in $excludeFilePatterns) {
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
-# Extra strategy: the NetZapret window fix for YouTube (MIT, see
-# THIRD_PARTY_NOTICES). The same .bat is used by the Linux bundle, where the
-# --wf-* head is dropped by the dialect and the helper captures whole flows.
-$nzLuaSource = Join-Path $root "packaging" "strategies" "nz-video.lua"
-$nzBatSource = Join-Path $root "packaging" "strategies" "zapret-zen-youtube.bat"
-$winPack = Join-Path $runtimeStage "zapret-discord-youtube"
-if ((Test-Path $nzLuaSource) -and (Test-Path (Join-Path $winPack "lua"))) {
-    Copy-Item -LiteralPath $nzLuaSource -Destination (Join-Path $winPack "lua" "nz-video.lua") -Force
-    Copy-Item -LiteralPath $nzBatSource -Destination (Join-Path $winPack "zapret-zen-youtube.bat") -Force
+# Strategies live in the repository root `strategies/`; ship the whole tree.
+$strategiesSource = Join-Path $root "strategies"
+if (Test-Path $strategiesSource) {
+    Copy-Item -LiteralPath $strategiesSource -Destination (Join-Path $stagingRoot "strategies") -Recurse -Force
 }
 
 # tg-ws-proxy keeps its bridge domain list under .github/ and tg_proxy_tuner reads it as the
@@ -232,6 +227,15 @@ if (Test-Path $runtimeTarget) {
     Remove-Item $runtimeTarget -Recurse -Force
 }
 Copy-Item $runtimeStage $runtimeTarget -Recurse -Force
+
+$strategiesStage = Join-Path $stagingRoot "strategies"
+$strategiesTarget = Join-Path $distDir.FullName "strategies"
+if (Test-Path $strategiesStage) {
+    if (Test-Path $strategiesTarget) {
+        Remove-Item $strategiesTarget -Recurse -Force
+    }
+    Copy-Item $strategiesStage $strategiesTarget -Recurse -Force
+}
 
 $qpaPlugin = Get-ChildItem $distDir.FullName -Recurse -File -Filter 'qwindows.dll' -ErrorAction SilentlyContinue |
     Where-Object { $_.DirectoryName -match '\\platforms$' } |

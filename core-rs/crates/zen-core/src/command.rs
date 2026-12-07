@@ -235,7 +235,20 @@ fn resolve_context(
                 .as_ref()
                 .map(|directory| directory.join(script_name))
         })
-        .unwrap_or_else(|| paths.base_zapret_runtime().join(script_name));
+        .unwrap_or_else(|| {
+            let strategy = paths
+                .strategy_pack(if cfg!(target_os = "linux") {
+                    crate::paths::LINUX_RUNTIME_PACK
+                } else {
+                    crate::paths::WINDOWS_RUNTIME_PACK
+                })
+                .join(script_name);
+            if strategy.is_file() {
+                strategy
+            } else {
+                paths.base_zapret_runtime().join(script_name)
+            }
+        });
     let script_dir = script_path
         .parent()
         .map(Path::to_path_buf)

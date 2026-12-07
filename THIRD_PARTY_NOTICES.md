@@ -58,20 +58,21 @@
 
 ### RixyPow/netzapret — MIT
 
-- **Что поставляем:** `packaging/strategies/nz-video.lua` — модуль `nz_first2`
+- **Что поставляем:** `strategies/netzapret/lua/nz-video.lua` — модуль `nz_first2`
   (малое окно приёма против обрезки первого ответа сервера на узлах видео
-  Google). В бандл попадает как `runtime/zapret2-linux/lua/nz-video.lua`.
+  Google). При сборке активного рантайма попадает в `lua/nz-video.lua`.
 - **Лицензия:** MIT, © 2026 RixyPow. Полный текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
 - **Происхождение:** <https://github.com/RixyPow/netzapret>, файл
   `config/lua/video.lua`; код не изменён, добавлен только заголовок с атрибуцией.
-- **Стратегия:** `packaging/strategies/zapret-zen-youtube.bat` — наша композиция
-  профилей на основе этого модуля, а не файл upstream.
+- **Стратегии:** `strategies/netzapret/` — наша композиция профилей на основе
+  этого модуля (`Universal V14.bat`, `Universal V14 Lite.bat`,
+  `zapret2-linux/zapret-zen-youtube.bat`), а не файлы upstream.
 
 ### Flowseal/zapret-discord-youtube — MIT (текст пака)
 
-- **Что поставляем:** `runtime/zapret-discord-youtube/` — набор `.bat`-стратегий,
-  списки доменов/IP (`lists/`), Lua (`lua/`), утилиты (`utils/`), а также
-  бинарники в `bin/` (см. ниже про происхождение).
+- **Что поставляем:** `strategies/zapret/` — набор `.bat`-стратегий пака;
+  `runtime/zapret-discord-youtube/` — списки доменов/IP (`lists/`), Lua (`lua/`),
+  утилиты (`utils/`), а также бинарники в `bin/` (см. ниже про происхождение).
 - **Лицензия:** MIT. Оригинальный `LICENSE.txt` пака сохраняется рядом со своей
   копией (если он присутствует в каталоге пака). Текст — MIT, copyright
   `2016-2026 bol-van`, `2024-2026 Flowseal`.
