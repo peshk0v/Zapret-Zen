@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "id": "netzapret",
+  "name": "NetZapret",
+  "description": "Universal V14 / V14 Lite (NetZapret v1.8.0, MIT) adapted to the bundled lua set",
+  "author": "RixyPow",
+  "version": "1.8.0",
+  "source_url": "https://github.com/RixyPow/netzapret",
+  "source_type": "strategies"
+}
