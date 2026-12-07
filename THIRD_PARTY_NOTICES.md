@@ -58,15 +58,20 @@
 
 ### RixyPow/netzapret — MIT
 
-- **Что поставляем:** `strategies/netzapret/lua/nz-video.lua` — модуль `nz_first2`
-  (малое окно приёма против обрезки первого ответа сервера на узлах видео
-  Google). При сборке активного рантайма попадает в `lua/nz-video.lua`.
+- **Что поставляем:** `strategies/netzapret/` — все пресеты NetZapret v1.8.0,
+  переведённые в формат `.bat` (`Universal V8`–`V14`, `Default v1`–`v5`,
+  `shadow probes`, `white sni`, `ALL TCP & UDP`), вместе с используемыми ими
+  Lua-модулями (`lua/`), payload-блобами (`bin/`), списками доменов/IP
+  (`lists/`) и частями WinDivert-фильтров (`windivert.filter/`).
+  `nz_first2` также используется стратегией `strategies/zapret2-linux/zapret-zen-youtube.bat`.
 - **Лицензия:** MIT, © 2026 RixyPow. Полный текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
-- **Происхождение:** <https://github.com/RixyPow/netzapret>, файл
-  `config/lua/video.lua`; код не изменён, добавлен только заголовок с атрибуцией.
-- **Стратегии:** `strategies/netzapret/` — наша композиция профилей на основе
-  этого модуля (`Universal V14.bat`, `Universal V14 Lite.bat`,
-  `zapret2-linux/zapret-zen-youtube.bat`), а не файлы upstream.
+- **Происхождение:** <https://github.com/RixyPow/netzapret> (релиз v1.8.0);
+  файлы пресетов, Lua, блобов и списков перенесены без изменения содержимого,
+  изменена только форма записи пресетов (обёртка `.bat` и пути `%~dp0`).
+  Скрипт импорта — `scripts/import_netzapret_presets.py`.
+- **Замечание:** `zapret-lib.lua` и `zapret-antidpi.lua` в наборе побайтово
+  совпадают с файлами zapret2 v1.0.8 (bol-van). Текст их лицензии —
+  [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
 
 ### Flowseal/zapret-discord-youtube — MIT (текст пака)
 

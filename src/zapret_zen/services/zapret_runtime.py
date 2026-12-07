@@ -19,7 +19,7 @@ from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
 
 
-RUNTIME_OVERLAY_FOLDERS: tuple[str, ...] = ("bin", "lua", "utils")
+RUNTIME_OVERLAY_FOLDERS: tuple[str, ...] = ("bin", "lua", "utils", "windivert.filter")
 
 # Windows ships winws2 + WinDivert, Linux ships nfqws2 + Lua. The Rust builder
 # gets the same name from PlatformCapabilities.runtime_pack.

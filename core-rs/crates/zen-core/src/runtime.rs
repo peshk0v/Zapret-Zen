@@ -21,7 +21,7 @@ use crate::paths::AppPaths;
 use crate::service_rules::{self, ServiceRule};
 
 /// Folders overlaid from an enabled bundle on top of the base runtime.
-pub const RUNTIME_OVERLAY_FOLDERS: [&str; 3] = ["bin", "lua", "utils"];
+pub const RUNTIME_OVERLAY_FOLDERS: [&str; 4] = ["bin", "lua", "utils", "windivert.filter"];
 
 const COPY_IGNORED_NAMES: [&str; 5] = [
     ".git",
@@ -660,7 +660,7 @@ pub fn prepare_runtime_with_layout(
     }
 
     let lists_target = active_root.join("lists");
-    for folder in ["lists", "bin", "lua", "utils"] {
+    for folder in ["lists", "bin", "lua", "utils", "windivert.filter"] {
         let target = active_root.join(folder);
         std::fs::create_dir_all(&target).map_err(|error| CoreError::io(&target, error))?;
     }
@@ -783,7 +783,7 @@ mod tests {
             (crate::paths::LINUX_RUNTIME_PACK, "nfqws2"),
         ] {
             let base = paths.zapret_runtime(pack);
-            for folder in ["bin", "lists", "lua", "utils"] {
+            for folder in ["bin", "lists", "lua", "utils", "windivert.filter"] {
                 std::fs::create_dir_all(base.join(folder)).unwrap();
             }
             std::fs::write(

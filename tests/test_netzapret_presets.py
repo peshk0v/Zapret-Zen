@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -23,6 +25,8 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from zapret_zen.services.strategy_meta import general_option_label  # noqa: E402
+from zapret_zen.services.zapret_runtime import ZapretRuntimeBuilder  # noqa: E402
 from zapret_zen.services.strategy_parser import (  # noqa: E402
     parse_strategy_text,
     read_strategy_text,
@@ -30,14 +34,40 @@ from zapret_zen.services.strategy_parser import (  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 NETZAPRET = ROOT / "strategies" / "netzapret"
-STRATEGIES = (NETZAPRET / "Universal V14.bat", NETZAPRET / "Universal V14 Lite.bat")
+STRATEGIES = sorted(NETZAPRET.glob("*.bat"))
+
+LUA_REF = re.compile(r"@lua/([A-Za-z0-9_.+-]+\.lua)")
+BLOB_REF = re.compile(r"@bin/([A-Za-z0-9_.+-]+\.bin)")
+LIST_REF = re.compile(r"(?<!@)lists/([A-Za-z0-9_.+-]+\.txt)")
+WF_REF = re.compile(r"@windivert\.filter/([A-Za-z0-9_.+-]+\.txt)")
+
+
+class _Storage:
+    def __init__(self, root: Path) -> None:
+        self.paths = types.SimpleNamespace(
+            install_root=root,
+            runtime_dir=root / "runtime",
+            cache_dir=root / "cache",
+            data_dir=root / "data",
+        )
+
+    def read_json(self, path: Path, default: object = None) -> object:
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return default
+
+
+class _Logger:
+    def log(self, *_: object, **__: object) -> None:
+        pass
 
 
 class NetZapretStrategyTests(unittest.TestCase):
     def _argv(self, strategy: Path) -> list[str]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for folder in ("bin", "lists", "lua"):
+            for folder in ("bin", "lists", "lua", "windivert.filter"):
                 (root / folder).mkdir()
             variables = {
                 "%~dp0": str(root) + os.sep,
@@ -55,43 +85,120 @@ class NetZapretStrategyTests(unittest.TestCase):
             self.assertIsNotNone(command, strategy.name)
             return list(command.argv)
 
-    def test_both_universal_presets_are_present(self) -> None:
-        for strategy in STRATEGIES:
-            self.assertTrue(strategy.is_file(), strategy.name)
+    def test_every_netzapret_preset_is_present(self) -> None:
+        self.assertEqual(len(STRATEGIES), 21)
+        expected = {
+            "ALL TCP & UDP multisplit_stun",
+            "Default + YouTube no QUIC + wssize",
+            "Default v1 (game filter)",
+            "Default v2 (game filter)",
+            "Default v3 (game filter)",
+            "Default v4 (game filter)",
+            "Default v5 (game filter)",
+            "Universal V8",
+            "Universal V9",
+            "Universal V10",
+            "Universal V11",
+            "Universal V11 Lite",
+            "Universal V12",
+            "Universal V12 Lite",
+            "Universal V13",
+            "Universal V13 Lite",
+            "Universal V13 YT FIX",
+            "Universal V14",
+            "Universal V14 Lite",
+            "shadow probes (circular)",
+            "white sni (circular)",
+        }
+        self.assertEqual({path.stem for path in STRATEGIES}, expected)
 
     def test_metadata_marks_the_source(self) -> None:
-        import json
-
         metadata = json.loads((NETZAPRET / "mod.json").read_text(encoding="utf-8"))
         self.assertEqual(metadata["name"], "NetZapret")
+        self.assertEqual(metadata["source_type"], "strategies")
 
-    def test_lua_set_is_bundled_with_the_strategy(self) -> None:
+    def test_badge_is_derived_from_the_metadata(self) -> None:
+        metadata = json.loads((NETZAPRET / "mod.json").read_text(encoding="utf-8"))
+        label = general_option_label(
+            {"id": "netzapret|x", "name": "Universal V14.bat", "bundle": metadata["name"]}
+        )
+        self.assertEqual(label, "(NetZapret) Universal V14.bat")
+
+    def test_every_preset_lands_in_the_picker(self) -> None:
+        builder = ZapretRuntimeBuilder(
+            _Storage(ROOT), _Logger(), types.SimpleNamespace(get=lambda: None)
+        )
+        bundles = builder.get_zapret_bundles(enabled_only=True)
+        netzapret = next(bundle for bundle in bundles if bundle["id"] == "netzapret")
+        options = [
+            {"id": f"{netzapret['id']}|{path.name}", "name": path.name}
+            for pattern in ("*.bat",)
+            for path in netzapret["path"].glob(pattern)
+        ]
+        self.assertEqual(len(options), 21)
+        for option in options:
+            label = general_option_label({**option, "bundle": netzapret["title"]})
+            self.assertTrue(label.startswith("(NetZapret) "), label)
+
+    def test_every_strategy_parses_into_argv(self) -> None:
         for strategy in STRATEGIES:
             argv = self._argv(strategy)
-            lua = [arg for arg in argv if arg.startswith("--lua-init=@")]
-            self.assertTrue(any(arg.endswith("/lua/nz-video.lua") for arg in lua), strategy.name)
-            for arg in lua:
-                name = Path(arg.split("=@", 1)[1]).name
-                self.assertTrue((NETZAPRET / "lua" / name).is_file() or name != "nz-video.lua")
-
-    def test_window_trick_is_used_for_youtube(self) -> None:
-        for strategy in STRATEGIES:
-            argv = self._argv(strategy)
-            self.assertTrue(any("nz_first2:reset" in arg for arg in argv), strategy.name)
-            self.assertTrue(any("nz_first2:syn:far=35:scale=1" in arg for arg in argv), strategy.name)
-            self.assertTrue(any("nz_first2:syn:far=35" in arg and "scale" not in arg for arg in argv))
-
-    def test_no_empty_port_filters(self) -> None:
-        for strategy in STRATEGIES:
-            argv = self._argv(strategy)
+            self.assertTrue(argv, strategy.name)
             self.assertFalse(
                 any(arg in {"--filter-tcp=", "--filter-udp="} for arg in argv), strategy.name
             )
 
-    def test_windows_capture_keeps_empty_acks(self) -> None:
+    def test_assets_referenced_by_the_scripts_exist(self) -> None:
+        engine_lists = ROOT / "runtime" / "zapret-discord-youtube" / "lists"
+        for strategy in STRATEGIES:
+            text = strategy.read_text(encoding="utf-8")
+            for pattern, folder in (
+                (LUA_REF, "lua"),
+                (BLOB_REF, "bin"),
+                (LIST_REF, "lists"),
+                (WF_REF, "windivert.filter"),
+            ):
+                for name in pattern.findall(text):
+                    here = (NETZAPRET / folder / name).is_file()
+                    shared = folder == "lists" and (engine_lists / name).is_file()
+                    self.assertTrue(
+                        here or shared,
+                        f"{strategy.name}: missing {folder}/{name}",
+                    )
+
+    def test_lua_set_loads_on_the_engine(self) -> None:
+        argv = self._argv(NETZAPRET / "Universal V14.bat")
+        lua = [arg for arg in argv if arg.startswith("--lua-init=@")]
+        names = {Path(arg.split("=@", 1)[1]).name for arg in lua}
+        for required in (
+            "zapret-lib.lua",
+            "zapret-antidpi.lua",
+            "zapret-auto.lua",
+            "custom_funcs.lua",
+            "custom_diag.lua",
+            "zapret-multishake.lua",
+            "fakemultisplit.lua",
+            "fakemultidisorder.lua",
+            "nz-video.lua",
+            "nz-quic-upgrade.lua",
+        ):
+            self.assertIn(required, names)
+
+    def test_window_trick_is_used_where_netzapret_uses_it(self) -> None:
+        for name in (
+            "Universal V13 YT FIX.bat",
+            "Universal V14.bat",
+            "Universal V14 Lite.bat",
+        ):
+            argv = self._argv(NETZAPRET / name)
+            self.assertTrue(any("nz_first2" in arg for arg in argv), name)
+
+    def test_windows_capture_flags_are_kept(self) -> None:
         for strategy in STRATEGIES:
             argv = self._argv(strategy)
-            self.assertIn("--wf-tcp-empty=1", argv, strategy.name)
+            self.assertTrue(
+                any(arg.startswith("--wf-tcp-out=") for arg in argv), strategy.name
+            )
 
 
 if __name__ == "__main__":
