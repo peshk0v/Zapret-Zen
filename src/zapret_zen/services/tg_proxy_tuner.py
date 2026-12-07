@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-DEFAULT_TG_DC_IPS = ("149.154.167.51", "149.154.167.91")
+DEFAULT_TG_DC_IPS = ("149.154.167.220",)
 CF_DOMAINS_FILE_REL = ("tg-ws-proxy", ".github", "cfproxy-domains.txt")
 CFPROXY_DOMAINS_URL = (
     "https://raw.githubusercontent.com/Flowseal/tg-ws-proxy/main",

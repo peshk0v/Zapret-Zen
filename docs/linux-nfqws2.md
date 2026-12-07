@@ -61,6 +61,13 @@ table inet zapret_zen
         tcp sport {80,443} ct reply packets 1-12 queue num N bypass
 ```
 
+- обратное направление (`pre`) заполняется всегда: `--wf-tcp-in`/`--wf-udp-in`
+  в стратегиях нет, а на Windows входящие `SYN+ACK`/`FIN`/`RST` добавляет сам
+  конструктор фильтров WinDivert. `nfqws2` получает только то, что поставил
+  netfilter, поэтому `dialect::capture_reply_direction` зеркалит каждый
+  исходящий порт во входящий — как `NFQWS2_TCP_PKT_IN`/`NFQWS2_UDP_PKT_IN` в
+  `config.default` upstream. Без этого `--in-range` по байтам сервера,
+  `wssize_first_retry` и `wssize_compensate` работать не могут;
 - `mark 0x40000000` не даёт обработать пакет дважды;
 - `ct original/reply packets 1-12` не гоняет через userspace всё соединение;
 - `queue ... bypass` отпускает пакет, если `nfqws2` не успел/упал;
@@ -79,8 +86,38 @@ iptables fallback использует `mangle`-цепочки `ZAPRET_ZEN_OUT` 
 Если нет ни `nft`, ни `iptables`, возвращается явная ошибка
 `no capture backend: install nftables or iptables`.
 
-## Права и кэш
+## YouTube WS-профиль включается только на Windows
 
+`nfqws2` применяет к потоку ровно один профиль — первый, чьи фильтры совпали.
+Профиль `GooglevideoWS` (`%YoutubeWSProfile%`) в стратегиях стоит *перед*
+общими профилями, поэтому на Linux он забирал себе весь
+`*.googlevideo.com:443` и отбирал трафик у профиля `Youtube` с
+`multisplit:seqovl=681:seqovl_pattern=tls_google`, который и обходит DPI на
+видео-CDN. `www.youtube.com` при этом продолжал работать из общего профиля —
+отсюда «сайт открывается, видео не грузится».
+
+Поэтому `command::resolve_youtube_ws_args` для POSIX-диалекта оставляет только
+`--ipcache-hostname` (полезен сам по себе — hostlist может матчиться по IP), а
+сам профиль и `wssize-*.lua` не разворачивает; в `warnings` стратегии попадает
+пометка `Windows-only`. На Windows argv `winws2` не меняется.
+
+## Диагностика запуска
+
+- `logs/zapret.log` — перед маркером сессии пишется баннер: capture-backend,
+  номер очереди, план захвата (все четыре направления), путь к `nfqws2`,
+  полный argv и предупреждения стратегии. Баннер начинается с `[` и попадает
+  *до* маркера, поэтому ни проверка готовности (она читает только байты после
+  маркера), ни поиск ошибки его не учитывают;
+- `logs/zapret-capture.log` — каждая команда `nft`/`iptables`/`sysctl` с
+  результатом и `stderr`. Ведёт `zen_platform::LoggedCommandRunner`, включается
+  через `zen_platform::system_with_command_log`; на не-Linux платформах файл не
+  создаётся;
+- привилегированный helper пишет в `zapret.log` фактическую команду запуска
+  `nfqws2` и весь nft-скрипт, который применяет, — иначе отклонённое правило
+  выглядит как «движок не стартовал» с пустым логом;
+- оба файла показывает вкладка логов (`logging_service`).
+
+## Права и кэш
 - `privileges::require_net_admin()` проверяет `euid == 0` или бит 12
   (`CAP_NET_ADMIN`) в `CapEff`. Ядро не вызывает `pkexec`/`sudo`; elevation —
   задача Python-bootstrap.

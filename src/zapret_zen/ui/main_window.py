@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import sys
 import ctypes
-import ctypes.wintypes  # noqa: F401 — регистрирует ctypes.wintypes для nativeEvent
+if sys.platform.startswith("win"):
+    import ctypes.wintypes  # noqa: F401 — регистрирует ctypes.wintypes для nativeEvent
+import tempfile
 import json
 import math
 import os
@@ -73,6 +76,7 @@ from PySide6.QtWidgets import (
 )
 
 from zapret_zen.bootstrap import ApplicationContext
+from zapret_zen.services import platform_compat
 from zapret_zen.ui.theme import ACCENT_PALETTE, _get_theme, build_stylesheet, generate_palette, is_light_theme, list_available_themes, load_theme_registry
 from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
@@ -83,7 +87,7 @@ from zapret_zen.services.zapret_v2_state import settings_game_filter_mode, youtu
 
 def _startup_trace(message: str) -> None:
     try:
-        path = Path(os.environ.get("TEMP", ".")) / "zapret_zen_startup_trace.log"
+        path = Path(tempfile.gettempdir()) / "zapret_zen_startup_trace.log"
         with path.open("a", encoding="utf-8", errors="replace") as stream:
             stream.write(f"[{datetime.now().isoformat(timespec='seconds')}] {message}\n")
     except Exception:
@@ -269,6 +273,8 @@ class _UiSignals(QObject):
     update_check_progress = Signal(object)
     update_prepare_done = Signal(object)
     update_prepare_progress = Signal(object)
+    update_install_done = Signal(object)
+    update_install_progress = Signal(object)
     update_stage_done = Signal(object)
     page_payload_ready = Signal(str, object)
 
@@ -4327,6 +4333,8 @@ class MainWindow(QMainWindow):
         self._ui_signals.update_check_progress.connect(self._on_update_check_progress)
         self._ui_signals.update_prepare_done.connect(self._on_update_prepare_done)
         self._ui_signals.update_prepare_progress.connect(self._on_update_prepare_progress)
+        self._ui_signals.update_install_done.connect(self._on_update_install_done)
+        self._ui_signals.update_install_progress.connect(self._on_update_install_progress)
         self._ui_signals.update_stage_done.connect(self._on_update_stage_done)
         self._ui_signals.page_payload_ready.connect(self._on_page_payload_ready)
         self._updating_general_combo = False
@@ -4504,6 +4512,9 @@ class MainWindow(QMainWindow):
         self._update_prepare_status_label: QLabel | None = None
         self._update_prepare_detail_label: QLabel | None = None
         self._update_prepare_bar: QProgressBar | None = None
+        self._update_install_dialog: AppDialog | None = None
+        self._update_install_label: QLabel | None = None
+        self._update_install_bar: QProgressBar | None = None
         self._component_update_queue: list = []
         self._update_check_dialog: AppDialog | None = None
         self._update_check_label: QLabel | None = None
@@ -7613,8 +7624,8 @@ class MainWindow(QMainWindow):
             (
                 self._t("Системный Hosts"),
                 self._t(
-                    "Добавить записи из модов в C:\\Windows\\System32\\drivers\\etc\\hosts.",
-                    "Add mod entries to C:\\Windows\\System32\\drivers\\etc\\hosts.",
+                    f"Добавить записи из модов в {platform_compat.system_hosts_path()}.",
+                    f"Add mod entries to {platform_compat.system_hosts_path()}.",
                 ),
                 "system_hosts",
                 "files.svg",
@@ -8065,8 +8076,33 @@ class MainWindow(QMainWindow):
 
         # --- Updates section: авто-обновление, ветка, слайдер бэкапов ---
         updates_section = _section(self._t("Обновления", "Updates"))
+        install_context = self.context.updates.install_context
+        if install_context.managed_by_package_manager:
+            package = install_context.aur_package
+            aur_label = QLabel(
+                self._t(
+                    "Установлено из AUR"
+                    + (f" ({package})" if package else "")
+                    + ". Встроенное обновление отключено: обновляйтесь через "
+                    + install_context.package_manager_hint
+                    + ".",
+                    "Installed from the AUR"
+                    + (f" ({package})" if package else "")
+                    + ". The in-app updater is disabled; update with "
+                    + install_context.package_manager_hint
+                    + ".",
+                )
+            )
+            aur_label.setWordWrap(True)
+            aur_label.setProperty("class", "subtitle")
+            aur_label.setStyleSheet(
+                "QLabel { background: rgba(115,128,255,0.12); border: 1px solid rgba(115,128,255,0.35);"
+                " border-radius: 8px; padding: 8px 10px; }"
+            )
+            updates_section.addWidget(aur_label)
         check_upd_cb = QCheckBox(self._t("Auto-update"))
-        check_upd_cb.setChecked(settings.auto_update_enabled)
+        check_upd_cb.setChecked(bool(settings.auto_update_enabled) and not install_context.managed_by_package_manager)
+        check_upd_cb.setEnabled(not install_context.managed_by_package_manager)
         ctrl["check_updates"] = check_upd_cb
         updates_section.addWidget(check_upd_cb)
 
@@ -8076,10 +8112,11 @@ class MainWindow(QMainWindow):
         updates_section.addWidget(check_startup_cb)
 
         branch_items = [
-            (self._t("Release"), "release"),
-            (self._t("Pre-release"), "prerelease"),
+            (self._t("Stable"), "release"),
+            (self._t("Beta"), "prerelease"),
         ]
-        branch_w, _ = _segment(branch_items, settings.update_branch, "update_branch")
+        branch_value = "prerelease" if str(settings.update_branch).lower() in {"prerelease", "beta", "pre-release"} else "release"
+        branch_w, _ = _segment(branch_items, branch_value, "update_branch")
         updates_section.addWidget(QLabel(self._t("Update branch")))
         updates_section.addWidget(branch_w)
 
@@ -8557,11 +8594,11 @@ class MainWindow(QMainWindow):
                 return
             mode = str(getattr(btn, "_seg_value", "default"))
             if mode == "media_fix":
-                tg_dc.setPlainText("4:149.154.167.91")
+                tg_dc.setPlainText("4:149.154.167.220")
             elif mode == "empty":
                 tg_dc.setPlainText("")
             else:
-                tg_dc.setPlainText("2:149.154.167.51\n4:149.154.167.91")
+                tg_dc.setPlainText("2:149.154.167.220\n4:149.154.167.220")
 
         media_grp.idClicked.connect(_apply_tg_media_preset)
 
@@ -11647,7 +11684,7 @@ class MainWindow(QMainWindow):
             self._cancel_file_tag_render()
             self._current_file_list_filter = "system_hosts"
             self._file_mode_stack.setCurrentIndex(2)
-            self.file_path_label.setText("C:\\Windows\\System32\\drivers\\etc\\hosts")
+            self.file_path_label.setText(str(platform_compat.system_hosts_path()))
             self.file_editor.setReadOnly(True)
             self.file_editor.clear()
             self.files_list.clear()
@@ -12644,11 +12681,26 @@ class MainWindow(QMainWindow):
         self._start_update_check(manual=True)
 
     def _update_from_file(self) -> None:
+        context = self.context.updates.install_context
+        if context.managed_by_package_manager:
+            self._show_info(
+                self._t("Обновление", "Update"),
+                context.block_reason,
+            )
+            return
+        if context.method.value == "windows":
+            file_filter = self._t("ZIP archive (*.zip)")
+        elif context.method.value == "linux_deb":
+            file_filter = self._t("Debian package (*.deb)")
+        elif context.method.value == "linux_rpm":
+            file_filter = self._t("RPM package (*.rpm)")
+        else:
+            file_filter = self._t("Release archive (*.tar.gz)")
         path, _ = QFileDialog.getOpenFileName(
             self,
             self._t("Select update file"),
             "",
-            self._t("ZIP archive (*.zip)"),
+            file_filter,
         )
         if not path:
             return
@@ -12684,7 +12736,10 @@ class MainWindow(QMainWindow):
         if not self.context.settings.get().check_updates_on_start:
             _startup_trace("MainWindow: _check_updates_on_start skipped (check_updates_on_start=False)")
             return
-        if not self.context.settings.get().auto_update_enabled:
+        if (
+            not self.context.settings.get().auto_update_enabled
+            and not self.context.updates.managed_by_package_manager
+        ):
             _startup_trace("MainWindow: _check_updates_on_start skipped (auto_update_enabled=False)")
             return
         _startup_trace("MainWindow: _check_updates_on_start launching update check")
@@ -12692,6 +12747,8 @@ class MainWindow(QMainWindow):
 
     def _start_silent_update_stage(self, release: dict[str, str]) -> None:
         """Тихая фоновая загрузка обновления в staging (без диалогов и прогресса)."""
+        if not getattr(self.context.updates, "supports_silent_staging", False):
+            return
         if self._update_stage_in_progress:
             return
         if not isinstance(release, dict):
@@ -12827,6 +12884,13 @@ class MainWindow(QMainWindow):
 
         status = str(release.get("status", "error"))
         prompt_key = self._update_prompt_key(release)
+        managed = bool(release.get("managed_by_package_manager"))
+        if status == "available" and managed:
+            dismissed_key = self.context.settings.get().dismissed_app_update_key
+            if manual or dismissed_key != prompt_key:
+                self._last_prompted_update_version = prompt_key
+                self._show_update_prompt(release)
+            return
         if status == "up-to-date":
             settings = self.context.settings.get()
             changes: dict[str, object] = {}
@@ -12836,12 +12900,22 @@ class MainWindow(QMainWindow):
                 changes["dismissed_app_update_key"] = ""
             if changes:
                 self.context.settings.update(**changes)
-        if status == "available" and not manual and self.context.settings.get().auto_update_enabled:
+        if (
+            status == "available"
+            and not manual
+            and self.context.settings.get().auto_update_enabled
+            and getattr(self.context.updates, "supports_silent_staging", False)
+        ):
             # Фоновый авто-апдейт: тихо скачиваем в staging, без диалогов.
             # Установка — только на следующем старте (ранний apply-хук в app.py).
             self._start_silent_update_stage(release)
             return
-        if status == "available" and not manual and self.context.settings.get().apply_update_on_next_launch:
+        if (
+            status == "available"
+            and not manual
+            and self.context.settings.get().apply_update_on_next_launch
+            and bool(release.get("self_update_allowed", True))
+        ):
             self._last_prompted_update_version = prompt_key
             self._start_update_apply(None, release)
             return
@@ -13061,6 +13135,11 @@ class MainWindow(QMainWindow):
                             "status": str(release.get("status", "error")),
                             "body": str(release.get("body", "")),
                             "html_url": str(release.get("html_url", "")),
+                            "install_method": str(release.get("install_method", "")),
+                            "managed_by_package_manager": bool(release.get("managed_by_package_manager")),
+                            "self_update_allowed": bool(release.get("self_update_allowed", True)),
+                            "package_manager_hint": str(release.get("package_manager_hint", "")),
+                            "error": str(release.get("error", "")),
                         }
                 except Exception as exc:
                     info = {"current_version": "—", "latest_version": "—", "status": "error", "error": str(exc)}
@@ -13088,8 +13167,21 @@ class MainWindow(QMainWindow):
                 status = str(info.get("status", "error"))
                 w["current"].setText(current)
                 w["latest"].setText(latest)
+                managed = bool(info.get("managed_by_package_manager"))
+                allowed = bool(info.get("self_update_allowed", True)) and not managed
                 has_update = status == "available"
-                if has_update:
+                if has_update and managed:
+                    w["status"].setText(
+                        self._t(
+                            f"AUR: обновите через {info.get('package_manager_hint') or 'yay -Syu'}",
+                            f"AUR: update with {info.get('package_manager_hint') or 'yay -Syu'}",
+                        )
+                    )
+                elif has_update and not allowed:
+                    w["status"].setText(
+                        self._t("Обновление недоступно", "Update unavailable")
+                    )
+                elif has_update:
                     w["status"].setText(self._t("Доступно обновление", "Update available"))
                 elif status == "up-to-date":
                     w["status"].setText(self._t("Актуально", "Up to date"))
@@ -13097,8 +13189,8 @@ class MainWindow(QMainWindow):
                     err = str(info.get("error", "")) or self._t("Ошибка", "Error")
                     w["status"].setText(err)
                 btn = w["btn"]
-                btn.setEnabled(has_update)
-                if has_update and cid not in connected:
+                btn.setEnabled(has_update and allowed)
+                if has_update and allowed and cid not in connected:
                     connected.add(cid)
                     btn.clicked.connect(lambda c=cid: self._update_manager_apply(c))
             self._update_manager_connected_btns = connected
@@ -13107,7 +13199,12 @@ class MainWindow(QMainWindow):
                 status_label_item = dialog.findChild(QLabel) if dialog else None
                 if status_label_item:
                     status_label_item.setText(self._t("Проверка завершена.", "Check complete."))
-                has_any = any(str(r.get("status", "")) == "available" for r in results.values())
+                has_any = any(
+                    str(r.get("status", "")) == "available"
+                    and bool(r.get("self_update_allowed", True))
+                    and not bool(r.get("managed_by_package_manager"))
+                    for r in results.values()
+                )
                 all_btn = getattr(self, "_update_manager_update_all_btn", None)
                 if all_btn:
                     all_btn.setEnabled(has_any)
@@ -13121,6 +13218,13 @@ class MainWindow(QMainWindow):
         if dialog is not None:
             dialog.reject()
         if component_id == "application":
+            if bool(info.get("managed_by_package_manager")) or not bool(info.get("self_update_allowed", True)):
+                self._show_info(
+                    self._t("Обновление", "Update"),
+                    self.context.updates.install_context.block_reason
+                    or str(info.get("package_manager_hint") or ""),
+                )
+                return
             QTimer.singleShot(150, lambda i=info: self._start_update_apply(None, i))
         elif component_id == "tg_ws_proxy":
             QTimer.singleShot(150, self._update_tg_ws_proxy_runtime)
@@ -13133,7 +13237,11 @@ class MainWindow(QMainWindow):
             queue: list[str] = []
             for cid in ("tg_ws_proxy", "zapret", "application"):
                 info = results.get(cid, {})
-                if str(info.get("status", "")) == "available":
+                if (
+                    str(info.get("status", "")) == "available"
+                    and bool(info.get("self_update_allowed", True))
+                    and not bool(info.get("managed_by_package_manager"))
+                ):
                     queue.append(cid)
             if not queue:
                 self._toast_notification("info", self._t("Менеджер обновлений", "Update Manager"), self._t("Нет доступных обновлений.", "No updates available."))
@@ -13206,6 +13314,8 @@ class MainWindow(QMainWindow):
 
     def _show_update_prompt(self, release: dict[str, str]) -> None:
         is_hotfix = bool(release.get("is_hotfix"))
+        managed = bool(release.get("managed_by_package_manager"))
+        self_update_allowed = bool(release.get("self_update_allowed", True)) and not managed
         dialog = AppDialog(self, self.context, self._t("Hotfix available") if is_hotfix else self._t("Update available"))
         if is_hotfix:
             message_text_ru = (
@@ -13226,6 +13336,37 @@ class MainWindow(QMainWindow):
         )
         message.setWordWrap(True)
         dialog.body_layout.addWidget(message)
+
+        if managed or not self_update_allowed:
+            package = ""
+            hint = str(release.get("package_manager_hint") or "")
+            if managed:
+                package = str(self.context.updates.install_context.aur_package or "")
+            banner_text_ru = (
+                "Приложение установлено из AUR"
+                + (f" ({package})" if package else "")
+                + ". Встроенное обновление отключено — обновитесь через AUR-хелпер: "
+                + (hint or "yay -Syu (или paru -Syu)")
+                + "."
+            )
+            banner_text_en = (
+                "This build is installed from the AUR"
+                + (f" ({package})" if package else "")
+                + ". The in-app updater is disabled; update it with your AUR helper: "
+                + (hint or "yay -Syu (or paru -Syu)")
+                + "."
+            )
+            if not managed:
+                banner_text_ru = "Встроенное обновление недоступно. " + str(release.get("error") or "Обновитесь вручную из релиза.")
+                banner_text_en = "The in-app updater is unavailable. " + str(release.get("error") or "Update manually from the release.")
+            banner = QLabel(self._t(banner_text_ru, banner_text_en))
+            banner.setWordWrap(True)
+            banner.setProperty("class", "subtitle")
+            banner.setStyleSheet(
+                "QLabel { background: rgba(115,128,255,0.12); border: 1px solid rgba(115,128,255,0.35);"
+                " border-radius: 8px; padding: 8px 10px; }"
+            )
+            dialog.body_layout.addWidget(banner)
 
         releases = release.get("releases", [])
         release_list: list[dict[str, object]] = list(releases) if isinstance(releases, list) else []
@@ -13304,31 +13445,42 @@ class MainWindow(QMainWindow):
             _render_release(release_list[0])
         dialog.body_layout.addWidget(body_shell)
 
-        next_launch_checkbox = QCheckBox(self._t("Update on next launch"))
-        next_launch_checkbox.setChecked(bool(self.context.settings.get().apply_update_on_next_launch))
-        dialog.body_layout.addWidget(next_launch_checkbox)
+        next_launch_checkbox: QCheckBox | None = None
+        if self_update_allowed:
+            next_launch_checkbox = QCheckBox(self._t("Update on next launch"))
+            next_launch_checkbox.setChecked(bool(self.context.settings.get().apply_update_on_next_launch))
+            dialog.body_layout.addWidget(next_launch_checkbox)
 
         row = QHBoxLayout()
         row.addStretch(1)
         close_btn = QPushButton(self._t("Close"))
         link_btn = QPushButton(self._t("Open link"))
-        update_btn = QPushButton(self._t("Update now"))
-        update_btn.setProperty("class", "primary")
         self._attach_button_animations(close_btn)
         self._attach_button_animations(link_btn)
-        self._attach_button_animations(update_btn)
-        def _sync_update_button() -> None:
-            update_btn.setText(self._t("Apply") if next_launch_checkbox.isChecked() else self._t("Update now"))
-        _sync_update_button()
-        next_launch_checkbox.toggled.connect(lambda _checked=False: _sync_update_button())
         close_btn.clicked.connect(dialog.reject)
         link_btn.clicked.connect(lambda: self._open_update_link(str(release.get("html_url", ""))))
-        update_btn.clicked.connect(
-            lambda: self._start_update_apply(dialog, release, schedule_only=next_launch_checkbox.isChecked())
-        )
         row.addWidget(close_btn)
         row.addWidget(link_btn)
-        row.addWidget(update_btn)
+        if self_update_allowed:
+            update_btn = QPushButton(self._t("Update now"))
+            update_btn.setProperty("class", "primary")
+            self._attach_button_animations(update_btn)
+
+            def _sync_update_button() -> None:
+                assert next_launch_checkbox is not None
+                update_btn.setText(
+                    self._t("Apply") if next_launch_checkbox.isChecked() else self._t("Update now")
+                )
+
+            _sync_update_button()
+            assert next_launch_checkbox is not None
+            next_launch_checkbox.toggled.connect(lambda _checked=False: _sync_update_button())
+            update_btn.clicked.connect(
+                lambda: self._start_update_apply(
+                    dialog, release, schedule_only=next_launch_checkbox.isChecked()
+                )
+            )
+            row.addWidget(update_btn)
         dialog.body_layout.addLayout(row)
         dialog.prepare_and_center()
         prompt_key = self._update_prompt_key(release)
@@ -13353,6 +13505,17 @@ class MainWindow(QMainWindow):
             webbrowser.open(url)
 
     def _start_update_apply(self, parent_dialog: AppDialog | None, release: dict[str, str], *, schedule_only: bool = False) -> None:
+        if bool(release.get("managed_by_package_manager")) or not bool(release.get("self_update_allowed", True)):
+            if parent_dialog is not None:
+                parent_dialog.accept()
+            context = self.context.updates.install_context
+            self._show_info(
+                self._t("Обновление", "Update"),
+                context.block_reason
+                or str(release.get("package_manager_hint") or "")
+                or self._t("Встроенное обновление недоступно.", "The in-app updater is unavailable."),
+            )
+            return
         if parent_dialog is not None:
             parent_dialog.accept()
         if schedule_only:
@@ -13448,6 +13611,12 @@ class MainWindow(QMainWindow):
                     self._update_prepare_detail_label.setText(
                         self._t(f"Скачано {received} байт", f"Downloaded {received} bytes")
                     )
+            elif status == "verify":
+                self._update_prepare_detail_label.setText(detail or self._t("Проверка SHA-256...", "Checking SHA-256..."))
+            elif status == "checksums":
+                self._update_prepare_detail_label.setText(
+                    self._t("Сверка с SHA256SUMS.txt...", "Matching SHA256SUMS.txt...")
+                )
             elif status == "extract":
                 self._update_prepare_detail_label.setText(
                     self._t("Распаковка и установка компонентов...", "Extracting and installing components...")
@@ -13501,6 +13670,26 @@ class MainWindow(QMainWindow):
                 "Включение Zapret для обхода блокировки GitHub...",
                 "Enabling Zapret to bypass GitHub blocking...",
             )
+        if status == "checksums":
+            return self._t(
+                "Загрузка контрольных сумм релиза...",
+                "Downloading the release checksums...",
+            )
+        if status == "verify":
+            return self._t(
+                "Проверка целостности обновления...",
+                "Verifying the update integrity...",
+            )
+        if status == "install-package":
+            return self._t(
+                "Установка пакета через менеджер пакетов...",
+                "Installing the package through the package manager...",
+            )
+        if status == "install-tar":
+            return self._t(
+                "Подготовка замены файлов приложения...",
+                "Preparing to replace the application files...",
+            )
         if status == "extract":
             return self._t(
                 "Распаковка и установка компонентов...",
@@ -13543,6 +13732,9 @@ class MainWindow(QMainWindow):
         if not isinstance(prepared, dict):
             self._show_error(self._t("Updates"), self._t("Invalid update package."))
             return
+        if str(prepared.get("install_method") or "").startswith("linux_"):
+            self._start_linux_update_install(prepared)
+            return
         try:
             self._launch_update_with_backup(prepared)
         except Exception as error:
@@ -13550,6 +13742,105 @@ class MainWindow(QMainWindow):
             self._show_error(self._t("Updates"), str(error))
             return
         self._toast_notification("success", self._t("Updates"), self._t("Update is prepared, restarting the app."))
+        self._quit_for_update()
+
+    def _start_linux_update_install(self, prepared: dict[str, object]) -> None:
+        if self._update_install_dialog is not None:
+            return
+        dialog = AppDialog(self, self.context, self._t("Установка обновления", "Installing update"))
+        label = QLabel(self._t("Установка обновления...", "Installing the update..."))
+        label.setWordWrap(True)
+        dialog.body_layout.addWidget(label)
+        bar = QProgressBar()
+        bar.setRange(0, 0)
+        dialog.body_layout.addWidget(bar)
+        hint = str(
+            self.context.updates.install_context.package_manager_hint
+            if self.context.updates.install_context.requires_elevation
+            else ""
+        )
+        if hint:
+            hint_label = QLabel(
+                self._t(
+                    "Может потребоваться пароль администратора (pkexec).",
+                    "Administrator authentication may be required (pkexec).",
+                )
+            )
+            hint_label.setProperty("class", "subtitle")
+            hint_label.setWordWrap(True)
+            dialog.body_layout.addWidget(hint_label)
+        dialog.prepare_and_center()
+        dialog.show()
+        self._update_install_dialog = dialog
+        self._update_install_label = label
+        self._update_install_bar = bar
+        thread = threading.Thread(
+            target=self._run_linux_install_worker, args=(prepared,), daemon=True
+        )
+        thread.start()
+
+    def _run_linux_install_worker(self, prepared: dict[str, object]) -> None:
+        def emit_progress(
+            fraction: float | None, received: int, total: int, status: str, detail: str = ""
+        ) -> None:
+            self._ui_signals.update_install_progress.emit(
+                {
+                    "fraction": fraction,
+                    "received": received,
+                    "total": total,
+                    "status": status,
+                    "detail": detail,
+                }
+            )
+
+        try:
+            result = self.context.updates.launch_update(prepared, progress=emit_progress)
+            self._ui_signals.update_install_done.emit({"ok": True, "result": result})
+        except Exception as error:
+            self._ui_signals.update_install_done.emit({"ok": False, "error": str(error)})
+
+    def _on_update_install_progress(self, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        status = str(payload.get("status", ""))
+        detail = str(payload.get("detail", "") or "")
+        if self._update_install_label is not None:
+            self._update_install_label.setText(self._update_status_text(status, detail))
+        if self._update_install_bar is not None:
+            fraction = payload.get("fraction")
+            if isinstance(fraction, (int, float)):
+                self._update_install_bar.setRange(0, 100)
+                self._update_install_bar.setValue(
+                    int(round(max(0.0, min(1.0, float(fraction))) * 100))
+                )
+            else:
+                self._update_install_bar.setRange(0, 0)
+
+    def _on_update_install_done(self, payload: object) -> None:
+        dialog = self._update_install_dialog
+        self._update_install_dialog = None
+        self._update_install_label = None
+        self._update_install_bar = None
+        if dialog is not None:
+            try:
+                dialog.accept()
+                dialog.deleteLater()
+            except Exception:
+                pass
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            message = (
+                str(payload.get("error", self._t("Failed to install the update.")))
+                if isinstance(payload, dict)
+                else self._t("Failed to install the update.")
+            )
+            self._toast_notification("error", self._t("Updates"), message)
+            self._show_error(self._t("Updates"), message)
+            return
+        self._toast_notification(
+            "success",
+            self._t("Updates"),
+            self._t("Обновление установлено, приложение перезапустится.", "Update installed; the app will restart."),
+        )
         self._quit_for_update()
 
     def _launch_update_with_backup(self, prepared: dict[str, str]) -> None:
@@ -13560,6 +13851,10 @@ class MainWindow(QMainWindow):
         """
         from zapret_zen import __version__ as _cur_version
         from zapret_zen.services.update_guard import write_update_state
+
+        if not sys.platform.startswith("win"):
+            self.context.updates.launch_update(prepared)
+            return
 
         backup_id = ""
         try:

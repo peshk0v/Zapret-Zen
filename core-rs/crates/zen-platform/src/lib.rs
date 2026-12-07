@@ -54,3 +54,19 @@ pub fn system() -> Box<dyn PlatformSystem> {
         compile_error!("Zapret Zen supports Windows, Linux and macOS (skeleton) only")
     }
 }
+
+/// [`system`] plus a log of the privileged OS commands the platform runs.
+///
+/// Only Linux builds netfilter rules, so only Linux writes the file; every
+/// other OS returns [`system`] unchanged and ignores the path.
+pub fn system_with_command_log(command_log: std::path::PathBuf) -> Box<dyn PlatformSystem> {
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(linux::LinuxSystem::with_command_log(command_log))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = command_log;
+        system()
+    }
+}

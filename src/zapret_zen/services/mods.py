@@ -16,6 +16,7 @@ import sys
 from zapret_zen import __version__
 from zapret_zen.domain import InstalledMod, ModIndexItem
 from zapret_zen.services.github_network import GitHubNetworkClient
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.merge import MergeEngine
 from zapret_zen.services.settings import SettingsManager
@@ -1427,7 +1428,7 @@ class ModsManager:
         return sorted(scripts)
 
     def _base_general_names(self) -> set[str]:
-        base_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
+        base_root = self.storage.paths.runtime_dir / platform.RUNTIME_PACK
         names: set[str] = set()
         if not base_root.exists():
             return names

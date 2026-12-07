@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import Mapping
 
 from . import core_bridge
+from .platform_compat import ENGINE_EXE
 
 # Ядро zapret2. v1-бинарник winws.exe сюда не входит намеренно: разбор стратегии
 # — это функциональный путь запуска, и v1 там больше не поддерживается. Остатки
 # старого ядра вычищаются только в очистке (uninstall/update/stop).
-WINWS2_EXE = "winws2.exe"
+WINWS2_EXE = ENGINE_EXE
+_ZAPRET_REFERENCE_EXES = ("winws2.exe", "nfqws2")
 
 _VAR_RE = re.compile(r"%~dp0|%~n0|%~?[A-Za-z0-9_]+%")
 _QUOTED_TOKEN_RE = re.compile(r'(?:[^\s"]+|"[^"]*")+')
@@ -73,13 +75,14 @@ def find_strategy_argv(tokens: list[str]) -> int | None:
     """
     for index, token in enumerate(tokens):
         lowered = token.lower()
-        if lowered == WINWS2_EXE:
-            return index
-        if lowered.endswith(f"{WINWS2_EXE}") and (
-            lowered[len(lowered) - len(WINWS2_EXE) - 1] in ("\\", "/")
-            or lowered.startswith("%")
-        ):
-            return index
+        for exe in _ZAPRET_REFERENCE_EXES:
+            if lowered == exe:
+                return index
+            if lowered.endswith(exe) and (
+                lowered[len(lowered) - len(exe) - 1] in ("\\", "/")
+                or lowered.startswith("%")
+            ):
+                return index
     return None
 
 
@@ -109,7 +112,7 @@ def parse_strategy_text(text: str, variables: Mapping[str, str]) -> StrategyComm
     if native_argv is not None:
         return StrategyCommand(argv=list(native_argv), exe_name=WINWS2_EXE)
     for line in iter_logical_lines(text):
-        if WINWS2_EXE not in line.lower():
+        if not any(exe in line.lower() for exe in _ZAPRET_REFERENCE_EXES):
             continue
         expanded = _expand(line, variables)
         tokens = split_quoted(expanded)

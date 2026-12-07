@@ -1,0 +1,15 @@
+#!/bin/sh
+# Launcher for the source/AUR installation.
+set -eu
+
+APP_ROOT="${ZAPRET_ZEN_APP_ROOT:-/usr/lib/zapret-zen}"
+PYTHONPATH="${APP_ROOT}/site-packages${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH
+export ZAPRET_ZEN_APP_ROOT="$APP_ROOT"
+export ZAPRET_ZEN_INSTALLED=1
+# This launcher belongs to the AUR source package: the in-app updater must
+# leave the package files to pacman.
+export ZAPRET_ZEN_AUR_INSTALL=1
+export ZAPRET_ZEN_AUR_PACKAGE="${ZAPRET_ZEN_AUR_PACKAGE:-zapret-zen}"
+
+exec /usr/bin/python3 -m zapret_zen.main "$@"

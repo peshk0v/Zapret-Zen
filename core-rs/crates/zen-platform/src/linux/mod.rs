@@ -7,6 +7,7 @@
 
 pub mod cache;
 pub mod firewall;
+pub mod install;
 pub mod iptables;
 pub mod nftables;
 pub mod privileges;
@@ -48,6 +49,16 @@ impl LinuxSystem {
             firewall: firewall::FirewallController::new(runner.clone()),
             service: service::SystemdService::with_runner(runner),
         }
+    }
+
+    /// [`Self::new`] plus a log of every `nft`/`iptables`/`sysctl` invocation,
+    /// including the `stderr` of the ones that failed.
+    pub fn with_command_log(log_path: PathBuf) -> Self {
+        let runner: Arc<dyn CommandRunner> = Arc::new(firewall::LoggedCommandRunner::new(
+            Arc::new(SystemCommandRunner),
+            log_path,
+        ));
+        Self::with_runner(runner)
     }
 }
 

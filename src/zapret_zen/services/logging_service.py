@@ -15,6 +15,7 @@ class LoggingManager:
         self.storage = storage
         self.log_path = self.storage.paths.logs_dir / "app.log"
         self.zapret_log_path = self.storage.paths.logs_dir / "zapret.log"
+        self.zapret_capture_log_path = self.storage.paths.logs_dir / "zapret-capture.log"
         self.tg_log_path = self.storage.paths.logs_dir / "tg_ws_proxy.log"
         self.reset_runtime_logs()
 
@@ -22,6 +23,7 @@ class LoggingManager:
         self._rotate_app_log(max_bytes=1_500_000)
         for path in (
             self.zapret_log_path,
+            self.zapret_capture_log_path,
             self.tg_log_path,
             self.storage.paths.logs_dir / "tg_worker_error.log",
         ):
@@ -88,6 +90,11 @@ class LoggingManager:
                 ][-limit:]
             )
             lines.extend(self._read_plain_log_tail("zapret.log", limit=limit, heading=None))
+            lines.extend(
+                self._read_plain_log_tail(
+                    "zapret-capture.log", limit=limit, heading="zapret-capture.log"
+                )
+            )
             return lines[-limit:]
         if source_id == "tg-ws-proxy":
             entries = [
@@ -115,6 +122,7 @@ class LoggingManager:
             ordinal += 1
         for source, filename, source_limit in (
             ("zapret", "zapret.log", limit),
+            ("zapret", "zapret-capture.log", limit),
             ("tg-ws-proxy", "tg_ws_proxy.log", limit),
             ("tg-ws-proxy", "tg_worker_error.log", 80),
         ):

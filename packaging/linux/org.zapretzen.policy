@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Zapret-Zen</vendor>
+  <vendor_url>https://github.com/peshk0v/Zapret-Zen</vendor_url>
+
+  <!--
+    pkexec ищет действие по аннотации exec.path. Идентификатор действия
+    фиксирован (org.freedesktop.policykit.exec), поэтому политика применяется
+    только к установленному helper, а не ко всем программам.
+  -->
+  <action id="org.freedesktop.policykit.exec">
+    <description>Run the Zapret-Zen privileged helper</description>
+    <description xml:lang="ru">Запуск привилегированного помощника Zapret-Zen</description>
+    <message>Authentication is required to configure nftables and start nfqws2 for Zapret-Zen.</message>
+    <message xml:lang="ru">Требуется аутентификация для настройки nftables и запуска nfqws2.</message>
+    <icon_name>network-transmit-receive</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/zapret-zen/zapret-zen-privileged</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

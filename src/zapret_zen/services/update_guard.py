@@ -52,8 +52,9 @@ def _resolve_cache_dir() -> Path:
     if is_portable:
         data_root = install_root
     else:
-        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        data_root = Path(appdata) / "Zapret-Zen"
+        from zapret_zen.services import platform_compat
+
+        data_root = platform_compat.user_data_root()
     return data_root / "cache"
 
 
@@ -239,7 +240,7 @@ if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {
 }
 try { sc.exe stop zapret *> $null } catch {}
 try { sc.exe delete zapret *> $null } catch {}
-foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'winws2.exe', 'winws.exe', 'zapret-zen-core.exe')) {
+foreach ($image in @('zapret_zen.exe', 'TgWsProxy_windows.exe', 'tg-ws-proxy-rs.exe', 'winws2.exe', 'winws.exe', 'zapret-zen-core.exe')) {
   try { taskkill /F /T /IM $image *> $null } catch {}
 }
 try { sc.exe stop zapret2 *> $null } catch {}

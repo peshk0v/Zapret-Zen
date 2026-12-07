@@ -13,4 +13,5 @@ path = "src/main.rs"
 [dependencies]
 serde_json.workspace = true
 zen-core.workspace = true
+zen-platform.workspace = true
 zen-supervisor.workspace = true

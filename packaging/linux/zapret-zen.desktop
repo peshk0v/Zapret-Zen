@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Zapret-Zen
+GenericName=DPI Bypass Manager
+GenericName[ru]=Менеджер обхода DPI
+Comment=Manage nfqws2, Telegram WS proxy and zapret strategies
+Comment[ru]=Управление nfqws2, Telegram WS proxy и стратегиями zapret
+Exec=zapret-zen
+TryExec=zapret-zen
+Icon=zapret-zen
+Terminal=false
+Categories=Network;Utility;
+Keywords=zapret;dpi;bypass;nfqws2;vpn;
+StartupNotify=true
+StartupWMClass=zapret-zen

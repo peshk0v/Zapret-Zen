@@ -6,6 +6,7 @@ import json
 
 from zapret_zen.domain.models import FileRecord
 from zapret_zen.services import core_bridge
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
 from zapret_zen.services.settings import SettingsManager
@@ -50,7 +51,7 @@ class FilesManager:
         ]
 
     def local_hosts_path(self) -> Path:
-        return self.storage.paths.runtime_dir / "zapret-discord-youtube" / ".service" / "hosts"
+        return self.storage.paths.runtime_dir / platform.RUNTIME_PACK / ".service" / "hosts"
 
     def ensure_local_hosts_file(self) -> Path:
         path = self.local_hosts_path()
@@ -256,7 +257,7 @@ class FilesManager:
             if merged_path.exists():
                 sources.append(merged_path)
         else:
-            runtime_lists = self.storage.paths.runtime_dir / "zapret-discord-youtube" / "lists"
+            runtime_lists = self.storage.paths.runtime_dir / platform.RUNTIME_PACK / "lists"
             runtime_path = self._merged_collection_path(kind, runtime_lists)
             if runtime_path.exists():
                 sources.append(runtime_path)
@@ -300,7 +301,7 @@ class FilesManager:
         opposite_kind = conflict_pairs.get(kind)
         if opposite_kind is None:
             return None
-        runtime_lists = self.storage.paths.runtime_dir / "zapret-discord-youtube" / "lists"
+        runtime_lists = self.storage.paths.runtime_dir / platform.RUNTIME_PACK / "lists"
         layers: list[Path] = []
         if runtime_lists.exists():
             layers.append(runtime_lists)
@@ -441,7 +442,7 @@ class FilesManager:
 
     def _base_collection_source_paths(self, kind: str) -> list[Path]:
         paths: list[Path] = [self.storage.paths.data_dir / "installed_mods.json"]
-        runtime_lists = self.storage.paths.runtime_dir / "zapret-discord-youtube" / "lists"
+        runtime_lists = self.storage.paths.runtime_dir / platform.RUNTIME_PACK / "lists"
         runtime_path = self._merged_collection_path(kind, runtime_lists)
         if runtime_path.exists():
             paths.append(runtime_path)
@@ -537,7 +538,7 @@ class FilesManager:
 
     def _is_editable_file(self, path: Path) -> bool:
         suffix = path.suffix.lower()
-        if suffix not in {".txt", ".bat", ".cmd", ".json", ".yaml", ".yml"}:
+        if suffix not in {".txt", ".bat", ".cmd", ".sh", ".conf", ".json", ".yaml", ".yml"}:
             if path == self.local_hosts_path():
                 return True
             return False
@@ -551,11 +552,11 @@ class FilesManager:
         if path.is_relative_to(self.storage.paths.mods_dir):
             return (
                 path.parent.name.lower() in {"lists", "utils"}
-                or suffix in {".bat", ".cmd"}
+                or suffix in {".bat", ".cmd", ".sh", ".conf"}
             )
         if path.is_relative_to(self.storage.paths.default_packs_dir):
             return path.parent.name.lower() in {"lists", "utils"}
-        runtime_service_dir = self.storage.paths.runtime_dir / "zapret-discord-youtube" / ".service"
+        runtime_service_dir = self.storage.paths.runtime_dir / platform.RUNTIME_PACK / ".service"
         if path.is_relative_to(runtime_service_dir):
             return path.name.lower() == "hosts"
         return False
@@ -583,7 +584,7 @@ class FilesManager:
                 result.append(path)
         return result
 
-    SYSTEM_HOSTS_PATH = Path(r"C:\Windows\System32\drivers\etc\hosts")
+    SYSTEM_HOSTS_PATH = platform.system_hosts_path()
     _MARKER_START = "# === Zapret Zen START ==="
     _MARKER_END = "# === Zapret Zen END ==="
 
@@ -680,8 +681,8 @@ class FilesManager:
             if not result.endswith("\n"):
                 result += "\n"
 
-            self.SYSTEM_HOSTS_PATH.write_text(result, encoding="utf-8")
-            return True, ""
+            ok, message = platform.write_system_hosts(result)
+            return ok, message
         except PermissionError:
             return False, "Недостаточно прав для записи системного файла hosts."
         except Exception as exc:

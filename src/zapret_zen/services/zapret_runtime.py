@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from zapret_zen.services import core_bridge
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
@@ -21,9 +22,7 @@ RUNTIME_OVERLAY_FOLDERS: tuple[str, ...] = ("bin", "lua", "utils")
 
 # Windows ships winws2 + WinDivert, Linux ships nfqws2 + Lua. The Rust builder
 # gets the same name from PlatformCapabilities.runtime_pack.
-BASE_RUNTIME_DIRNAME = (
-    "zapret2-linux" if sys.platform.startswith("linux") else "zapret-discord-youtube"
-)
+BASE_RUNTIME_DIRNAME = platform.RUNTIME_PACK
 
 
 def _strip_zone_identifier(path: Path) -> None:
@@ -82,7 +81,12 @@ class ZapretRuntimeBuilder:
             number = int(match.group(1))
         elif lowered == "general.bat":
             number = 0
-        modified_rank = 0 if bundle_id != "base" else 2
+        if bundle_id == "base":
+            modified_rank = 0
+        elif bundle_id == "windows-strategies":
+            modified_rank = 1
+        else:
+            modified_rank = 0
         return (modified_rank, -number, lowered)
 
     def prepare_active_zapret_runtime(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:
@@ -175,12 +179,13 @@ class ZapretRuntimeBuilder:
         return active_root
 
     def _overlay_bundle_runtime(self, active_root: Path, bundle_root: Path) -> None:
-        for script in bundle_root.glob("*.bat"):
-            if script.name.lower().startswith("service"):
-                continue
-            dest = active_root / script.name
-            shutil.copy2(script, dest)
-            _strip_zone_identifier(dest)
+        for pattern in ("*.bat", "*.sh", "*.conf"):
+            for script in bundle_root.glob(pattern):
+                if script.name.lower().startswith("service"):
+                    continue
+                dest = active_root / script.name
+                shutil.copy2(script, dest)
+                _strip_zone_identifier(dest)
         for folder_name in RUNTIME_OVERLAY_FOLDERS:
             source_dir = bundle_root / folder_name
             target_dir = active_root / folder_name
@@ -418,7 +423,7 @@ class ZapretRuntimeBuilder:
                 entries.append(entry)
         return entries
 
-    _SYSTEM_HOSTS_PATH = Path(r"C:\Windows\System32\drivers\etc\hosts")
+    _SYSTEM_HOSTS_PATH = platform.system_hosts_path()
     _MARKER_START = "# === Zapret Zen START ==="
     _MARKER_END = "# === Zapret Zen END ==="
 
@@ -464,12 +469,11 @@ class ZapretRuntimeBuilder:
         result = "\n".join(new_lines)
         if not result.endswith("\n"):
             result += "\n"
-        try:
-            self._SYSTEM_HOSTS_PATH.write_text(result, encoding="utf-8")
-        except PermissionError:
-            self.logging.log("error", "System hosts write failed: no permission", path=str(self._SYSTEM_HOSTS_PATH))
-        except Exception as exc:
-            self.logging.log("error", "System hosts write failed", error=str(exc))
+        if result == content:
+            return
+        ok, message = platform.write_system_hosts(result)
+        if not ok:
+            self.logging.log("error", "System hosts write failed", path=str(self._SYSTEM_HOSTS_PATH), error=message)
 
     def _ensure_zapret_user_lists(self, lists_dir: Path) -> None:
         for filename in ("list-general-user.txt", "list-exclude-user.txt", "ipset-all-user.txt", "ipset-exclude-user.txt"):

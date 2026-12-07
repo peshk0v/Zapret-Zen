@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use crate::autotune::{cache_is_fresh, compare_versions, version_key};
+use crate::install::{self, InstallMethod, TargetArch};
 use crate::paths::AppPaths;
 
 /// App repository URL (`UpdatesManager.REPO_URL`).
@@ -117,40 +118,32 @@ fn sort_by_version_desc(entries: &mut [ReleaseEntry]) {
     entries.sort_by(|left, right| compare_versions(&right.version, &left.version));
 }
 
-/// `_pick_release_asset`: the portable archive for the requested architecture.
-pub fn pick_release_asset(assets: &[Value], arm: bool) -> Option<&Value> {
-    assets.iter().find(|asset| {
-        let name = asset
-            .get("name")
-            .map(crate::jsonio::python_str)
-            .unwrap_or_default();
-        asset_matches_arch(&name, arm)
-    })
+/// `_pick_release_asset`: the asset for the installation method and CPU.
+pub fn pick_release_asset(
+    assets: &[Value],
+    method: InstallMethod,
+    arch: TargetArch,
+) -> Option<&Value> {
+    install::pick_asset(assets, method, arch)
 }
 
-/// The regex `portable.*win_{arch}.zip$`, case-insensitive (anchored at the end).
-pub fn asset_matches_arch(name: &str, arm: bool) -> bool {
-    let lowered = name.to_ascii_lowercase();
-    let arch = if arm { "win_arm64.zip" } else { "win_x64.zip" };
-    let Some(tail_pos) = lowered.len().checked_sub(arch.len()) else {
-        return false;
-    };
-    if !lowered.ends_with(arch) {
-        return false;
+/// Is this asset the right one for the method and architecture?
+pub fn asset_matches_arch(name: &str, method: InstallMethod, arch: TargetArch) -> bool {
+    install::asset_matches(name, method, arch)
+}
+
+/// Maps a settings channel (`release`/`prerelease`, plus `stable`/`beta`) to
+/// the two channels the release workflow publishes.
+pub fn normalize_channel(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "beta" | "prerelease" | "pre-release" | "pre" => "beta",
+        _ => "stable",
     }
-    // `portable` must appear before the arch suffix, in order (`.*` is greedy).
-    lowered[..tail_pos].contains("portable")
 }
 
-/// `_default_asset_name`: `Zapret-Zen-portable-win-{arch}.zip`.
-pub fn default_asset_name(machine: &str) -> String {
-    let machine = machine.to_ascii_lowercase();
-    let arch = if machine.contains("arm") || machine.contains("aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    };
-    format!("Zapret-Zen-portable-win-{arch}.zip")
+/// Stable releases never include GitHub prereleases; the beta channel does.
+pub fn channel_includes_prerelease(value: &str) -> bool {
+    normalize_channel(value) == "beta"
 }
 
 /// `_build_sourceforge_asset_url`.
@@ -501,11 +494,36 @@ pub fn is_same_version_hotfix(
 /// Build the check result (`_compose_release_result`) from parsed releases.
 ///
 /// `installed_stamp` is the installed build time (epoch seconds) or `None`.
+/// The legacy signature is kept for the Windows-only tests and callers; the
+/// real updater uses [`compose_release_result_for`].
 pub fn compose_release_result(
     releases: &[ReleaseEntry],
     assets_by_index: &[Vec<Value>],
     current_version: &str,
     arm: bool,
+    installed_stamp: Option<i64>,
+) -> Value {
+    compose_release_result_for(
+        releases,
+        assets_by_index,
+        current_version,
+        InstallMethod::Windows,
+        if arm {
+            TargetArch::Aarch64
+        } else {
+            TargetArch::X86_64
+        },
+        installed_stamp,
+    )
+}
+
+/// Build the check result for a concrete installation method and CPU.
+pub fn compose_release_result_for(
+    releases: &[ReleaseEntry],
+    assets_by_index: &[Vec<Value>],
+    current_version: &str,
+    method: InstallMethod,
+    arch: TargetArch,
     installed_stamp: Option<i64>,
 ) -> Value {
     let Some(latest) = releases.first() else {
@@ -516,6 +534,9 @@ pub fn compose_release_result(
             "error": "No GitHub releases were found.",
             "html_url": format!("{REPO_URL}/releases"),
             "releases": [],
+            "install_method": method.as_str(),
+            "managed_by_package_manager": method.managed_by_package_manager(),
+            "self_update_allowed": method.self_update_allowed(),
         });
     };
     let latest_version = {
@@ -535,7 +556,7 @@ pub fn compose_release_result(
         }
     };
     let assets = assets_by_index.first().cloned().unwrap_or_default();
-    let asset = pick_release_asset(&assets, arm);
+    let asset = pick_release_asset(&assets, method, arch);
     let release_stamp = release_timestamp(asset, &latest.published_at, &latest.updated_at);
     let newer_version =
         compare_versions(&latest_version, current_version) == std::cmp::Ordering::Greater;
@@ -567,6 +588,16 @@ pub fn compose_release_result(
     } else {
         String::new()
     };
+    let asset_digest = asset
+        .and_then(|asset| asset.get("digest").map(crate::jsonio::python_str))
+        .map(|value| {
+            value
+                .trim()
+                .trim_start_matches("sha256:")
+                .to_ascii_lowercase()
+        })
+        .filter(|value| install::is_sha256_hex(value))
+        .unwrap_or_default();
     let newer_releases: Vec<Value> = releases
         .iter()
         .enumerate()
@@ -613,6 +644,32 @@ pub fn compose_release_result(
                 .unwrap_or_default(),
         ),
     );
+    result.insert(
+        "asset_kind".into(),
+        Value::String(method.asset_kind().into()),
+    );
+    result.insert("asset_digest".into(), Value::String(asset_digest));
+    result.insert(
+        "install_method".into(),
+        Value::String(method.as_str().into()),
+    );
+    result.insert(
+        "managed_by_package_manager".into(),
+        Value::Bool(method.managed_by_package_manager()),
+    );
+    result.insert(
+        "self_update_allowed".into(),
+        Value::Bool(method.self_update_allowed()),
+    );
+    result.insert(
+        "requires_elevation".into(),
+        Value::Bool(method.requires_elevation()),
+    );
+    result.insert(
+        "package_manager_hint".into(),
+        Value::String(method.package_manager_hint().into()),
+    );
+    result.insert("target_arch".into(), Value::String(arch.as_str().into()));
     result.insert("is_hotfix".into(), Value::Bool(hotfix));
     result.insert("hotfix_id".into(), Value::String(hotfix_id));
     result.insert(
@@ -950,42 +1007,61 @@ mod tests {
     }
 
     #[test]
-    fn asset_pick_matches_arch() {
+    fn asset_pick_matches_method_and_arch() {
         let assets = vec![
-            json!({"name": "Zapret-Zen-portable-win_arm64.zip"}),
-            json!({"name": "Zapret-Zen-portable-win_x64.zip"}),
+            json!({"name": "zapret_zen_3.0_portable_win_arm64.zip"}),
+            json!({"name": "zapret_zen_3.0_portable_win_x64.zip"}),
+            json!({"name": "zapret-zen-v3.0-linux-x86_64.deb"}),
+            json!({"name": "zapret-zen-v3.0-linux-x86_64.rpm"}),
+            json!({"name": "zapret-zen-v3.0-linux-x86_64.tar.gz"}),
         ];
         assert_eq!(
-            pick_release_asset(&assets, false).unwrap()["name"],
-            "Zapret-Zen-portable-win_x64.zip"
+            pick_release_asset(&assets, InstallMethod::Windows, TargetArch::X86_64).unwrap()["name"],
+            "zapret_zen_3.0_portable_win_x64.zip"
         );
         assert_eq!(
-            pick_release_asset(&assets, true).unwrap()["name"],
-            "Zapret-Zen-portable-win_arm64.zip"
+            pick_release_asset(&assets, InstallMethod::Windows, TargetArch::Aarch64).unwrap()["name"],
+            "zapret_zen_3.0_portable_win_arm64.zip"
         );
-        assert!(pick_release_asset(&[], false).is_none());
-        assert!(!asset_matches_arch("win_x64.zip", false));
+        assert_eq!(
+            pick_release_asset(&assets, InstallMethod::LinuxDeb, TargetArch::X86_64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-x86_64.deb"
+        );
+        assert_eq!(
+            pick_release_asset(&assets, InstallMethod::LinuxRpm, TargetArch::X86_64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-x86_64.rpm"
+        );
+        assert_eq!(
+            pick_release_asset(&assets, InstallMethod::LinuxTarGz, TargetArch::X86_64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-x86_64.tar.gz"
+        );
+        assert!(pick_release_asset(&assets, InstallMethod::LinuxAur, TargetArch::X86_64).is_none());
+        assert!(pick_release_asset(&[], InstallMethod::Windows, TargetArch::X86_64).is_none());
         assert!(!asset_matches_arch(
-            "Zapret-Zen-portable-win_x64.zip.bak",
-            false
+            "win_x64.zip",
+            InstallMethod::Windows,
+            TargetArch::X86_64
         ));
-        assert!(asset_matches_arch("ZAPRET-Portable-WIN_X64.ZIP", false));
+        assert!(!asset_matches_arch(
+            "zapret_zen_3.0_portable_win_x64.zip.bak",
+            InstallMethod::Windows,
+            TargetArch::X86_64
+        ));
+        assert!(asset_matches_arch(
+            "ZAPRET_ZEN_3.0_PORTABLE_WIN_X64.ZIP",
+            InstallMethod::Windows,
+            TargetArch::X86_64
+        ));
     }
 
     #[test]
-    fn default_asset_name_per_machine() {
-        assert_eq!(
-            default_asset_name("x86_64"),
-            "Zapret-Zen-portable-win-x64.zip"
-        );
-        assert_eq!(
-            default_asset_name("aarch64"),
-            "Zapret-Zen-portable-win-arm64.zip"
-        );
-        assert_eq!(
-            default_asset_name("ARM64"),
-            "Zapret-Zen-portable-win-arm64.zip"
-        );
+    fn channel_aliases_match_the_settings_values() {
+        assert_eq!(normalize_channel("release"), "stable");
+        assert_eq!(normalize_channel("stable"), "stable");
+        assert_eq!(normalize_channel("prerelease"), "beta");
+        assert_eq!(normalize_channel("beta"), "beta");
+        assert!(!channel_includes_prerelease("release"));
+        assert!(channel_includes_prerelease("prerelease"));
     }
 
     #[test]
@@ -1153,6 +1229,9 @@ mod tests {
         assert_eq!(result["body"], "notes");
         assert_eq!(result["asset_name"], "Zapret-Zen-portable-win_x64.zip");
         assert_eq!(result["asset_url"], "dl");
+        assert_eq!(result["install_method"], "windows");
+        assert_eq!(result["managed_by_package_manager"], false);
+        assert_eq!(result["self_update_allowed"], true);
         assert_eq!(result["is_hotfix"], false);
         assert_eq!(result["release_updated_at"], "2024-01-02T00:00:00+00:00");
         let newer = result["releases"].as_array().unwrap();

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Default Telegram DC IPs (`DEFAULT_TG_DC_IPS`).
-pub const DEFAULT_TG_DC_IPS: [&str; 2] = ["149.154.167.51", "149.154.167.91"];
+pub const DEFAULT_TG_DC_IPS: [&str; 1] = ["149.154.167.220"];
 /// DC ids used when the setting does not name any (`_DEFAULT_DC_IDS`).
 pub const DEFAULT_DC_IDS: [u32; 2] = [2, 4];
 /// Minimum fresh domains before they replace the local list (`_MIN_FRESH_DOMAINS`).
@@ -358,9 +358,12 @@ pub fn catalog_cache_usable(
 ///
 /// Parses a leading dotted numeric run (anchored, so `"v1.0"` has no version),
 /// pads the base to four components with zeros, then appends a suffix weight
-/// (`""`=3, `p`=2, `b`=1, `d`=0, unknown=-1) and the suffix number. The padded
-/// base keeps `3.0` equal to `3.0.0` while `3.1` and `3.0.1` sort above `3.0`;
-/// without it `3.0` was trimmed to `(3,)` and the weight took the minor slot.
+/// (`""`=0, `p`=1, `b`=-1, `d`=-2, unknown=-3) and the suffix number.
+///
+/// The padded base keeps `3.0` equal to `3.0.0` while `3.1` and `3.0.1` sort
+/// above `3.0`. The suffix weight places a patch release (`2.2p1`) *above*
+/// its base (`2.2`) and a beta (`3.0b1`) *below* the final `3.0`, which is
+/// what the release workflow's `X.YpN` / `X.YbN` tags mean.
 pub fn version_key(version: &str) -> Vec<i64> {
     let Some(digits_len) = leading_numeric_run(version) else {
         return vec![0, 0, 0, 0, -1, 0];
@@ -388,11 +391,11 @@ pub fn version_key(version: &str) -> Vec<i64> {
         _ => ('\0', 0),
     };
     let weight = match suffix_letter {
-        '\0' => 3,
-        'p' => 2,
-        'b' => 1,
-        'd' => 0,
-        _ => -1,
+        '\0' => 0,
+        'p' => 1,
+        'b' => -1,
+        'd' => -2,
+        _ => -3,
     };
     let mut key = base;
     key.push(weight);
@@ -706,17 +709,17 @@ mod tests {
 
     #[test]
     fn version_key_matches_updates_reference() {
-        assert_eq!(version_key("1.2.3"), vec![1, 2, 3, 0, 3, 0]);
-        assert_eq!(version_key("1.2.0"), vec![1, 2, 0, 0, 3, 0]);
-        assert_eq!(version_key("1.0.0"), vec![1, 0, 0, 0, 3, 0]);
-        assert_eq!(version_key("2.1.0b3"), vec![2, 1, 0, 0, 1, 3]);
-        assert_eq!(version_key("2.1.0p1"), vec![2, 1, 0, 0, 2, 1]);
-        assert_eq!(version_key("2.1.0d"), vec![2, 1, 0, 0, 0, 0]);
-        assert_eq!(version_key("3.0"), vec![3, 0, 0, 0, 3, 0]);
+        assert_eq!(version_key("1.2.3"), vec![1, 2, 3, 0, 0, 0]);
+        assert_eq!(version_key("1.2.0"), vec![1, 2, 0, 0, 0, 0]);
+        assert_eq!(version_key("1.0.0"), vec![1, 0, 0, 0, 0, 0]);
+        assert_eq!(version_key("2.1.0b3"), vec![2, 1, 0, 0, -1, 3]);
+        assert_eq!(version_key("2.1.0p1"), vec![2, 1, 0, 0, 1, 1]);
+        assert_eq!(version_key("2.1.0d"), vec![2, 1, 0, 0, -2, 0]);
+        assert_eq!(version_key("3.0"), vec![3, 0, 0, 0, 0, 0]);
         assert_eq!(version_key(""), vec![0, 0, 0, 0, -1, 0]);
         assert_eq!(version_key("v1.0"), vec![0, 0, 0, 0, -1, 0]);
-        assert_eq!(version_key("1.0.0x9"), vec![1, 0, 0, 0, -1, 9]);
-        assert_eq!(version_key("1.2.beta"), vec![1, 2, 0, 0, 3, 0]);
+        assert_eq!(version_key("1.0.0x9"), vec![1, 0, 0, 0, -3, 9]);
+        assert_eq!(version_key("1.2.beta"), vec![1, 2, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -731,6 +734,19 @@ mod tests {
         assert_eq!(compare_versions("3.1d", "3.0"), std::cmp::Ordering::Greater);
         assert_eq!(compare_versions("4.0", "3.0"), std::cmp::Ordering::Greater);
         assert_eq!(compare_versions("2.2", "2.1d"), std::cmp::Ordering::Greater);
+        assert_eq!(
+            compare_versions("2.2p1", "2.2"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("2.2p2", "2.2p1"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("3.0b2", "3.0b1"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(compare_versions("3.0b2", "3.0"), std::cmp::Ordering::Less);
     }
 
     #[test]

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from zapret_zen.domain import DiagnosticResult
 from zapret_zen.services.components import ProcessManager
+from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.merge import MergeEngine
 from zapret_zen.services.mods import ModsManager
@@ -97,7 +98,7 @@ class DiagnosticsManager:
 
         state = self.merge.get_state()
         if state is None:
-            base_runtime = self.storage.paths.runtime_dir / "zapret-discord-youtube"
+            base_runtime = self.storage.paths.runtime_dir / platform.RUNTIME_PACK
             if base_runtime.exists():
                 return DiagnosticResult(
                     "Merged runtime",
@@ -121,8 +122,8 @@ class DiagnosticsManager:
             return None
 
         missing = []
-        if not (root / "bin" / "winws2.exe").exists():
-            missing.append("bin/winws2.exe")
+        if not (root / "bin" / platform.ENGINE_EXE).exists():
+            missing.append(f"bin/{platform.ENGINE_EXE}")
         if not (root / "lists").exists():
             missing.append("lists")
         if not any(root.glob("general*.bat")):

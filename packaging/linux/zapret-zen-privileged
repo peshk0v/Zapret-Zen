@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""Привилегированный helper Zapret-Zen (запускается через pkexec).
+
+Подкоманды:
+
+* ``run [--log FILE] -- COMMAND...`` — поставить правила NFQUEUE и запустить
+  ``nfqws2``; при выходе/сигнале правила снимаются.
+* ``stop`` — удалить таблицу ``inet zapret_zen``.
+* ``write-hosts --source FILE`` — атомарно заменить ``/etc/hosts``.
+* ``status`` — код 0, если таблица правил активна.
+* ``serve-privileged --socket PATH --uid UID --parent-pid PID`` — долгоживущий воркер:
+  один раз ставит правила, держит ``nfqws2`` и принимает JSON-команды по
+  Unix-сокету. Пароль pkexec запрашивается только при его запуске.
+
+Скрипт не вызывает shell и не принимает произвольные команды: запускать
+разрешено только бинарник ``nfqws2``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pwd
+import shutil as _shutil
+import socket
+import struct
+import threading
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import NoReturn
+
+TABLE = "zapret_zen"
+DEFAULT_TCP = "80,443"
+DEFAULT_UDP = "443"
+DEFAULT_QNUM = "200"
+HOSTS_PATH = Path("/etc/hosts")
+HOSTS_BACKUP = Path("/etc/hosts.zapret-zen.bak")
+
+
+def _die(message: str, code: int = 1) -> NoReturn:
+    print(f"zapret-zen-privileged: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def _require_root() -> None:
+    if os.geteuid() != 0:
+        _die("must run as root (use pkexec)", 77)
+
+
+def _run(command: list[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        input=input_text,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _split_ports(value: str) -> list[str]:
+    ports: list[str] = []
+    for chunk in value.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        # nfqws2 принимает диапазоны через дефис; nft — тоже.
+        if chunk.isdigit() or ("-" in chunk and all(part.isdigit() for part in chunk.split("-", 1))):
+            ports.append(chunk)
+    return ports
+
+
+def _parse_engine_args(command: list[str]) -> tuple[list[str], list[str], str, Path | None]:
+    tcp: list[str] = []
+    udp: list[str] = []
+    qnum = DEFAULT_QNUM
+    bin_dir: Path | None = None
+    for arg in command[1:]:
+        lowered = arg.lower()
+        if lowered.startswith("--filter-tcp="):
+            tcp.extend(_split_ports(arg.split("=", 1)[1]))
+        elif lowered.startswith("--filter-udp="):
+            udp.extend(_split_ports(arg.split("=", 1)[1]))
+        elif lowered.startswith("--qnum="):
+            value = arg.split("=", 1)[1].strip()
+            if value.isdigit():
+                qnum = value
+    executable = Path(command[0])
+    if executable.parent.is_dir():
+        bin_dir = executable.parent
+    return tcp, udp, qnum, bin_dir
+
+
+def _nft_available() -> bool:
+    return _shutil.which("nft") is not None
+
+
+def _nft_table_active() -> bool:
+    if not _nft_available():
+        return False
+    return _run(["nft", "list", "table", "inet", TABLE]).returncode == 0
+
+
+def _queue_entries() -> set[int]:
+    entries: set[int] = set()
+    try:
+        for line in Path("/proc/net/netfilter/nfnetlink_queue").read_text(
+            encoding="utf-8", errors="ignore"
+        ).splitlines():
+            fields = line.split()
+            if fields and fields[0].isdigit():
+                entries.add(int(fields[0]))
+    except OSError:
+        pass
+    return entries
+
+
+def _nft_script(tcp: list[str], udp: list[str], qnum: str) -> str:
+    tcp_set = "{" + (",".join(sorted(set(tcp))) or DEFAULT_TCP) + "}"
+    udp_set = "{" + (",".join(sorted(set(udp))) or DEFAULT_UDP) + "}"
+    local = {
+        "ipv4": ("ip daddr", "ip saddr", "{10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,127.0.0.0/8}"),
+        "ipv6": ("ip6 daddr", "ip6 saddr", "{::1,fe80::/10}"),
+    }
+    post_lines: list[str] = []
+    pre_lines: list[str] = []
+    for proto, (dst, src, v4_set) in local.items():
+        local_set = v4_set if proto == "ipv4" else "{::1,fe80::/10}"
+        for port_set, key in ((tcp_set, "tcp"), (udp_set, "udp")):
+            post_lines.append(
+                f'        meta mark and 0x40000000 == 0 meta oifname != "lo" '
+                f'meta nfproto {proto} {dst} != {local_set} '
+                f'{key} dport {port_set} ct original packets 1-12 counter queue num {qnum} bypass'
+            )
+            pre_lines.append(
+                f'        meta mark and 0x40000000 == 0 meta iifname != "lo" '
+                f'meta nfproto {proto} {src} != {local_set} '
+                f'{key} sport {port_set} ct reply packets 1-12 counter queue num {qnum} bypass'
+            )
+    body = "\n".join(post_lines)
+    pre_body = "\n".join(pre_lines)
+    return f"""
+table inet {TABLE} {{
+    chain predefrag {{
+        type filter hook output priority -401; policy accept;
+        mark & 0x40000000 != 0x00000000 notrack
+    }}
+    chain post {{
+        type filter hook postrouting priority 101; policy accept;
+{body}
+    }}
+    chain pre {{
+        type filter hook prerouting priority -101; policy accept;
+{pre_body}
+    }}
+}}
+"""
+
+def _ensure_queue_module() -> None:
+    """nfnetlink_queue may not be autoloaded on every kernel."""
+    if Path("/proc/net/netfilter/nfnetlink_queue").exists():
+        return
+    _run(["modprobe", "nfnetlink_queue"])
+
+
+def apply_capture(tcp: list[str], udp: list[str], qnum: str) -> None:
+    _ensure_queue_module()
+    if not _nft_available():
+        raise RuntimeError("nftables is required (install the 'nftables' package)")
+    # Идемпотентно: старая таблица может отсутствовать.
+    _run(["nft", "delete", "table", "inet", TABLE])
+    result = _run(["nft", "-f", "-"], input_text=_nft_script(tcp, udp, qnum))
+    if result.returncode != 0:
+        raise RuntimeError(f"nft failed: {(result.stderr or result.stdout).strip()}")
+    # nfqws2 сбрасывает CAP_DAC_OVERRIDE — списки должны быть читаемы всем.
+    _run(["sysctl", "-w", "net.netfilter.nf_conntrack_tcp_be_liberal=1"])
+
+
+def teardown_capture() -> None:
+    if _nft_available():
+        _run(["nft", "delete", "table", "inet", TABLE])
+
+
+def _write_hosts_text(content: str) -> None:
+    if not HOSTS_BACKUP.exists():
+        try:
+            _shutil.copy2(HOSTS_PATH, HOSTS_BACKUP)
+        except OSError:
+            pass
+    fd, temp_name = tempfile.mkstemp(prefix=".hosts.zapret-zen.", dir=str(HOSTS_PATH.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(content)
+        os.chmod(temp_name, 0o644)
+        os.replace(temp_name, HOSTS_PATH)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
+
+def _write_hosts(source: Path) -> None:
+    if not source.is_file():
+        _die(f"hosts source not found: {source}")
+    _write_hosts_text(source.read_text(encoding="utf-8", errors="replace"))
+
+
+CACHE_ROOT = Path("/var/cache/zapret-zen")
+
+
+def _stage_runtime(command: list[str], active_root: Path) -> tuple[list[str], Path | None]:
+    """Скопировать активный runtime в /var/cache/zapret-zen с правами o+x.
+
+    nfqws2 сбрасывает CAP_DAC_OVERRIDE, поэтому файлы в домашнем каталоге
+    пользователя (часто 0700) ему недоступны. Копия в системном кэше с
+    каталогами 0755 и файлами 0644 решает это.
+    """
+    try:
+        if CACHE_ROOT in active_root.parents:
+            return command, None
+        CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+        os.chmod(CACHE_ROOT, 0o755)
+        destination = CACHE_ROOT / f"active-{os.getpid()}"
+        if destination.exists():
+            _shutil.rmtree(destination, ignore_errors=True)
+        _shutil.copytree(active_root, destination, symlinks=False)
+        for root, dirs, files in os.walk(destination):
+            os.chmod(root, 0o755)
+            for name in files:
+                path = Path(root) / name
+                mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                os.chmod(path, mode)
+        rewritten = [arg.replace(str(active_root), str(destination)) for arg in command]
+        return rewritten, destination
+    except OSError as error:
+        print(f"zapret-zen-privileged: runtime staging failed: {error}", file=sys.stderr)
+        return command, None
+
+
+def _engine_env(command: list[str]) -> dict[str, str]:
+    """Окружение nfqws2: bundled lib/ из runtime-пака."""
+    env = os.environ.copy()
+    try:
+        lib_dir = Path(command[0]).resolve().parent.parent / "lib"
+    except OSError:
+        return env
+    if lib_dir.is_dir():
+        previous = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = str(lib_dir) + (f":{previous}" if previous else "")
+    return env
+
+
+def _log_launch(
+    log_path: Path | None,
+    command: list[str],
+    tcp: list[str],
+    udp: list[str],
+    qnum: str,
+) -> None:
+    """Записать в лог то, что реально запускается.
+
+    nfqws2 не стартует, если nft отклонил правило, поэтому без этого блока
+    единственный видимый симптом — пустой лог движка.
+    """
+    if log_path is None:
+        return
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8", errors="replace") as stream:
+            stream.write(
+                f"[zapret-zen] helper launch qnum={qnum} "
+                f"tcp={','.join(tcp) or '-'} udp={','.join(udp) or '-'}\n"
+            )
+            stream.write(f"[zapret-zen] exec {' '.join(command)}\n")
+            for line in _nft_script(tcp, udp, qnum).splitlines():
+                stream.write(f"[zapret-zen] nft {line}\n")
+    except OSError:
+        return
+
+
+def _run_engine(
+    command: list[str],
+    log_path: Path | None,
+    capture_tcp: str = "",
+    capture_udp: str = "",
+) -> int:
+    if not command:
+        _die("run: empty command")
+    executable = Path(command[0])
+    if executable.name != "nfqws2":
+        _die(f"run: refusing to execute {executable.name!r}; only nfqws2 is allowed", 4)
+    if not executable.is_file():
+        _die(f"run: nfqws2 not found: {executable}", 5)
+    parsed_tcp, parsed_udp, qnum, bin_dir = _parse_engine_args(command)
+    tcp = _split_ports(capture_tcp) or parsed_tcp
+    udp = _split_ports(capture_udp) or parsed_udp
+    staged_root: Path | None = None
+    if bin_dir is not None and bin_dir.parent != bin_dir:
+        command, staged_root = _stage_runtime(command, bin_dir.parent)
+        bin_dir = Path(command[0]).parent
+    _log_launch(log_path, command, tcp, udp, qnum)
+    try:
+        apply_capture(tcp, udp, qnum)
+    except RuntimeError as error:
+        _die(str(error), 3)
+
+    log_stream = None
+    stdout = None
+    if log_path is not None:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_stream = log_path.open("a", encoding="utf-8", errors="replace")
+            stdout = log_stream
+        except OSError:
+            stdout = None
+    try:
+        child = subprocess.Popen(
+            command,
+            cwd=str(bin_dir) if bin_dir else None,
+            env=_engine_env(command),
+            stdout=stdout,
+            stderr=subprocess.STDOUT if stdout is not None else None,
+            start_new_session=True,
+        )
+    except OSError as error:
+        teardown_capture()
+        _die(f"run: failed to start nfqws2: {error}", 6)
+
+    def _terminate(_signum=None, _frame=None) -> None:
+        try:
+            os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+        except OSError:
+            pass
+
+    signal.signal(signal.SIGTERM, _terminate)
+    signal.signal(signal.SIGINT, _terminate)
+    try:
+        return child.wait()
+    finally:
+        if child.poll() is None:
+            _terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(child.pid), signal.SIGKILL)
+                except OSError:
+                    pass
+        teardown_capture()
+        if staged_root is not None:
+            _shutil.rmtree(staged_root, ignore_errors=True)
+        if log_stream is not None:
+            log_stream.close()
+
+
+
+class _EngineState:
+    """Состояние единственного nfqws2, которым управляет воркер."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.child: subprocess.Popen | None = None
+        self.staged_root: Path | None = None
+        self.log_stream = None
+        self.tcp: list[str] = []
+        self.udp: list[str] = []
+        self.qnum = DEFAULT_QNUM
+
+    def start(self, payload: dict) -> dict:
+        with self.lock:
+            self._stop_locked()
+            argv = payload.get("argv")
+            if not isinstance(argv, list) or not argv:
+                raise ValueError("start: argv is empty")
+            command = [str(item) for item in argv]
+            executable = Path(command[0])
+            if executable.name != "nfqws2":
+                raise ValueError("start: only nfqws2 may be executed")
+            if not executable.is_file():
+                raise FileNotFoundError(f"start: nfqws2 not found: {executable}")
+
+            parsed_tcp, parsed_udp, qnum, bin_dir = _parse_engine_args(command)
+            tcp = _split_ports(str(payload.get("capture_tcp") or "")) or parsed_tcp
+            udp = _split_ports(str(payload.get("capture_udp") or "")) or parsed_udp
+            self.tcp, self.udp, self.qnum = tcp, udp, qnum
+
+            if bin_dir is not None and bin_dir.parent != bin_dir:
+                command, self.staged_root = _stage_runtime(command, bin_dir.parent)
+                bin_dir = Path(command[0]).parent
+            try:
+                apply_capture(tcp, udp, qnum)
+            except Exception:
+                self._stop_locked()
+                raise
+
+            log_path = str(payload.get("log") or "").strip()
+            if log_path:
+                try:
+                    path = Path(log_path)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    self.log_stream = path.open("a", encoding="utf-8", errors="replace")
+                except OSError:
+                    self.log_stream = None
+            cwd = str(bin_dir) if bin_dir is not None else (str(payload.get("cwd") or "").strip() or None)
+            try:
+                self.child = subprocess.Popen(
+                    command,
+                    cwd=cwd,
+                    env=_engine_env(command),
+                    stdout=self.log_stream,
+                    stderr=subprocess.STDOUT if self.log_stream is not None else None,
+                    start_new_session=True,
+                )
+            except OSError:
+                self._stop_locked()
+                raise
+            return {"ok": True, "pid": self.child.pid}
+
+    def stop(self) -> dict:
+        with self.lock:
+            self._stop_locked()
+            return {"ok": True}
+
+    def status(self) -> dict:
+        with self.lock:
+            running = self.child is not None and self.child.poll() is None
+            return {
+                "ok": True,
+                "running": running,
+                "pid": self.child.pid if running and self.child is not None else 0,
+                "tcp": ",".join(self.tcp),
+                "udp": ",".join(self.udp),
+                "qnum": int(self.qnum) if str(self.qnum).isdigit() else 0,
+                "rules_active": _nft_table_active(),
+                "queue_bound": (int(self.qnum) in _queue_entries()) if str(self.qnum).isdigit() else False,
+            }
+
+    def _stop_locked(self) -> None:
+        child = self.child
+        if child is not None and child.poll() is None:
+            try:
+                os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+            except OSError:
+                pass
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(child.pid), signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+        self.child = None
+        teardown_capture()
+        if self.staged_root is not None:
+            _shutil.rmtree(self.staged_root, ignore_errors=True)
+            self.staged_root = None
+        if self.log_stream is not None:
+            try:
+                self.log_stream.close()
+            except OSError:
+                pass
+            self.log_stream = None
+
+
+def _peer_uid(connection: socket.socket) -> int | None:
+    try:
+        raw = connection.getsockopt(
+            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+        )
+        _pid, uid, _gid = struct.unpack("3i", raw)
+        return int(uid)
+    except OSError:
+        return None
+
+
+def _dispatch(state: _EngineState, request: dict) -> dict:
+    action = str(request.get("action") or "")
+    try:
+        if action == "ping":
+            return {"ok": True}
+        if action == "status":
+            return state.status()
+        if action == "start":
+            return state.start(request)
+        if action == "stop":
+            return state.stop()
+        if action == "write-hosts":
+            text = request.get("text")
+            if not isinstance(text, str):
+                raise ValueError("write-hosts: text is required")
+            if len(text.encode("utf-8")) > 2 * 1024 * 1024:
+                raise ValueError("write-hosts: content is too large")
+            _write_hosts_text(text)
+            return {"ok": True}
+        if action == "shutdown":
+            return {"ok": True}
+        return {"ok": False, "error": f"unknown action: {action}"}
+    except (ValueError, RuntimeError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def _serve(socket_path: str, uid: int, parent_pid: int) -> int:
+    _require_root()
+    path = Path(socket_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() or path.is_symlink():
+            path.unlink()
+    except OSError as error:
+        _die(f"serve: cannot prepare socket {path}: {error}", 70)
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old_umask = os.umask(0o077)
+    try:
+        server.bind(str(path))
+    except OSError as error:
+        os.umask(old_umask)
+        _die(f"serve: cannot bind {path}: {error}", 71)
+    finally:
+        os.umask(old_umask)
+    os.chmod(path, 0o600)
+    try:
+        gid = pwd.getpwuid(uid).pw_gid
+    except KeyError:
+        gid = uid
+    try:
+        os.chown(path, uid, gid)
+    except OSError as error:
+        _die(f"serve: cannot chown {path}: {error}", 72)
+    server.listen(16)
+    server.settimeout(0.5)
+
+    state = _EngineState()
+    stop_event = threading.Event()
+
+    def _shutdown(signum=None, frame=None) -> None:
+        state.stop()
+        stop_event.set()
+        try:
+            server.close()
+        except OSError:
+            pass
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
+    def _monitor_parent() -> None:
+        if parent_pid <= 0:
+            return
+        parent = Path(f"/proc/{parent_pid}")
+        while not stop_event.wait(1.0):
+            if not parent.exists():
+                _shutdown()
+                return
+
+    threading.Thread(target=_monitor_parent, name="zapret-zen-parent-monitor", daemon=True).start()
+    try:
+        while not stop_event.is_set():
+            try:
+                connection, _address = server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with connection:
+                if _peer_uid(connection) != uid:
+                    continue
+                request: dict = {}
+                try:
+                    stream = connection.makefile("rwb")
+                    line = stream.readline(4 * 1024 * 1024)
+                    if not line:
+                        continue
+                    request = json.loads(line.decode("utf-8", errors="replace"))
+                    if not isinstance(request, dict):
+                        continue
+                    reply = _dispatch(state, request)
+                    stream.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
+                    stream.flush()
+                except (OSError, ValueError):
+                    continue
+                if request.get("action") == "shutdown":
+                    state.stop()
+                    stop_event.set()
+    finally:
+        state.stop()
+        try:
+            server.close()
+        except OSError:
+            pass
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return 0
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="zapret-zen-privileged")
+    sub = parser.add_subparsers(dest="action", required=True)
+    run_parser = sub.add_parser("run")
+    run_parser.add_argument("--log", default="")
+    run_parser.add_argument("--capture-tcp", default="")
+    run_parser.add_argument("--capture-udp", default="")
+    run_parser.add_argument("command", nargs=argparse.REMAINDER)
+    sub.add_parser("stop")
+    sub.add_parser("status")
+    serve_parser = sub.add_parser("serve-privileged", aliases=["serve"])
+    serve_parser.add_argument("--socket", required=True)
+    serve_parser.add_argument("--uid", type=int, required=True)
+    serve_parser.add_argument("--parent-pid", type=int, default=0)
+    hosts_parser = sub.add_parser("write-hosts")
+    hosts_parser.add_argument("--source", required=True)
+    args = parser.parse_args(argv)
+
+    _require_root()
+
+    if args.action == "run":
+        command = list(args.command)
+        if command and command[0] == "--":
+            command = command[1:]
+        log_path = Path(args.log) if args.log else None
+        return _run_engine(command, log_path, args.capture_tcp, args.capture_udp)
+    if args.action in ("serve", "serve-privileged"):
+        return _serve(args.socket, args.uid, args.parent_pid)
+    if args.action == "stop":
+        teardown_capture()
+        return 0
+    if args.action == "status":
+        if not _nft_available():
+            return 1
+        return 0 if _run(["nft", "list", "table", "inet", TABLE]).returncode == 0 else 1
+    if args.action == "write-hosts":
+        _write_hosts(Path(args.source))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,265 @@
+"""Клиент единственного привилегированного воркера Zapret-Zen.
+
+Воркер — ``zapret-zen-privileged serve-privileged``, запущенный один раз через
+``pkexec``. Он держит Unix-сокет с правами ``0600`` и владельцем текущего
+пользователя. GUI общается с ним по построчному JSON, поэтому запуск,
+остановка и перебор стратегий не вызывают новых окон polkit.
+
+Сокет: ``/run/user/<uid>/zapret-zen-priv.sock`` (fallback
+``/tmp/zapret-zen-<uid>.sock``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import shutil
+import stat
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from zapret_zen.services import platform_compat as platform
+
+SOCKET_NAME = "zapret-zen-priv.sock"
+LOCK_SUFFIX = ".lock"
+_START_TIMEOUT = 90.0
+_CALL_TIMEOUT = 90.0
+_START_ENV_KEYS = (
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "QT_QPA_PLATFORM",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+)
+
+
+class DaemonUnavailable(RuntimeError):
+    """Воркер не запущен и поднять его не удалось."""
+
+
+def socket_path(uid: int | None = None) -> Path:
+    uid = os.getuid() if uid is None else uid
+    runtime_dir = Path(f"/run/user/{uid}")
+    if runtime_dir.is_dir():
+        return runtime_dir / SOCKET_NAME
+    return Path(f"/tmp/zapret-zen-{uid}.sock")
+
+
+def _log_path(uid: int) -> Path:
+    runtime_dir = Path(f"/run/user/{uid}")
+    if runtime_dir.is_dir():
+        return runtime_dir / "zapret-zen-priv.log"
+    return Path(f"/tmp/zapret-zen-{uid}.log")
+
+
+def _socket_is_ours(path: Path, uid: int) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISSOCK(info.st_mode):
+        return False
+    return info.st_uid == uid and (info.st_mode & 0o077) == 0
+
+
+def _connect(path: Path, timeout: float = 1.0) -> socket.socket | None:
+    if not _socket_is_ours(path, os.getuid()):
+        return None
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(str(path))
+    except OSError:
+        sock.close()
+        return None
+    return sock
+
+
+def _call(payload: dict[str, Any], timeout: float = _CALL_TIMEOUT) -> dict[str, Any]:
+    path = socket_path()
+    sock = _connect(path, timeout=timeout)
+    if sock is None:
+        raise DaemonUnavailable("привилегированный воркер не запущен")
+    try:
+        with sock:
+            stream = sock.makefile("rwb")
+            stream.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+            stream.flush()
+            line = stream.readline(4 * 1024 * 1024)
+    except OSError as error:
+        raise DaemonUnavailable(f"ошибка обмена с воркером: {error}") from error
+    if not line:
+        raise DaemonUnavailable("воркер закрыл соединение")
+    try:
+        reply = json.loads(line.decode("utf-8", errors="replace"))
+    except ValueError as error:
+        raise DaemonUnavailable(f"некорректный ответ воркера: {error}") from error
+    if not isinstance(reply, dict):
+        raise DaemonUnavailable("некорректный ответ воркера")
+    if not reply.get("ok", False):
+        raise DaemonUnavailable(str(reply.get("error") or "воркер отклонил команду"))
+    return reply
+
+
+def ping() -> bool:
+    try:
+        _call({"action": "ping"}, timeout=2.0)
+        return True
+    except Exception:
+        return False
+
+
+def _launch_command(helper: Path, uid: int, parent_pid: int) -> list[str]:
+    command = [
+        str(helper),
+        "serve-privileged",
+        "--socket",
+        str(socket_path(uid)),
+        "--uid",
+        str(uid),
+        "--parent-pid",
+        str(parent_pid),
+    ]
+    if platform.is_privileged():
+        return command
+    pkexec = shutil.which("pkexec")
+    if pkexec is None:
+        raise DaemonUnavailable("pkexec не найден")
+    return [pkexec, *command]
+
+
+def ensure_started(*, force: bool = False) -> bool:
+    """Поднять воркер один раз; повторные вызовы не показывают пароль."""
+    if not platform.IS_LINUX:
+        return False
+    if not force and ping():
+        return True
+    helper = platform.find_privileged_helper()
+    if helper is None:
+        return False
+    uid = os.getuid()
+    path = socket_path(uid)
+    lock_path = path.with_name(path.name + LOCK_SUFFIX)
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        lock_fd = -1
+
+    import fcntl
+
+    try:
+        if lock_fd >= 0:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        if ping():
+            return True
+        if path.exists() or path.is_symlink():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        command = _launch_command(helper, uid, os.getpid())
+        env = {key: os.environ[key] for key in _START_ENV_KEYS if key in os.environ}
+        env.setdefault("PATH", os.environ.get("PATH", "/usr/bin:/bin"))
+        try:
+            process = subprocess.Popen(
+                command,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError:
+            return False
+        threading.Thread(
+            target=process.wait,
+            name="zapret-zen-privileged-reaper",
+            daemon=True,
+        ).start()
+        deadline = time.monotonic() + _START_TIMEOUT
+        while time.monotonic() < deadline:
+            if ping():
+                return True
+            if process.poll() is not None:
+                return False
+            time.sleep(0.25)
+        return False
+    finally:
+        if lock_fd >= 0:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+            except OSError:
+                pass
+
+
+def start_engine(
+    argv: list[str],
+    *,
+    capture_tcp: str = "",
+    capture_udp: str = "",
+    cwd: str | Path | None = None,
+    log_path: str | Path | None = None,
+) -> dict[str, Any]:
+    ensure_started()
+    return _call(
+        {
+            "action": "start",
+            "argv": [str(item) for item in argv],
+            "capture_tcp": capture_tcp,
+            "capture_udp": capture_udp,
+            "cwd": str(cwd) if cwd is not None else "",
+            "log": str(log_path) if log_path is not None else "",
+        },
+        timeout=_CALL_TIMEOUT,
+    )
+
+
+def stop_engine() -> bool:
+    if not ping():
+        return False
+    try:
+        _call({"action": "stop"})
+        return True
+    except DaemonUnavailable:
+        return False
+
+
+def engine_status() -> dict[str, Any] | None:
+    try:
+        return _call({"action": "status"}, timeout=2.0)
+    except DaemonUnavailable:
+        return None
+
+
+def write_hosts(text: str) -> bool:
+    if not ping():
+        return False
+    try:
+        _call({"action": "write-hosts", "text": text})
+        return True
+    except DaemonUnavailable:
+        return False
+
+
+def shutdown() -> None:
+    if not ping():
+        return
+    try:
+        _call({"action": "shutdown"}, timeout=5.0)
+    except DaemonUnavailable:
+        pass

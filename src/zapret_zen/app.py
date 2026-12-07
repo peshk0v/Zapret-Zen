@@ -190,6 +190,8 @@ def _self_heal_windows_install() -> None:
 
 def _is_admin_windows() -> bool:
     if not sys.platform.startswith("win"):
+        # На Linux GUI намеренно работает от пользователя: привилегии на
+        # nfqws2/nftables выдаёт polkit по требованию, а не весь интерфейс.
         return True
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -198,6 +200,8 @@ def _is_admin_windows() -> bool:
 
 
 def _ensure_admin_windows(argv: list[str]) -> int:
+    if not sys.platform.startswith("win"):
+        return 0
     if _is_admin_windows():
         return 0
 
@@ -440,6 +444,8 @@ def _run_inner(argv: list[str] | None = None) -> int:
         app = QApplication(sys.argv)
         app.setApplicationName("Zapret-Zen")
         app.setOrganizationName("ZapretZen")
+        if not sys.platform.startswith("win") and hasattr(app, "setDesktopFileName"):
+            app.setDesktopFileName("zapret-zen")
         app.setQuitOnLastWindowClosed(False)
         _startup_trace("run: diagnose-window bootstrap")
         from zapret_zen.bootstrap import bootstrap_application
@@ -457,7 +463,7 @@ def _run_inner(argv: list[str] | None = None) -> int:
         _startup_trace("run: diagnose-window MainWindow created")
         window.show()
         window.raise_()
-        target = Path(os.environ.get("TEMP", ".")) / "zapret_zen_window_diagnose.txt"
+        target = Path(tempfile.gettempdir()) / "zapret_zen_window_diagnose.txt"
         _startup_trace("run: diagnose-window first pass (immediate)")
         try:
             run_diagnose(app, window, output=target)
@@ -537,6 +543,8 @@ def _run_inner(argv: list[str] | None = None) -> int:
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Zapret-Zen")
     app.setOrganizationName("ZapretZen")
+    if not sys.platform.startswith("win") and hasattr(app, "setDesktopFileName"):
+        app.setDesktopFileName("zapret-zen")
     app_icon = _load_app_icon()
     _startup_trace(f"run: app_icon loaded={app_icon is not None}")
     if app_icon is not None:
@@ -607,11 +615,27 @@ def _run_inner(argv: list[str] | None = None) -> int:
                 app._single_instance_window = window  # type: ignore[attr-defined]
 
             def _cleanup_before_quit() -> None:
+                def _stop_runtime() -> None:
+                    try:
+                        if context.backend is not None:
+                            context.backend.request_shutdown_background()
+                        else:
+                            context.processes.stop_all()
+                    except Exception:
+                        pass
+                    try:
+                        from zapret_zen.services import privileged_daemon
+
+                        privileged_daemon.shutdown()
+                    except Exception:
+                        pass
+
                 try:
-                    if context.backend is not None:
-                        context.backend.request_shutdown_background()
-                    else:
-                        threading.Thread(target=context.processes.stop_all, daemon=True).start()
+                    threading.Thread(
+                        target=_stop_runtime,
+                        name="zapret-zen-runtime-shutdown",
+                        daemon=True,
+                    ).start()
                 except Exception:
                     pass
                 if server is not None:
@@ -629,6 +653,21 @@ def _run_inner(argv: list[str] | None = None) -> int:
                 _startup_trace("finish_bootstrap: show window")
                 window.show()
             _startup_trace("finish_bootstrap: after window visible call")
+
+            def _ensure_privileged_daemon() -> None:
+                try:
+                    from zapret_zen.services import privileged_daemon
+
+                    started = privileged_daemon.ensure_started()
+                    _startup_trace(f"privileged daemon: started={started}")
+                except Exception as error:
+                    _startup_trace(f"privileged daemon failed: {error!r}")
+
+            threading.Thread(
+                target=_ensure_privileged_daemon,
+                name="zapret-zen-privileged-start",
+                daemon=True,
+            ).start()
 
             def _confirm_update_launch_healthy() -> None:
                 try:

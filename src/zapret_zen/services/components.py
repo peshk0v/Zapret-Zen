@@ -21,6 +21,9 @@ from typing import Any, Callable
 from zapret_zen.domain import ComponentDefinition, ComponentState
 from zapret_zen.runtime_env import is_packaged_runtime
 from zapret_zen.services import core_bridge
+from zapret_zen.services import platform_compat as platform
+from zapret_zen.services import privileged_daemon
+from zapret_zen.services.tg_supervisor import TgProxySupervisor, TgProxySupervisorError
 from zapret_zen.services.github_network import GitHubNetworkClient, is_recoverable_github_error
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.process_compat import decode_process_output
@@ -192,25 +195,24 @@ class ProcessManager:
         self._process_lock = threading.RLock()
         self._states: dict[str, ComponentState] = {}
         self._current_zapret_runtime: Path | None = None
+        self._linux_capture_tcp = ""
+        self._linux_capture_udp = ""
         self._state_cache: list[ComponentState] = []
         self._state_cache_at = 0.0
         self._hub_runtime_token = secrets.token_urlsafe(24)
         self._log_streams: dict[str, Any] = {}
         self._telegram_proxy_launch_info: dict[str, Any] | None = None
+        self._tg_supervisor: TgProxySupervisor | None = None
+        self._tg_supervisor_signature: tuple[Any, ...] | None = None
         self._diagnostic_runtime_override = False
         self._diagnostic_youtube_ws_mode = ""
         self._youtube_ws_mode_explicit = False
         self._job = _WindowsJob() if sys.platform.startswith("win") else None
         self.github = GitHubNetworkClient(logging, recovery_runner=self.with_github_connectivity_recovery)
-        self._creationflags = 0
-        self._startupinfo: subprocess.STARTUPINFO | None = None
+        self._popen_kwargs = platform.popen_platform_kwargs()
+        self._creationflags = int(self._popen_kwargs.get("creationflags", 0) or 0)
+        self._startupinfo = self._popen_kwargs.get("startupinfo")
         self._app_started_services: set[str] = set()
-        if sys.platform.startswith("win"):
-            self._creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-            startup = subprocess.STARTUPINFO()
-            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startup.wShowWindow = 0
-            self._startupinfo = startup
 
         self.vpn_detector = VpnDetector(logging)
         self.runtime_builder = ZapretRuntimeBuilder(storage, logging, settings)
@@ -250,8 +252,63 @@ class ProcessManager:
         )
 
     def _tg_worker_alive(self) -> bool:
+        if self._tg_supervisor is not None:
+            status = self._tg_supervisor.status()
+            if status is not None:
+                return str(status.get("status") or "") == "running"
+            self._tg_supervisor = None
         worker = self._processes.get("tg-ws-proxy")
         return worker is not None and worker.poll() is None
+
+    @staticmethod
+    def _tg_settings_signature(settings) -> tuple[Any, ...]:
+        return (
+            str(settings.tg_proxy_host),
+            int(settings.tg_proxy_port),
+            str(settings.tg_proxy_secret),
+            str(settings.tg_proxy_dc_ip),
+            bool(settings.tg_proxy_cfproxy_enabled),
+            bool(settings.tg_proxy_cfproxy_priority),
+            str(settings.tg_proxy_cfproxy_domain),
+            str(settings.tg_proxy_fake_tls_domain),
+            int(settings.tg_proxy_buf_kb),
+            int(settings.tg_proxy_pool_size),
+        )
+
+    def _tg_supervisor_client(self, settings=None) -> TgProxySupervisor | None:
+        signature = self._tg_settings_signature(settings) if settings is not None else None
+        if self._tg_supervisor is not None:
+            if (
+                self._tg_supervisor.available
+                and (signature is None or signature == self._tg_supervisor_signature)
+            ):
+                return self._tg_supervisor
+            self._tg_supervisor.shutdown()
+            self._tg_supervisor = None
+            self._tg_supervisor_signature = None
+        try:
+            self._tg_supervisor = TgProxySupervisor.try_create(self.storage.paths)
+        except Exception as error:
+            self.logging.log("warning", "Rust TG supervisor unavailable", error=str(error))
+            self._tg_supervisor = None
+            return None
+        self._tg_supervisor_signature = signature
+        return self._tg_supervisor
+
+    def _after_tg_proxy_ready(self, settings, secret: str) -> None:
+        signature = (
+            f"{settings.tg_proxy_host}:{int(settings.tg_proxy_port)}:{secret}:"
+            f"{settings.tg_proxy_dc_ip}:{settings.tg_proxy_cfproxy_enabled}:"
+            f"{settings.tg_proxy_cfproxy_priority}:{settings.tg_proxy_cfproxy_domain}:"
+            f"{settings.tg_proxy_fake_tls_domain}:{settings.tg_proxy_buf_kb}:{settings.tg_proxy_pool_size}"
+        )
+        if settings.tg_proxy_link_prompt_signature != signature:
+            self._ensure_telegram_and_open_proxy_link(
+                host=settings.tg_proxy_host,
+                port=int(settings.tg_proxy_port),
+                secret=secret,
+            )
+            self.settings.update(tg_proxy_link_prompt_signature=signature)
 
     def list_components(self) -> list[ComponentDefinition]:
         raw_items = self.storage.read_json(self.storage.paths.data_dir / "components.json", default=[])
@@ -269,7 +326,12 @@ class ProcessManager:
             bundle_id = bundle["id"]
             bundle_title = bundle["title"]
             root = bundle["path"]
-            for script in sorted(root.glob("*.bat")):
+            scripts = [
+                script
+                for pattern in ("*.bat", "*.sh", "*.conf")
+                for script in root.glob(pattern)
+            ]
+            for script in sorted(scripts, key=lambda item: item.name.lower()):
                 name = script.name.lower()
                 if name.startswith("service"):
                     continue
@@ -283,6 +345,29 @@ class ProcessManager:
                         "path": str(script),
                     }
                 )
+        if platform.IS_LINUX:
+            # nfqws2 умеет исполнять стратегии zapret2, поэтому даём выбрать
+            # варианты из Windows-пака: их аргументы переводит Rust dialect.
+            windows_root = self.storage.paths.runtime_dir / "zapret-discord-youtube"
+            if windows_root.is_dir() and windows_root != self.storage.paths.runtime_dir / platform.RUNTIME_PACK:
+                scripts = [
+                    script
+                    for pattern in ("*.bat", "*.sh", "*.conf")
+                    for script in windows_root.glob(pattern)
+                ]
+                for script in sorted(scripts, key=lambda item: item.name.lower()):
+                    name = script.name.lower()
+                    if name.startswith("service"):
+                        continue
+                    options.append(
+                        {
+                            "id": f"windows-strategies|{script.name}",
+                            "name": script.name,
+                            "bundle": "Zapret 2 (Windows strategies)",
+                            "bundle_id": "windows-strategies",
+                            "path": str(script),
+                        }
+                    )
         return sorted(options, key=self._general_option_sort_key)
 
     def prompt_telegram_proxy_link(self) -> None:
@@ -415,8 +500,7 @@ class ProcessManager:
         process = subprocess.Popen(
             component.command,
             text=True,
-            creationflags=self._creationflags,
-            startupinfo=self._startupinfo,
+            **self._popen_kwargs,
         )
         if self._job:
             self._job.assign_pid(process.pid)
@@ -444,13 +528,28 @@ class ProcessManager:
             state.status = "stopped" if not self._zapret_process_running() else "running"
             state.pid = None
             if state.status != "stopped":
-                state.last_error = "Failed to stop winws2.exe"
+                state.last_error = "Failed to stop the zapret engine"
             self._states[component_id] = state
             self.logging.log("info", "Zapret stopped")
             self._invalidate_state_cache()
             return state
 
         if component_id == "tg-ws-proxy":
+            if self._tg_supervisor is not None:
+                try:
+                    self._tg_supervisor.stop()
+                except TgProxySupervisorError as error:
+                    self.logging.log("warning", "Rust TG supervisor stop failed", error=str(error))
+                self._processes.pop(component_id, None)
+                self._kill_image("TgWsProxy_windows.exe")
+                self._kill_image("tg-ws-proxy-rs")
+                self._close_source_log_stream("tg-ws-proxy")
+                state.status = "stopped"
+                state.pid = None
+                self._states[component_id] = state
+                self.logging.log("info", "TG WS Proxy stopped")
+                self._invalidate_state_cache()
+                return state
             process = self._processes.get(component_id)
             if process and process.poll() is None:
                 process.terminate()
@@ -466,6 +565,7 @@ class ProcessManager:
                 self._run_quiet(["taskkill", "/PID", str(process.pid), "/F"])
             self._processes.pop(component_id, None)
             self._kill_image("TgWsProxy_windows.exe")
+            self._kill_image("tg-ws-proxy-rs")
             self._close_source_log_stream("tg-ws-proxy")
             state.status = "stopped"
             state.pid = None
@@ -536,6 +636,10 @@ class ProcessManager:
 
     def stop_all(self) -> list[ComponentState]:
         stopped = [self.stop_component(component.id) for component in self.list_components()]
+        if self._tg_supervisor is not None:
+            self._tg_supervisor.shutdown()
+            self._tg_supervisor = None
+            self._tg_supervisor_signature = None
         self._cleanup_merged_runtime()
         return stopped
 
@@ -591,10 +695,19 @@ class ProcessManager:
             if not active_script.exists():
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
             if not (bin_dir / WINWS2_EXE).exists():
-                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / WINWS2_EXE}")
+                raise FileNotFoundError(f"{WINWS2_EXE} was not materialized: {bin_dir / WINWS2_EXE}")
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            if platform.IS_LINUX:
+                self.logging.log(
+                    "info",
+                    "Linux zapret launch",
+                    executable=zapret2_command[0] if zapret2_command else "",
+                    argv=zapret2_command[1:],
+                    capture_tcp=self._linux_capture_tcp,
+                    capture_udp=self._linux_capture_udp,
+                )
             if not zapret2_command:
                 state = ComponentState(
                     component_id=component_id,
@@ -604,37 +717,49 @@ class ProcessManager:
                 self._states[component_id] = state
                 self.logging.log("error", "Zapret command parse failed", script=str(active_script))
                 return state
-            process = subprocess.Popen(
-                zapret2_command,
-                cwd=str(bin_dir),
-                creationflags=self._creationflags,
-                startupinfo=self._startupinfo,
-                stdout=self._open_source_log_stream("zapret"),
-                stderr=subprocess.STDOUT,
-            )
-            if self._job:
-                self._job.assign_pid(process.pid)
-            self._processes[component_id] = process
-            running = False
-            for _ in range(24):
-                if self._zapret_process_running():
-                    running = True
-                    break
-                time.sleep(0.25)
+            process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
+            if process is not None:
+                self._processes[component_id] = process
+            # Linux: nfqws2 уже запущен воркером, ждём привязку к NFQUEUE.
+            attempts = 24 if platform.IS_WINDOWS else 120
+            delay = 0.25 if platform.IS_WINDOWS else 0.5
+            running = self._await_engine_ready(process, attempts, delay)
             if running:
                 try:
                     (active_root / ".driver_path_in_use").write_text(datetime.utcnow().isoformat(), encoding="utf-8")
                 except Exception:
                     pass
                 self._track_active_driver_services()
-                state = ComponentState(component_id=component_id, status="running", pid=process.pid)
+                state = ComponentState(component_id=component_id, status="running", pid=engine_pid)
+                engine_status = privileged_daemon.engine_status() if process is None else None
+                if engine_status:
+                    self.logging.log(
+                        "info",
+                        "Linux engine status",
+                        qnum=engine_status.get("qnum"),
+                        tcp=engine_status.get("tcp"),
+                        udp=engine_status.get("udp"),
+                        rules_active=engine_status.get("rules_active"),
+                        queue_bound=engine_status.get("queue_bound"),
+                    )
+                    if not engine_status.get("rules_active"):
+                        self.logging.log("warning", "nftables capture rules are not active")
+                    if not engine_status.get("queue_bound"):
+                        self.logging.log(
+                            "warning",
+                            "nfqws2 is running but not bound to its NFQUEUE",
+                            qnum=engine_status.get("qnum"),
+                        )
                 self.logging.log("info", "Zapret started", script=str(active_script), command=zapret2_command[0])
             else:
                 self._close_source_log_stream("zapret")
                 log_hint = self._recent_source_log_error("zapret")
                 error_message = log_hint or "winws2 did not start. Run app as Administrator and check antivirus exclusions for WinDivert."
                 if not log_hint:
-                    started_then_exited = self._check_log_hint("zapret", ("windivert", "capture is started"))
+                    started_then_exited = self._check_log_hint(
+                        "zapret",
+                        ("windivert", "capture is started", "queue", "qnum", "nfqueue"),
+                    )
                     if started_then_exited:
                         error_message = "winws2 started but exited immediately. This script may not target the tested sites."
                 state = ComponentState(
@@ -644,11 +769,16 @@ class ProcessManager:
                 )
                 self.logging.log("error", "Zapret failed to start", script=str(active_script), error=error_message)
         except OSError as error:
-            if getattr(error, "winerror", 0) == 740:
+            needs_privileges = getattr(error, "winerror", 0) == 740 or isinstance(error, PermissionError)
+            if needs_privileges:
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
-                    last_error="Administrator rights are required for winws2/WinDivert.",
+                    last_error=(
+                        "Administrator rights are required for winws2/WinDivert."
+                        if platform.IS_WINDOWS
+                        else f"Привилегированный воркер недоступен: {error}"
+                    ),
                 )
                 self.logging.log("error", "Zapret start failed: admin required")
             else:
@@ -723,10 +853,19 @@ class ProcessManager:
             if not active_script.exists():
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
             if not (bin_dir / WINWS2_EXE).exists():
-                raise FileNotFoundError(f"winws2.exe was not materialized: {bin_dir / WINWS2_EXE}")
+                raise FileNotFoundError(f"{WINWS2_EXE} was not materialized: {bin_dir / WINWS2_EXE}")
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            if platform.IS_LINUX:
+                self.logging.log(
+                    "info",
+                    "Linux zapret launch",
+                    executable=zapret2_command[0] if zapret2_command else "",
+                    argv=zapret2_command[1:],
+                    capture_tcp=self._linux_capture_tcp,
+                    capture_udp=self._linux_capture_udp,
+                )
             if not zapret2_command:
                 state = ComponentState(
                     component_id=component_id,
@@ -735,41 +874,35 @@ class ProcessManager:
                 )
                 self._states[component_id] = state
                 return state
-            process = subprocess.Popen(
-                zapret2_command,
-                cwd=str(bin_dir),
-                creationflags=self._creationflags,
-                startupinfo=self._startupinfo,
-                stdout=self._open_source_log_stream("zapret"),
-                stderr=subprocess.STDOUT,
-            )
-            if self._job:
-                self._job.assign_pid(process.pid)
-            self._processes[component_id] = process
-            running = False
-            for _ in range(10):
-                if self._zapret_process_running():
-                    running = True
-                    break
-                time.sleep(0.2)
+            process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
+            if process is not None:
+                self._processes[component_id] = process
+            attempts = 10 if platform.IS_WINDOWS else 40
+            delay = 0.2 if platform.IS_WINDOWS else 0.5
+            running = self._await_engine_ready(process, attempts, delay)
             if running:
                 try:
                     (active_root / ".driver_path_in_use").write_text(datetime.utcnow().isoformat(), encoding="utf-8")
                 except Exception:
                     pass
                 self._track_active_driver_services()
-                state = ComponentState(component_id=component_id, status="running", pid=process.pid)
+                state = ComponentState(component_id=component_id, status="running", pid=engine_pid)
             else:
                 self._close_source_log_stream("zapret")
                 log_hint = self._recent_source_log_error("zapret")
                 error_message = log_hint or "winws2 did not start."
                 state = ComponentState(component_id=component_id, status="error", last_error=error_message)
         except OSError as error:
-            if getattr(error, "winerror", 0) == 740:
+            needs_privileges = getattr(error, "winerror", 0) == 740 or isinstance(error, PermissionError)
+            if needs_privileges:
                 state = ComponentState(
                     component_id=component_id,
                     status="error",
-                    last_error="Administrator rights are required for winws2/WinDivert.",
+                    last_error=(
+                        "Administrator rights are required for winws2/WinDivert."
+                        if platform.IS_WINDOWS
+                        else f"Привилегированный воркер недоступен: {error}"
+                    ),
                 )
             else:
                 state = ComponentState(component_id=component_id, status="error", last_error=str(error))
@@ -793,18 +926,160 @@ class ProcessManager:
         self._states[component_id] = state
         return state
 
+    def _spawn_zapret_engine(self, command: list[str], bin_dir: Path):
+        """Запустить nfqws2 через единый воркер или напрямую (fallback)."""
+        command = self._ensure_engine_qnum(command)
+        if platform.IS_LINUX:
+            if not self._linux_capture_tcp and not self._linux_capture_udp:
+                self._capture_from_engine_args(command)
+            try:
+                reply = privileged_daemon.start_engine(
+                    command,
+                    capture_tcp=self._linux_capture_tcp,
+                    capture_udp=self._linux_capture_udp,
+                    cwd=bin_dir,
+                    log_path=self.logging.source_log_path("zapret"),
+                )
+            except privileged_daemon.DaemonUnavailable as error:
+                raise PermissionError(str(error)) from error
+            pid = int(reply.get("pid") or 0)
+            return None, pid or None
+        process = subprocess.Popen(
+            self._engine_launch_command(command),
+            cwd=str(bin_dir),
+            **self._popen_kwargs,
+            stdout=self._open_source_log_stream("zapret"),
+            stderr=subprocess.STDOUT,
+        )
+        if self._job:
+            self._job.assign_pid(process.pid)
+        return process, process.pid
+
+    def _engine_launch_command(self, command: list[str]) -> list[str]:
+        """Linux: nfqws2 запускается через polkit-helper с правами root.
+
+        Windows и уже привилегированный процесс запускают движок напрямую.
+        """
+        if platform.IS_WINDOWS:
+            return list(command)
+        wrapped = platform.wrap_privileged(
+            command,
+            capture_tcp=self._linux_capture_tcp,
+            capture_udp=self._linux_capture_udp,
+        )
+        if wrapped is None:
+            raise PermissionError(
+                "Нет прав на nfqws2/nftables и не найден pkexec. "
+                "Установите polkit и zapret-zen-privileged."
+            )
+        return wrapped
+
+    def _remember_linux_capture(self, capture: Any) -> None:
+        if not platform.IS_LINUX or not isinstance(capture, dict):
+            return
+
+        def _format(ranges: Any) -> str:
+            parts: list[str] = []
+            for item in list(ranges or []):
+                try:
+                    start, end = int(item[0]), int(item[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                parts.append(str(start) if start == end else f"{start}-{end}")
+            return ",".join(parts)
+
+        self._linux_capture_tcp = _format(
+            [*list(capture.get("tcp_out") or []), *list(capture.get("tcp_in") or [])]
+        )
+        self._linux_capture_udp = _format(
+            [*list(capture.get("udp_out") or []), *list(capture.get("udp_in") or [])]
+        )
+
+    def _allocate_linux_qnum(self) -> int:
+        """Свободный номер NFQUEUE (200–299), как в Rust-supervisor."""
+        used: set[int] = set()
+        try:
+            for line in Path("/proc/net/netfilter/nfnetlink_queue").read_text(
+                encoding="utf-8", errors="ignore"
+            ).splitlines():
+                fields = line.split()
+                if fields and fields[0].isdigit():
+                    used.add(int(fields[0]))
+        except OSError:
+            pass
+        for qnum in range(200, 300):
+            if qnum not in used:
+                return qnum
+        return 200
+
+    def _capture_from_engine_args(self, argv: list[str]) -> None:
+        tcp: list[str] = []
+        udp: list[str] = []
+        for arg in argv:
+            lowered = arg.lower()
+            if lowered.startswith("--filter-tcp="):
+                tcp.extend(part for part in arg.split("=", 1)[1].split(",") if part)
+            elif lowered.startswith("--filter-udp="):
+                udp.extend(part for part in arg.split("=", 1)[1].split(",") if part)
+        if tcp:
+            self._linux_capture_tcp = ",".join(dict.fromkeys(tcp))
+        if udp:
+            self._linux_capture_udp = ",".join(dict.fromkeys(udp))
+
+    def _ensure_engine_qnum(self, command: list[str]) -> list[str]:
+        """nfqws2 обязан слушать ту же очередь, что и nftables."""
+        if not platform.IS_LINUX or not command:
+            return command
+        if any(arg.startswith("--qnum=") for arg in command[1:]):
+            return command
+        command.insert(1, f"--qnum={self._allocate_linux_qnum()}")
+        return command
+
+    def _linuxify_engine_args(self, argv: list[str]) -> list[str]:
+        """Перевести winws2-флаги в nfqws2, когда Rust-ядро недоступно."""
+        if not platform.IS_LINUX:
+            return list(argv)
+        result: list[str] = []
+        for arg in argv:
+            lowered = arg.lower()
+            if lowered.startswith("--wf-tcp-"):
+                result.append("--filter-tcp=" + arg.split("=", 1)[-1])
+                continue
+            if lowered.startswith("--wf-udp-"):
+                result.append("--filter-udp=" + arg.split("=", 1)[-1])
+                continue
+            if lowered.startswith("--wf-"):
+                # WinDivert-специфичные фильтры nfqws2 не понимает.
+                continue
+            if "\\" in arg:
+                result.append(arg.replace("\\", "/"))
+            else:
+                result.append(arg)
+        return result
+
     def _extract_zapret2_command(self, script_path: Path, bin_dir: Path, lists_dir: Path) -> list[str]:
+        options = {
+            "script_path": str(script_path),
+            "bin_dir": str(bin_dir),
+            "lists_dir": str(lists_dir),
+            "include_service_extensions": False,
+            "apply_vpn_priority": False,
+        }
+        if platform.IS_LINUX:
+            qnum = self._allocate_linux_qnum()
+            options.update(
+                {
+                    "nfqws2_path": str(bin_dir / WINWS2_EXE),
+                    "executable": str(bin_dir / WINWS2_EXE),
+                    "qnum": qnum,
+                }
+            )
         plan = self._rust_command_plan(
             script_name=script_path.name,
-            options={
-                "script_path": str(script_path),
-                "bin_dir": str(bin_dir),
-                "lists_dir": str(lists_dir),
-                "include_service_extensions": False,
-                "apply_vpn_priority": False,
-            },
+            options=options,
         )
         if plan is not None and plan.get("argv"):
+            self._remember_linux_capture(plan.get("capture"))
             executable = Path(str(plan.get("executable", "")))
             if executable.exists():
                 return [str(executable), *[str(arg) for arg in plan["argv"]]]
@@ -816,7 +1091,12 @@ class ProcessManager:
         executable = bin_dir / WINWS2_EXE
         if not executable.exists():
             return []
-        return [str(executable), *strategy.argv]
+        fallback_argv = self._linuxify_engine_args(strategy.argv)
+        if platform.IS_LINUX:
+            self._capture_from_engine_args(fallback_argv)
+            if not any(arg.startswith("--qnum=") for arg in fallback_argv):
+                fallback_argv.insert(0, f"--qnum={self._allocate_linux_qnum()}")
+        return [str(executable), *fallback_argv]
 
     def _rust_command_plan(self, *, script_name: str, options: dict[str, Any]) -> dict[str, Any] | None:
         """Windows command plan from the native core, or ``None`` to fall back."""
@@ -826,7 +1106,7 @@ class ProcessManager:
             core_bridge.serialize_paths(self.storage.paths),
             core_bridge.serialize_settings(self.settings.get()),
             script_name,
-            "windows",
+            "windows" if platform.IS_WINDOWS else "linux",
             json.dumps(options, ensure_ascii=False),
         )
         if not payload:
@@ -1037,7 +1317,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             ],
             capture_output=True,
             check=False,
-            creationflags=self._creationflags,
+            **self._popen_kwargs,
             startupinfo=startup,
         )
         stderr = decode_process_output(proc.stderr)
@@ -1228,6 +1508,45 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 self.logging.log("warning", "Failed to apply youtube ws mode", root=str(root), error=str(error))
         return mode
 
+    def _resolve_tg_proxy_rs_binary(self) -> Path | None:
+        """Найти бинарник tg-ws-proxy-rs (bundle, AUR, PATH)."""
+        names = ["tg-ws-proxy-rs.exe", "tg-ws-proxy-rs"] if platform.IS_WINDOWS else ["tg-ws-proxy-rs"]
+        roots = [
+            self.storage.paths.install_root,
+            self.storage.paths.runtime_dir,
+            self.storage.paths.runtime_dir / "tg-ws-proxy",
+            self.storage.paths.install_root / "runtime",
+        ]
+        for root in roots:
+            for name in names:
+                candidate = root / name
+                if candidate.is_file():
+                    return candidate
+        for name in names:
+            found = shutil.which(name)
+            if found:
+                return Path(found)
+        return None
+
+    def _tg_proxy_rs_command(self, binary: Path, settings, secret: str) -> tuple[list[str], str] | None:
+        """Собрать argv через Rust-ядро (``tg_proxy_argv_json``)."""
+        if not core_bridge.enabled():
+            return None
+        payload = core_bridge.tg_proxy_argv_json(
+            core_bridge.serialize_settings(settings),
+            str(self.storage.paths.logs_dir / "tg-ws-proxy-rs.log"),
+        )
+        if not payload:
+            return None
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("args"), list):
+            return None
+        normalized = str(data.get("secret") or secret)
+        return [str(binary), *[str(item) for item in data["args"]]], normalized
+
     def _start_tg_ws_proxy(self, component_id: str) -> ComponentState:
         # всегда перезапускаем, чтобы не было конфликтов со сторонними процессами
         self.stop_component(component_id)
@@ -1240,28 +1559,69 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             secret = secrets.token_hex(16)
         if secret != settings.tg_proxy_secret:
             settings = self.settings.update(tg_proxy_secret=secret)
+        supervisor = self._tg_supervisor_client(settings)
+        if supervisor is not None and self._resolve_tg_proxy_rs_binary() is not None:
+            try:
+                state_data = supervisor.start()
+            except TgProxySupervisorError as error:
+                self.logging.log("warning", "Rust TG supervisor start failed", error=str(error))
+                self._tg_supervisor = None
+            else:
+                pid = int(state_data.get("pid") or 0)
+                if str(state_data.get("status") or "") == "running" or pid:
+                    self._processes.pop(component_id, None)
+                    state = ComponentState(component_id=component_id, status="running", pid=pid or None)
+                    self._states[component_id] = state
+                    self.logging.log("info", "TG WS Proxy started by Rust supervisor", pid=pid)
+                    self._after_tg_proxy_ready(settings, secret)
+                    return state
+                self.logging.log("warning", "Rust TG supervisor returned a non-running state", state=state_data)
+                self._tg_supervisor = None
         # подчищаем старый процесс, если он остался в трее
         self._kill_image("TgWsProxy_windows.exe")
+        self._kill_image("tg-ws-proxy-rs")
         self._clear_tg_worker_error_log()
-        command = self._build_worker_command(
-            "tg-ws-proxy",
-            tg_host=settings.tg_proxy_host,
-            tg_port=int(settings.tg_proxy_port),
-            tg_secret=secret,
-            tg_dc_ip=self._parse_tg_dc_ip_settings(settings.tg_proxy_dc_ip),
-            tg_cfproxy_enabled=bool(settings.tg_proxy_cfproxy_enabled),
-            tg_cfproxy_priority=bool(settings.tg_proxy_cfproxy_priority),
-            tg_cfproxy_domain=settings.tg_proxy_cfproxy_domain,
-            tg_fake_tls_domain=settings.tg_proxy_fake_tls_domain,
-            tg_buf_kb=int(settings.tg_proxy_buf_kb or 256),
-            tg_pool_size=int(settings.tg_proxy_pool_size or 4),
-        )
-        self.logging.log("info", "TG WS Proxy starting", command=" ".join(command))
+        rs_command: tuple[list[str], str] | None = None
+        binary = self._resolve_tg_proxy_rs_binary()
+        if binary is not None:
+            rs_command = self._tg_proxy_rs_command(binary, settings, secret)
+            if rs_command is None:
+                # Rust-модуль недоступен: не теряем функциональность.
+                self.logging.log("warning", "tg-ws-proxy-rs found but Rust argv builder is unavailable")
+        if rs_command is not None:
+            command, secret = rs_command
+            if secret and secret != settings.tg_proxy_secret:
+                settings = self.settings.update(tg_proxy_secret=secret)
+        else:
+            command = self._build_worker_command(
+                "tg-ws-proxy",
+                tg_host=settings.tg_proxy_host,
+                tg_port=int(settings.tg_proxy_port),
+                tg_secret=secret,
+                tg_dc_ip=self._parse_tg_dc_ip_settings(settings.tg_proxy_dc_ip),
+                tg_cfproxy_enabled=bool(settings.tg_proxy_cfproxy_enabled),
+                tg_cfproxy_priority=bool(settings.tg_proxy_cfproxy_priority),
+                tg_cfproxy_domain=settings.tg_proxy_cfproxy_domain,
+                tg_fake_tls_domain=settings.tg_proxy_fake_tls_domain,
+                tg_buf_kb=int(settings.tg_proxy_buf_kb or 256),
+                tg_pool_size=int(settings.tg_proxy_pool_size or 4),
+            )
+        display_command: list[str] = []
+        hide_next = False
+        for item in command:
+            if hide_next:
+                display_command.append("***")
+                hide_next = False
+            elif item in {"--secret", "--tg-secret"}:
+                display_command.append(item)
+                hide_next = True
+            else:
+                display_command.append(item)
+        self.logging.log("info", "TG WS Proxy starting", command=" ".join(display_command))
         process = subprocess.Popen(
             command,
             cwd=str(self.storage.paths.install_root),
-            creationflags=self._creationflags,
-            startupinfo=self._startupinfo,
+            **self._popen_kwargs,
             env=self._build_worker_env(),
             stdout=self._open_source_log_stream("tg-ws-proxy"),
             stderr=subprocess.STDOUT,
@@ -1270,19 +1630,30 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         listen_port = int(settings.tg_proxy_port)
         ready = False
         exit_code = None
-        for _ in range(16):
+        # На Linux первый импорт httpx/h2/cryptography может быть заметно
+        # медленнее, чем на Windows.
+        for _ in range(60):
             exit_code = process.poll()
             if exit_code is not None:
                 break
             if self._is_port_listening(listen_host, listen_port):
                 ready = True
                 break
-            time.sleep(0.35)
+            time.sleep(0.5)
         if not ready:
             if exit_code is None:
                 exit_code = process.poll()
             error_hint = "TG WS Proxy worker did not open listening port."
             worker_error = self._read_tg_worker_error()
+            if not worker_error:
+                try:
+                    rs_log = self.storage.paths.logs_dir / "tg-ws-proxy-rs.log"
+                    if rs_log.exists():
+                        worker_error = rs_log.read_text(encoding="utf-8", errors="ignore")[-1000:].strip()
+                except OSError:
+                    pass
+            if not worker_error:
+                worker_error = self._recent_source_log_error("tg-ws-proxy")
             if worker_error:
                 error_hint = worker_error
             if exit_code is not None:
@@ -1310,19 +1681,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         self._processes[component_id] = process
         self._states[component_id] = state
         self.logging.log("info", "TG WS Proxy worker started", pid=process.pid)
-        signature = (
-            f"{settings.tg_proxy_host}:{int(settings.tg_proxy_port)}:{secret}:"
-            f"{settings.tg_proxy_dc_ip}:{settings.tg_proxy_cfproxy_enabled}:"
-            f"{settings.tg_proxy_cfproxy_priority}:{settings.tg_proxy_cfproxy_domain}:"
-            f"{settings.tg_proxy_fake_tls_domain}:{settings.tg_proxy_buf_kb}:{settings.tg_proxy_pool_size}"
-        )
-        if settings.tg_proxy_link_prompt_signature != signature:
-            self._ensure_telegram_and_open_proxy_link(
-                host=settings.tg_proxy_host,
-                port=int(settings.tg_proxy_port),
-                secret=secret,
-            )
-            self.settings.update(tg_proxy_link_prompt_signature=signature)
+        self._after_tg_proxy_ready(settings, secret)
         return state
 
     def _import_dns_manager(self):
@@ -1351,6 +1710,17 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False
 
     def _start_dns_manager(self, component_id: str) -> ComponentState:
+        if not platform.IS_WINDOWS:
+            state = ComponentState(
+                component_id=component_id,
+                status="error",
+                last_error=(
+                    "DNS Manager использует Windows DNS API. На Linux настройте "
+                    "systemd-resolved (resolvectl) вручную."
+                ),
+            )
+            self._states[component_id] = state
+            return state
         settings = self.settings.get()
         custom = bool(getattr(settings, "dns_custom_server", False))
         custom_doh = (getattr(settings, "dns_custom_doh", "") or "").strip()
@@ -1455,6 +1825,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _stop_dns_manager(self, component_id: str) -> ComponentState:
         state = ComponentState(component_id=component_id, status="stopped")
+        if not platform.IS_WINDOWS:
+            self._states[component_id] = state
+            return state
         try:
             dns = self._import_dns_manager()
             state_file = self._dns_manager_state_file()
@@ -1566,10 +1939,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _build_worker_command(self, worker: str, **kwargs: Any) -> list[str]:
         cmd: list[str]
-        if is_packaged_runtime():
-            cmd = [sys.executable, "--worker", worker]
-        else:
+        executable_name = Path(sys.executable).name.lower()
+        python_host = (
+            executable_name.startswith("python")
+            or executable_name in {"py", "pypy", "pypy3"}
+        )
+        if python_host:
+            # AUR/source install: интерпретатор, а не собранный бинарник.
             cmd = [self._worker_python_executable(), "-m", "zapret_zen.worker_entry", "--worker", worker]
+        else:
+            cmd = [sys.executable, "--worker", worker]
 
         for key, value in kwargs.items():
             option = "--" + key.replace("_", "-")
@@ -1594,6 +1973,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _build_worker_env(self) -> dict[str, str]:
         env = os.environ.copy()
+        env["ZAPRET_ZEN_LOG_DIR"] = str(self.storage.paths.logs_dir)
+        env["PYTHONUNBUFFERED"] = "1"
         if not is_packaged_runtime():
             src_root = str(self.storage.paths.install_root / "src")
             current = str(env.get("PYTHONPATH", "") or "")
@@ -1639,10 +2020,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return self.runtime_builder.prepare_active_zapret_runtime(selected_bundle_root, selected_bundle_id, selected_script_name)
 
     def _overlay_zapret_bundle_runtime(self, active_root: Path, bundle_root: Path) -> None:
-        for script in bundle_root.glob("*.bat"):
-            if script.name.lower().startswith("service"):
-                continue
-            shutil.copy2(script, active_root / script.name)
+        for pattern in ("*.bat", "*.sh", "*.conf"):
+            for script in bundle_root.glob(pattern):
+                if script.name.lower().startswith("service"):
+                    continue
+                shutil.copy2(script, active_root / script.name)
 
         for folder_name in ("bin", "lua", "utils"):
             source_dir = bundle_root / folder_name
@@ -1819,14 +2201,22 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     def _apply_selected_service_command_extensions(self, command: list[str], *, lists_dir: Path) -> list[str]:
         if not command:
             return command
+        options = {
+            "base_command": list(command),
+            "lists_dir": str(lists_dir),
+            "include_service_extensions": True,
+            "apply_vpn_priority": False,
+        }
+        if platform.IS_LINUX:
+            qnum = self._allocate_linux_qnum()
+            for arg in command:
+                if arg.startswith("--qnum=") and arg.split("=", 1)[1].strip().isdigit():
+                    qnum = int(arg.split("=", 1)[1])
+                    break
+            options.update({"nfqws2_path": command[0], "qnum": qnum})
         plan = self._rust_command_plan(
             script_name="general.bat",
-            options={
-                "base_command": list(command),
-                "lists_dir": str(lists_dir),
-                "include_service_extensions": True,
-                "apply_vpn_priority": False,
-            },
+            options=options,
         )
         if plan is not None:
             executable = str(plan.get("executable") or command[0])
@@ -2333,7 +2723,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         """
         candidates = [
             (self._current_zapret_runtime / "utils" / "targets.txt") if self._current_zapret_runtime else None,
-            self.storage.paths.runtime_dir / "zapret-discord-youtube" / "utils" / "targets.txt",
+            self.storage.paths.runtime_dir / platform.RUNTIME_PACK / "utils" / "targets.txt",
             self.storage.paths.merged_runtime_dir / "zapret" / "utils" / "targets.txt",
         ]
         for candidate in candidates:
@@ -2437,7 +2827,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return self._check_target(target) == "blocked"
 
     def _curl_status(self, url: str, extra_args: list[str]) -> int:
-        curl_path = shutil.which("curl.exe") or shutil.which("curl")
+        curl_path = (shutil.which("curl.exe") or shutil.which("curl")) if platform.IS_WINDOWS else shutil.which("curl")
         if not curl_path:
             return 0
         proc = self._run_quiet(
@@ -2450,7 +2840,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "-m",
                 "3",
                 "-o",
-                "NUL",
+                "NUL" if platform.IS_WINDOWS else "/dev/null",
                 "-w",
                 "%{http_code}",
                 "--show-error",
@@ -2469,7 +2859,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     def _ping_target(self, host: str) -> bool:
         if not host:
             return False
-        proc = self._run_quiet(["ping", "-n", "1", "-w", "1200", host])
+        if platform.IS_WINDOWS:
+            command = ["ping", "-n", "1", "-w", "1200", host]
+        else:
+            command = ["ping", "-c", "1", "-W", "2", host]
+        proc = self._run_quiet(command)
         return proc.returncode == 0
 
     def fetch_latest_zapret_release(self) -> dict[str, str]:
@@ -2490,6 +2884,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             ("zapret", self.updates.fetch_latest_zapret_release, self.storage._detect_zapret_version),
             ("tg_ws_proxy", self.updates.fetch_latest_tg_ws_proxy_release, self.storage._detect_tgws_version),
         ]:
+            if component_id == "zapret" and platform.IS_LINUX:
+                # На Linux nfqws2 обновляется вместе с пакетом zapret-zen.
+                continue
             try:
                 release = fetch_fn()
                 latest = str(release.get("latest_version", "")).strip()
@@ -2558,6 +2955,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 target.write_text(content, encoding="utf-8")
 
     def _is_image_running(self, image_name: str) -> bool:
+        if not platform.IS_WINDOWS:
+            return platform.is_image_running(image_name)
         proc = self._run_quiet(["tasklist", "/FI", f"IMAGENAME eq {image_name}"])
         output = (proc.stdout or "").lower()
         # tasklist без подходящего процесса печатает «INFO: No tasks are running…»,
@@ -2565,14 +2964,49 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         # строки только с нужным образом, но имя должно стоять отдельным полем.
         return re.search(rf"\b{re.escape(image_name.lower())}\s+\d+\b", output) is not None
 
+    def _await_engine_ready(self, process, attempts: int, delay: float) -> bool:
+        """Дождаться реальной привязки движка к NFQUEUE на Linux."""
+        for index in range(attempts):
+            if platform.IS_LINUX:
+                status = privileged_daemon.engine_status() if index % 4 == 0 else None
+                if status is not None:
+                    if not status.get("running"):
+                        return False
+                    if status.get("queue_bound"):
+                        return True
+            elif self._zapret_process_running():
+                return True
+            if process is not None and process.poll() is not None:
+                return False
+            time.sleep(delay)
+        return False
+
     def _zapret_process_running(self) -> bool:
         return self._is_image_running(WINWS2_EXE)
 
     def _kill_image(self, image_name: str) -> None:
+        if not platform.IS_WINDOWS:
+            platform.kill_image(image_name)
+            return
         self._run_quiet(["taskkill", "/IM", image_name, "/F", "/T"])
+
+    def _stop_linux_capture(self) -> None:
+        """Снять nftables/iptables-правила через воркер или helper."""
+        if platform.IS_WINDOWS:
+            return
+        if privileged_daemon.stop_engine():
+            return
+        # Без воркера правила снимает только уже привилегированный процесс;
+        # иначе не плодим новый запрос пароля — watchdog воркера сделал это сам.
+        if platform.is_privileged():
+            helper = platform.find_privileged_helper()
+            if helper is not None:
+                subprocess.run([str(helper), "stop"], capture_output=True, check=False)
 
     def _force_stop_zapret_runtime(self) -> None:
         process = self._processes.get("zapret")
+        if platform.IS_LINUX and privileged_daemon.stop_engine():
+            process = None
         if process and process.poll() is None:
             try:
                 process.terminate()
@@ -2582,8 +3016,10 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     process.kill()
                 except Exception:
                     pass
-        if process and process.pid:
+        if process and process.pid and platform.IS_WINDOWS:
             self._run_quiet(["taskkill", "/PID", str(process.pid), "/F", "/T"])
+        if not platform.IS_WINDOWS:
+            self._stop_linux_capture()
         self._cleanup_zapret_driver_services(self._current_zapret_runtime)
         for _ in range(8):
             self._kill_image(WINWS2_EXE)
@@ -2596,6 +3032,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             time.sleep(0.35)
         self._processes.pop("zapret", None)
         self._current_zapret_runtime = None
+        self._linux_capture_tcp = ""
+        self._linux_capture_udp = ""
 
     def _reset_active_runtime_dir(self, active_root: Path) -> None:
         driver_marker = active_root / ".driver_path_in_use"
@@ -2651,11 +3089,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return proc.returncode == 0
 
     def _track_active_driver_services(self) -> None:
+        if not platform.IS_WINDOWS:
+            return
         for service_name in _ZAPRET_DRIVER_SERVICE_NAMES:
             if self._service_exists(service_name):
                 self._app_started_services.add(service_name)
 
     def _cleanup_zapret_driver_services(self, runtime_root: Path | None = None) -> None:
+        if not platform.IS_WINDOWS:
+            self._stop_linux_capture()
+            return
         for service_name in _ZAPRET_DRIVER_SERVICE_NAMES:
             if not self._service_exists(service_name):
                 self._app_started_services.discard(service_name)
@@ -2757,8 +3200,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             command,
             capture_output=True,
             check=False,
-            creationflags=self._creationflags,
-            startupinfo=self._startupinfo,
+            **self._popen_kwargs,
         )
         return subprocess.CompletedProcess(
             command,
@@ -2775,7 +3217,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False
 
     def _tg_worker_error_log_path(self) -> Path:
-        return self.storage.paths.install_root / "logs" / "tg_worker_error.log"
+        return self.storage.paths.logs_dir / "tg_worker_error.log"
 
     def _clear_tg_worker_error_log(self) -> None:
         try:
@@ -2816,8 +3258,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             process = subprocess.Popen(
                 command,
                 cwd=str(self.storage.paths.install_root),
-                creationflags=self._creationflags,
-                startupinfo=self._startupinfo,
+                **self._popen_kwargs,
                 env=self._build_worker_env(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -2899,12 +3340,32 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             pass
 
     def _is_telegram_running(self) -> bool:
+        if not platform.IS_WINDOWS:
+            for name in ("telegram-desktop", "Telegram", "telegram"):
+                if platform.is_image_running(name):
+                    return True
+            return False
         for image_name in ("Telegram.exe", "Telegram Desktop.exe"):
             if self._is_image_running(image_name):
                 return True
         return False
 
     def _telegram_desktop_candidates(self) -> list[Path]:
+        if not platform.IS_WINDOWS:
+            candidates: list[Path] = []
+            for name in ("telegram-desktop", "Telegram", "telegram"):
+                resolved = shutil.which(name)
+                if resolved:
+                    candidates.append(Path(resolved))
+            candidates.extend(
+                [
+                    Path("/var/lib/flatpak/exports/bin/org.telegram.desktop"),
+                    Path.home() / ".local/share/flatpak/exports/bin/org.telegram.desktop",
+                    Path("/snap/bin/telegram-desktop"),
+                    Path.home() / ".local/bin/Telegram",
+                ]
+            )
+            return [path for path in candidates if path.exists()]
         candidates = [
             Path(os.environ.get("APPDATA", "")) / "Telegram Desktop" / "Telegram.exe",
             Path(os.environ.get("LOCALAPPDATA", "")) / "Telegram Desktop" / "Telegram.exe",
@@ -2936,8 +3397,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 try:
                     subprocess.Popen(
                         [str(candidate)],
-                        creationflags=self._creationflags,
-                        startupinfo=self._startupinfo,
+                        **self._popen_kwargs,
                     )
                     self.logging.log("info", "Telegram launch requested", path=str(candidate))
                     return candidate_found, True

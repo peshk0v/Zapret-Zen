@@ -26,6 +26,12 @@ def apply_pending_staged_update(context) -> bool:
         context.updates.discard_staged_update()
         return False
 
+    # Фоновый staging существует только для Windows portable; на Linux
+    # обновление ставится через pkexec/AUR и не должно применяться вслепую.
+    if not getattr(context.updates, "supports_silent_staging", False):
+        context.updates.discard_staged_update()
+        return False
+
     # После отката тот же staged-пакет ставить нельзя: он уже не запустился.
     state = read_update_state()
     if str(state.get("phase", "")) in {"rolling_back", "rolled_back"}:

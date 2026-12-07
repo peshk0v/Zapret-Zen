@@ -65,6 +65,28 @@ $nuitkaVersion = & $PythonExe -c "import re; m=re.search(r'^(\d+(?:\.\d+)*)','$V
 
 & $PythonExe scripts\sync_app_icon.py
 if ($LASTEXITCODE -ne 0) { throw "sync_app_icon.py failed with exit code $LASTEXITCODE" }
+
+# tg-ws-proxy-rs: the Rust proxy used by the core. Windows x64 builds ship the
+# upstream binary; arm64 has no upstream asset yet and keeps the Python worker.
+$tgRsVersion = "v2.7.3"
+$tgRsTarget = Join-Path $root "runtime" "tg-ws-proxy-rs.exe"
+if (($env:PROCESSOR_ARCHITECTURE -notmatch "ARM64") -and -not (Test-Path $tgRsTarget)) {
+    try {
+        $tgRsZip = Join-Path $env:TEMP "tg-ws-proxy-rs.zip"
+        $tgRsDir = Join-Path $env:TEMP "tg-ws-proxy-rs"
+        Invoke-WebRequest -Uri "https://github.com/valnesfjord/tg-ws-proxy-rs/releases/download/$tgRsVersion/tg-ws-proxy-x86_64-pc-windows-gnu.zip" -OutFile $tgRsZip
+        if (Test-Path $tgRsDir) { Remove-Item $tgRsDir -Recurse -Force }
+        Expand-Archive -Path $tgRsZip -DestinationPath $tgRsDir -Force
+        $tgRsBinary = Get-ChildItem $tgRsDir -Recurse -File -Filter "tg-ws-proxy.exe" | Select-Object -First 1
+        if ($tgRsBinary) {
+            Copy-Item $tgRsBinary.FullName $tgRsTarget -Force
+            Write-Host "Bundled tg-ws-proxy-rs $tgRsVersion"
+        }
+    }
+    catch {
+        Write-Warning "tg-ws-proxy-rs download failed; Python worker fallback will be used: $_"
+    }
+}
 $stagingRoot = Join-Path $root ".nuitka_staging"
 $runtimeStage = Join-Path $stagingRoot "runtime"
 

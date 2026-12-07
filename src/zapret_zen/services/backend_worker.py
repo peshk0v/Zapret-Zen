@@ -1542,8 +1542,21 @@ class BackendWorkerClient(QObject):
 
 
 def _sidecar_requested() -> bool:
-    """``ZAPRET_ZEN_CORE=rust`` opts into the sidecar; anything else stays Python."""
-    return os.environ.get("ZAPRET_ZEN_CORE", "").strip().lower() == "rust"
+    """``ZAPRET_ZEN_CORE=rust`` opts into the sidecar; anything else stays Python.
+
+    On Linux the sidecar is unprivileged. It cannot apply nftables rules or
+    start ``nfqws2``; privileged work belongs to the polkit worker. Ignoring the
+    flag here prevents a non-root sidecar from reporting a broken "partial"
+    zapret state.
+    """
+    if os.environ.get("ZAPRET_ZEN_CORE", "").strip().lower() != "rust":
+        return False
+    try:
+        from zapret_zen.services import platform_compat
+
+        return platform_compat.IS_WINDOWS or platform_compat.is_privileged()
+    except Exception:
+        return False
 
 
 def _create_sidecar(on_progress) -> Any:

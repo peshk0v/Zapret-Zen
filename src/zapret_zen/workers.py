@@ -8,6 +8,7 @@ import logging.handlers
 import socket as _socket
 import struct
 import sys
+import tempfile
 import traceback
 from collections import deque
 from datetime import datetime
@@ -112,11 +113,18 @@ def _resolve_install_root() -> Path:
 
 
 def _write_worker_error(install_root: Path, message: str, filename: str) -> None:
-    try:
-        logs = install_root / "logs"
-        logs.mkdir(parents=True, exist_ok=True)
-        path = logs / filename
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(f"[{datetime.utcnow().isoformat()}] {message}\n")
-    except Exception:
-        pass
+    candidates = []
+    override = os.environ.get("ZAPRET_ZEN_LOG_DIR", "").strip()
+    if override:
+        candidates.append(Path(override))
+    candidates.append(install_root / "logs")
+    candidates.append(Path(tempfile.gettempdir()) / "zapret-zen-logs")
+    for logs in candidates:
+        try:
+            logs.mkdir(parents=True, exist_ok=True)
+            path = logs / filename
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(f"[{datetime.utcnow().isoformat()}] {message}\n")
+            return
+        except Exception:
+            continue

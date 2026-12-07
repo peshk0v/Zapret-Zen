@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import subprocess
 from typing import Any, Callable, Iterable
 
@@ -140,14 +141,14 @@ def youtube_ws_probe_status(
       skipped  — curl недоступен или тест невозможен (не валим стратегию).
     Зависимость здесь только curl — он уже используется в diagnostics.
     """
-    curl = shutil.which("curl.exe") or shutil.which("curl")
+    curl = (shutil.which("curl.exe") or shutil.which("curl")) if sys.platform.startswith("win") else shutil.which("curl")
     if not curl:
         return "skipped"
     runner = run_quiet or _default_run_quiet
     cmd = [
         curl, "-sS", "-L", "-r", byte_range,
         "--connect-timeout", "2", "-m", "5",
-        "-o", "NUL", "-w", "%{http_code}", url,
+        "-o", "NUL" if sys.platform.startswith("win") else "/dev/null", "-w", "%{http_code}", url,
     ]
     # start-range не нужен — не зависим от версии curl.
     try:

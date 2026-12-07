@@ -129,7 +129,8 @@ impl AppPaths {
 /// Per-user state directory.
 ///
 /// Windows: `%APPDATA%\Zapret-Zen` (same as the Python build).
-/// Linux: `$XDG_DATA_HOME/Zapret-Zen` or `~/.local/share/Zapret-Zen`.
+/// Linux: `~/.zapret-zen` — one profile per user, regardless of how the app
+/// was installed, mirroring the Windows AppData layout.
 pub fn user_data_root(install_root: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -139,14 +140,8 @@ pub fn user_data_root(install_root: &Path) -> PathBuf {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(xdg).join("Zapret-Zen");
-        }
         if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("Zapret-Zen");
+            return PathBuf::from(home).join(".zapret-zen");
         }
     }
     install_root.join("userdata")
@@ -178,5 +173,14 @@ mod tests {
             paths.overrides_path(),
             PathBuf::from("/app/data/file_overrides.json")
         );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn linux_state_lives_in_home_profile() {
+        if std::env::var_os("HOME").is_some() {
+            let root = user_data_root(Path::new("/opt/zapret-zen"));
+            assert_eq!(root.file_name().unwrap(), ".zapret-zen");
+        }
     }
 }
