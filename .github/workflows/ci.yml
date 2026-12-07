@@ -7,6 +7,7 @@ on:
       - "codex/**"
       - "feat/rust-core-migration"
       - "feat/linux-build"
+      - "fix/platforms-check"
   pull_request:
   workflow_dispatch:
 
