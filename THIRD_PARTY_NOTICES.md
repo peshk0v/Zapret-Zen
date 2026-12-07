@@ -58,13 +58,13 @@
 
 ### RixyPow/netzapret — MIT
 
-- **Что поставляем:** `packaging/linux/nz-video.lua` — модуль `nz_first2`
+- **Что поставляем:** `packaging/strategies/nz-video.lua` — модуль `nz_first2`
   (малое окно приёма против обрезки первого ответа сервера на узлах видео
   Google). В бандл попадает как `runtime/zapret2-linux/lua/nz-video.lua`.
 - **Лицензия:** MIT, © 2026 RixyPow. Полный текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
 - **Происхождение:** <https://github.com/RixyPow/netzapret>, файл
   `config/lua/video.lua`; код не изменён, добавлен только заголовок с атрибуцией.
-- **Стратегия:** `packaging/linux/zapret-zen-youtube.bat` — наша композиция
+- **Стратегия:** `packaging/strategies/zapret-zen-youtube.bat` — наша композиция
   профилей на основе этого модуля, а не файл upstream.
 
 ### Flowseal/zapret-discord-youtube — MIT (текст пака)

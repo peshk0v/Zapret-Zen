@@ -86,8 +86,8 @@ fi
 # first server response; it is MIT (RixyPow/netzapret), see THIRD_PARTY_NOTICES.
 if [[ -d runtime/zapret2-linux/lua ]]; then
   log "installing nz-video.lua and the YouTube strategy"
-  install -m 0644 packaging/linux/nz-video.lua runtime/zapret2-linux/lua/nz-video.lua
-  install -m 0644 packaging/linux/zapret-zen-youtube.bat runtime/zapret2-linux/zapret-zen-youtube.bat
+  install -m 0644 packaging/strategies/nz-video.lua runtime/zapret2-linux/lua/nz-video.lua
+  install -m 0644 packaging/strategies/zapret-zen-youtube.bat runtime/zapret2-linux/zapret-zen-youtube.bat
 fi
 
 # --- bundle nfqws2 runtime libraries ---------------------------------------

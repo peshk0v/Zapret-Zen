@@ -124,6 +124,17 @@ foreach ($pattern in $excludeFilePatterns) {
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
+# Extra strategy: the NetZapret window fix for YouTube (MIT, see
+# THIRD_PARTY_NOTICES). The same .bat is used by the Linux bundle, where the
+# --wf-* head is dropped by the dialect and the helper captures whole flows.
+$nzLuaSource = Join-Path $root "packaging" "strategies" "nz-video.lua"
+$nzBatSource = Join-Path $root "packaging" "strategies" "zapret-zen-youtube.bat"
+$winPack = Join-Path $runtimeStage "zapret-discord-youtube"
+if ((Test-Path $nzLuaSource) -and (Test-Path (Join-Path $winPack "lua"))) {
+    Copy-Item -LiteralPath $nzLuaSource -Destination (Join-Path $winPack "lua" "nz-video.lua") -Force
+    Copy-Item -LiteralPath $nzBatSource -Destination (Join-Path $winPack "zapret-zen-youtube.bat") -Force
+}
+
 # tg-ws-proxy keeps its bridge domain list under .github/ and tg_proxy_tuner reads it as the
 # offline fallback, so put that single data file back after the .github cleanup.
 $cfDomainsSource = Join-Path $root "runtime" "tg-ws-proxy" ".github" "cfproxy-domains.txt"
