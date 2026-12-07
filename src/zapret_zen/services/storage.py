@@ -183,11 +183,19 @@ class StorageManager:
     def _copy_filtered_zapret_bundle(self, source_root: Path, target_dir: Path, *, skip_base_duplicates: bool = True) -> None:
         base_general_names = set()
         if skip_base_duplicates:
-            base_general_names = {
-                item.name.lower()
-                for item in (self.paths.runtime_dir / platform.RUNTIME_PACK).glob("*.bat")
-                if not item.name.lower().startswith("service")
-            }
+            # Built-in scripts live in `strategies/`; old trees keep them in
+            # the engine pack, so both are consulted.
+            sources = [
+                self.paths.install_root / "strategies",
+                self.paths.runtime_dir / platform.RUNTIME_PACK,
+            ]
+            for root in sources:
+                if not root.is_dir():
+                    continue
+                for item in (*root.glob("*.bat"), *root.glob("*/*.bat")):
+                    name = item.name.lower()
+                    if not name.startswith("service"):
+                        base_general_names.add(name)
         if target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=True)
         target_dir.mkdir(parents=True, exist_ok=True)
