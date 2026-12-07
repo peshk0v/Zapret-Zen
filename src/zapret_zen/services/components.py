@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import importlib
 import json
 import os
 import re
@@ -1606,6 +1607,21 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 tg_buf_kb=int(settings.tg_proxy_buf_kb or 256),
                 tg_pool_size=int(settings.tg_proxy_pool_size or 4),
             )
+        if rs_command is None:
+            # Pure-python worker (3.x installs): catch a broken runtime before
+            # the 30 s port wait, so the user sees the real cause instead of
+            # a generic "did not open listening port (exit code: 3)".
+            preflight_ok, preflight_hint = self._preflight_tg_worker_imports()
+            if not preflight_ok:
+                self.logging.log("error", "TG WS Proxy worker preflight failed", error=preflight_hint)
+                state = ComponentState(
+                    component_id=component_id,
+                    status="error",
+                    last_error=preflight_hint,
+                )
+                self._states[component_id] = state
+                self._invalidate_state_cache()
+                return state
         display_command: list[str] = []
         hide_next = False
         for item in command:
@@ -1654,8 +1670,17 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     pass
             if not worker_error:
                 worker_error = self._recent_source_log_error("tg-ws-proxy")
+            # Map the worker's own exit codes (see zapret_zen.workers) so the
+            # message says what actually failed, not just that no port opened.
+            exit_meanings = {
+                2: "worker runtime directory was not found",
+                3: "worker failed to import tg-ws-proxy runtime (missing Python modules?)",
+                4: "worker crashed during startup",
+            }
             if worker_error:
                 error_hint = worker_error
+            elif exit_code in exit_meanings:
+                error_hint = f"TG WS Proxy worker failed: {exit_meanings[exit_code]}."
             if exit_code is not None:
                 error_hint += f" (exit code: {exit_code})"
             try:
@@ -1998,6 +2023,158 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             if candidate.exists():
                 return str(candidate)
         return sys.executable
+
+    def _tg_worker_runtime_dir(self) -> Path:
+        install_root = self.storage.paths.install_root
+        runtime = install_root / "runtime" / "tg-ws-proxy"
+        if runtime.exists():
+            return runtime
+        try:
+            from zapret_zen.runtime_env import packaged_resource_root
+
+            bundled = packaged_resource_root() / "runtime" / "tg-ws-proxy"
+            if bundled.exists():
+                return bundled
+        except Exception:
+            pass
+        return runtime
+
+    def _preflight_tg_worker_imports(self) -> tuple[bool, str]:
+        """Проверить, что рантайм tg-ws-proxy импортируется до запуска.
+
+        Воркер выходит с кодом 3, когда ``from proxy import tg_ws_proxy``
+        падает (обычно не хватает python-модуля h2/httpx/certifi). Без этой
+        проверки пользователь видит только «did not open listening port».
+
+        Проверка должна работать и в frozen/Nuitka-сборке (Windows 3.0), где
+        ``sys.executable`` — это уже не python: там модули проверяются
+        импортом в текущем процессе, а не отдельным интерпретатором.
+        """
+        runtime = self._tg_worker_runtime_dir()
+        if not runtime.exists():
+            return False, (
+                "TG WS Proxy runtime is missing: "
+                f"{runtime}. Переустановите или обновите Zapret-Zen, "
+                "чтобы восстановить runtime/tg-ws-proxy."
+            )
+
+        executable_name = Path(sys.executable).name.lower()
+        python_host = (
+            executable_name.startswith("python")
+            or executable_name in {"py", "pypy", "pypy3"}
+        )
+
+        if not python_host:
+            # Frozen-сборка: воркер запустится тем же встроенным Python,
+            # поэтому проверяем модули и сам пакет proxy прямо здесь.
+            missing: list[str] = []
+            for module in ("h2", "httpx", "certifi", "cryptography"):
+                try:
+                    importlib.import_module(module)
+                except Exception:
+                    missing.append(module)
+            if missing:
+                return False, self._tg_worker_missing_modules_hint(missing)
+            import_error = self._probe_proxy_runtime(runtime)
+            if import_error:
+                return False, self._tg_worker_runtime_broken_hint(import_error)
+            return True, ""
+
+        python = self._worker_python_executable()
+        script = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(runtime)!r})\n"
+            "missing = []\n"
+            "for name in ('h2', 'httpx', 'certifi', 'cryptography'):\n"
+            "    try:\n"
+            "        __import__(name)\n"
+            "    except Exception:\n"
+            "        missing.append(name)\n"
+            "if missing:\n"
+            "    print('missing: ' + ', '.join(missing))\n"
+            "    sys.exit(1)\n"
+            "try:\n"
+            "    from proxy import tg_ws_proxy  # noqa: F401\n"
+            "except Exception:\n"
+            "    import traceback\n"
+            "    traceback.print_exc()\n"
+            "    sys.exit(1)\n"
+        )
+        try:
+            result = subprocess.run(
+                [python, "-c", script],
+                capture_output=True,
+                env=self._build_worker_env(),
+                timeout=25,
+                check=False,
+            )
+        except Exception as error:
+            return False, f"TG WS Proxy preflight check could not run: {error}"
+
+        if result.returncode == 0:
+            return True, ""
+
+        details = (
+            decode_process_output(result.stderr).strip()
+            or decode_process_output(result.stdout).strip()
+        )
+        listed = re.search(r"missing:\s*([a-z0-9_,\s]+)", details, re.IGNORECASE)
+        if listed:
+            modules = [item.strip() for item in listed.group(1).split(",") if item.strip()]
+            if modules:
+                return False, self._tg_worker_missing_modules_hint(modules)
+        missing = re.search(r"No module named '([^']+)'", details)
+        if missing:
+            module = missing.group(1)
+            if module == "proxy" or module.startswith("proxy."):
+                return False, self._tg_worker_runtime_broken_hint(f"ModuleNotFoundError: {module}")
+            return False, self._tg_worker_missing_modules_hint([module])
+        reason = details.splitlines()[-1] if details else "unknown import error"
+        return False, self._tg_worker_runtime_broken_hint(reason)
+
+    @staticmethod
+    def _probe_proxy_runtime(runtime: Path) -> str:
+        """Импортировать proxy из runtime, вернуть описание ошибки или ''."""
+        entry = str(runtime)
+        added = entry not in sys.path
+        if added:
+            sys.path.insert(0, entry)
+        try:
+            importlib.import_module("proxy")
+            return ""
+        except Exception as error:
+            detail = str(error).strip() or type(error).__name__
+            return f"{type(error).__name__}: {detail}"
+        finally:
+            if added:
+                try:
+                    sys.path.remove(entry)
+                except ValueError:
+                    pass
+            for name in [item for item in sys.modules if item == "proxy" or item.startswith("proxy.")]:
+                sys.modules.pop(name, None)
+
+    @staticmethod
+    def _tg_worker_runtime_broken_hint(detail: str) -> str:
+        return (
+            f"TG WS Proxy runtime повреждён ({detail}). "
+            "Переустановите или обновите Zapret-Zen, чтобы восстановить runtime/tg-ws-proxy."
+        )
+
+    @staticmethod
+    def _tg_worker_missing_modules_hint(modules: list[str]) -> str:
+        unique = ", ".join(dict.fromkeys(modules))
+        if platform.IS_WINDOWS:
+            action = (
+                "Сборка не содержит зависимости воркера. Переустановите или "
+                "обновите Zapret-Zen (используйте официальный установщик)."
+            )
+        else:
+            action = (
+                "Установите недостающие зависимости (в Arch: python-h2, "
+                "python-httpx, python-certifi, python-cryptography) и перезапустите компонент."
+            )
+        return f"TG WS Proxy не может загрузить Python-модули: {unique}. {action}"
 
     def _get_zapret_bundles(self, enabled_only: bool, *, include_hidden_generals: bool = False) -> list[dict[str, Any]]:
         return self.runtime_builder.get_zapret_bundles(enabled_only, include_hidden_generals=include_hidden_generals)
