@@ -16,14 +16,17 @@ following GitHub Actions outputs:
 
 Tag conventions
 ---------------
-* Stable:   user enters ``3.0`` (or ``3.0.0``)  -> tag ``v3.0``
-* Beta:     user enters ``3.0`` + prerelease     -> next ``v3.0-b<N>``
+* Stable:   user enters ``3.0`` (or ``3.0.0``)  -> tag ``3.0``
+* Beta:     user enters ``3.0`` + prerelease     -> next ``3.0b<N>``
 
-The embedded ``version`` never contains a dash because Arch ``pkgver`` forbids
-hyphens and the AUR PKGBUILD derives the archive name from ``pkgver``.
+The tag must equal the version embedded in the application (``__version__``)
+and in the release asset names. The in-app updater derives the version from
+``tag_name.lstrip("v")`` and compares it with its own ``__version__``, so a
+dashed tag such as ``v3.1-b1`` would be parsed as a stable ``3.1`` and break
+update detection. Hence the tag is dash-free and matches ``version`` exactly.
 
 Beta numbering scans existing tags (local and remote) in every format already
-seen in this repository (``3.0b1``, ``v3.0-b2``, ``3.0-b3``) and continues
+seen in this repository (``3.0b1``, ``v3.0b2``, ``v3.0-b3``) and continues
 from the highest ``N``.
 """
 
@@ -100,10 +103,10 @@ def main() -> None:
             numbers = [int(m.group(1)) for t in collect_tags() if (m := pattern.match(t))]
             next_beta = (max(numbers) if numbers else 0) + 1
             version = f"{base}b{next_beta}"
-            tag = f"v{base}-b{next_beta}"
+            tag = version
         else:
             version = base
-            tag = f"v{base}"
+            tag = base
         create_tag = True
     else:
         fail(f"Unsupported event '{event}'")
