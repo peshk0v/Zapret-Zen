@@ -7,6 +7,8 @@
   ``nfqws2``; при выходе/сигнале правила снимаются.
 * ``stop`` — удалить таблицу ``inet zapret_zen``.
 * ``write-hosts --source FILE`` — атомарно заменить ``/etc/hosts``.
+* ``quic --state on|off`` — включить/выключить блокировку QUIC (UDP/443)
+  отдельной таблицей ``inet zapret_zen_quic``.
 * ``status`` — код 0, если таблица правил активна.
 * ``serve-privileged --socket PATH --uid UID --parent-pid PID`` — долгоживущий воркер:
   один раз ставит правила, держит ``nfqws2`` и принимает JSON-команды по
@@ -34,6 +36,7 @@ from pathlib import Path
 from typing import NoReturn
 
 TABLE = "zapret_zen"
+QUIC_TABLE = "zapret_zen_quic"
 DEFAULT_TCP = "80,443"
 DEFAULT_UDP = "443"
 DEFAULT_QNUM = "200"
@@ -182,6 +185,30 @@ def apply_capture(tcp: list[str], udp: list[str], qnum: str) -> None:
 def teardown_capture() -> None:
     if _nft_available():
         _run(["nft", "delete", "table", "inet", TABLE])
+
+
+def quic_block_active() -> bool:
+    if not _nft_available():
+        return False
+    return _run(["nft", "list", "table", "inet", QUIC_TABLE]).returncode == 0
+
+
+def set_quic_blocked(blocked: bool) -> None:
+    if not _nft_available():
+        raise RuntimeError("nftables is required (install the 'nftables' package)")
+    _run(["nft", "delete", "table", "inet", QUIC_TABLE])
+    if not blocked:
+        return
+    rules = [
+        ["nft", "add", "table", "inet", QUIC_TABLE],
+        ["nft", "add", "chain", "inet", QUIC_TABLE, "out", "{type filter hook output priority filter;}"],
+        ["nft", "add", "rule", "inet", QUIC_TABLE, "out", "udp", "dport", "{443}", "drop"],
+    ]
+    for command in rules:
+        result = _run(command)
+        if result.returncode != 0:
+            _run(["nft", "delete", "table", "inet", QUIC_TABLE])
+            raise RuntimeError(f"nft failed: {(result.stderr or result.stdout).strip()}")
 
 
 def _write_hosts_text(content: str) -> None:
@@ -500,6 +527,12 @@ def _dispatch(state: _EngineState, request: dict) -> dict:
                 raise ValueError("write-hosts: content is too large")
             _write_hosts_text(text)
             return {"ok": True}
+        if action == "quic":
+            blocked = request.get("blocked")
+            if not isinstance(blocked, bool):
+                raise ValueError("quic: blocked must be a boolean")
+            set_quic_blocked(blocked)
+            return {"ok": True}
         if action == "shutdown":
             return {"ok": True}
         return {"ok": False, "error": f"unknown action: {action}"}
@@ -618,6 +651,8 @@ def main(argv: list[str] | None = None) -> int:
     serve_parser.add_argument("--parent-pid", type=int, default=0)
     hosts_parser = sub.add_parser("write-hosts")
     hosts_parser.add_argument("--source", required=True)
+    quic_parser = sub.add_parser("quic")
+    quic_parser.add_argument("--state", choices=("on", "off"), required=True)
     args = parser.parse_args(argv)
 
     _require_root()
@@ -639,6 +674,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if _run(["nft", "list", "table", "inet", TABLE]).returncode == 0 else 1
     if args.action == "write-hosts":
         _write_hosts(Path(args.source))
+        return 0
+    if args.action == "quic":
+        set_quic_blocked(args.state == "on")
         return 0
     return 2
 

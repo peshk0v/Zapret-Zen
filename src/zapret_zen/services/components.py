@@ -1342,6 +1342,10 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         self._diagnostic_runtime_override = bool(enabled)
 
     QUIC_BLOCK_RULE_NAME = "Zapret-Zen Block QUIC"
+    QUIC_BLOCK_MARKER = "quic_block.enabled"
+
+    def _quic_block_marker(self) -> Path:
+        return self.storage.paths.data_dir / self.QUIC_BLOCK_MARKER
 
     def _quic_block_rule_exists(self) -> bool:
         try:
@@ -1354,7 +1358,63 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False
         return proc.returncode == 0
 
+    def _set_quic_blocked_unix(self, blocked: bool) -> bool:
+        marker = self._quic_block_marker()
+        if not blocked and not marker.exists():
+            # Таблицы нет: не дёргаем helper и не показываем polkit ради no-op.
+            return True
+        from zapret_zen.services import privileged_daemon
+
+        try:
+            if privileged_daemon.ensure_started() and privileged_daemon.set_quic_blocked(blocked):
+                self._sync_quic_block_marker(blocked, marker)
+                self.logging.log("info", "QUIC firewall rule updated", enabled=blocked)
+                return True
+        except Exception as error:
+            self.logging.log("warning", "Failed to change QUIC firewall rule", enable=blocked, error=str(error))
+        helper = platform.find_privileged_helper()
+        pkexec = shutil.which("pkexec") if not platform.is_privileged() else None
+        if helper is None or (not platform.is_privileged() and pkexec is None):
+            self.logging.log(
+                "warning",
+                "QUIC firewall rule change failed",
+                enabled=blocked,
+                output="zapret-zen-privileged/pkexec not found",
+            )
+            return False
+        prefix = [str(helper)] if platform.is_privileged() else [pkexec, str(helper)]
+        state = "on" if blocked else "off"
+        try:
+            proc = self._run_quiet([*prefix, "quic", "--state", state])
+        except Exception as error:
+            self.logging.log("warning", "Failed to change QUIC firewall rule", enable=blocked, error=str(error))
+            return False
+        ok = proc.returncode == 0
+        if ok:
+            self._sync_quic_block_marker(blocked, marker)
+            self.logging.log("info", "QUIC firewall rule updated", enabled=blocked)
+        else:
+            self.logging.log(
+                "warning",
+                "QUIC firewall rule change failed",
+                enabled=blocked,
+                output=(proc.stderr or proc.stdout or "").strip(),
+            )
+        return ok
+
+    def _sync_quic_block_marker(self, blocked: bool, marker: Path) -> None:
+        try:
+            if blocked:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("1\n", encoding="utf-8")
+            elif marker.exists():
+                marker.unlink()
+        except OSError as error:
+            self.logging.log("debug", "Failed to update QUIC block marker", error=str(error))
+
     def set_quic_blocked(self, blocked: bool) -> bool:
+        if not platform.IS_WINDOWS:
+            return self._set_quic_blocked_unix(blocked)
         exists = self._quic_block_rule_exists()
         if blocked == exists:
             return True

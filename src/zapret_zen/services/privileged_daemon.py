@@ -256,6 +256,16 @@ def write_hosts(text: str) -> bool:
         return False
 
 
+def set_quic_blocked(blocked: bool) -> bool:
+    if not ping():
+        return False
+    try:
+        _call({"action": "quic", "blocked": bool(blocked)})
+        return True
+    except DaemonUnavailable:
+        return False
+
+
 def shutdown() -> None:
     if not ping():
         return
