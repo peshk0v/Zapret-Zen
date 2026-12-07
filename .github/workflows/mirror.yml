@@ -9,6 +9,14 @@ on:
       - '**'
   release:
     types: [published]
+  # Called automatically by the Build & Release workflow after a release is
+  # published. The tag is passed in, so no manual dispatch is needed.
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to mirror'
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       tag:
@@ -72,7 +80,8 @@ jobs:
   upload-release:
     if: >-
       github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+      (github.event_name == 'workflow_dispatch' && inputs.tag != '') ||
+      (github.event_name == 'workflow_call' && inputs.tag != '')
     runs-on: ubuntu-latest
     permissions:
       contents: read

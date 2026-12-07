@@ -7,95 +7,108 @@ on:
       - '[0-9]*'
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Version tag (e.g. v3.0) or beta tag (e.g. v3.0b1). Must exist or is created from the dispatched commit."
+      version:
+        description: "Base version, e.g. 3.0 or 3.0.0. Stable -> tag v<version>; with prerelease -> next v<version>-b<N>."
         required: true
         type: string
+      prerelease:
+        description: "Beta / prerelease (auto-increments v<version>-b<N>)"
+        required: false
+        type: boolean
+        default: false
       release_name:
         description: "Release title (default: Zapret-Zen <version>)"
         required: false
         type: string
         default: ""
-      prerelease:
-        description: "Mark as prerelease (always on for X.YbN tags)"
-        required: false
-        type: boolean
-        default: false
-      body:
-        description: "Release notes (Markdown). Empty: .github/release-notes/<version>.md, then release_note.md, then the existing release body"
+      custom_notes:
+        description: "Custom release notes (Markdown). Overrides auto notes; mirror/build sections are still appended."
         required: false
         type: string
         default: ""
+      skip_mirror:
+        description: "Skip SourceForge/Codeberg mirroring"
+        required: false
+        type: boolean
+        default: false
+      skip_aur:
+        description: "Skip AUR publish"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  group: release-${{ github.ref_name }}-${{ inputs.version || '' }}-${{ inputs.prerelease || '' }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: Resolve version
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      aur_version: ${{ steps.meta.outputs.aur_version }}
       name: ${{ steps.meta.outputs.name }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       channel: ${{ steps.meta.outputs.channel }}
       aur_package: ${{ steps.meta.outputs.aur_package }}
+      prev_tag: ${{ steps.meta.outputs.prev_tag }}
+      create_tag: ${{ steps.meta.outputs.create_tag }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Resolve release metadata
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_NAME: ${{ inputs.release_name }}
+          INPUT_VERSION: ${{ inputs.version }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_NAME: ${{ inputs.release_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: python3 .github/scripts/resolve_release.py
+
+      - name: Create and push git tag
+        if: steps.meta.outputs.create_tag == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          tag="${INPUT_TAG:-}"
-          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-            tag="$REF_NAME"
-          fi
-          tag="${tag#refs/tags/}"
-          tag="$(printf '%s' "$tag" | tr -d '[:space:]')"
-          if [ -z "$tag" ]; then
-            echo "::error::Cannot resolve the release tag"
-            exit 1
-          fi
-          version="${tag#v}"
-          # Accept v3.0 / 3.0, patch releases 2.2p1 and betas 3.0b1.
-          if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)+([bp][0-9]+)?$ ]]; then
-            echo "::error::Tag '$tag' is not a release version (expected X.Y, X.YpN or X.YbN)"
-            exit 1
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --tags --exit-code origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists on origin"
+          else
+            git tag -a "${TAG}" -m "Zapret-Zen ${VERSION}" "${GITHUB_SHA}" 2>/dev/null || true
+            # GITHUB_TOKEN pushes do not re-trigger workflows, so this cannot loop.
+            git push origin "refs/tags/${TAG}"
           fi
 
-          # Beta tags (X.YbN) go to the beta AUR package and never replace the
-          # latest GitHub release. Patch tags (X.YpN) stay on the stable channel.
-          channel="stable"
-          aur_package="zapret-zen-bin"
-          if [[ "$version" =~ b[0-9]+$ ]]; then
-            channel="beta"
-            aur_package="zapret-zen-beta-bin"
-          fi
-
-          name="${INPUT_NAME:-Zapret-Zen $version}"
-          prerelease="${INPUT_PRERELEASE:-false}"
-          if [ "$channel" = "beta" ]; then
-            prerelease="true"
-          fi
+      - name: Summary
+        run: |
           {
-            echo "tag=$tag"
-            echo "version=$version"
-            echo "name=$name"
-            echo "prerelease=$prerelease"
-            echo "channel=$channel"
-            echo "aur_package=$aur_package"
-          } >> "$GITHUB_OUTPUT"
-          echo "Release tag=$tag version=$version channel=$channel aur=$aur_package prerelease=$prerelease"
+            echo "## Release metadata"
+            echo ""
+            echo "| Field | Value |"
+            echo "|-------|-------|"
+            echo "| Tag | \`${{ steps.meta.outputs.tag }}\` |"
+            echo "| Version | \`${{ steps.meta.outputs.version }}\` |"
+            echo "| Channel | ${{ steps.meta.outputs.channel }} |"
+            echo "| Prerelease | ${{ steps.meta.outputs.prerelease }} |"
+            echo "| AUR package | \`${{ steps.meta.outputs.aur_package }}\` |"
+            echo "| Previous tag | \`${{ steps.meta.outputs.prev_tag }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build-windows-x64:
     name: Build Windows x64
@@ -220,6 +233,29 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Sync project version
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, pathlib
+          version = os.environ["VERSION"]
+          init = pathlib.Path("src/zapret_zen/__init__.py")
+          init.write_text(
+              re.sub(r'(__version__\s*=\s*")[^"]*(")', lambda m: m.group(1) + version + m.group(2),
+                     init.read_text(encoding="utf-8")),
+              encoding="utf-8",
+          )
+          project = pathlib.Path("pyproject.toml")
+          project.write_text(
+              re.sub(r'(?m)^version\s*=\s*".*?"', f'version = "{version}"',
+                     project.read_text(encoding="utf-8")),
+              encoding="utf-8",
+          )
+          print(f"Synced project version to {version}")
+          PY
 
       - name: Install system libraries
         run: |
@@ -380,9 +416,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch tags for the changelog
+        run: git fetch --tags --force --prune
 
       - name: Download Windows assets
         uses: actions/download-artifact@v4
@@ -417,34 +460,55 @@ jobs:
             | sort | xargs -r sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Prepare release notes
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/SHA256SUMS.txt
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.deb
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm
+            dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip
+            dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip
+            dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
+
+      - name: Prepare base release notes
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          DISPATCH_BODY: ${{ inputs.body }}
+          CUSTOM_NOTES: ${{ inputs.custom_notes }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           body=""
-          if [ -n "${DISPATCH_BODY// /}" ]; then
-            body="$DISPATCH_BODY"
+          if [ -n "${CUSTOM_NOTES// /}" ]; then
+            body="$CUSTOM_NOTES"
           elif [ -f ".github/release-notes/${VERSION}.md" ]; then
             body="$(cat ".github/release-notes/${VERSION}.md")"
           elif [ -f release_note.md ]; then
             body="$(cat release_note.md)"
           elif gh release view "$TAG" --json body --jq .body >/dev/null 2>&1; then
             body="$(gh release view "$TAG" --json body --jq .body)"
+            # Never keep a previously appended auto section: it is regenerated.
+            body="${body%%## Changelog*}"
           fi
           if [ -z "${body// /}" ]; then
             body="Zapret-Zen ${VERSION} release."
           fi
-          if ! grep -q 'sourceforge\.net/projects/' <<<"$body"; then
-            body+=$'\n\n---\n\n## Зеркала загрузки\n'
-            body+="- [GitHub Releases](https://github.com/${REPOSITORY}/releases/tag/${TAG})"$'\n'
-            body+="- [SourceForge](https://sourceforge.net/projects/zapret-zen/files/${VERSION}/)"
-          fi
-          printf '%s\n' "$body" > release_body.md
+          printf '%s\n' "$body" > base_body.md
+
+      - name: Generate extended release notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PREV_TAG: ${{ needs.prepare.outputs.prev_tag }}
+          AUR_PACKAGE: ${{ needs.prepare.outputs.aur_package }}
+          REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        run: python3 .github/scripts/build_release_notes.py
 
       - name: Publish release with all assets
         uses: softprops/action-gh-release@v2
@@ -453,11 +517,10 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: ${{ needs.prepare.outputs.name }}
           body_path: release_body.md
-          prerelease: ${{ needs.prepare.outputs.prerelease }}
-          make_latest: ${{ needs.prepare.outputs.prerelease == 'true' && 'false' || 'true' }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.prerelease == 'false' }}
           draft: false
           fail_on_unmatched_files: true
-          overwrite_files: true
           files: |
             dist/SHA256SUMS.txt
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
@@ -468,11 +531,23 @@ jobs:
             dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
             dist/README_RELEASE.txt
 
+  mirror:
+    name: Mirror to SourceForge & Codeberg
+    needs:
+      - prepare
+      - release
+    if: ${{ !inputs.skip_mirror }}
+    uses: ./.github/workflows/mirror.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
+
   publish-aur:
     name: Publish AUR package
     needs:
       - prepare
       - release
+    if: ${{ !inputs.skip_aur }}
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
