@@ -14,6 +14,7 @@ from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
+from zapret_zen.services.strategy_meta import read_bundle_title
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
 
@@ -55,16 +56,7 @@ class ZapretRuntimeBuilder:
         return self.strategies_root() / name
 
     def _strategy_bundle_title(self, root: Path) -> str:
-        metadata = root / "mod.json"
-        try:
-            payload = self.storage.read_json(metadata, default={}) or {}
-        except Exception:
-            payload = {}
-        if isinstance(payload, dict):
-            title = str(payload.get("name") or "").strip()
-            if title:
-                return title
-        return root.name
+        return read_bundle_title(root)
 
     def get_zapret_bundles(self, enabled_only: bool, *, include_hidden_generals: bool = False) -> list[dict[str, Any]]:
         bundles: list[dict[str, Any]] = []

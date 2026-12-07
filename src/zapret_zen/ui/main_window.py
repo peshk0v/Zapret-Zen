@@ -82,6 +82,7 @@ from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
 
 from zapret_zen.services import translation as _tr
+from zapret_zen.services.strategy_meta import general_option_label
 from zapret_zen.services.zapret_v2_state import settings_game_filter_mode, youtube_ws_active
 
 
@@ -11366,10 +11367,7 @@ class MainWindow(QMainWindow):
 
     def _format_general_option_label(self, option: dict[str, str]) -> str:
         favorite = str(option.get("id", "")) in self._favorite_general_ids()
-        bundle = (option.get("bundle") or "").strip()
-        name = option.get("name", "").strip()
-        label = name if not bundle else f"({bundle}) {name}"
-        return f"★ {label}" if favorite else label
+        return general_option_label(option, favorite=favorite)
 
     def _available_mod_emojis(self) -> list[str]:
         return ["✨", "🪄", "🔥", "⚡", "🧩", "🎮", "🌐", "🛡️", "🚀", "💎", "📦", "🧪"]

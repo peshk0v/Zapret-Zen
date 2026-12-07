@@ -25,6 +25,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from zapret_zen.services import platform_compat as platform  # noqa: E402
+from zapret_zen.services.strategy_meta import general_option_label  # noqa: E402
 from zapret_zen.services.zapret_runtime import ZapretRuntimeBuilder  # noqa: E402
 
 
@@ -113,6 +114,26 @@ class StrategyBundleTests(unittest.TestCase):
             paths = {str(bundle["id"]): Path(bundle["path"]) for bundle in bundles}
             self.assertEqual(paths["base"], root / "strategies" / "zapret")
             self.assertNotIn("windows-strategies", paths)
+
+    def test_badge_comes_from_the_folder_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._tree(root)
+            builder = _builder(root)
+            with mock.patch.object(platform, "IS_LINUX", True):
+                bundles = builder.get_zapret_bundles(enabled_only=True)
+            netzapret = next(bundle for bundle in bundles if bundle["id"] == "netzapret")
+            label = general_option_label(
+                {
+                    "id": "netzapret|Universal V14.bat",
+                    "name": "Universal V14.bat",
+                    "bundle": netzapret["title"],
+                }
+            )
+            self.assertEqual(label, "(NetZapret) Universal V14.bat")
+            self.assertEqual(
+                general_option_label({"name": "general.bat", "bundle": ""}), "general.bat"
+            )
 
     def test_legacy_engine_pack_is_used_when_strategies_are_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
