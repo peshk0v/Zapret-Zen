@@ -13,6 +13,25 @@ i18n, обработка событий, вызовы моста). Любая б
 
 ---
 
+## 0. Статус на ветке `feat/rust-full-migration`
+
+| Шаг | Состояние | Коммит |
+| --- | --- | --- |
+| Аудит и карта миграции | готово | `5191ea0` |
+| Этап 1: `smart_select` в `zen-core` | готово, Python делегирует | `289d8d8` |
+| Дефекты паритета `exclude_domains`, `%~dp0`/`nfqws2` | исправлено | `9ae76b4` |
+| Этап 2: выполнение проб `curl`/`ping` в Rust | готово; оркестрация остаётся на этап 3 | `d66e456` |
+| Этап 5: только `tg-ws-proxy-rs` | готово, Python-порт удалён | `7c357cf` |
+| Этап 8: guard-тест (ratchet) | добавлен досрочно | этот коммит |
+| Этапы 3, 4, 6, 7 | **не начаты** | — |
+
+`cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
+этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
+переходный allowlist: новые `subprocess`/`socket`/… в `services/*` падают,
+а удалённые записи обязывают обновить allowlist.
+
+---
+
 ## 1. Критерии готовности (definition of done)
 
 Миграция считается завершённой, когда одновременно выполнено всё:
@@ -315,9 +334,9 @@ silent_update_mods, shutdown
 
 ---
 
-## 6. Известные дефекты паритета (чинить до этапа 7)
+## 6. Дефекты паритета (исправлено)
 
-### 6.1 `exclude_domains`: лишний `base-excluded.com`
+### 6.1 `exclude_domains`: лишний `base-excluded.com` — исправлено
 
 `tests/test_runtime_parity.py::CollectionParityTests` — воспроизведено на
 Linux с собранным модулем.
@@ -327,13 +346,13 @@ Linux с собранным модулем.
 (`zapret2-linux` на Linux). На Linux Python не читает Windows-пак, Rust
 читает, поэтому в `exclude_domains` попадает лишний `base-excluded.com`.
 
-Исправление: передавать `runtime_pack` в JSON путей (аддитивное поле,
-обратная совместимость сохраняется), использовать его в
+Исправление (коммит `9ae76b4`): `runtime_pack` передаётся в JSON путей
+(аддитивное поле, обратная совместимость сохраняется), используется в
 `collection_source_paths` и `read_layered_base_without_merged_runtime`.
 `core_bridge.serialize_paths` добавляет `runtime_pack` из
 `platform_compat.RUNTIME_PACK`.
 
-### 6.2 `general.bat` / VPN: argv и capture
+### 6.2 `general.bat` / VPN: argv и capture — исправлено
 
 `tests/test_command_parity.py` (Windows-only ветки). Статический разбор
 выявил реальные расхождения парсера, не зависящие от ОС:
@@ -345,13 +364,14 @@ Linux с собранным модулем.
    только `winws2.exe`.
 3. `expand_variables` в Rust не раскрывает переменные без закрывающего `%`.
 
-Исправление: реализовать `%~dp0`/`%~n0` и общий `%NAME%` в
-`zen-core::strategy`, принимать оба имени движка, покрыть
-host-independent unit-тестами и parity-тестом на реальном
-`strategies/zapret/general.bat` (dialect windows и linux). Для VPN
-подтверждено совпадение структуры argv при одинаковых разделителях:
-`--ipset-exclude` → `--wf-raw-part` в том же порядке, исключение UDP
-портов применяется до раннего выхода.
+Исправление (коммит `9ae76b4`): `%~dp0`/`%~n0` и общий `%NAME%` реализованы
+в `zen-core::strategy`, парсер принимает `winws2.exe` и `nfqws2`.
+Host-independent тесты (`StrategyExpansionParityTests`) сверяют Rust с
+Python на синтетических строках и на реальном
+`strategies/zapret/general.bat`; Linux-диалект и VPN raw part проходят в
+`tests/test_command_parity.py`. Для VPN структура argv совпадает:
+`--ipset-exclude` → `--wf-raw-part`, исключение UDP-портов — до раннего
+выхода.
 
 ---
 
