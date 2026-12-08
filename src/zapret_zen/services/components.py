@@ -123,6 +123,35 @@ _TORRENT_PROCESS_NAMES = (
 )
 
 
+_PING_TIME_RE = re.compile(
+    r"(?:time|время|tiempo|temps)\s*[=<]\s*([0-9]+(?:[.,][0-9]+)?)\s*(?:ms|мс|milliseconds|миллисекунд)",
+    re.IGNORECASE,
+)
+
+
+def _parse_ping_latency(output: str) -> float | None:
+    """Latency in milliseconds from ping output in common locales.
+
+    ``time<1ms`` (and ``время<1мс``) means the reply was faster than the
+    timer's resolution, so half a millisecond is reported instead of zero.
+    """
+    text = str(output or "")
+    match = _PING_TIME_RE.search(text)
+    if not match:
+        return None
+    raw = match.group(1).replace(",", ".")
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    if value < 0:
+        return None
+    if "<" in match.group(0):
+        # "time<1ms": the real value is somewhere in (0, bound).
+        return round(value / 2, 2)
+    return round(value, 2)
+
+
 class _WindowsJob:
     def __init__(self) -> None:
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -910,11 +939,13 @@ class ProcessManager:
                         process.kill()
                     except Exception:
                         pass
-            if not same_bundle:
-                self._force_stop_zapret_runtime()
-                if active_root is not None:
-                    self._reset_active_runtime_dir(active_root)
-                self._current_zapret_runtime = None
+            # A failed start must not leave a runtime that the next strategy
+            # of the same bundle would reuse.
+            self._force_stop_zapret_runtime()
+            if active_root is not None:
+                self._reset_active_runtime_dir(active_root)
+            self._current_zapret_runtime = None
+            self._batch_current_bundle_id = None
         self._states[component_id] = state
         return state
 
@@ -2702,12 +2733,30 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     ) -> dict[str, object]:
         return self.diagnostics.run_settings_diagnostics(progress_callback=progress_callback, stop_callback=stop_callback)
 
+    def run_smart_autoselect(
+        self,
+        *,
+        ipset_mode: str | None = None,
+        game_mode: str | None = None,
+        progress_callback: callable | None = None,
+        result_callback: callable | None = None,
+        stop_callback: callable | None = None,
+    ) -> dict[str, object]:
+        return self.diagnostics.run_smart_autoselect(
+            ipset_mode=ipset_mode,
+            game_mode=game_mode,
+            progress_callback=progress_callback,
+            result_callback=result_callback,
+            stop_callback=stop_callback,
+        )
+
     def _evaluate_connectivity_targets(
         self,
         targets: list[dict[str, str]],
         *,
         stop_callback: Callable | None = None,
         progress_callback: Callable | None = None,
+        measure: bool = False,
     ) -> dict[str, object] | None:
         """Прогнать все таргеты параллельно и свести результат.
 
@@ -2720,16 +2769,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         prepared = apply_youtube_ws_signal(targets, ws_mode=ws_mode)
         ws_probe = lambda: youtube_ws_probe_status(run_quiet=self._run_quiet)  # noqa: E731
         total = len(prepared)
-        results: dict[int, str] = {}
+        results: dict[int, tuple[str, float | None]] = {}
         completed = 0
         with ThreadPoolExecutor(max_workers=min(8, max(1, total))) as executor:
             future_map: dict[Any, tuple[int, dict[str, str]]] = {}
             for index, target in enumerate(prepared):
                 future = executor.submit(
-                    probe_target,
+                    self._probe_target_entry,
                     target,
-                    check_target=self._check_target,
                     ws_probe=ws_probe,
+                    measure=measure,
                 )
                 future_map[future] = (index, target)
             for future in as_completed(future_map):
@@ -2738,14 +2787,17 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     return None
                 index, target = future_map[future]
                 try:
-                    raw_status = future.result()
+                    raw_status, latency = future.result()
                 except Exception:
-                    raw_status = "failed"
-                results[index] = raw_status
+                    raw_status, latency = "failed", None
+                results[index] = (raw_status, latency)
                 completed += 1
                 if progress_callback is not None:
                     progress_callback(completed, total, _target_label(target))
-        entries = [(prepared[index], results.get(index, "failed")) for index in range(len(prepared))]
+        entries = [
+            (prepared[index], *results.get(index, ("failed", None)))
+            for index in range(len(prepared))
+        ]
         aggregated = evaluate_target_results(entries)
         return build_result(aggregated, all_targets=prepared, ws_mode=ws_mode)
 
@@ -2818,6 +2870,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         game_mode: str = "tcpudp",
         stop_callback: Callable | None = None,
         targets: list[dict[str, str]] | None = None,
+        measure: bool = False,
     ) -> dict[str, object]:
         self.settings.update(
             selected_zapret_general=general_id,
@@ -2864,7 +2917,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "total_targets": len(targets),
                 "failed_targets": [str(t.get("name", "")) for t in targets],
             }
-        outcome = self._evaluate_connectivity_targets(targets, stop_callback=stop_callback)
+        outcome = self._evaluate_connectivity_targets(
+            targets, stop_callback=stop_callback, measure=measure
+        )
         if outcome is None:
             return {
                 "status": "cancelled",
@@ -3179,16 +3234,35 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         host = value.replace("https://", "").replace("http://", "").split("/", 1)[0].strip()
         return {"name": name, "type": "url", "url": value, "host": host}
 
+    def _probe_target_entry(
+        self,
+        target: dict[str, str],
+        *,
+        ws_probe: Callable[[], str],
+        measure: bool,
+    ) -> tuple[str, float | None]:
+        """Raw status + latency for one target (None latency when not measured)."""
+        if not measure:
+            return probe_target(target, check_target=self._check_target, ws_probe=ws_probe), None
+        if str(target.get("type", "")) == "ws-probe":
+            return ws_probe(), None
+        return self._check_target_measured(target)
+
     def _target_is_reachable(self, target: dict[str, str]) -> bool:
         return self._check_target(target) == "ok"
 
     def _check_target(self, target: dict[str, str]) -> str:
+        return self._check_target_measured(target)[0]
+
+    def _check_target_measured(self, target: dict[str, str]) -> tuple[str, float | None]:
+        """Same verdict as ``_check_target`` plus the fastest successful latency."""
         target_type = target.get("type", "url")
         if target_type == "ping":
-            return "ok" if self._ping_target(target.get("host", "")) else "failed"
+            ok, latency = self._ping_target_measured(target.get("host", ""))
+            return ("ok" if ok else "failed"), latency
         url = target.get("url", "").strip()
         if not url:
-            return "failed"
+            return "failed", None
         tests = [
             ["--http1.1"],
             ["--tlsv1.2", "--tls-max", "1.2"],
@@ -3196,20 +3270,24 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         ]
         saw_451 = False
         for extra in tests:
-            status = self._curl_status(url, extra)
+            status, latency = self._curl_probe(url, extra)
             if status == 451:
                 saw_451 = True
             elif status > 0:
-                return "ok"
-        return "blocked" if saw_451 else "failed"
+                return "ok", latency
+        return ("blocked" if saw_451 else "failed"), None
 
     def _target_explicitly_blocked(self, target: dict[str, str]) -> bool:
         return self._check_target(target) == "blocked"
 
     def _curl_status(self, url: str, extra_args: list[str]) -> int:
+        return self._curl_probe(url, extra_args)[0]
+
+    def _curl_probe(self, url: str, extra_args: list[str]) -> tuple[int, float | None]:
+        """HTTP status code and total request time in milliseconds."""
         curl_path = (shutil.which("curl.exe") or shutil.which("curl")) if platform.IS_WINDOWS else shutil.which("curl")
         if not curl_path:
-            return 0
+            return 0, None
         proc = self._run_quiet(
             [
                 curl_path,
@@ -3222,29 +3300,43 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "-o",
                 "NUL" if platform.IS_WINDOWS else "/dev/null",
                 "-w",
-                "%{http_code}",
+                "%{http_code} %{time_total}",
                 "--show-error",
                 *extra_args,
                 url,
             ]
         )
-        code = (proc.stdout or "").strip()
-        if not code or not code.isdigit():
-            return 0
-        return int(code)
+        parts = (proc.stdout or "").strip().split()
+        if not parts or not parts[0].isdigit():
+            return 0, None
+        code = int(parts[0])
+        latency: float | None = None
+        if len(parts) > 1:
+            try:
+                seconds = float(parts[1].replace(",", "."))
+            except ValueError:
+                seconds = -1.0
+            if seconds >= 0:
+                latency = round(seconds * 1000.0, 1)
+        return code, latency
 
     def _curl_target(self, url: str, extra_args: list[str]) -> bool:
         return self._curl_status(url, extra_args) > 0
 
     def _ping_target(self, host: str) -> bool:
+        return self._ping_target_measured(host)[0]
+
+    def _ping_target_measured(self, host: str) -> tuple[bool, float | None]:
         if not host:
-            return False
+            return False, None
         if platform.IS_WINDOWS:
             command = ["ping", "-n", "1", "-w", "1200", host]
         else:
             command = ["ping", "-c", "1", "-W", "2", host]
         proc = self._run_quiet(command)
-        return proc.returncode == 0
+        if proc.returncode != 0:
+            return False, None
+        return True, _parse_ping_latency(proc.stdout or "")
 
     def fetch_latest_zapret_release(self) -> dict[str, str]:
         return self.updates.fetch_latest_zapret_release()

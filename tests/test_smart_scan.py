@@ -1,0 +1,325 @@
+"""Smart auto-select scan path: probe matrix, latency and orchestration."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from zapret_zen.services.zapret_probes import (  # noqa: E402
+    build_result,
+    evaluate_target_results,
+)
+
+COMPONENTS_ERROR: Exception | None = None
+RuntimeDiagnostics = None
+_parse_ping_latency = None
+try:
+    from zapret_zen.services.components import _parse_ping_latency
+    from zapret_zen.services.runtime_diagnostics import RuntimeDiagnostics
+except Exception as error:  # pragma: no cover - depends on the environment
+    COMPONENTS_ERROR = error
+
+
+def _target(name: str, host: str, status: str, latency: float | None = None) -> tuple:
+    return (
+        {"name": name, "host": host, "type": "url", "url": f"https://{host}"},
+        status,
+        latency,
+    )
+
+
+class ProbeMatrixTests(unittest.TestCase):
+    def test_target_results_carry_host_status_and_latency(self) -> None:
+        aggregated = evaluate_target_results(
+            [
+                _target("A", "a.example", "ok", 12.5),
+                _target("B", "b.example", "failed"),
+                (
+                    {"name": "I", "host": "info.example", "url": "", "informational": True},
+                    "failed",
+                ),
+            ]
+        )
+        self.assertEqual(aggregated["passed_targets"], 1)
+        self.assertEqual(aggregated["failed_targets"], ["B"])
+        self.assertEqual(len(aggregated["target_results"]), 2)
+        self.assertEqual(
+            aggregated["target_results"][0],
+            {
+                "name": "A",
+                "host": "a.example",
+                "type": "url",
+                "status": "ok",
+                "latency_ms": 12.5,
+            },
+        )
+
+    def test_two_tuple_entries_still_work(self) -> None:
+        aggregated = evaluate_target_results(
+            [({"name": "A", "host": "a.example", "type": "url"}, "ok")]
+        )
+        self.assertEqual(aggregated["passed_targets"], 1)
+        self.assertIsNone(aggregated["target_results"][0]["latency_ms"])
+
+    def test_build_result_passes_the_matrix_through(self) -> None:
+        aggregated = evaluate_target_results([_target("A", "a.example", "ok", 5.0)])
+        targets = [{"name": "A", "host": "a.example", "type": "url"}]
+        result = build_result(aggregated, all_targets=targets, ws_mode="disabled")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["target_results"][0]["host"], "a.example")
+
+
+@unittest.skipIf(COMPONENTS_ERROR is not None, f"components are unavailable: {COMPONENTS_ERROR}")
+class PingLatencyTests(unittest.TestCase):
+    def test_parses_common_outputs(self) -> None:
+        self.assertEqual(_parse_ping_latency("time=12ms"), 12.0)
+        self.assertEqual(_parse_ping_latency("time=0.045 ms"), 0.04)
+        self.assertEqual(_parse_ping_latency("время=15мс"), 15.0)
+        self.assertEqual(_parse_ping_latency("time<1ms"), 0.5)
+
+    def test_returns_none_without_a_time(self) -> None:
+        self.assertIsNone(_parse_ping_latency("Destination host unreachable"))
+        self.assertIsNone(_parse_ping_latency(""))
+
+
+class _Settings:
+    def __init__(self, **values: object) -> None:
+        self.values = {
+            "selected_zapret_general": "s0|a.bat",
+            "zapret_ipset_mode": "loaded",
+            "zapret_game_filter_mode": "tcpudp",
+            "zapret_udp_exclude_ports": "51820",
+            "youtube_ws_mode": "disabled",
+        }
+        self.values.update(values)
+        self.updates: list[dict] = []
+
+    def get(self) -> SimpleNamespace:
+        return SimpleNamespace(**self.values)
+
+    def update(self, **changes: object) -> SimpleNamespace:
+        self.updates.append(dict(changes))
+        self.values.update(changes)
+        return self.get()
+
+
+OPTIONS = [
+    {"id": "s0|a.bat", "name": "a.bat", "bundle": "", "bundle_id": "s0"},
+    {"id": "s1|b.bat", "name": "b.bat", "bundle": "Extra", "bundle_id": "s1"},
+    {"id": "s2|c.bat", "name": "c.bat", "bundle": "", "bundle_id": "s2"},
+]
+
+TARGETS = [
+    {"name": "A", "host": "a.example", "type": "url", "url": "https://a.example"},
+    {"name": "B", "host": "b.example", "type": "url", "url": "https://b.example"},
+    {"name": "C", "host": "c.example", "type": "url", "url": "https://c.example"},
+    {"name": "DNS", "host": "1.1.1.1", "type": "ping"},
+]
+
+COVERAGE = {
+    "s0|a.bat": {"a.example": 20.0, "b.example": 10.0},
+    "s1|b.bat": {"b.example": 5.0, "c.example": 5.0},
+    "s2|c.bat": {"c.example": 30.0},
+}
+
+
+@unittest.skipIf(COMPONENTS_ERROR is not None, f"diagnostics are unavailable: {COMPONENTS_ERROR}")
+class SmartAutoselectRunnerTests(unittest.TestCase):
+    def _diagnostics(
+        self,
+        *,
+        coverage: dict[str, dict[str, float]] | None = None,
+        stop_after: int | None = None,
+        running: bool = False,
+        raise_for: str | None = None,
+        batch: bool = True,
+        loaded_targets: list[dict] | None = None,
+    ):
+        settings = _Settings()
+        stops: list[str] = []
+        starts: list[str] = []
+        checked: list[str] = []
+        coverage = COVERAGE if coverage is None else coverage
+        counter = {"n": 0}
+
+        def check_fn(general_id, **kwargs):
+            checked.append(general_id)
+            counter["n"] += 1
+            if general_id == raise_for:
+                raise RuntimeError("probe crashed")
+            self.assertTrue(kwargs.get("measure"))
+            self.assertEqual(kwargs.get("ipset_mode"), "loaded")
+            self.assertEqual(kwargs.get("game_mode"), "tcpudp")
+            hits = coverage.get(general_id, {})
+            results = []
+            for target in kwargs.get("targets", []):
+                host = str(target.get("host", ""))
+                latency = hits.get(host)
+                results.append(
+                    {
+                        "name": target.get("name", ""),
+                        "host": host,
+                        "type": target.get("type", "url"),
+                        "status": "ok" if latency is not None else "failed",
+                        "latency_ms": latency,
+                    }
+                )
+            return {
+                "status": "ok" if hits else "error",
+                "error": "" if hits else "failed",
+                "target_results": results,
+            }
+
+        def stop_callback() -> bool:
+            if stop_after is None:
+                return False
+            return counter["n"] >= stop_after
+
+        diagnostics = RuntimeDiagnostics(
+            SimpleNamespace(log=lambda *a, **k: None),
+            settings,
+            stop_component=lambda component_id: stops.append(component_id),
+            start_component=lambda component_id: starts.append(component_id),
+            is_image_running=lambda exe: running,
+            list_zapret_generals=lambda: [dict(option) for option in OPTIONS],
+            load_standard_test_targets=lambda: [
+                dict(target) for target in (TARGETS if loaded_targets is None else loaded_targets)
+            ],
+            run_batch_connectivity_check=check_fn if batch else None,
+            reset_batch_state=lambda: None,
+            set_diagnostic_override=lambda enabled: None,
+            get_youtube_ws_mode=lambda: "disabled",
+            begin_youtube_ws_session=lambda mode=None: "disabled",
+            end_youtube_ws_session=lambda: None,
+        )
+        return diagnostics, settings, stops, starts, checked, stop_callback
+
+    def test_full_scan_builds_base_and_greedy_rules(self) -> None:
+        diagnostics, settings, _stops, _starts, checked, _stop = self._diagnostics()
+        progress: list[tuple[int, int, str]] = []
+        rows: list[dict] = []
+        report = diagnostics.run_smart_autoselect(
+            progress_callback=lambda current, total, name: progress.append((current, total, name)),
+            result_callback=rows.append,
+        )
+        self.assertEqual(checked, [option["id"] for option in OPTIONS])
+        self.assertEqual(len(progress), 3)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(report["status"], "ok")
+        self.assertFalse(report["cancelled"])
+        # s0 and s1 both cover two domains; s1 wins on average latency.
+        self.assertEqual(report["base_strategy_id"], "s1|b.bat")
+        self.assertEqual(report["base_covered"], ["b.example", "c.example"])
+        self.assertEqual(report["uncovered"], [])
+        self.assertEqual(report["rules"], [
+            {
+                "id": "smart-1",
+                "enabled": True,
+                "hostlist": ["a.example"],
+                "strategy_id": "s0|a.bat",
+                "sections": [],
+            }
+        ])
+        self.assertEqual(report["domains"], ["a.example", "b.example", "c.example"])
+        self.assertEqual(report["domains_count"], 3)
+        self.assertEqual(report["covered_count"], 3)
+        # The runner never persists: it restores the diagnostic snapshot.
+        self.assertEqual(settings.values["selected_zapret_general"], "s0|a.bat")
+        self.assertTrue(any("selected_zapret_general" in update for update in settings.updates))
+
+    def test_full_coverage_produces_no_rules(self) -> None:
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(
+            coverage={
+                "s0|a.bat": {"a.example": 1.0, "b.example": 1.0, "c.example": 1.0},
+                "s1|b.bat": {},
+                "s2|c.bat": {},
+            }
+        )
+        report = diagnostics.run_smart_autoselect()
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["rules"], [])
+        self.assertEqual(report["uncovered"], [])
+        self.assertEqual(report["covered_count"], 3)
+
+    def test_no_working_strategy_is_reported_without_rules(self) -> None:
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(coverage={})
+        report = diagnostics.run_smart_autoselect()
+        self.assertEqual(report["status"], "no_working_strategy")
+        self.assertIsNone(report["base_strategy_id"])
+        self.assertEqual(report["rules"], [])
+        self.assertEqual(
+            report["uncovered"], ["a.example", "b.example", "c.example"]
+        )
+
+    def test_cancelled_scan_keeps_partial_matrix_and_does_not_apply(self) -> None:
+        diagnostics, settings, _stops, _starts, checked, stop_callback = self._diagnostics(stop_after=1)
+        report = diagnostics.run_smart_autoselect(stop_callback=stop_callback)
+        self.assertEqual(checked, ["s0|a.bat"])
+        self.assertEqual(report["status"], "cancelled")
+        self.assertTrue(report["cancelled"])
+        self.assertFalse(report["applied"])
+        self.assertEqual(report["rules"], [])
+        self.assertEqual(len(report["matrix"]), 1)
+        self.assertEqual(settings.values["selected_zapret_general"], "s0|a.bat")
+
+    def test_a_failing_probe_does_not_abort_the_scan(self) -> None:
+        diagnostics, _settings, _stops, _starts, checked, _stop = self._diagnostics(
+            raise_for="s1|b.bat"
+        )
+        rows: list[dict] = []
+        report = diagnostics.run_smart_autoselect(result_callback=rows.append)
+        self.assertEqual(checked, [option["id"] for option in OPTIONS])
+        self.assertEqual(report["status"], "ok")
+        failed = next(row for row in report["matrix"] if row["id"] == "s1|b.bat")
+        self.assertEqual(failed["status"], "error")
+        self.assertIn("probe crashed", failed["error"])
+        self.assertEqual(len(rows), 3)
+
+    def test_scan_without_a_batch_check_reports_an_error(self) -> None:
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(batch=False)
+        report = diagnostics.run_smart_autoselect()
+        self.assertEqual(report["status"], "error")
+        self.assertIn("Batch connectivity check", report["error"])
+        self.assertEqual(report["matrix"], [])
+
+    def test_only_unique_routable_domains_are_scanned(self) -> None:
+        diagnostics, _settings, _stops, _starts, checked, _stop = self._diagnostics(
+            loaded_targets=[
+                {"name": "A", "host": "A.Example", "type": "url"},
+                {"name": "A2", "host": "https://a.example/path", "type": "url"},
+                {"name": "Info", "host": "info.example", "type": "url", "informational": True},
+                {"name": "IP", "host": "1.1.1.1", "type": "url"},
+            ]
+        )
+        report = diagnostics.run_smart_autoselect()
+        self.assertEqual(report["domains"], ["a.example"])
+        self.assertEqual(report["domains_count"], 1)
+        self.assertEqual(len(checked), len(OPTIONS))
+
+    def test_engine_failure_and_all_failed_probe_have_distinct_statuses(self) -> None:
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(
+            coverage={"s0|a.bat": {"a.example": 1.0, "b.example": 1.0, "c.example": 1.0},
+                      "s1|b.bat": {"b.example": 5.0, "c.example": 5.0},
+                      "s2|c.bat": {}}
+        )
+        rows: list[dict] = []
+        report = diagnostics.run_smart_autoselect(result_callback=rows.append)
+        statuses = {row["id"]: row["status"] for row in report["matrix"]}
+        self.assertEqual(statuses["s2|c.bat"], "error")
+        self.assertEqual(report["base_strategy_id"], "s0|a.bat")
+
+    def test_running_engine_is_restarted_after_the_scan(self) -> None:
+        diagnostics, _settings, stops, starts, _checked, _stop = self._diagnostics(running=True)
+        diagnostics.run_smart_autoselect()
+        self.assertIn("zapret", stops)
+        self.assertIn("zapret", starts)
+
+
+if __name__ == "__main__":
+    unittest.main()
