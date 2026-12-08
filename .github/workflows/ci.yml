@@ -8,6 +8,7 @@ on:
       - "feat/rust-core-migration"
       - "feat/linux-build"
       - "feat/domain-routing"
+      - "feat/smart-autoselect"
       - "fix/platforms-check"
   pull_request:
   workflow_dispatch:
@@ -137,7 +138,7 @@ jobs:
       - name: Python routing UI tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest tests.test_routing_ui -v
+        run: python -m unittest tests.test_routing_ui tests.test_smart_autoselect_ui -v
 
   build-windows-x64:
     runs-on: windows-latest
