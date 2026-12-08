@@ -6660,6 +6660,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         run_tests.triggered.connect(self._run_general_tests_popup)
         menu.addAction(run_tests)
 
+        smart_select = QAction(
+            self._t("Умный автоподбор", "Smart auto-select"), self
+        )
+        smart_select.triggered.connect(self._run_smart_autoselect_popup)
+        menu.addAction(smart_select)
+
         tune_settings = QAction(self._t("Find best settings"), self)
         tune_settings.triggered.connect(self._run_settings_diagnostics_popup)
         menu.addAction(tune_settings)
@@ -9062,6 +9068,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._run_general_tests_popup,
         ))
         tools_section.addWidget(_make_tool_btn(
+            self._t("Умный автоподбор", "Smart auto-select"),
+            self._run_smart_autoselect_popup,
+        ))
+        tools_section.addWidget(_make_tool_btn(
             self._t("Find best settings"),
             self._run_settings_diagnostics_popup,
         ))
@@ -10899,6 +10909,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._general_test_results = list(results) if isinstance(results, list) else []
             self._ui_signals.general_test_done.emit(self._general_test_results)
             return
+        if action == "run_smart_autoselect":
+            self._on_smart_autoselect_done(payload if isinstance(payload, dict) else {})
+            return
         if action == "run_settings_diagnostics":
             self._show_settings_diagnostics_result(payload)
             return
@@ -11004,6 +11017,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._ui_signals.component_action_done.emit("__settings__")
         if action in {"toggle_component_enabled", "toggle_component_autostart", "start_component", "stop_component"}:
             self._ui_signals.component_action_done.emit(action_id)
+        if action == "run_smart_autoselect":
+            self._smart_autoselect_task_id = None
+            status = getattr(self, "_smart_autoselect_status", None)
+            if isinstance(status, QLabel):
+                status.setText(error)
+            start_btn = getattr(self, "_smart_autoselect_start", None)
+            if isinstance(start_btn, QPushButton):
+                start_btn.setEnabled(True)
+            return
         if action == "prepare_general_autotest_runtime":
             self._general_test_waiting_runtime_prepare = False
             if self._general_test_running and not self._general_test_cancelled:
@@ -11235,6 +11257,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                         "config_total": int(payload.get("total", 0) or 0),
                     }
                 )
+        if action == "run_smart_autoselect" and isinstance(payload, dict):
+            self._on_smart_autoselect_progress(payload)
+            return
         if action == "run_settings_diagnostics" and isinstance(payload, dict):
             if self._settings_diag_progress_bar is not None:
                 total = max(1, int(payload.get("total", 1) or 1))
@@ -16449,6 +16474,243 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._onboarding_actions_widget.show()
         self._mark_dirty("dashboard", "components", "tray")
         self._restore_general_test_runtime_after_run()
+
+    # ── Smart auto-select ─────────────────────────────────────────────────────
+
+    def _run_smart_autoselect_popup(self) -> None:
+        if getattr(self, "_smart_autoselect_task_id", None):
+            return
+        settings = self.context.settings.get()
+        dialog = AppDialog(
+            self, self.context, self._t("Умный автоподбор", "Smart auto-select")
+        )
+        intro = QLabel(
+            self._t(
+                "Проверяет все стратегии на всех целевых доменах, выбирает базовую "
+                "стратегию и добавляет правила маршрутизации для доменов, которые "
+                "она не покрывает.",
+                "Scans every strategy against all target domains, picks the base "
+                "strategy and adds routing rules for the domains it misses.",
+            )
+        )
+        intro.setWordWrap(True)
+        dialog.body_layout.addWidget(intro)
+        modes = QLabel(
+            self._t(
+                f"Режимы: ipset {settings.zapret_ipset_mode}, game filter {settings.zapret_game_filter_mode}.",
+                f"Modes: ipset {settings.zapret_ipset_mode}, game filter {settings.zapret_game_filter_mode}.",
+            )
+        )
+        modes.setProperty("class", "muted")
+        modes.setWordWrap(True)
+        dialog.body_layout.addWidget(modes)
+
+        progress = QProgressBar()
+        progress.setRange(0, 0)
+        dialog.body_layout.addWidget(progress)
+        status = QLabel(self._t("Готово к сканированию.", "Ready to scan."))
+        status.setWordWrap(True)
+        dialog.body_layout.addWidget(status)
+        result_label = QLabel("")
+        result_label.setWordWrap(True)
+        dialog.body_layout.addWidget(result_label)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        close_btn = QPushButton(self._t("Закрыть", "Close"))
+        start_btn = QPushButton(self._t("Начать сканирование", "Start scan"))
+        start_btn.setProperty("class", "primary")
+        close_btn.clicked.connect(dialog.reject)
+        start_btn.clicked.connect(self._start_smart_autoselect)
+        row.addWidget(close_btn)
+        row.addWidget(start_btn)
+        dialog.body_layout.addLayout(row)
+
+        self._smart_autoselect_dialog = dialog
+        self._smart_autoselect_progress = progress
+        self._smart_autoselect_status = status
+        self._smart_autoselect_result = result_label
+        self._smart_autoselect_start = start_btn
+        self._smart_autoselect_rows = []
+        self._smart_autoselect_task_id = None
+        self._smart_autoselect_cancelled = False
+        dialog.finished.connect(self._on_smart_autoselect_dialog_closed)
+        dialog.prepare_and_center()
+        dialog.exec()
+
+    def _start_smart_autoselect(self) -> None:
+        if getattr(self, "_smart_autoselect_task_id", None):
+            return
+        settings = self.context.settings.get()
+        start_btn = getattr(self, "_smart_autoselect_start", None)
+        if isinstance(start_btn, QPushButton):
+            start_btn.setEnabled(False)
+        status = getattr(self, "_smart_autoselect_status", None)
+        if isinstance(status, QLabel):
+            status.setText(self._t("Сканирование стратегий…", "Scanning strategies…"))
+        progress = getattr(self, "_smart_autoselect_progress", None)
+        if isinstance(progress, QProgressBar):
+            progress.setRange(0, 0)
+        self._smart_autoselect_cancelled = False
+        self._smart_autoselect_rows = []
+        try:
+            self._smart_autoselect_task_id = self._submit_backend_task(
+                "run_smart_autoselect",
+                {
+                    "ipset_mode": str(settings.zapret_ipset_mode or "loaded"),
+                    "game_mode": str(settings.zapret_game_filter_mode or "tcpudp"),
+                },
+                action_id="__smart_autoselect__",
+            )
+        except Exception as error:
+            if isinstance(status, QLabel):
+                status.setText(str(error))
+            if isinstance(start_btn, QPushButton):
+                start_btn.setEnabled(True)
+
+    def _on_smart_autoselect_progress(self, payload: dict) -> None:
+        kind = str(payload.get("kind", "") or "")
+        progress = getattr(self, "_smart_autoselect_progress", None)
+        status = getattr(self, "_smart_autoselect_status", None)
+        if kind == "scan_result":
+            row = payload.get("result")
+            if isinstance(row, dict):
+                rows = getattr(self, "_smart_autoselect_rows", None)
+                if isinstance(rows, list):
+                    rows.append(row)
+                covered = int(row.get("covered_count", 0) or 0)
+                if isinstance(status, QLabel):
+                    status.setText(
+                        self._t(
+                            f"Проверено: {row.get('name', '')} — покрыто {covered} домен(ов).",
+                            f"Checked: {row.get('name', '')} — {covered} domain(s) covered.",
+                        )
+                    )
+            return
+        total = max(1, int(payload.get("total", 1) or 1))
+        current = max(0, min(total, int(payload.get("current", 0) or 0)))
+        name = str(payload.get("name", "") or "")
+        if isinstance(progress, QProgressBar):
+            progress.setRange(0, total)
+            progress.setValue(current)
+        if isinstance(status, QLabel):
+            status.setText(
+                self._t(
+                    f"Сканирование {current} из {total}: {name}",
+                    f"Scanning {current} of {total}: {name}",
+                )
+            )
+
+    def _on_smart_autoselect_dialog_closed(self, _result: int) -> None:
+        task_id = getattr(self, "_smart_autoselect_task_id", None)
+        if not task_id:
+            return
+        self._smart_autoselect_cancelled = True
+        if self.context.backend is not None:
+            self.context.backend.cancel(str(task_id))
+
+    def _cancel_smart_autoselect(self) -> None:
+        task_id = getattr(self, "_smart_autoselect_task_id", None)
+        if not task_id:
+            return
+        self._smart_autoselect_cancelled = True
+        if self.context.backend is not None:
+            self.context.backend.cancel(str(task_id))
+
+    def _on_smart_autoselect_done(self, payload: dict) -> None:
+        was_cancelled = bool(getattr(self, "_smart_autoselect_cancelled", False))
+        self._smart_autoselect_task_id = None
+        self._smart_autoselect_cancelled = False
+        progress = getattr(self, "_smart_autoselect_progress", None)
+        status = getattr(self, "_smart_autoselect_status", None)
+        result_label = getattr(self, "_smart_autoselect_result", None)
+        start_btn = getattr(self, "_smart_autoselect_start", None)
+        if isinstance(progress, QProgressBar):
+            progress.setRange(0, 1)
+            progress.setValue(1)
+        if isinstance(start_btn, QPushButton):
+            start_btn.setEnabled(True)
+
+        state = str(payload.get("status", "") or "error")
+        if was_cancelled and state == "ok":
+            # The dialog was closed while the last strategy was still running.
+            scanned = len(payload.get("scanned") or [])
+            total = int(payload.get("strategies_total", 0) or 0)
+            if not total or scanned < total:
+                state = "cancelled"
+        if state == "cancelled":
+            if isinstance(status, QLabel):
+                status.setText(
+                    self._t(
+                        "Сканирование отменено. Настройки не изменены.",
+                        "Scan cancelled. Settings were left unchanged.",
+                    )
+                )
+            return
+        if state == "no_working_strategy":
+            if isinstance(status, QLabel):
+                status.setText(
+                    self._t(
+                        "Ни одна стратегия не покрывает целевые домены. Настройки не изменены.",
+                        "No strategy covers the target domains. Settings were left unchanged.",
+                    )
+                )
+            return
+        if state != "ok" or not payload.get("base_strategy_id"):
+            if isinstance(status, QLabel):
+                status.setText(
+                    str(payload.get("error", "") or self._t("Не удалось выполнить сканирование.", "The scan failed."))
+                )
+            return
+
+        rules = payload.get("rules") if isinstance(payload.get("rules"), list) else []
+        base_id = str(payload.get("base_strategy_id", "") or "")
+        # A pending edit in the routing table would otherwise be flushed by the
+        # refresh below and overwrite the freshly generated rules.
+        self._flush_routing_save()
+        self.context.settings.update(
+            selected_zapret_general=base_id,
+            zapret_ipset_mode=str(payload.get("ipset_mode", "loaded") or "loaded"),
+            zapret_game_filter_mode=str(payload.get("game_mode", "tcpudp") or "tcpudp"),
+            routing_rules=list(rules),
+            general_autotest_done=True,
+        )
+        try:
+            self._set_general_favorite(base_id, True)
+        except Exception:
+            pass
+        if isinstance(status, QLabel):
+            status.setText(self._t("Готово.", "Done."))
+        base_label = " ".join(
+            part
+            for part in (
+                f"({payload.get('base_bundle')})" if payload.get("base_bundle") else "",
+                str(payload.get("base_name", "") or base_id),
+            )
+            if part
+        )
+        uncovered = payload.get("uncovered") if isinstance(payload.get("uncovered"), list) else []
+        summary = self._t(
+            f"Базовая стратегия: {base_label}. Правил маршрутизации: {len(rules)}. "
+            f"Покрыто доменов: {payload.get('covered_count', 0)} из {payload.get('domains_count', 0)}.",
+            f"Base strategy: {base_label}. Routing rules: {len(rules)}. "
+            f"Domains covered: {payload.get('covered_count', 0)} of {payload.get('domains_count', 0)}.",
+        )
+        if uncovered:
+            summary += "\n" + self._t(
+                "Без обхода: " + ", ".join(str(item) for item in uncovered[:12]),
+                "Uncovered: " + ", ".join(str(item) for item in uncovered[:12]),
+            )
+        summary += "\n" + self._t(
+            "Настройки применятся при следующем запуске Zapret.",
+            "The settings apply the next time Zapret starts.",
+        )
+        if isinstance(result_label, QLabel):
+            result_label.setText(summary)
+        self._mark_dirty("dashboard", "components", "tray")
+        self.refresh_all()
+        if getattr(self, "_routing_table", None) is not None:
+            self._refresh_routing_page()
 
     def _start_next_general_test(self) -> None:
         if self._general_test_cancelled:

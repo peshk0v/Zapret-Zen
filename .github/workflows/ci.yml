@@ -8,6 +8,7 @@ on:
       - "feat/rust-core-migration"
       - "feat/linux-build"
       - "feat/domain-routing"
+      - "feat/smart-autoselect"
       - "fix/platforms-check"
   pull_request:
   workflow_dispatch:
@@ -65,7 +66,9 @@ jobs:
         run: bash scripts/build_nfqws2.sh
 
   core-macos:
-    runs-on: macos-latest
+    # macos-latest is arm64 and can sit in the hosted-runner queue until the run
+    # is cancelled; the Intel image is usually acquired immediately.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -137,7 +140,7 @@ jobs:
       - name: Python routing UI tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest tests.test_routing_ui -v
+        run: python -m unittest tests.test_routing_ui tests.test_smart_autoselect_ui -v
 
   build-windows-x64:
     runs-on: windows-latest
@@ -213,6 +216,8 @@ jobs:
 
   build-linux-x64:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -280,3 +285,25 @@ jobs:
             release/zapret-zen-v*-linux-x86_64.deb
             release/zapret-zen-v*-linux-x86_64.rpm
           if-no-files-found: error
+
+      # Artifact storage can be very slow to download; the same files on a
+      # release go through the fast asset CDN. Manual runs only, to avoid
+      # creating a release on every push.
+      - name: Publish Linux build as a pre-release
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ci-linux-${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG//\//-}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "CI Linux build ($GITHUB_REF_NAME)" \
+              --notes "Automated build of $GITHUB_SHA ($GITHUB_REF_NAME)."
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
+            release/zapret-zen-v*-linux-x86_64.tar.gz \
+            release/zapret-zen-v*-linux-x86_64.deb \
+            release/zapret-zen-v*-linux-x86_64.rpm
