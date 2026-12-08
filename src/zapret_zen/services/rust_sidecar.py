@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -221,6 +222,44 @@ class RustSidecarTransport:
                 }
             )
         return task_id
+
+    def supported_actions(self, timeout: float = 5.0) -> set[str]:
+        """Спросить у ядра список реализованных действий.
+
+        Пока миграция не завершена, ``BackendWorkerClient`` отправляет в
+        sidecar только поддерживаемые действия, а остальные обслуживает
+        Python-воркер. Пустой набор означает, что handshake не удался: такой
+        sidecar нельзя использовать для запросов.
+        """
+        if not self.available:
+            return set()
+        task_id = uuid.uuid4().hex
+        self.submit("list_actions", {}, task_id=task_id)
+        deadline = time.monotonic() + max(0.1, timeout)
+        deferred: list[dict[str, Any]] = []
+        try:
+            while time.monotonic() < deadline:
+                for reply in self.poll():
+                    if str(reply.get("id", "")) == task_id:
+                        if not reply.get("ok"):
+                            return set()
+                        payload = reply.get("payload")
+                        if not isinstance(payload, dict):
+                            return set()
+                        actions = payload.get("actions")
+                        if not isinstance(actions, list):
+                            return set()
+                        return {str(item) for item in actions if str(item)}
+                    deferred.append(reply)
+                if not self.available:
+                    return set()
+                time.sleep(0.02)
+            return set()
+        finally:
+            # No other request may be in flight during startup; if one was,
+            # put it back so its owner still sees the reply.
+            for reply in deferred:
+                self._results.put(reply)
 
     def poll(self) -> list[dict[str, Any]]:
         """Забрать все готовые финальные ответы (прогресс идёт в колбэк)."""

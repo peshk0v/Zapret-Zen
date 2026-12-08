@@ -1391,6 +1391,8 @@ class BackendWorkerClient(QObject):
         super().__init__(parent)
         self._bootstrap_tasks = list(bootstrap_tasks or [])
         self._cancel_paths: dict[str, str] = {}
+        self._python_tasks: set[str] = set()
+        self._sidecar_actions: set[str] | None = None
         self._task_queue = None
         self._result_queue = None
         self._process = None
@@ -1399,7 +1401,19 @@ class BackendWorkerClient(QObject):
 
         if _sidecar_requested():
             self._sidecar = _create_sidecar(on_progress=self._on_sidecar_progress)
-        if self._sidecar is None:
+            if self._sidecar is not None:
+                supported = self._sidecar.supported_actions()
+                if supported:
+                    self._sidecar_actions = supported
+                    # Replay early state tasks through the same router so an
+                    # unsupported action starts the Python worker.
+                    bootstrap, self._bootstrap_tasks = self._bootstrap_tasks, []
+                    for action, payload in bootstrap:
+                        self.submit(action, payload)
+                else:
+                    # A sidecar that cannot answer `list_actions` is unusable.
+                    self._failover_to_python()
+        if self._sidecar is None and not self._python_started:
             # No Rust sidecar: keep the historical behaviour exactly.
             self._start_python_worker()
 
@@ -1412,6 +1426,7 @@ class BackendWorkerClient(QObject):
 
     def _start_python_worker(self) -> None:
         """Create the multiprocessing worker and replay bootstrap tasks."""
+        self._sidecar_actions = None
         ctx = mp.get_context("spawn")
         self._task_queue = ctx.Queue()
         self._result_queue = ctx.Queue()
@@ -1465,21 +1480,28 @@ class BackendWorkerClient(QObject):
             task_payload["cancel_path"] = cancel_path
         if self._sidecar is not None:
             if self._sidecar.available:
-                try:
-                    self._sidecar_submit(task_id, action, task_payload)
-                    return task_id
-                except Exception:
-                    pass
-            # The sidecar is gone: fail over and keep the request.
-            self._failover_to_python()
-            self._submit_python(task_id, action, task_payload)
-            return task_id
+                supported = self._sidecar_actions
+                if supported is None or action in supported:
+                    try:
+                        self._sidecar_submit(task_id, action, task_payload)
+                        return task_id
+                    except Exception:
+                        pass
+            else:
+                # The sidecar is gone: fail over and keep the request.
+                self._failover_to_python()
+                self._python_tasks.add(task_id)
+                self._submit_python(task_id, action, task_payload)
+                return task_id
+        # Transitional routing (removed in stage 7): actions the sidecar does
+        # not implement yet stay on the Python worker.
         self._ensure_python_worker()
+        self._python_tasks.add(task_id)
         self._submit_python(task_id, action, task_payload)
         return task_id
 
     def cancel(self, task_id: str) -> None:
-        if self._sidecar is not None:
+        if self._sidecar is not None and task_id not in self._python_tasks:
             try:
                 self._sidecar.cancel(task_id)
             except Exception:
@@ -1521,6 +1543,7 @@ class BackendWorkerClient(QObject):
             self.task_progress.emit(message)
             return
         task_id = str(message.get("id", ""))
+        self._python_tasks.discard(task_id)
         cancel_path = self._cancel_paths.pop(task_id, None)
         if cancel_path:
             try:
@@ -1535,6 +1558,8 @@ class BackendWorkerClient(QObject):
 
     def stop(self) -> None:
         self._poll_timer.stop()
+        self._python_tasks.clear()
+        self._sidecar_actions = None
         if self._sidecar is not None:
             sidecar = self._sidecar
             self._sidecar = None

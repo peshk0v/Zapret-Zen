@@ -39,6 +39,12 @@ for line in sys.stdin:
         sys.stdout.write(json.dumps({"id": rid, "action": action, "ok": True, "payload": {}}) + "\n")
         sys.stdout.flush()
         break
+    if action == "list_actions":
+        sys.stdout.write(json.dumps({"id": rid, "action": action, "ok": True, "payload": {
+            "actions": ["ping", "start_component", "stop_component", "list_actions"],
+        }}) + "\n")
+        sys.stdout.flush()
+        continue
     sys.stdout.write(json.dumps({"id": rid, "action": action, "ok": True, "kind": "progress", "payload": {"p": 1}}) + "\n")
     sys.stdout.flush()
     sys.stdout.write(json.dumps({"id": rid, "action": action, "ok": True, "payload": {"action": action}}) + "\n")
@@ -118,6 +124,20 @@ class BackendSelectionTests(unittest.TestCase):
                 self.assertEqual(finished[0]["payload"]["action"], "ping")
                 self.assertTrue(progress, "no task_progress emitted")
                 self.assertEqual(progress[0]["kind"], "progress")
+            finally:
+                client.stop()
+
+    def test_unsupported_action_keeps_using_the_python_worker(self) -> None:
+        with self._env(ZAPRET_ZEN_CORE="rust", ZAPRET_ZEN_CORE_SIDECAR=str(self.script)), \
+                mock.patch(_PATCH_START) as start:
+            client = self._client()
+            try:
+                self.assertIsNotNone(client._sidecar)
+                self.assertNotIn("apply_settings", client._sidecar_actions or set())
+                with mock.patch.object(client, "_submit_python") as submit:
+                    client.submit("apply_settings", {"theme": "dark"})
+                start.assert_called_once()
+                submit.assert_called_once()
             finally:
                 client.stop()
 

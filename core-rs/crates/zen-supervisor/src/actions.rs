@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use crate::protocol::{ActionError, ActionReply, ActionRequest, action_error_source};
 use crate::supervisor::Supervisor;
 
+pub const LIST_ACTIONS: &str = "list_actions";
+
 pub type ProgressSink<'a> = &'a mut dyn FnMut(Value);
 pub type Handler = fn(&mut Supervisor, Value, ProgressSink<'_>) -> Result<Value, ActionError>;
 pub struct Registry {
@@ -117,11 +119,12 @@ impl Registry {
     }
 
     pub fn handles(&self, action: &str) -> bool {
-        self.handlers.contains_key(action)
+        action == LIST_ACTIONS || self.handlers.contains_key(action)
     }
 
     pub fn names(&self) -> Vec<&'static str> {
         let mut names: Vec<&'static str> = self.handlers.keys().copied().collect();
+        names.push(LIST_ACTIONS);
         names.sort_unstable();
         names
     }
@@ -132,6 +135,17 @@ impl Registry {
         request: &ActionRequest,
         progress: ProgressSink<'_>,
     ) -> ActionReply {
+        if request.action == LIST_ACTIONS {
+            return ActionReply::ok(
+                request.id.clone(),
+                request.action.clone(),
+                json!({
+                    "actions": self.names(),
+                    "protocol": crate::PROTOCOL_VERSION,
+                    "core": zen_core::CORE_VERSION,
+                }),
+            );
+        }
         let Some(handler) = self.handlers.get(request.action.as_str()) else {
             // Unknown action: empty success, exactly like the Python worker.
             return ActionReply::ok(request.id.clone(), request.action.clone(), json!({}));
@@ -166,6 +180,21 @@ mod tests {
     use zen_core::paths::AppPaths;
 
     use crate::testing::FakePlatform;
+
+    #[test]
+    fn list_actions_reports_the_registry() {
+        let mut supervisor = supervisor("list-actions");
+        let registry = Registry::new();
+        let request = ActionRequest::new(LIST_ACTIONS);
+        let mut sink = |_value: Value| {};
+        let reply = registry.dispatch(&mut supervisor, &request, &mut sink);
+        assert!(reply.ok, "list_actions must succeed");
+        let payload = reply.payload.expect("payload");
+        let actions: Vec<String> = serde_json::from_value(payload["actions"].clone()).unwrap();
+        assert!(actions.iter().any(|action| action == "ping"));
+        assert!(actions.iter().any(|action| action == LIST_ACTIONS));
+        assert!(registry.handles(LIST_ACTIONS));
+    }
 
     fn supervisor(tag: &str) -> Supervisor {
         let root = std::env::temp_dir().join(format!("zen-actions-{tag}-{}", std::process::id()));
