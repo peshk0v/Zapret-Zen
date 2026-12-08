@@ -876,7 +876,8 @@ impl Registry {
             if mod_id.is_empty() {
                 return Ok(Value::Object(Default::default()));
             }
-            reconfigure(supervisor, |supervisor| supervisor.toggle_mod(&mod_id))?;
+            // Python logs a failed toggle and still returns the snapshot.
+            let _ = reconfigure(supervisor, |supervisor| supervisor.toggle_mod(&mod_id));
             let mut result = snapshot_with_mods(supervisor);
             result["mod_id"] = json!(mod_id);
             Ok(result)
@@ -901,6 +902,15 @@ impl Registry {
             let files_payload =
                 supervisor.files_payload(mode_index, &collection_id, &file_filter)?;
             Ok(json!({"files_payload": files_payload}))
+        });
+        handlers.insert("set_tg_proxy_tuning_done", |supervisor, payload, _| {
+            let done = payload
+                .get("done")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            supervisor
+                .settings
+                .update(|settings| settings.tg_proxy_tuning_done = done)?;
+            Ok(supervisor.snapshot())
         });
         handlers.insert("list_components", |supervisor, _, _| {
             Ok(json!({

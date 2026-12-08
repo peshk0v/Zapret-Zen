@@ -33,7 +33,8 @@ i18n, обработка событий, вызовы моста). Любая б
 | Этап 2/3: оркестрация диагностики в `zen-supervisor::diagnostics` | готово | `49215b0` |
 | `MergeEngine.rebuild` + UTC-хелперы в `zen-core` | готово | этот коммит |
 | `load_files_payload` (записи файлов/генералов/hosts) | готово | этот коммит |
-| Редактор модов, create/update/remove/move/emoji/toggle (локальные) | готово | этот коммит |
+| Редактор модов, create/update/remove/move/emoji/toggle (локальные) | готово | `2a07906` |
+| `set_tg_proxy_tuning_done` | готово | этот коммит |
 | Этапы 3 (install/import/updates/tg-tuning), 6 (моды/обновления целиком), 7 | **не завершены** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
@@ -304,7 +305,11 @@ silent_update_mods, shutdown
   `move_mod`, `set_mod_emoji`, `remove_mod`, `toggle_mod` (локальные моды и
   записи индекса без скачивания). Установка/импорт из GitHub, проверка и
   обновление модов пока остаются в Python: для них нужен HTTP-клиент и
-  zip-распаковка в Rust.
+  zip-распаковка в Rust. Следующий шаг — `zen-platform::http` поверх системного
+  `curl` (он уже требуется диагностике) и распаковка zip на `flate2`
+  (крейт уже в lock-файле), после чего переносятся `install_mod`,
+  `import_mod_from_*`, `check_*_updates`, `silent_update_mods`,
+  `update_zapret_runtime`, `update_tg_ws_proxy_runtime` и `run_tg_proxy_tuning`.
 - В Rust уже работают: `ping`, `core_version`, `list_actions`,
   `load_components_payload`, `select_general`, `set_favorite_generals`,
   `set_general_autotest_done`, `set_youtube_ws_mode`,
