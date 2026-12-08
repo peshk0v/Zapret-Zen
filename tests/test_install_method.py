@@ -22,7 +22,9 @@ except ImportError:
     certifi.where = lambda: ""
     sys.modules["certifi"] = certifi
 
-if "zapret_zen.ui.theme" not in sys.modules:
+try:
+    from zapret_zen.ui import theme as _theme  # noqa: F401
+except Exception:  # PySide6 is optional for the service layer
     theme = types.ModuleType("zapret_zen.ui.theme")
     theme.ensure_theme_files = lambda *args, **kwargs: None
     sys.modules["zapret_zen.ui.theme"] = theme
@@ -49,6 +51,14 @@ class DetectionTests(unittest.TestCase):
         self._temp = tempfile.TemporaryDirectory()
         self.root = Path(self._temp.name)
         self.addCleanup(self._temp.cleanup)
+        # `/usr/share/zapret-zen` may hold real package markers on a developer
+        # machine; point the shared lookup at an empty directory so detection
+        # tests only see the fixtures they create.
+        marker_patch = mock.patch.object(
+            install_method, "MARKER_DIR", self.root / "_shared_markers"
+        )
+        marker_patch.start()
+        self.addCleanup(marker_patch.stop)
 
     def _context(self, env: dict[str, str] | None = None) -> InstallContext:
         return detect_install_context(

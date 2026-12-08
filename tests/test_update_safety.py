@@ -159,6 +159,7 @@ class LegacyDataMigrationTests(unittest.TestCase):
             self.assertFalse(_migrate_legacy_portable_data(root / "install", root / "appdata"))
 
 
+@unittest.skipUnless(sys.platform.startswith("win"), "background staging is Windows-only")
 class StageClearsRollbackStateTests(unittest.TestCase):
     def _stage(self, root: Path, phase: str) -> dict:
         (root / "portable.flag").write_text("", encoding="utf-8")
@@ -174,7 +175,16 @@ class StageClearsRollbackStateTests(unittest.TestCase):
                 paths=SimpleNamespace(cache_dir=root / "cache"),
                 write_json=lambda path, payload: Path(path).write_text(json.dumps(payload), encoding="utf-8"),
             )
-            manager = updates.UpdatesManager(storage, SimpleNamespace(log=mock.Mock()))
+            context = updates.detect_install_context(
+                install_root=root,
+                executable=root / "zapret_zen.exe",
+                os_name="windows",
+                env={},
+                use_native=False,
+            )
+            manager = updates.UpdatesManager(
+                storage, SimpleNamespace(log=mock.Mock()), install_context=context
+            )
             manager.stage_prepared_update(
                 {
                     "temp_root": str(temp_root),
@@ -222,6 +232,7 @@ class CmdLaunchQuotingTests(unittest.TestCase):
         self.assertTrue(cmd_line.startswith('cmd.exe /c ""'))
         self.assertIn(path, cmd_line)
 
+    @unittest.skipUnless(sys.platform.startswith("win"), "the launcher is Windows-only")
     def test_update_launch_uses_the_quoted_helper(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -235,7 +246,16 @@ class CmdLaunchQuotingTests(unittest.TestCase):
                 "version": "3.0",
             }
             storage = SimpleNamespace(paths=SimpleNamespace(install_root=install))
-            manager = updates.UpdatesManager(storage, SimpleNamespace(log=mock.Mock()))
+            context = updates.detect_install_context(
+                install_root=install,
+                executable=install / "zapret_zen.exe",
+                os_name="windows",
+                env={},
+                use_native=False,
+            )
+            manager = updates.UpdatesManager(
+                storage, SimpleNamespace(log=mock.Mock()), install_context=context
+            )
             with mock.patch.object(updates, "launch_detached_cmd") as launch, \
                  mock.patch.object(updates.tempfile, "gettempdir", return_value=str(root / "temp")):
                 (root / "temp").mkdir()

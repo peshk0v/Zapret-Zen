@@ -1580,6 +1580,11 @@ def _sidecar_requested() -> bool:
     """
     if os.environ.get("ZAPRET_ZEN_CORE", "").strip().lower() != "rust":
         return False
+    # An explicit binary is a developer/test override: try it even when the
+    # process is not privileged, so the sidecar wiring can be exercised without
+    # root. Privileged actions inside it still fail on their own.
+    if os.environ.get("ZAPRET_ZEN_CORE_SIDECAR", "").strip():
+        return True
     try:
         from zapret_zen.services import platform_compat
 
