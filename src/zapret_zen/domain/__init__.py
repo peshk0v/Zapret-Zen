@@ -22,6 +22,7 @@ from .routing import (
     RoutingRule,
     normalize_hosts,
     normalize_rules,
+    reorder_items,
     rules_to_mappings,
 )
 
@@ -47,5 +48,6 @@ __all__ = [
     "format_bytes",
     "normalize_hosts",
     "normalize_rules",
+    "reorder_items",
     "rules_to_mappings",
 ]

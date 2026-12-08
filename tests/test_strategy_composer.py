@@ -23,6 +23,7 @@ from zapret_zen.domain.routing import (  # noqa: E402
     RoutingRule,
     normalize_hosts,
     normalize_rules,
+    reorder_items,
     rules_to_mappings,
 )
 from zapret_zen.services.strategy_composer import (  # noqa: E402
@@ -311,6 +312,21 @@ class ValidationTests(unittest.TestCase):
                 "sections": [],
             },
         )
+
+
+class ReorderTests(unittest.TestCase):
+    def test_move_down_compensates_for_the_removed_row(self) -> None:
+        self.assertEqual(reorder_items(["a", "b", "c"], [0], 3), ["b", "c", "a"])
+
+    def test_move_up_lands_before_the_target(self) -> None:
+        self.assertEqual(reorder_items(["a", "b", "c"], [2], 0), ["c", "a", "b"])
+
+    def test_target_past_the_end_appends(self) -> None:
+        self.assertEqual(reorder_items(["a", "b", "c"], [1], 99), ["a", "c", "b"])
+
+    def test_invalid_source_is_ignored(self) -> None:
+        self.assertEqual(reorder_items(["a", "b"], [5], 1), ["a", "b"])
+        self.assertEqual(reorder_items([], [0], 0), [])
 
 
 class SectionsTests(unittest.TestCase):

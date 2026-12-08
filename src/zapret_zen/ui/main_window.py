@@ -22,6 +22,12 @@ from pathlib import Path
 
 from zapret_zen import __version__
 from zapret_zen.domain import ComponentDefinition, ComponentState, ConfigProfile, FileRecord
+from zapret_zen.domain.routing import (
+    RoutingRule,
+    normalize_hosts,
+    normalize_rules,
+    reorder_items,
+)
 from zapret_zen.services.service_catalog import (
     ALWAYS_APPLY_SERVICE_IDS,
     SERVICE_CATEGORIES,
@@ -49,6 +55,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListView,
@@ -63,6 +70,8 @@ from PySide6.QtWidgets import (
     QStackedLayout,
     QStackedWidget,
     QSystemTrayIcon,
+    QTableWidget,
+    QTableWidgetItem,
     QTextEdit,
     QInputDialog,
     QLayout,
@@ -4262,7 +4271,377 @@ class _SettingsTabBar(QWidget):
             btn.update()
 
 
-class MainWindow(QMainWindow):
+class _RoutingTable(QTableWidget):
+    """Settings table that reports a manual row reorder.
+
+    Qt's internal move does not carry cell widgets (the strategy combo box), so
+    the drop is intercepted: the owner rebuilds the table from the reordered
+    data instead of letting Qt shuffle half of the row.
+    """
+
+    rows_dropped = Signal(list, int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setAlternatingRowColors(False)
+
+    def dropEvent(self, event) -> None:
+        rows = sorted({index.row() for index in self.selectedIndexes()})
+        if not rows:
+            event.ignore()
+            return
+        position = event.position().toPoint()
+        target = self.rowAt(position.y())
+        indicator = self.dropIndicatorPosition()
+        if target < 0:
+            target = self.rowCount()
+        elif indicator == QAbstractItemView.DropIndicatorPosition.BelowItem:
+            target += 1
+        event.setDropAction(Qt.DropAction.MoveAction)
+        event.accept()
+        self.rows_dropped.emit(rows, target)
+
+
+class _RoutingSettingsMixin:
+    """Settings page for domain → strategy routes (no QObject state of its own)."""
+
+    # ── Routing settings ──────────────────────────────────────────────────────
+
+    def _build_routing_settings_page(self) -> tuple[QWidget, dict]:
+        page = QWidget()
+        scroll = QScrollArea()
+        scroll.setObjectName("SettingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        canvas = QWidget()
+        canvas.setObjectName("SettingsCanvas")
+        layout = QVBoxLayout(canvas)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+        scroll.setWidget(canvas)
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(scroll, 1)
+
+        self._routing_strategy_options = list(self.context.processes.list_zapret_generals())
+        self._routing_sections: dict[str, list[str]] = {}
+        self._routing_loading = False
+
+        section = QFrame()
+        section.setProperty("class", "settingsSection")
+        section_layout = QVBoxLayout(section)
+        section_layout.setContentsMargins(16, 14, 16, 14)
+        section_layout.setSpacing(10)
+
+        title = QLabel(self._t("Routing"))
+        title.setProperty("class", "title")
+        section_layout.addWidget(title)
+
+        hint = QLabel(
+            self._t(
+                "Routing hint"
+            )
+        )
+        hint.setProperty("class", "muted")
+        hint.setWordWrap(True)
+        section_layout.addWidget(hint)
+
+        table = _RoutingTable()
+        table.setObjectName("RoutingTable")
+        table.setColumnCount(3)
+        table.setHorizontalHeaderLabels(
+            [self._t("Rule"), self._t("Domains (comma separated)"), self._t("Strategy")]
+        )
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().setVisible(False)
+        table.setMinimumHeight(260)
+        table.itemChanged.connect(self._on_routing_item_changed)
+        table.rows_dropped.connect(self._on_routing_rows_dropped)
+        self._routing_table = table
+        section_layout.addWidget(table, 1)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        add_btn = QPushButton(self._t("Add rule"))
+        add_btn.clicked.connect(self._add_routing_rule)
+        remove_btn = QPushButton(self._t("Remove"))
+        remove_btn.clicked.connect(self._remove_routing_rule)
+        buttons.addWidget(add_btn)
+        buttons.addWidget(remove_btn)
+        buttons.addStretch(1)
+        section_layout.addLayout(buttons)
+
+        status = QLabel("")
+        status.setProperty("class", "muted")
+        status.setWordWrap(True)
+        self._routing_status = status
+        section_layout.addWidget(status)
+
+        note = QLabel(self._t("Routing applies the next time Zapret starts."))
+        note.setProperty("class", "muted")
+        note.setWordWrap(True)
+        section_layout.addWidget(note)
+
+        layout.addWidget(section)
+        layout.addStretch(1)
+
+        save_timer = QTimer(page)
+        save_timer.setSingleShot(True)
+        save_timer.setInterval(400)
+        save_timer.timeout.connect(self._save_routing_rules)
+        self._routing_save_timer = save_timer
+
+        self._refresh_routing_page()
+        return page, {}
+
+    def _routing_default_strategy(self) -> str:
+        options = getattr(self, "_routing_strategy_options", [])
+        if not options:
+            return ""
+        selected = str(self.context.settings.get().selected_zapret_general or "")
+        for option in options:
+            if str(option.get("id", "")) == selected:
+                return selected
+        return str(options[0].get("id", ""))
+
+    def _routing_next_id(self, rows: list[dict]) -> str:
+        used = {str(row.get("id", "")) for row in rows}
+        index = 1
+        while f"route-{index}" in used:
+            index += 1
+        return f"route-{index}"
+
+    def _append_routing_row(self, rule: dict, index: int) -> None:
+        table = getattr(self, "_routing_table", None)
+        if table is None:
+            return
+        row = table.rowCount()
+        table.insertRow(row)
+        flags = (
+            Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+            | Qt.ItemFlag.ItemIsUserCheckable
+            | Qt.ItemFlag.ItemIsDragEnabled
+            | Qt.ItemFlag.ItemIsDropEnabled
+        )
+        rule_id = str(rule.get("id") or f"route-{index + 1}")
+        name_item = QTableWidgetItem(rule_id)
+        name_item.setFlags(flags)
+        name_item.setData(Qt.ItemDataRole.UserRole, {"id": rule_id})
+        name_item.setCheckState(
+            Qt.CheckState.Checked if bool(rule.get("enabled", True)) else Qt.CheckState.Unchecked
+        )
+        name_item.setToolTip(rule_id)
+        table.setItem(row, 0, name_item)
+
+        domains = rule.get("hostlist") or []
+        domains_item = QTableWidgetItem(", ".join(str(item) for item in domains))
+        domains_item.setFlags(
+            Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+            | Qt.ItemFlag.ItemIsEditable
+            | Qt.ItemFlag.ItemIsDragEnabled
+            | Qt.ItemFlag.ItemIsDropEnabled
+        )
+        table.setItem(row, 1, domains_item)
+
+        combo = QComboBox()
+        for option in getattr(self, "_routing_strategy_options", []):
+            combo.addItem(general_option_label(option), str(option.get("id", "")))
+        strategy_id = str(rule.get("strategy_id") or "")
+        combo_index = combo.findData(strategy_id)
+        if combo_index < 0 and strategy_id:
+            combo.addItem(f"(missing) {strategy_id}", strategy_id)
+            combo_index = combo.count() - 1
+        if combo_index < 0:
+            combo_index = combo.findData(self._routing_default_strategy())
+        if combo_index >= 0:
+            combo.setCurrentIndex(combo_index)
+        combo.setToolTip(strategy_id)
+        combo.currentIndexChanged.connect(
+            lambda _index=0, box=combo: self._on_routing_strategy_changed(box)
+        )
+        table.setCellWidget(row, 2, combo)
+
+    def _flush_routing_save(self) -> None:
+        """Persist a pending debounced edit (tab switch, rebuild, exit)."""
+        timer = getattr(self, "_routing_save_timer", None)
+        if not isinstance(timer, QTimer):
+            return
+        try:
+            if not timer.isActive():
+                return
+            timer.stop()
+            self._save_routing_rules()
+        except RuntimeError:
+            # The page (and its timer) was already deleted by Qt.
+            return
+
+    def _refresh_routing_page(self) -> None:
+        table = getattr(self, "_routing_table", None)
+        if table is None:
+            return
+        self._flush_routing_save()
+        settings = self.context.settings.get()
+        rules = normalize_rules(getattr(settings, "routing_rules", []))
+        self._routing_sections = {rule.id: list(rule.sections) for rule in rules}
+        self._routing_loading = True
+        try:
+            table.setRowCount(0)
+            for index, rule in enumerate(rules):
+                self._append_routing_row(rule.to_mapping(), index)
+        finally:
+            self._routing_loading = False
+        self._update_routing_status()
+
+    def _routing_rows(self) -> list[dict]:
+        table = getattr(self, "_routing_table", None)
+        if table is None:
+            return []
+        rows: list[dict] = []
+        for row in range(table.rowCount()):
+            name_item = table.item(row, 0)
+            domains_item = table.item(row, 1)
+            combo = table.cellWidget(row, 2)
+            if name_item is None:
+                continue
+            data = name_item.data(Qt.ItemDataRole.UserRole)
+            rule_id = str((data or {}).get("id") or name_item.text() or f"route-{row + 1}")
+            rows.append(
+                {
+                    "id": rule_id,
+                    "enabled": name_item.checkState() == Qt.CheckState.Checked,
+                    "hostlist": list(normalize_hosts(domains_item.text() if domains_item else "")),
+                    "strategy_id": str(combo.currentData() or "") if isinstance(combo, QComboBox) else "",
+                    "sections": list(self._routing_sections.get(rule_id, [])),
+                }
+            )
+        return rows
+
+    def _on_routing_item_changed(self, _item: QTableWidgetItem) -> None:
+        if getattr(self, "_routing_loading", False):
+            return
+        self._schedule_routing_save()
+
+    def _on_routing_strategy_changed(self, combo: QComboBox) -> None:
+        table = getattr(self, "_routing_table", None)
+        if table is None or getattr(self, "_routing_loading", False):
+            return
+        for row in range(table.rowCount()):
+            if table.cellWidget(row, 2) is combo:
+                name_item = table.item(row, 0)
+                if name_item is not None:
+                    data = name_item.data(Qt.ItemDataRole.UserRole) or {}
+                    rule_id = str(data.get("id") or name_item.text())
+                    self._routing_sections.pop(rule_id, None)
+                break
+        combo.setToolTip(str(combo.currentData() or ""))
+        self._schedule_routing_save()
+
+    def _schedule_routing_save(self) -> None:
+        timer = getattr(self, "_routing_save_timer", None)
+        if isinstance(timer, QTimer):
+            timer.start()
+
+    def _save_routing_rules(self) -> None:
+        if getattr(self, "_routing_loading", False):
+            return
+        rows = self._routing_rows()
+        mappings = [
+            RoutingRule.from_mapping(row).to_mapping() for row in rows
+        ]
+        self.context.settings.update(routing_rules=mappings)
+        self._update_routing_status()
+
+    def _update_routing_status(self) -> None:
+        label = getattr(self, "_routing_status", None)
+        if label is None:
+            return
+        rows = self._routing_rows()
+        if not rows:
+            label.setText(self._t("No routing rules yet."))
+            return
+        available = {
+            str(option.get("id", "")) for option in getattr(self, "_routing_strategy_options", [])
+        }
+        active = [row for row in rows if row["enabled"] and row["hostlist"]]
+        text = self._t("Routing: {n} active rule(s)").format(n=len(active))
+        missing = sorted(
+            {
+                row["strategy_id"]
+                for row in rows
+                if row["strategy_id"] and row["strategy_id"] not in available
+            }
+        )
+        if missing:
+            text += " · " + self._t("Missing strategies: {ids}").format(ids=", ".join(missing))
+        label.setText(text)
+
+    def _add_routing_rule(self) -> None:
+        rows = self._routing_rows()
+        rule = {
+            "id": self._routing_next_id(rows),
+            "enabled": True,
+            "hostlist": [],
+            "strategy_id": self._routing_default_strategy(),
+            "sections": [],
+        }
+        self._routing_sections[rule["id"]] = []
+        self._routing_loading = True
+        try:
+            self._append_routing_row(rule, len(rows))
+        finally:
+            self._routing_loading = False
+        self._save_routing_rules()
+
+    def _remove_routing_rule(self) -> None:
+        table = getattr(self, "_routing_table", None)
+        if table is None:
+            return
+        row = table.currentRow()
+        if row < 0:
+            return
+        name_item = table.item(row, 0)
+        if name_item is not None:
+            data = name_item.data(Qt.ItemDataRole.UserRole) or {}
+            self._routing_sections.pop(str(data.get("id") or name_item.text()), None)
+        table.removeRow(row)
+        self._save_routing_rules()
+
+    def _on_routing_rows_dropped(self, rows: list[int], target: int) -> None:
+        table = getattr(self, "_routing_table", None)
+        if table is None:
+            return
+        current = self._routing_rows()
+        remaining = reorder_items(current, rows, target)
+        insert_at = target - sum(1 for row in rows if row < target)
+        insert_at = max(0, min(len(remaining) - 1, insert_at))
+        self._routing_loading = True
+        try:
+            table.setRowCount(0)
+            for index, rule in enumerate(remaining):
+                self._append_routing_row(rule, index)
+            if remaining:
+                table.selectRow(insert_at)
+        finally:
+            self._routing_loading = False
+        self._save_routing_rules()
+
+
+class MainWindow(_RoutingSettingsMixin, QMainWindow):
     # Логическая ширина сайдбара, ширина видимой полоски в свёрнутом
     # состоянии и порог ширины окна, ниже которого сайдбар скрывается.
     # Порог намеренно вплотную к минимуму (720): сайдбар исчезает только
@@ -8760,10 +9139,12 @@ class MainWindow(QMainWindow):
 
     # ── Main settings page builder ─────────────────────────────────────────────
 
+
     def _settings_tab_labels(self) -> list[str]:
         return [
             self._t("Приложение", "Application"),
             self._t("Компоненты", "Components"),
+            self._t("Маршрутизация", "Routing"),
             self._t("Инструменты", "Tools"),
             self._t("Файлы", "Files"),
             self._t("Логи", "Logs"),
@@ -8795,6 +9176,7 @@ class MainWindow(QMainWindow):
         builders = [
             self._build_app_settings_page,
             self._build_components_settings_page,
+            self._build_routing_settings_page,
             self._build_tools_settings_page,
             self._build_files_settings_page,
             self._build_logs_settings_page,
@@ -8806,12 +9188,16 @@ class MainWindow(QMainWindow):
 
         page._settings_ctrl = all_ctrl
         self._components_settings_index = builders.index(self._build_components_settings_page)
+        self._routing_settings_index = builders.index(self._build_routing_settings_page)
         self._files_settings_index = builders.index(self._build_files_settings_page)
 
         def _on_settings_tab_changed(index: int) -> None:
+            self._flush_routing_save()
             self._settings_stack.setCurrentIndex(index)
             if index == self._components_settings_index:
                 self._refresh_components_for_settings()
+            elif index == self._routing_settings_index:
+                self._refresh_routing_page()
             elif index == self._files_settings_index:
                 self._schedule_files_page_geometry()
 
@@ -9334,6 +9720,7 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._flush_routing_save()
         if self._window_fade_pending_action is not None:
             event.ignore()
             return
@@ -10138,6 +10525,7 @@ class MainWindow(QMainWindow):
     def _rebuild_settings_page(self) -> None:
         if not hasattr(self, "pages"):
             return
+        self._flush_routing_save()
         old = self.pages.widget(3)
         if old is None:
             return

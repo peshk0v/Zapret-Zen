@@ -20,7 +20,7 @@ dropped instead of failing the whole settings file.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence, TypeVar
 
 DEFAULT_RULE_PREFIX = "route"
 
@@ -127,3 +127,27 @@ def normalize_rules(raw: Any) -> list[RoutingRule]:
 
 def rules_to_mappings(rules: Iterable[RoutingRule]) -> list[dict[str, Any]]:
     return [rule.to_mapping() for rule in rules]
+
+
+T = TypeVar("T")
+
+
+def reorder_items(items: Sequence[T], source_rows: Iterable[int], target: int) -> list[T]:
+    """Move rows ``source_rows`` to the gap before index ``target``.
+
+    Used by the routing table: the drop target is an index in the *original*
+    list, so a move downwards has to compensate for the rows removed above it.
+    Out-of-range input is clamped instead of raising.
+    """
+    result = list(items)
+    sources = sorted({row for row in source_rows if 0 <= row < len(result)})
+    if not sources:
+        return result
+    moved = [result[row] for row in sources]
+    removed = set(sources)
+    rest = [item for index, item in enumerate(result) if index not in removed]
+    insert_at = target - sum(1 for row in sources if row < target)
+    insert_at = max(0, min(len(rest), insert_at))
+    for offset, item in enumerate(moved):
+        rest.insert(insert_at + offset, item)
+    return rest
