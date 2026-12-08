@@ -83,6 +83,11 @@ fn is_placeholder(value: &str) -> bool {
 pub struct Collections {
     paths: AppPaths,
     tg_proxy_host: String,
+    /// Runtime pack directory under `runtime/` (`zapret-discord-youtube` on
+    /// Windows, `zapret2-linux` on Linux). The Python `FilesManager` uses
+    /// `platform.RUNTIME_PACK`, so the facade must pass the same value; the
+    /// Windows pack stays the default for callers that only have paths.
+    runtime_pack: String,
 }
 
 impl Collections {
@@ -90,7 +95,23 @@ impl Collections {
         Self {
             paths,
             tg_proxy_host: String::new(),
+            runtime_pack: crate::paths::WINDOWS_RUNTIME_PACK.to_string(),
         }
+    }
+
+    pub fn with_runtime_pack(mut self, pack: impl Into<String>) -> Self {
+        let pack = pack.into();
+        if !pack.trim().is_empty() {
+            self.runtime_pack = pack;
+        }
+        self
+    }
+
+    fn runtime_lists_dir(&self) -> PathBuf {
+        self.paths
+            .runtime_dir
+            .join(&self.runtime_pack)
+            .join("lists")
     }
 
     /// Read the paths and the optional `settings` object from the facade's JSON.
@@ -104,9 +125,20 @@ impl Collections {
             .and_then(|settings| settings.get("tg_proxy_host"))
             .map(python_str)
             .unwrap_or_default();
+        let runtime_pack = value
+            .get("runtime_pack")
+            .or_else(|| {
+                value
+                    .get("settings")
+                    .and_then(|settings| settings.get("runtime_pack"))
+            })
+            .map(python_str)
+            .filter(|pack| !pack.trim().is_empty())
+            .unwrap_or_else(|| crate::paths::WINDOWS_RUNTIME_PACK.to_string());
         Ok(Self {
             paths,
             tg_proxy_host,
+            runtime_pack,
         })
     }
 
@@ -200,11 +232,7 @@ impl Collections {
                 sources.push(path);
             }
         } else {
-            let runtime_lists = self
-                .paths
-                .runtime_dir
-                .join("zapret-discord-youtube")
-                .join("lists");
+            let runtime_lists = self.runtime_lists_dir();
             let path = Self::merged_collection_path(kind, &runtime_lists);
             if path.exists() {
                 sources.push(path);
@@ -256,11 +284,7 @@ impl Collections {
             return Ok(None);
         };
         let mut layers = Vec::new();
-        let runtime_lists = self
-            .paths
-            .runtime_dir
-            .join("zapret-discord-youtube")
-            .join("lists");
+        let runtime_lists = self.runtime_lists_dir();
         if runtime_lists.exists() {
             layers.push(runtime_lists);
         }

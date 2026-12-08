@@ -284,6 +284,15 @@ def serialize_paths(paths: Any, settings: Mapping[str, Any] | None = None) -> st
     for item in dataclasses.fields(paths):
         value = getattr(paths, item.name)
         payload[item.name] = value if isinstance(value, bool) else str(value)
+    # The collection layer must read the same runtime pack the Python
+    # `FilesManager` uses (`platform.RUNTIME_PACK`). Additive key: older Rust
+    # builds ignore it and fall back to the Windows pack.
+    try:
+        from zapret_zen.services.platform_compat import RUNTIME_PACK
+
+        payload["runtime_pack"] = str(RUNTIME_PACK)
+    except Exception:  # noqa: BLE001 - paths serialization must not depend on it
+        pass
     if settings:
         payload["settings"] = dict(settings)
     return json.dumps(payload, ensure_ascii=False)

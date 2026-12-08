@@ -35,7 +35,14 @@ from zapret_zen.services import core_bridge  # noqa: E402
 from zapret_zen.services.components import ProcessManager  # noqa: E402
 from zapret_zen.services.vpn_detector import VpnDetector  # noqa: E402
 
-REAL_GENERAL = REPO_ROOT / "runtime" / "zapret-discord-youtube" / "general.bat"
+REAL_GENERAL_CANDIDATES = [
+    REPO_ROOT / "runtime" / "zapret-discord-youtube" / "general.bat",
+    REPO_ROOT / "strategies" / "zapret" / "general.bat",
+]
+REAL_GENERAL = next(
+    (path for path in REAL_GENERAL_CANDIDATES if path.is_file()),
+    REAL_GENERAL_CANDIDATES[0],
+)
 SERVICE_IDS = ["league-of-legends"]
 UDP_EXCLUDE = "51820"
 
@@ -398,3 +405,71 @@ class LinuxDialectTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
+
+
+@unittest.skipIf(zapret_zen_core is None, "zapret_zen_core is not built")
+class StrategyExpansionParityTests(unittest.TestCase):
+    """`.bat` variable expansion must match on every host.
+
+    The Windows argv test needs ``sys.platform`` and a bundled runtime; these
+    checks exercise the parser directly with Windows-style variables, so they
+    also run on Linux and macOS.
+    """
+
+    @staticmethod
+    def variables() -> dict[str, str]:
+        from zapret_zen.services.zapret_v2_state import resolve_youtube_ws_args
+
+        options, profile = resolve_youtube_ws_args("ws-disorder")
+        return {
+            "%~dp0": "C:\\app\\runtime\\",
+            "%CD%": "C:\\app\\runtime",
+            "%BIN%": "C:\\app\\runtime\\bin\\",
+            "%LISTS%": "C:\\app\\runtime\\lists\\",
+            "%LUA%": "C:\\app\\runtime\\lua\\",
+            "%GameFilter%": "1024-65535",
+            "%GameFilterTCP%": "1024-65535",
+            "%GameFilterUDP%": "1024-65535",
+            "%YoutubeWSOptions%": " ".join(options),
+            "%YoutubeWSProfile%": " ".join(profile),
+        }
+
+    def test_bare_variables_and_nfqws2_match_python(self) -> None:
+        from zapret_zen.services.strategy_parser import parse_strategy_text
+
+        cases = [
+            (
+                '@echo off\n"%~dp0bin\\winws2.exe" --hostlist="%LISTS%a.txt" --new\n',
+                ["--hostlist=C:\\app\\runtime\\lists\\a.txt", "--new"],
+            ),
+            (
+                '"nfqws2" --qnum=200 --filter-tcp=443\n',
+                ["--qnum=200", "--filter-tcp=443"],
+            ),
+            (
+                '"%~dp0bin\\winws2.exe" --lua-init=@"%~dp0lua\\blobs.lua"\n',
+                ["--lua-init=@C:\\app\\runtime\\lua\\blobs.lua"],
+            ),
+        ]
+        variables = self.variables()
+        for text, expected in cases:
+            with self.subTest(text=text):
+                rust = zapret_zen_core.parse_strategy(text, variables)
+                python = parse_strategy_text(text, variables)
+                self.assertEqual(rust, python.argv)
+                self.assertEqual(rust, expected)
+
+    def test_real_general_bat_tokens_match_python(self) -> None:
+        from zapret_zen.services.strategy_parser import parse_strategy_text
+
+        script = REPO_ROOT / "strategies" / "zapret" / "general.bat"
+        if not script.is_file():
+            self.skipTest("strategies/zapret/general.bat is not present")
+        text = script.read_text(encoding="utf-8", errors="ignore")
+        variables = self.variables()
+        rust = zapret_zen_core.parse_strategy(text, variables)
+        python = parse_strategy_text(text, variables)
+        self.assertTrue(rust)
+        self.assertEqual(rust, python.argv)
+        self.assertIn("--name=GooglevideoWS", rust)
+        self.assertTrue(any(arg.startswith("--wf-tcp-out=") for arg in rust))
