@@ -44,7 +44,6 @@ FORBIDDEN = {
 ALLOWLIST: dict[str, set[str]] = {
     # Stage 3: the worker transport and component supervisor move to Rust.
     "autostart.py": {"subprocess", "winreg"},
-    "backend_worker.py": {"multiprocessing"},
     "components.py": {"ctypes", "socket", "subprocess"},
     # Stage 3/6: process inspection and installation helpers.
     "github_network.py": {"ssl", "urllib.error", "urllib.request"},
@@ -72,7 +71,6 @@ ALLOWLIST: dict[str, set[str]] = {
 #: Where each allowlisted file is expected to lose its forbidden imports.
 STAGE = {
     "autostart.py": "stage 3 (platform autostart)",
-    "backend_worker.py": "stage 3 (worker actions)",
     "components.py": "stage 3 (supervisor)",
     "github_network.py": "stage 6 (github client)",
     "install_method.py": "stage 6 (install)",

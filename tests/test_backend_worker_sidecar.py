@@ -24,8 +24,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 
-_PATCH_START = "zapret_zen.services.backend_worker.BackendWorkerClient._start_python_worker"
-
 _FAKE_SIDECAR = r'''\
 import json, sys
 for line in sys.stdin:
@@ -77,37 +75,32 @@ class BackendSelectionTests(unittest.TestCase):
         with self._env(
             ZAPRET_ZEN_CORE="python",
             ZAPRET_ZEN_CORE_SIDECAR=str(self.script),
-        ), mock.patch(_PATCH_START) as start:
+        ):
             client = self._client()
             try:
                 self.assertIsNotNone(client._sidecar)
-                start.assert_not_called()
             finally:
                 client.stop()
 
     def test_missing_binary_reports_an_error_without_python(self) -> None:
         missing = Path(self._tmp.name) / "nope.exe"
-        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(missing)), \
-                mock.patch(_PATCH_START) as start:
+        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(missing)):
             client = self._client()
             failed: list[dict] = []
             client.task_failed.connect(failed.append)
             try:
                 self.assertIsNone(client._sidecar)
                 client.submit("ping", {})
-                self.assertFalse(start.called)
                 self.assertTrue(failed)
                 self.assertIn("sidecar", failed[0]["error"].lower())
             finally:
                 client._poll_timer.stop()
 
     def test_sidecar_is_used_when_available(self) -> None:
-        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)), \
-                mock.patch(_PATCH_START) as start:
+        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)):
             client = self._client()
             try:
                 self.assertIsNotNone(client._sidecar)
-                start.assert_not_called()
             finally:
                 client.stop()
 
@@ -135,8 +128,7 @@ class BackendSelectionTests(unittest.TestCase):
                 client.stop()
 
     def test_unsupported_action_reports_an_error(self) -> None:
-        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)), \
-                mock.patch(_PATCH_START) as start:
+        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)):
             client = self._client()
             failed: list[dict] = []
             client.task_failed.connect(failed.append)
@@ -144,15 +136,13 @@ class BackendSelectionTests(unittest.TestCase):
                 self.assertIsNotNone(client._sidecar)
                 self.assertNotIn("apply_settings", client._sidecar_actions or set())
                 client.submit("apply_settings", {"theme": "dark"})
-                start.assert_not_called()
                 self.assertTrue(failed)
                 self.assertIn("apply_settings", failed[0]["error"])
             finally:
                 client.stop()
 
     def test_dead_sidecar_reports_an_error(self) -> None:
-        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)), \
-                mock.patch(_PATCH_START) as start:
+        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)):
             client = self._client()
             failed: list[dict] = []
             client.task_failed.connect(failed.append)
@@ -161,7 +151,6 @@ class BackendSelectionTests(unittest.TestCase):
                 client._sidecar.shutdown()
                 self.assertFalse(client._sidecar.available)
                 client.submit("start_component", {"component_id": "zapret"})
-                start.assert_not_called()
                 self.assertTrue(failed)
             finally:
                 client._poll_timer.stop()

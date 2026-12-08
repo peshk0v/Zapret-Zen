@@ -83,11 +83,13 @@ def _invoke(
     if enabled():
         module = _native_module()
         function = getattr(module, name, None)
-        if function is not None:
-            try:
-                return function(*args)
-            except Exception:  # noqa: BLE001 - паритет важнее падения UI
-                pass
+        if function is None:
+            raise RuntimeError(
+                f"Нативное ядро не экспортирует `{name}`. Пересоберите модуль: "
+                "`VIRTUAL_ENV=$PWD/.venv maturin develop --release "
+                "--manifest-path core-rs/crates/zen-py/Cargo.toml`."
+            )
+        return function(*args)
     if fallback is not None:
         return fallback()
     return None
