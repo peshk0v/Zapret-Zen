@@ -119,6 +119,10 @@ pub struct AppSettings {
     pub dismissed_component_updates: BTreeMap<String, String>,
     pub discord_rpc_enabled: bool,
     pub window_geometry: String,
+    /// Domain → strategy routes. Opaque entries: Python owns the shape
+    /// (`zapret_zen.domain.routing`), the core only has to keep the key in
+    /// `known_keys()` so loading and saving never drops it.
+    pub routing_rules: Vec<Value>,
 }
 
 impl Default for AppSettings {
@@ -178,6 +182,7 @@ impl Default for AppSettings {
             dismissed_component_updates: BTreeMap::new(),
             discord_rpc_enabled: true,
             window_geometry: String::new(),
+            routing_rules: Vec::new(),
         }
     }
 }
@@ -1173,6 +1178,61 @@ mod tests {
         assert_eq!(saved.get("theme").unwrap(), "dark");
         assert!(saved.get("extra").is_none());
         assert_eq!(saved.get("tg_proxy_port").unwrap(), &Value::from(1443u64));
+    }
+
+    #[test]
+    fn routing_rules_survive_a_load_save_round_trip() {
+        let dir = temp_dir("routing");
+        let path = dir.join("settings.json");
+        let rules = r#"[
+            {"id":"youtube","enabled":true,"hostlist":["googlevideo.com"],
+             "strategy_id":"base|general.bat","sections":[]}
+        ]"#;
+        std::fs::write(
+            &path,
+            format!(r#"{{"theme":"dark","routing_rules":{rules}}}"#),
+        )
+        .unwrap();
+
+        let loaded = analyze_settings(&path).unwrap();
+        let stored = loaded
+            .values
+            .get("routing_rules")
+            .and_then(Value::as_array)
+            .expect("routing_rules must be known to the loader");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].get("strategy_id").and_then(Value::as_str),
+            Some("base|general.bat")
+        );
+
+        let mut store = SettingsStore::open(&path).unwrap();
+        assert_eq!(store.get().routing_rules.len(), 1);
+        store
+            .update(|settings| settings.theme = "light".into())
+            .unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved
+                .get("routing_rules")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn missing_routing_rules_default_to_an_empty_list() {
+        let dir = temp_dir("routing-default");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+        let loaded = analyze_settings(&path).unwrap();
+        assert_eq!(
+            loaded.values.get("routing_rules"),
+            Some(&Value::Array(Vec::new()))
+        );
     }
 
     #[test]

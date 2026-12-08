@@ -5,6 +5,7 @@ from typing import Any, Callable
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.settings import SettingsManager
+from zapret_zen.services.smart_autoselect import StrategyScan, normalize_domain, select_smart
 from zapret_zen.services.zapret_v2_state import normalize_youtube_ws_mode, youtube_ws_active
 
 
@@ -27,6 +28,7 @@ class RuntimeDiagnostics:
         get_youtube_ws_mode: Callable[[], str] | None = None,
         begin_youtube_ws_session: Callable[[str | None], str] | None = None,
         end_youtube_ws_session: Callable[[], None] | None = None,
+        routing_summary: Callable[[], dict[str, object]] | None = None,
     ) -> None:
         self.logging = logging
         self.settings = settings
@@ -42,6 +44,7 @@ class RuntimeDiagnostics:
         self._get_youtube_ws_mode = get_youtube_ws_mode
         self._begin_youtube_ws_session = begin_youtube_ws_session
         self._end_youtube_ws_session = end_youtube_ws_session
+        self._routing_summary = routing_summary
         self._diagnostic_runtime_override = False
 
     # --- Youtube WS -------------------------------------------------------
@@ -149,6 +152,225 @@ class RuntimeDiagnostics:
             return best_result
         self.settings.update(selected_zapret_general=original)
         return None
+
+    def _smart_domain_targets(
+        self, targets: list[dict[str, str]]
+    ) -> tuple[list[dict[str, str]], list[str]]:
+        """One target per routable domain; IP/ping-only targets are dropped.
+
+        Smart routing works with ``--hostlist-domains``, so a target without a
+        DNS name cannot become a route. The base strategy is scored on the same
+        domain set to keep the matrix and the rules consistent.
+        """
+        chosen: dict[str, dict[str, str]] = {}
+        for target in targets:
+            if bool(target.get("informational")):
+                continue
+            host = str(target.get("host") or target.get("url") or "")
+            domain = normalize_domain(host)
+            if not domain or domain in chosen:
+                continue
+            copy = dict(target)
+            copy["host"] = domain
+            chosen[domain] = copy
+        return list(chosen.values()), list(chosen)
+
+    def _smart_scan_from_outcome(
+        self,
+        option: dict[str, str],
+        outcome: dict[str, object],
+        domains: list[str],
+        order: int,
+    ) -> tuple[StrategyScan, dict[str, object]]:
+        domain_set = set(domains)
+        covered: set[str] = set()
+        latencies: dict[str, float] = {}
+        target_results = [
+            item
+            for item in (outcome.get("target_results") or [])
+            if isinstance(item, dict)
+        ]
+        for item in target_results:
+            if not isinstance(item, dict) or str(item.get("status", "")) != "ok":
+                continue
+            domain = normalize_domain(str(item.get("host") or ""))
+            if domain not in domain_set:
+                continue
+            covered.add(domain)
+            latency = item.get("latency_ms")
+            if (
+                isinstance(latency, (int, float))
+                and not isinstance(latency, bool)
+                and float(latency) >= 0
+            ):
+                latencies[domain] = float(latency)
+        scan = StrategyScan(
+            strategy_id=str(option.get("id", "")),
+            order=order,
+            covered=frozenset(covered),
+            latencies=latencies,
+            # Partial failures are per-domain facts; only a scan that produced
+            # no target results at all (engine did not start) is unusable.
+            status="ok" if target_results else "error",
+            error=str(outcome.get("error", "") or ""),
+        )
+        covered_ordered = [domain for domain in domains if domain in covered]
+        measured = [latencies[domain] for domain in covered_ordered if domain in latencies]
+        row: dict[str, object] = {
+            "id": str(option.get("id", "")),
+            "name": str(option.get("name", "") or ""),
+            "bundle": str(option.get("bundle", "") or ""),
+            "status": str(outcome.get("status", "") or ""),
+            "error": str(outcome.get("error", "") or ""),
+            "covered": covered_ordered,
+            "covered_count": len(covered_ordered),
+            "average_latency_ms": round(sum(measured) / len(measured), 1) if measured else None,
+            "latency_ms": {domain: latencies[domain] for domain in covered_ordered if domain in latencies},
+        }
+        return scan, row
+
+    def run_smart_autoselect(
+        self,
+        *,
+        ipset_mode: str | None = None,
+        game_mode: str | None = None,
+        progress_callback: Callable[..., Any] | None = None,
+        result_callback: Callable[[dict[str, object]], None] | None = None,
+        stop_callback: Callable[[], bool] | None = None,
+    ) -> dict[str, object]:
+        """Scan every strategy over the target domains and build a route plan.
+
+        The engine is started once per strategy, so this is a full scan: unlike
+        ``auto_select_working_general`` it never stops at the first success.
+        Settings are restored afterwards; the caller applies the returned
+        selection (UI process), which keeps cancellation side-effect free.
+        """
+        options = list(self._list_zapret_generals())
+        settings = self.settings.get()
+        ipset_mode = str(ipset_mode or settings.zapret_ipset_mode or "loaded")
+        game_mode = str(game_mode or settings.zapret_game_filter_mode or "tcpudp")
+        targets = self._load_standard_test_targets()
+        domain_targets, domains = self._smart_domain_targets(targets)
+        if not options:
+            return {
+                "status": "error",
+                "error": "No strategies available",
+                "matrix": [],
+                "rules": [],
+                "uncovered": [],
+                "domains": domains,
+            }
+        if not domains:
+            return {
+                "status": "error",
+                "error": "No routable domains in the test targets",
+                "matrix": [],
+                "rules": [],
+                "uncovered": [],
+                "domains": [],
+            }
+
+        snapshot = self.capture_diagnostic_settings()
+        original_running = self._is_image_running(platform.ENGINE_EXE)
+        check_fn = self._run_batch_connectivity_check
+        if check_fn is None:
+            return {
+                "status": "error",
+                "error": "Batch connectivity check is unavailable",
+                "matrix": [],
+                "rules": [],
+                "uncovered": [],
+                "domains": domains,
+            }
+        scans: list[StrategyScan] = []
+        matrix: list[dict[str, object]] = []
+        cancelled = False
+        self.begin_youtube_ws_session()
+        try:
+            self._set_runtime_override(True)
+            if original_running:
+                self._stop_component("zapret")
+            total = len(options)
+            for index, option in enumerate(options, start=1):
+                if stop_callback is not None and stop_callback():
+                    cancelled = True
+                    break
+                general_id = str(option.get("id", ""))
+                if progress_callback is not None:
+                    progress_callback(
+                        index, total, str(option.get("name") or general_id)
+                    )
+                try:
+                    outcome = check_fn(
+                        general_id,
+                        ipset_mode=ipset_mode,
+                        game_mode=game_mode,
+                        targets=domain_targets,
+                        stop_callback=stop_callback,
+                        measure=True,
+                    )
+                except Exception as error:  # noqa: BLE001 - one strategy must not stop the scan
+                    self.logging.log(
+                        "warning",
+                        "Smart auto-select strategy failed",
+                        strategy=general_id,
+                        error=str(error),
+                    )
+                    outcome = {"status": "error", "error": str(error), "target_results": []}
+                if outcome is None or str(outcome.get("status", "")) == "cancelled":
+                    cancelled = True
+                    break
+                scan, row = self._smart_scan_from_outcome(
+                    option, outcome, domains, index - 1
+                )
+                scans.append(scan)
+                matrix.append(row)
+                if result_callback is not None:
+                    result_callback(row)
+        finally:
+            self._stop_component("zapret")
+            self._set_runtime_override(False)
+            self.end_youtube_ws_session()
+            self.restore_diagnostic_settings(snapshot)
+            if self._reset_batch_state is not None:
+                self._reset_batch_state()
+            if original_running and str(snapshot.get("selected_zapret_general") or ""):
+                self._start_component("zapret")
+
+        selection = select_smart(scans, all_domains=domains, cancelled=cancelled)
+        base_option = next(
+            (
+                option
+                for option in options
+                if str(option.get("id", "")) == selection.base_strategy_id
+            ),
+            {},
+        )
+        return {
+            "status": selection.status,
+            "cancelled": selection.cancelled,
+            "applied": False,
+            "base_strategy_id": selection.base_strategy_id,
+            "base_name": str(base_option.get("name", "") or ""),
+            "base_bundle": str(base_option.get("bundle", "") or ""),
+            "base_covered": list(selection.base_covered),
+            "rules": selection.to_routing_rules(),
+            "uncovered": list(selection.uncovered),
+            "domains": domains,
+            "scanned": list(selection.scanned),
+            "strategies_total": len(options),
+            "covered_count": selection.covered_count,
+            "domains_count": len(domains),
+            "average_latency_ms": (
+                round(selection.average_latency, 1)
+                if selection.average_latency is not None
+                else None
+            ),
+            "ipset_mode": ipset_mode,
+            "game_mode": game_mode,
+            "matrix": matrix,
+            "targets_total": len(domain_targets),
+        }
 
     def run_single_general_diagnostic(
         self,
@@ -430,9 +652,19 @@ class RuntimeDiagnostics:
             if self._reset_batch_state is not None:
                 self._reset_batch_state()
         best = max(results, key=lambda r: int(r.get("passed_targets", 0))) if results else None
-        return self.apply_youtube_ws_metadata(
-            {"results": results, "best": best, "status": "ok" if results else "error"}
-        )
+        report: dict[str, object] = {
+            "results": results,
+            "best": best,
+            "status": "ok" if results else "error",
+        }
+        if self._routing_summary is not None:
+            try:
+                # Diagnostics never apply routes, but the report says what is
+                # stored so a surprising autotune result can be explained.
+                report["routing"] = self._routing_summary()
+            except Exception:
+                pass
+        return self.apply_youtube_ws_metadata(report)
 
     def _run_general_connectivity_check(
         self,

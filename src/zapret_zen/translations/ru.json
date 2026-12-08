@@ -299,5 +299,16 @@
   "(skipped)": "(пропущен)",
   "Informational:": "Информационные:",
   "Skipped:": "Пропущенные:",
-  "Youtube WS is on, so the YouTubeVideoRedirect status can be misleading — real video playback is the actual check.": "Youtube WS включён, поэтому статус YouTubeVideoRedirect может вводить в заблуждение — реальная проверка — загрузка видео."
+  "Youtube WS is on, so the YouTubeVideoRedirect status can be misleading — real video playback is the actual check.": "Youtube WS включён, поэтому статус YouTubeVideoRedirect может вводить в заблуждение — реальная проверка — загрузка видео.",
+  "Routing": "Маршрутизация",
+  "Routing hint": "Каждая строка отправляет свои домены в отдельный профиль выбранной стратегии. Движок проверяет профили сверху вниз, поэтому узкие списки доменов держите выше широких.",
+  "Rule": "Правило",
+  "Domains (comma separated)": "Домены (через запятую)",
+  "Strategy": "Стратегия",
+  "Add rule": "Добавить правило",
+  "Remove": "Удалить",
+  "Routing applies the next time Zapret starts.": "Изменения применятся при следующем запуске Zapret.",
+  "No routing rules yet.": "Правил маршрутизации пока нет.",
+  "Routing: {n} active rule(s)": "Маршрутизация: активных правил — {n}",
+  "Missing strategies: {ids}": "Не найдены стратегии: {ids}"
 }

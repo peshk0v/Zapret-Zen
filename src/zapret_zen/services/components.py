@@ -20,8 +20,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from zapret_zen.domain import ComponentDefinition, ComponentState
+from zapret_zen.domain.routing import normalize_rules
 from zapret_zen.runtime_env import is_packaged_runtime
 from zapret_zen.services import core_bridge
+from zapret_zen.services import engine_args
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.services import privileged_daemon
 from zapret_zen.services.tg_supervisor import TgProxySupervisor, TgProxySupervisorError
@@ -32,6 +34,7 @@ from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
+from zapret_zen.services.strategy_composer import compose_with_report
 from zapret_zen.services.strategy_parser import (
     WINWS2_EXE,
     parse_strategy_text,
@@ -118,6 +121,35 @@ _TORRENT_PROCESS_NAMES = (
     "tixati.exe",
     "webtorrent.exe",
 )
+
+
+_PING_TIME_RE = re.compile(
+    r"(?:time|время|tiempo|temps)\s*[=<]\s*([0-9]+(?:[.,][0-9]+)?)\s*(?:ms|мс|milliseconds|миллисекунд)",
+    re.IGNORECASE,
+)
+
+
+def _parse_ping_latency(output: str) -> float | None:
+    """Latency in milliseconds from ping output in common locales.
+
+    ``time<1ms`` (and ``время<1мс``) means the reply was faster than the
+    timer's resolution, so half a millisecond is reported instead of zero.
+    """
+    text = str(output or "")
+    match = _PING_TIME_RE.search(text)
+    if not match:
+        return None
+    raw = match.group(1).replace(",", ".")
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    if value < 0:
+        return None
+    if "<" in match.group(0):
+        # "time<1ms": the real value is somewhere in (0, bound).
+        return round(value / 2, 2)
+    return round(value, 2)
 
 
 class _WindowsJob:
@@ -240,6 +272,7 @@ class ProcessManager:
             get_youtube_ws_mode=self.youtube_ws_mode,
             begin_youtube_ws_session=self.begin_youtube_ws_session,
             end_youtube_ws_session=self.end_youtube_ws_session,
+            routing_summary=self.describe_routing_rules,
         )
         self.updates = RuntimeUpdateManager(
             storage, logging, self.github,
@@ -677,6 +710,9 @@ class ProcessManager:
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            zapret2_command = self._apply_routing_rules(
+                zapret2_command, bin_dir=bin_dir, lists_dir=lists_dir
+            )
             if platform.IS_LINUX:
                 self.logging.log(
                     "info",
@@ -695,7 +731,9 @@ class ProcessManager:
                 self._states[component_id] = state
                 self.logging.log("error", "Zapret command parse failed", script=str(active_script))
                 return state
-            process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
+            process, engine_pid = self._spawn_zapret_engine(
+                zapret2_command, bin_dir, args_root=active_root
+            )
             if process is not None:
                 self._processes[component_id] = process
             # Linux: nfqws2 уже запущен воркером, ждём привязку к NFQUEUE.
@@ -835,6 +873,9 @@ class ProcessManager:
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            zapret2_command = self._apply_routing_rules(
+                zapret2_command, bin_dir=bin_dir, lists_dir=lists_dir
+            )
             if platform.IS_LINUX:
                 self.logging.log(
                     "info",
@@ -852,7 +893,9 @@ class ProcessManager:
                 )
                 self._states[component_id] = state
                 return state
-            process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
+            process, engine_pid = self._spawn_zapret_engine(
+                zapret2_command, bin_dir, args_root=active_root
+            )
             if process is not None:
                 self._processes[component_id] = process
             attempts = 10 if platform.IS_WINDOWS else 40
@@ -896,20 +939,38 @@ class ProcessManager:
                         process.kill()
                     except Exception:
                         pass
-            if not same_bundle:
-                self._force_stop_zapret_runtime()
-                if active_root is not None:
-                    self._reset_active_runtime_dir(active_root)
-                self._current_zapret_runtime = None
+            # A failed start must not leave a runtime that the next strategy
+            # of the same bundle would reuse.
+            self._force_stop_zapret_runtime()
+            if active_root is not None:
+                self._reset_active_runtime_dir(active_root)
+            self._current_zapret_runtime = None
+            self._batch_current_bundle_id = None
         self._states[component_id] = state
         return state
 
-    def _spawn_zapret_engine(self, command: list[str], bin_dir: Path):
-        """Запустить nfqws2 через единый воркер или напрямую (fallback)."""
+    def _spawn_zapret_engine(self, command: list[str], bin_dir: Path, *, args_root: Path | None = None):
+        """Запустить nfqws2 через единый воркер или напрямую (fallback).
+
+        ``args_root`` включает запуск через ``active_root/command.args``:
+        составная команда маршрутизации не помещается в лимит Windows, поэтому
+        движок получает ``[exe, "@<file>"]``. ``--qnum`` и порты при этом
+        остаются в файле, а на Linux порты всё равно передаются helper-у явно.
+        """
         command = self._ensure_engine_qnum(command)
         if platform.IS_LINUX:
             if not self._linux_capture_tcp and not self._linux_capture_udp:
                 self._capture_from_engine_args(command)
+        if args_root is not None:
+            launch, args_path = engine_args.launch_via_file(command, Path(args_root))
+            self.logging.log(
+                "info",
+                "Zapret engine command written to file",
+                path=str(args_path),
+                args=len(command) - 1,
+            )
+            command = launch
+        if platform.IS_LINUX:
             try:
                 reply = privileged_daemon.start_engine(
                     command,
@@ -2446,6 +2507,159 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             lines.append(line)
         return lines
 
+    def _union_capture_ports(self, *values: object) -> str:
+        result: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            for token in str(value or "").split(","):
+                token = token.strip()
+                if token and token not in seen:
+                    seen.add(token)
+                    result.append(token)
+        return ",".join(result)
+
+    def _routing_strategies(
+        self,
+        rules: list,
+        *,
+        bin_dir: Path,
+        lists_dir: Path,
+    ) -> tuple[dict[str, list[str]], str, str]:
+        """argv of every routed strategy plus its Linux capture ports.
+
+        Parsing uses the active runtime binaries and lists, so the generated
+        profiles point at the same files as the base strategy. The capture
+        plan of each strategy is collected because on Linux it is not part of
+        argv and the composer can only union ``--wf-*`` tokens.
+        """
+        options = {str(option["id"]): option for option in self.list_zapret_generals()}
+        strategies: dict[str, list[str]] = {}
+        capture_tcp: list[str] = []
+        capture_udp: list[str] = []
+        saved_tcp, saved_udp = self._linux_capture_tcp, self._linux_capture_udp
+        try:
+            for rule in rules:
+                strategy_id = str(rule.strategy_id or "")
+                if not strategy_id or strategy_id in strategies:
+                    continue
+                option = options.get(strategy_id)
+                if option is None:
+                    continue  # composer reports it as unknown-strategy
+                script = Path(str(option.get("path", "")))
+                if not script.exists():
+                    continue
+                self._linux_capture_tcp = ""
+                self._linux_capture_udp = ""
+                try:
+                    command = self._extract_zapret2_command(
+                        script, bin_dir=bin_dir, lists_dir=lists_dir
+                    )
+                except Exception as error:  # noqa: BLE001 - one bad rule must not break start
+                    self.logging.log(
+                        "warning",
+                        "Routing strategy parse failed",
+                        strategy=strategy_id,
+                        error=str(error),
+                    )
+                    continue
+                if len(command) < 2:
+                    continue
+                strategies[strategy_id] = command[1:]
+                capture_tcp.extend(
+                    token for token in str(self._linux_capture_tcp).split(",") if token
+                )
+                capture_udp.extend(
+                    token for token in str(self._linux_capture_udp).split(",") if token
+                )
+        finally:
+            self._linux_capture_tcp, self._linux_capture_udp = saved_tcp, saved_udp
+        return strategies, ",".join(dict.fromkeys(capture_tcp)), ",".join(dict.fromkeys(capture_udp))
+
+    def _apply_routing_rules(
+        self,
+        command: list[str],
+        *,
+        bin_dir: Path,
+        lists_dir: Path,
+    ) -> list[str]:
+        """Insert domain routes before the base profiles.
+
+        Without enabled rules the command is returned untouched. Diagnostics
+        and autotune run with routing disabled on purpose: they compare bare
+        strategies, and leftover routes would change the measured result.
+        """
+        if not command:
+            return command
+        rules = normalize_rules(getattr(self.settings.get(), "routing_rules", []))
+        enabled = [rule for rule in rules if rule.enabled]
+        if not enabled:
+            return command
+        if getattr(self, "_diagnostic_runtime_override", False):
+            self.logging.log(
+                "debug",
+                "Routing rules skipped during diagnostics",
+                rules=len(enabled),
+            )
+            return command
+        try:
+            strategies, capture_tcp, capture_udp = self._routing_strategies(
+                enabled, bin_dir=bin_dir, lists_dir=lists_dir
+            )
+            result = compose_with_report(command[1:], rules, strategies)
+        except Exception as error:  # noqa: BLE001 - routing must never block the engine
+            self.logging.log("error", "Routing composition failed", error=str(error))
+            return command
+        for issue in result.skipped:
+            self.logging.log(
+                "warning",
+                "Routing rule skipped",
+                rule=issue.rule_id,
+                code=issue.code,
+                reason=issue.message,
+            )
+        for issue in result.warnings:
+            self.logging.log(
+                "warning",
+                "Routing rule warning",
+                rule=issue.rule_id,
+                code=issue.code,
+                reason=issue.message,
+            )
+        if not result.applied:
+            if enabled:
+                self.logging.log(
+                    "warning",
+                    "No routing rule could be applied",
+                    rules=len(enabled),
+                )
+            return command
+        if platform.IS_LINUX:
+            self._linux_capture_tcp = self._union_capture_ports(
+                self._linux_capture_tcp, capture_tcp
+            )
+            self._linux_capture_udp = self._union_capture_ports(
+                self._linux_capture_udp, capture_udp
+            )
+        self.logging.log(
+            "info",
+            "Routing rules applied",
+            rules=result.applied,
+            argv=len(result.argv),
+        )
+        return [command[0], *result.argv]
+
+    def describe_routing_rules(self) -> dict[str, object]:
+        """Rules and validation issues for diagnostics and the UI."""
+        rules = normalize_rules(getattr(self.settings.get(), "routing_rules", []))
+        enabled = [rule for rule in rules if rule.enabled]
+        return {
+            "rules": [rule.to_mapping() for rule in rules],
+            "enabled": len(enabled),
+            "strategies": len(
+                {rule.strategy_id for rule in enabled if rule.strategy_id}
+            ),
+        }
+
     def auto_select_working_general(self) -> dict[str, object] | None:
         return self.diagnostics.auto_select_working_general()
 
@@ -2519,12 +2733,30 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     ) -> dict[str, object]:
         return self.diagnostics.run_settings_diagnostics(progress_callback=progress_callback, stop_callback=stop_callback)
 
+    def run_smart_autoselect(
+        self,
+        *,
+        ipset_mode: str | None = None,
+        game_mode: str | None = None,
+        progress_callback: callable | None = None,
+        result_callback: callable | None = None,
+        stop_callback: callable | None = None,
+    ) -> dict[str, object]:
+        return self.diagnostics.run_smart_autoselect(
+            ipset_mode=ipset_mode,
+            game_mode=game_mode,
+            progress_callback=progress_callback,
+            result_callback=result_callback,
+            stop_callback=stop_callback,
+        )
+
     def _evaluate_connectivity_targets(
         self,
         targets: list[dict[str, str]],
         *,
         stop_callback: Callable | None = None,
         progress_callback: Callable | None = None,
+        measure: bool = False,
     ) -> dict[str, object] | None:
         """Прогнать все таргеты параллельно и свести результат.
 
@@ -2537,16 +2769,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         prepared = apply_youtube_ws_signal(targets, ws_mode=ws_mode)
         ws_probe = lambda: youtube_ws_probe_status(run_quiet=self._run_quiet)  # noqa: E731
         total = len(prepared)
-        results: dict[int, str] = {}
+        results: dict[int, tuple[str, float | None]] = {}
         completed = 0
         with ThreadPoolExecutor(max_workers=min(8, max(1, total))) as executor:
             future_map: dict[Any, tuple[int, dict[str, str]]] = {}
             for index, target in enumerate(prepared):
                 future = executor.submit(
-                    probe_target,
+                    self._probe_target_entry,
                     target,
-                    check_target=self._check_target,
                     ws_probe=ws_probe,
+                    measure=measure,
                 )
                 future_map[future] = (index, target)
             for future in as_completed(future_map):
@@ -2555,14 +2787,17 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     return None
                 index, target = future_map[future]
                 try:
-                    raw_status = future.result()
+                    raw_status, latency = future.result()
                 except Exception:
-                    raw_status = "failed"
-                results[index] = raw_status
+                    raw_status, latency = "failed", None
+                results[index] = (raw_status, latency)
                 completed += 1
                 if progress_callback is not None:
                     progress_callback(completed, total, _target_label(target))
-        entries = [(prepared[index], results.get(index, "failed")) for index in range(len(prepared))]
+        entries = [
+            (prepared[index], *results.get(index, ("failed", None)))
+            for index in range(len(prepared))
+        ]
         aggregated = evaluate_target_results(entries)
         return build_result(aggregated, all_targets=prepared, ws_mode=ws_mode)
 
@@ -2635,6 +2870,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         game_mode: str = "tcpudp",
         stop_callback: Callable | None = None,
         targets: list[dict[str, str]] | None = None,
+        measure: bool = False,
     ) -> dict[str, object]:
         self.settings.update(
             selected_zapret_general=general_id,
@@ -2681,7 +2917,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "total_targets": len(targets),
                 "failed_targets": [str(t.get("name", "")) for t in targets],
             }
-        outcome = self._evaluate_connectivity_targets(targets, stop_callback=stop_callback)
+        outcome = self._evaluate_connectivity_targets(
+            targets, stop_callback=stop_callback, measure=measure
+        )
         if outcome is None:
             return {
                 "status": "cancelled",
@@ -2996,16 +3234,35 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         host = value.replace("https://", "").replace("http://", "").split("/", 1)[0].strip()
         return {"name": name, "type": "url", "url": value, "host": host}
 
+    def _probe_target_entry(
+        self,
+        target: dict[str, str],
+        *,
+        ws_probe: Callable[[], str],
+        measure: bool,
+    ) -> tuple[str, float | None]:
+        """Raw status + latency for one target (None latency when not measured)."""
+        if not measure:
+            return probe_target(target, check_target=self._check_target, ws_probe=ws_probe), None
+        if str(target.get("type", "")) == "ws-probe":
+            return ws_probe(), None
+        return self._check_target_measured(target)
+
     def _target_is_reachable(self, target: dict[str, str]) -> bool:
         return self._check_target(target) == "ok"
 
     def _check_target(self, target: dict[str, str]) -> str:
+        return self._check_target_measured(target)[0]
+
+    def _check_target_measured(self, target: dict[str, str]) -> tuple[str, float | None]:
+        """Same verdict as ``_check_target`` plus the fastest successful latency."""
         target_type = target.get("type", "url")
         if target_type == "ping":
-            return "ok" if self._ping_target(target.get("host", "")) else "failed"
+            ok, latency = self._ping_target_measured(target.get("host", ""))
+            return ("ok" if ok else "failed"), latency
         url = target.get("url", "").strip()
         if not url:
-            return "failed"
+            return "failed", None
         tests = [
             ["--http1.1"],
             ["--tlsv1.2", "--tls-max", "1.2"],
@@ -3013,20 +3270,24 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         ]
         saw_451 = False
         for extra in tests:
-            status = self._curl_status(url, extra)
+            status, latency = self._curl_probe(url, extra)
             if status == 451:
                 saw_451 = True
             elif status > 0:
-                return "ok"
-        return "blocked" if saw_451 else "failed"
+                return "ok", latency
+        return ("blocked" if saw_451 else "failed"), None
 
     def _target_explicitly_blocked(self, target: dict[str, str]) -> bool:
         return self._check_target(target) == "blocked"
 
     def _curl_status(self, url: str, extra_args: list[str]) -> int:
+        return self._curl_probe(url, extra_args)[0]
+
+    def _curl_probe(self, url: str, extra_args: list[str]) -> tuple[int, float | None]:
+        """HTTP status code and total request time in milliseconds."""
         curl_path = (shutil.which("curl.exe") or shutil.which("curl")) if platform.IS_WINDOWS else shutil.which("curl")
         if not curl_path:
-            return 0
+            return 0, None
         proc = self._run_quiet(
             [
                 curl_path,
@@ -3039,29 +3300,43 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "-o",
                 "NUL" if platform.IS_WINDOWS else "/dev/null",
                 "-w",
-                "%{http_code}",
+                "%{http_code} %{time_total}",
                 "--show-error",
                 *extra_args,
                 url,
             ]
         )
-        code = (proc.stdout or "").strip()
-        if not code or not code.isdigit():
-            return 0
-        return int(code)
+        parts = (proc.stdout or "").strip().split()
+        if not parts or not parts[0].isdigit():
+            return 0, None
+        code = int(parts[0])
+        latency: float | None = None
+        if len(parts) > 1:
+            try:
+                seconds = float(parts[1].replace(",", "."))
+            except ValueError:
+                seconds = -1.0
+            if seconds >= 0:
+                latency = round(seconds * 1000.0, 1)
+        return code, latency
 
     def _curl_target(self, url: str, extra_args: list[str]) -> bool:
         return self._curl_status(url, extra_args) > 0
 
     def _ping_target(self, host: str) -> bool:
+        return self._ping_target_measured(host)[0]
+
+    def _ping_target_measured(self, host: str) -> tuple[bool, float | None]:
         if not host:
-            return False
+            return False, None
         if platform.IS_WINDOWS:
             command = ["ping", "-n", "1", "-w", "1200", host]
         else:
             command = ["ping", "-c", "1", "-W", "2", host]
         proc = self._run_quiet(command)
-        return proc.returncode == 0
+        if proc.returncode != 0:
+            return False, None
+        return True, _parse_ping_latency(proc.stdout or "")
 
     def fetch_latest_zapret_release(self) -> dict[str, str]:
         return self.updates.fetch_latest_zapret_release()

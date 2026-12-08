@@ -18,6 +18,13 @@ from .models import (
     UpdateInfo,
     format_bytes,
 )
+from .routing import (
+    RoutingRule,
+    normalize_hosts,
+    normalize_rules,
+    reorder_items,
+    rules_to_mappings,
+)
 
 __all__ = [
     "AppPaths",
@@ -37,5 +44,10 @@ __all__ = [
     "ThemeDefinition",
     "UpdateBackupInfo",
     "UpdateInfo",
+    "RoutingRule",
     "format_bytes",
+    "normalize_hosts",
+    "normalize_rules",
+    "reorder_items",
+    "rules_to_mappings",
 ]

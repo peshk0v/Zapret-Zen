@@ -60,23 +60,41 @@ def is_informational_target(target: dict[str, Any], ws_active: bool) -> bool:
     return bool(ws_active) and is_youtube_redirect_target(target)
 
 
-def evaluate_target_results(entries: Iterable[tuple[dict[str, Any], str]]) -> dict[str, Any]:
+def evaluate_target_results(
+    entries: Iterable[tuple[dict[str, Any], str]]
+    | Iterable[tuple[dict[str, Any], str, float | None]],
+) -> dict[str, Any]:
     """Свести результаты проб в структуру общего результата диагностики.
 
-    entries — пары (target, raw_status), где raw_status — ok/failed/blocked/
-    skipped. Чистая функция: без I/O, порядок имён в списках сохраняется.
+    entries — пары (target, raw_status) или тройки (target, raw_status,
+    latency_ms), где raw_status — ok/failed/blocked/skipped. Чистая функция:
+    без I/O, порядок имён в списках сохраняется. ``target_results`` нужен
+    умному автоподбору: он строит матрицу «стратегия × домен».
     """
     passed = 0
     failed: list[str] = []
     blocked: list[str] = []
     skipped: list[str] = []
     info: list[dict[str, Any]] = []
-    for target, raw_status in entries:
+    target_results: list[dict[str, Any]] = []
+    for entry in entries:
+        target, raw_status = entry[0], entry[1]
+        latency = entry[2] if len(entry) > 2 else None
         label = _target_label(target)
+        host = str(target.get("host", "") or "")
         if bool(target.get("informational")):
             # Информационный таргет: фиксируем правду, но не ранжируем.
             info.append({"name": label, "status": str(raw_status or "unchecked"), "informational": True})
             continue
+        target_results.append(
+            {
+                "name": label,
+                "host": host,
+                "type": str(target.get("type", "") or ""),
+                "status": str(raw_status or "failed"),
+                "latency_ms": latency,
+            }
+        )
         if str(target.get("type", "")) == "ws-probe" and str(raw_status) == "skipped":
             skipped.append(label)
             continue
@@ -92,6 +110,7 @@ def evaluate_target_results(entries: Iterable[tuple[dict[str, Any], str]]) -> di
         "blocked_targets": blocked,
         "skipped_targets": skipped,
         "informational_targets": info,
+        "target_results": target_results,
     }
 
 
@@ -121,6 +140,7 @@ def build_result(
         "blocked_targets": blocked,
         "skipped_targets": list(aggregated.get("skipped_targets", []) or []),
         "informational_targets": list(aggregated.get("informational_targets", []) or []),
+        "target_results": list(aggregated.get("target_results", []) or []),
         "youtube_ws_mode": ws_mode,
         "youtube_ws_active": youtube_ws_active(ws_mode),
     }

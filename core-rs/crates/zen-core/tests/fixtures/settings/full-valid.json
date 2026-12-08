@@ -70,5 +70,14 @@
     "zapret": "1.0"
   },
   "discord_rpc_enabled": false,
-  "window_geometry": "1280x720+10+10"
+  "window_geometry": "1280x720+10+10",
+  "routing_rules": [
+    {
+      "id": "youtube",
+      "enabled": true,
+      "hostlist": ["googlevideo.com"],
+      "strategy_id": "base|general.bat",
+      "sections": []
+    }
+  ]
 }

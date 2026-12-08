@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import pwd
+import shlex
 import shutil as _shutil
 import socket
 import struct
@@ -74,6 +75,54 @@ def _split_ports(value: str) -> list[str]:
         if chunk.isdigit() or ("-" in chunk and all(part.isdigit() for part in chunk.split("-", 1))):
             ports.append(chunk)
     return ports
+
+
+def _config_path(command: list[str]) -> Path | None:
+    """Path of ``[exe, "@file"]``; the engine accepts no other argument then."""
+    if len(command) >= 2 and command[1].startswith("@"):
+        return Path(command[1][1:])
+    return None
+
+
+def _expand_config(command: list[str]) -> list[str]:
+    """Read ``@command.args`` the way the engine does, for parsing only.
+
+    The engine splits the file after turning newlines and tabs into spaces,
+    then applies shell-style quoting. ``shlex`` reproduces that closely enough
+    for port and ``--qnum`` extraction.
+    """
+    path = _config_path(command)
+    if path is None:
+        return list(command)
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        _die(f"run: cannot read argument file {path}: {error}", 7)
+    text = text.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    try:
+        args = shlex.split(text, comments=False, posix=True)
+    except ValueError as error:
+        _die(f"run: cannot parse argument file {path}: {error}", 7)
+    return [command[0], *args]
+
+
+def _rewrite_staged_config(command: list[str], original_root: Path, staged_root: Path) -> None:
+    """Point the staged copy of the argument file at the staged runtime.
+
+    ``_stage_runtime`` copies the file as-is, but its list/lua paths still name
+    the user's home directory, which nfqws2 cannot read after dropping
+    CAP_DAC_OVERRIDE.
+    """
+    path = _config_path(command)
+    if path is None:
+        return
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        updated = text.replace(str(original_root), str(staged_root))
+        if updated != text:
+            path.write_text(updated, encoding="utf-8")
+    except OSError:
+        return
 
 
 def _parse_engine_args(command: list[str]) -> tuple[list[str], list[str], str, Path | None]:
@@ -299,6 +348,7 @@ def _log_launch(
     udp: list[str],
     qnum: str,
     full_flow: bool = False,
+    launch: list[str] | None = None,
 ) -> None:
     """Записать в лог то, что реально запускается.
 
@@ -314,7 +364,9 @@ def _log_launch(
                 f"[zapret-zen] helper launch qnum={qnum} full_flow={int(full_flow)} "
                 f"tcp={','.join(tcp) or '-'} udp={','.join(udp) or '-'}\n"
             )
-            stream.write(f"[zapret-zen] exec {' '.join(command)}\n")
+            if launch is not None:
+                stream.write(f"[zapret-zen] exec {' '.join(launch)}\n")
+            stream.write(f"[zapret-zen] argv {' '.join(command)}\n")
             for line in _nft_script(tcp, udp, qnum, full_flow).splitlines():
                 stream.write(f"[zapret-zen] nft {line}\n")
     except OSError:
@@ -334,15 +386,20 @@ def _run_engine(
         _die(f"run: refusing to execute {executable.name!r}; only nfqws2 is allowed", 4)
     if not executable.is_file():
         _die(f"run: nfqws2 not found: {executable}", 5)
-    parsed_tcp, parsed_udp, qnum, bin_dir = _parse_engine_args(command)
+    launch = list(command)
+    resolved = _expand_config(command)
+    parsed_tcp, parsed_udp, qnum, bin_dir = _parse_engine_args(resolved)
     tcp = _split_ports(capture_tcp) or parsed_tcp
     udp = _split_ports(capture_udp) or parsed_udp
     staged_root: Path | None = None
     if bin_dir is not None and bin_dir.parent != bin_dir:
-        command, staged_root = _stage_runtime(command, bin_dir.parent)
+        active_root = bin_dir.parent
+        command, staged_root = _stage_runtime(command, active_root)
+        if staged_root is not None:
+            _rewrite_staged_config(command, active_root, staged_root)
         bin_dir = Path(command[0]).parent
-    full_flow = _wants_full_flow(command)
-    _log_launch(log_path, command, tcp, udp, qnum, full_flow)
+    full_flow = _wants_full_flow(resolved)
+    _log_launch(log_path, resolved, tcp, udp, qnum, full_flow, launch=launch)
     try:
         apply_capture(tcp, udp, qnum, full_flow)
     except RuntimeError as error:
@@ -423,14 +480,19 @@ class _EngineState:
             if not executable.is_file():
                 raise FileNotFoundError(f"start: nfqws2 not found: {executable}")
 
-            parsed_tcp, parsed_udp, qnum, bin_dir = _parse_engine_args(command)
+            launch = list(command)
+            resolved = _expand_config(command)
+            parsed_tcp, parsed_udp, qnum, bin_dir = _parse_engine_args(resolved)
             tcp = _split_ports(str(payload.get("capture_tcp") or "")) or parsed_tcp
             udp = _split_ports(str(payload.get("capture_udp") or "")) or parsed_udp
             self.tcp, self.udp, self.qnum = tcp, udp, qnum
-            full_flow = _wants_full_flow(command)
+            full_flow = _wants_full_flow(resolved)
 
             if bin_dir is not None and bin_dir.parent != bin_dir:
-                command, self.staged_root = _stage_runtime(command, bin_dir.parent)
+                active_root = bin_dir.parent
+                command, self.staged_root = _stage_runtime(command, active_root)
+                if self.staged_root is not None:
+                    _rewrite_staged_config(command, active_root, self.staged_root)
                 bin_dir = Path(command[0]).parent
             try:
                 apply_capture(tcp, udp, qnum, full_flow)

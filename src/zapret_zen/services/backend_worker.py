@@ -1226,6 +1226,35 @@ def _handle_run_settings_diagnostics(context, payload, emit_progress):
     )
 
 
+@_register_action("run_smart_autoselect")
+def _handle_run_smart_autoselect(context, payload, emit_progress):
+    cancel_path = str(payload.get("cancel_path", "") or "")
+    ipset_mode = str(payload.get("ipset_mode", "") or "").strip() or None
+    game_mode = str(payload.get("game_mode", "") or "").strip() or None
+    return context.processes.run_smart_autoselect(
+        ipset_mode=ipset_mode,
+        game_mode=game_mode,
+        progress_callback=(
+            lambda current, total, name: emit_progress(
+                {
+                    "kind": "progress",
+                    "current": current,
+                    "total": total,
+                    "name": name,
+                }
+            )
+            if emit_progress is not None
+            else None
+        ),
+        result_callback=(
+            lambda result: emit_progress({"kind": "scan_result", "result": result})
+            if emit_progress is not None
+            else None
+        ),
+        stop_callback=(lambda: bool(cancel_path) and os.path.exists(cancel_path)),
+    )
+
+
 @_register_action("update_zapret_runtime")
 def _handle_update_zapret_runtime(context, payload, emit_progress):
     states = {item.component_id: item for item in context.processes.list_states()}
@@ -1425,7 +1454,7 @@ class BackendWorkerClient(QObject):
     def submit(self, action: str, payload: dict[str, Any] | None = None) -> str:
         task_id = uuid.uuid4().hex
         task_payload = dict(payload or {})
-        if action in {"run_general_diagnostics", "run_general_diagnostic_single", "run_general_diagnostic_batch", "run_settings_diagnostics"}:
+        if action in {"run_general_diagnostics", "run_general_diagnostic_single", "run_general_diagnostic_batch", "run_settings_diagnostics", "run_smart_autoselect"}:
             cancel_path = os.path.join(tempfile.gettempdir(), f"zapret_zen_cancel_{task_id}.flag")
             try:
                 if os.path.exists(cancel_path):
