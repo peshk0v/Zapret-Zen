@@ -176,6 +176,47 @@ def smart_select_json(
     )
 
 
+def parse_ping_latency(
+    output: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> float | None:
+    """Задержка из вывода ``ping`` в миллисекундах (``components``)."""
+    return _invoke("parse_ping_latency", (str(output),), fallback)
+
+
+def probe_target(
+    target: Mapping[str, Any],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> dict[str, Any] | None:
+    """Выполнить одну диагностическую пробу (``curl``/``ping``) в Rust."""
+    payload = _invoke(
+        "probe_target_json",
+        (json.dumps(dict(target), ensure_ascii=False),),
+        None,
+    )
+    if isinstance(payload, str):
+        try:
+            value = json.loads(payload)
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            return value
+    if fallback is not None:
+        return fallback()
+    return None
+
+
+def probe_youtube_ws(
+    url: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """YouTube WS-сигнал через range GET (``zapret_probes``)."""
+    return _invoke("probe_youtube_ws", (str(url),), fallback)
+
+
 def subtract_port_ranges(
     value: str,
     excluded: str,

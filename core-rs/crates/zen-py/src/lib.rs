@@ -23,6 +23,7 @@ use zen_core::settings;
 use zen_core::smart_select;
 use zen_core::strategy;
 use zen_core::{autotune, diagnostics, mods, tg_proxy, updates};
+use zen_platform::probe;
 use zen_supervisor::action_error_source;
 
 /// Version of the native core.
@@ -256,6 +257,31 @@ fn smart_normalize_domain(value: &str) -> String {
 fn smart_select_json(scans_json: &str, domains_json: &str, cancelled: bool) -> PyResult<String> {
     smart_select::select_smart_json(scans_json, domains_json, cancelled)
         .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Run one diagnostic target (`curl`/`ping`) and return `{status, latency_ms}`.
+#[pyfunction]
+fn probe_target_json(target_json: &str) -> PyResult<String> {
+    let target: Value = serde_json::from_str(target_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid target JSON: {error}")))?;
+    let (status, latency) = probe::check_target(&target);
+    serde_json::to_string(&json!({
+        "status": status.as_str(),
+        "latency_ms": latency,
+    }))
+    .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `components._parse_ping_latency` in milliseconds.
+#[pyfunction]
+fn parse_ping_latency(output: &str) -> Option<f64> {
+    probe::parse_ping_latency(output)
+}
+
+/// `zapret_probes.youtube_ws_probe_status` for the default probe URL.
+#[pyfunction]
+fn probe_youtube_ws(url: &str) -> String {
+    probe::youtube_ws_status_system(url).as_str().to_string()
 }
 
 /// Fold `(target, raw_status)` pairs into the diagnostics aggregate JSON.
@@ -600,6 +626,9 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(tg_proxy_argv_json, module)?)?;
     module.add_function(wrap_pyfunction!(tg_proxy_connect_links, module)?)?;
     module.add_function(wrap_pyfunction!(tg_proxy_normalize_secret, module)?)?;
+    module.add_function(wrap_pyfunction!(probe_target_json, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_ping_latency, module)?)?;
+    module.add_function(wrap_pyfunction!(probe_youtube_ws, module)?)?;
     module.add_function(wrap_pyfunction!(diagnostics_aggregate_json, module)?)?;
     module.add_function(wrap_pyfunction!(diagnostics_build_result, module)?)?;
     module.add_function(wrap_pyfunction!(compare_versions, module)?)?;
@@ -644,6 +673,11 @@ mod tests {
         .unwrap();
         assert_eq!(selection["base_strategy_id"], "base");
         assert_eq!(selection["rules"][0]["strategy_id"], "rest");
+        assert_eq!(parse_ping_latency("time<1ms"), Some(0.5));
+        let target: Value =
+            serde_json::from_str(&probe_target_json(r#"{"type":"url","url":""}"#).unwrap())
+                .unwrap();
+        assert_eq!(target["status"], "failed");
         assert_eq!(
             normalize_domain("HTTPS://WWW.Example.COM/x"),
             "example.com".to_string()

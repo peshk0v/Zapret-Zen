@@ -15,6 +15,7 @@
 
 pub mod hosts;
 pub mod net;
+pub mod probe;
 pub mod traits;
 
 #[cfg(unix)]
