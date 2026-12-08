@@ -112,6 +112,11 @@ class NetZapretStrategyTests(unittest.TestCase):
         }
         self.assertEqual({path.stem for path in STRATEGIES}, expected)
 
+    def test_licence_travels_with_the_strategies(self) -> None:
+        licence = (NETZAPRET / "LICENSE.txt").read_text(encoding="utf-8")
+        self.assertIn("MIT License", licence)
+        self.assertIn("RixyPow", licence)
+
     def test_metadata_marks_the_source(self) -> None:
         metadata = json.loads((NETZAPRET / "mod.json").read_text(encoding="utf-8"))
         self.assertEqual(metadata["name"], "NetZapret")

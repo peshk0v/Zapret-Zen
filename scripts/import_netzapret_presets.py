@@ -156,6 +156,10 @@ def main() -> int:
         written += 1
         print(f"wrote {name} ({len(argv)} arguments)")
 
+    license_source = source / "LICENSE"
+    if license_source.is_file():
+        shutil.copy2(license_source, target / "LICENSE.txt")
+
     metadata = {
         "schema": 1,
         "id": "netzapret",

@@ -237,6 +237,22 @@ if (Test-Path $strategiesStage) {
     Copy-Item $strategiesStage $strategiesTarget -Recurse -Force
 }
 
+# Лицензии и уведомления сторонних компонентов едут рядом с exe.
+foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
+    $source = Join-Path $root $name
+    if (Test-Path $source) {
+        Copy-Item -LiteralPath $source -Destination (Join-Path $distDir.FullName $name) -Force
+    }
+}
+$licensesSource = Join-Path $root 'LICENSES'
+$licensesTarget = Join-Path $distDir.FullName 'LICENSES'
+if (Test-Path $licensesSource) {
+    if (Test-Path $licensesTarget) {
+        Remove-Item $licensesTarget -Recurse -Force
+    }
+    Copy-Item -LiteralPath $licensesSource -Destination $licensesTarget -Recurse -Force
+}
+
 $qpaPlugin = Get-ChildItem $distDir.FullName -Recurse -File -Filter 'qwindows.dll' -ErrorAction SilentlyContinue |
     Where-Object { $_.DirectoryName -match '\\platforms$' } |
     Select-Object -First 1
