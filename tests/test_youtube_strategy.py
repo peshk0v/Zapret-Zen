@@ -62,7 +62,9 @@ class YoutubeStrategyTests(unittest.TestCase):
         argv = self._argv()
         self.assertTrue(any("nz_first2:reset" in arg for arg in argv))
         self.assertTrue(any("nz_first2:syn" in arg for arg in argv))
-        self.assertTrue(any(arg.endswith("/lua/nz-video.lua") for arg in argv))
+        self.assertTrue(
+            any(arg.replace("\\", "/").endswith("/lua/nz-video.lua") for arg in argv)
+        )
         self.assertTrue(any(arg == "--ipset-ip=74.125.0.0/16,173.194.0.0/16" for arg in argv))
 
     def test_no_empty_port_filters(self) -> None:

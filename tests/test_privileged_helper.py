@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 import unittest
 from pathlib import Path
 
 HELPER = Path(__file__).resolve().parents[1] / "packaging" / "linux" / "zapret-zen-privileged"
+
+# The helper is a Linux program: it talks to nftables and imports `pwd`.
+LINUX_ONLY = unittest.skipUnless(
+    sys.platform.startswith("linux"), "packaging/linux/zapret-zen-privileged is Linux-only"
+)
 
 
 def load_helper():
@@ -18,6 +24,7 @@ def load_helper():
     return module
 
 
+@LINUX_ONLY
 class FullFlowTests(unittest.TestCase):
     def test_detects_nz_first2_in_argv(self) -> None:
         helper = load_helper()
