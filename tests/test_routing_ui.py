@@ -76,6 +76,7 @@ class _Harness(_RoutingSettingsMixin):
             processes=SimpleNamespace(list_zapret_generals=lambda: list(OPTIONS)),
             settings=self.settings,
         )
+        self._general_options_cache = [dict(option) for option in OPTIONS]
         self._routing_sections: dict[str, list[str]] = {}
         self._routing_loading = False
 

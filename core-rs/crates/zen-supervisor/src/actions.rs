@@ -271,6 +271,40 @@ impl Registry {
             }
             Ok(snapshot)
         });
+        handlers.insert("read_file_text", |supervisor, payload, _| {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let target = std::path::PathBuf::from(path)
+                .canonicalize()
+                .map_err(|error| ActionError::new(format!("cannot read file: {error}")))?;
+            let allowed = [
+                &supervisor.paths.configs_dir,
+                &supervisor.paths.default_packs_dir,
+                &supervisor.paths.mods_dir,
+                &supervisor.paths.runtime_dir,
+                &supervisor.paths.merged_runtime_dir,
+                &supervisor.paths.data_dir,
+            ]
+            .iter()
+            .any(|root| {
+                root.canonicalize()
+                    .map(|root| target.starts_with(root))
+                    .unwrap_or(false)
+            });
+            if !allowed {
+                return Err(ActionError::new(format!(
+                    "Path is outside allowed roots: {}",
+                    target.display()
+                )));
+            }
+            let content = std::fs::read(&target)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .map_err(|error| ActionError::new(format!("cannot read file: {error}")))?;
+            Ok(json!({"path": path, "content": content}))
+        });
         handlers.insert("write_file_text", |supervisor, payload, _| {
             let path = payload
                 .get("path")
@@ -817,6 +851,20 @@ impl Registry {
                 Ok(result)
             },
         );
+        handlers.insert("export_mod", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let target = payload
+                .get("target_path")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let path = supervisor.export_mod(&mod_id, target)?;
+            Ok(json!({"mod_id": mod_id, "archive_path": path.to_string_lossy()}))
+        });
         handlers.insert("install_mod", |supervisor, payload, _| {
             let mod_id = payload
                 .get("mod_id")

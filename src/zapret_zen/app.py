@@ -599,7 +599,9 @@ def _run_inner(argv: list[str] | None = None) -> int:
                         if context.backend is not None:
                             context.backend.request_shutdown_background()
                         else:
-                            context.processes.stop_all()
+                            context.logging.log(
+                                "warning", "Cannot stop runtime: backend is unavailable"
+                            )
                     except Exception:
                         pass
                     try:

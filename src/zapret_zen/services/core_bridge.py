@@ -505,6 +505,58 @@ def diagnostics_aggregate_json(
     return _invoke("diagnostics_aggregate_json", (str(entries_json),), fallback)
 
 
+def general_options_json(
+    paths_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Selectable `general.bat` entries, built by `zen-core`."""
+    return _invoke("general_options_json", (str(paths_json),), fallback)
+
+
+def collections_is_managed(
+    paths_json: str,
+    kind: str,
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> bool | None:
+    """True when the collection value is app-managed (`FilesManager`)."""
+    return _invoke(
+        "collections_is_managed",
+        (str(paths_json), str(kind), str(value)),
+        fallback,
+    )
+
+
+def diagnostics_standard_targets_json(
+    targets_text: str | None,
+    selected_services_json: str = "[]",
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Standard diagnostic targets, parsed/filtered in Rust."""
+    return _invoke(
+        "diagnostics_standard_targets_json",
+        (targets_text, str(selected_services_json)),
+        fallback,
+    )
+
+
+def diagnostics_convert_target_json(
+    name: str,
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """One `targets.txt` row as a diagnostic target JSON object."""
+    return _invoke(
+        "diagnostics_convert_target_json",
+        (str(name), str(value)),
+        fallback,
+    )
+
+
 def diagnostics_build_result(
     aggregate_json: str,
     all_targets_json: str,

@@ -162,6 +162,87 @@ pub fn extract_zip(zip_path: &Path, target_dir: &Path) -> Result<usize> {
     Ok(extracted)
 }
 
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Write a stored (uncompressed) ZIP archive. Used by mod export.
+pub fn write_zip(zip_path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
+    let mut output: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    for (name, data) in entries {
+        let relative = entry_path(name)?;
+        let name = relative.to_string_lossy().replace('\\', "/");
+        let name_bytes = name.as_bytes();
+        let offset = output.len() as u32;
+        let crc = crc32(data);
+        push32(&mut output, LOCAL_SIGNATURE);
+        push16(&mut output, 20);
+        push16(&mut output, 0);
+        push16(&mut output, 0);
+        push16(&mut output, 0);
+        push16(&mut output, 0);
+        push32(&mut output, crc);
+        push32(&mut output, data.len() as u32);
+        push32(&mut output, data.len() as u32);
+        push16(&mut output, name_bytes.len() as u16);
+        push16(&mut output, 0);
+        output.extend_from_slice(name_bytes);
+        output.extend_from_slice(data);
+
+        push32(&mut central, CENTRAL_SIGNATURE);
+        push16(&mut central, 20);
+        push16(&mut central, 20);
+        push16(&mut central, 0);
+        push16(&mut central, 0);
+        push16(&mut central, 0);
+        push16(&mut central, 0);
+        push32(&mut central, crc);
+        push32(&mut central, data.len() as u32);
+        push32(&mut central, data.len() as u32);
+        push16(&mut central, name_bytes.len() as u16);
+        push16(&mut central, 0);
+        push16(&mut central, 0);
+        push16(&mut central, 0);
+        push16(&mut central, 0);
+        push32(&mut central, 0);
+        push32(&mut central, offset);
+        central.extend_from_slice(name_bytes);
+    }
+    let central_offset = output.len() as u32;
+    let central_size = central.len() as u32;
+    output.extend_from_slice(&central);
+    push32(&mut output, EOCD_SIGNATURE);
+    push16(&mut output, 0);
+    push16(&mut output, 0);
+    push16(&mut output, entries.len() as u16);
+    push16(&mut output, entries.len() as u16);
+    push32(&mut output, central_size);
+    push32(&mut output, central_offset);
+    push16(&mut output, 0);
+    if let Some(parent) = zip_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(zip_path, output)?;
+    Ok(())
+}
+
+fn push16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -277,6 +358,27 @@ mod tests {
         std::fs::write(&zip, build_zip(&[("../evil.txt", b"x", false)])).unwrap();
         let error = extract_zip(&zip, &root.join("out")).unwrap_err();
         assert!(error.to_string().contains("unsafe ZIP entry path"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn writes_an_archive_that_extracts_back() {
+        let root = temp_dir("write");
+        let zip = root.join("out.zip");
+        write_zip(
+            &zip,
+            &[
+                ("lists/list.txt".to_string(), b"example.com\n".to_vec()),
+                ("mod.json".to_string(), b"{\"id\":1}".to_vec()),
+            ],
+        )
+        .unwrap();
+        let target = root.join("out");
+        assert_eq!(extract_zip(&zip, &target).unwrap(), 2);
+        assert_eq!(
+            std::fs::read_to_string(target.join("lists/list.txt")).unwrap(),
+            "example.com\n"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

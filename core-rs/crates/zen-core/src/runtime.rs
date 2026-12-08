@@ -198,6 +198,74 @@ fn installed_mods(paths: &AppPaths) -> Vec<Value> {
     }
 }
 
+/// One selectable `general.bat` (`ProcessManager.list_zapret_generals`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GeneralEntry {
+    pub id: String,
+    pub name: String,
+    pub bundle: String,
+    pub bundle_id: String,
+    pub path: PathBuf,
+}
+
+/// Every `*.bat` general across the base pack and enabled mod bundles, sorted
+/// like `_general_option_sort_key` (favorites are applied by the caller).
+pub fn general_options(
+    paths: &AppPaths,
+    runtime_pack: &str,
+    enabled_only: bool,
+) -> Vec<GeneralEntry> {
+    let mut options = Vec::new();
+    for bundle in get_zapret_bundles_for_pack(paths, runtime_pack, enabled_only) {
+        let Ok(entries) = std::fs::read_dir(&bundle.path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let lowered = name.to_ascii_lowercase();
+            if !lowered.ends_with(".bat") || lowered.starts_with("service") {
+                continue;
+            }
+            options.push(GeneralEntry {
+                id: format!("{}|{}", bundle.id, name),
+                name: name.to_string(),
+                bundle: bundle.title.clone(),
+                bundle_id: bundle.id.clone(),
+                path,
+            });
+        }
+    }
+    options.sort_by_key(|option| {
+        let lowered = option.name.to_ascii_lowercase();
+        let number = alt_number(&lowered)
+            .or_else(|| (lowered == "general.bat").then_some(0))
+            .unwrap_or(-1);
+        let modified_rank = if option.bundle_id == "base" { 2 } else { 0 };
+        (modified_rank, -number, lowered)
+    });
+    options
+}
+
+fn alt_number(lowered: &str) -> Option<i32> {
+    let index = lowered.find("alt")?;
+    let digits: String = lowered[index + 3..]
+        .trim_start()
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
 /// `ZapretRuntimeBuilder.get_zapret_bundles` for the engine pack selected by
 /// the platform (`zapret-discord-youtube` or `zapret2-linux`).
 pub fn get_zapret_bundles_for_pack(

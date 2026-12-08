@@ -379,6 +379,50 @@ impl Supervisor {
         Ok(())
     }
 
+    /// `export_mod`: write a ZIP with the supported bundle files and `mod.json`.
+    pub fn export_mod(&self, mod_id: &str, target: &str) -> Result<PathBuf, ActionError> {
+        let entry = self
+            .find_installed_mod(mod_id)
+            .ok_or_else(|| ActionError::new(format!("Modification not found: {mod_id}")))?;
+        let root = PathBuf::from(string_field(&entry, "path"));
+        if !root.exists() {
+            return Err(ActionError::new(format!(
+                "Modification path not found: {}",
+                root.display()
+            )));
+        }
+        let mut destination = PathBuf::from(target);
+        if destination
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+        {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+        } else {
+            std::fs::create_dir_all(&destination)?;
+            let version = {
+                let value = string_field(&entry, "version");
+                if value.is_empty() {
+                    "0.1.0".to_string()
+                } else {
+                    value
+                }
+            };
+            destination = destination.join(format!("{mod_id}-{version}.zip"));
+        }
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        collect_export_files(&root, &root, &mut files);
+        files.push((
+            METADATA_FILENAME.to_string(),
+            metadata_text(&entry).into_bytes(),
+        ));
+        zen_platform::archive::write_zip(&destination, &files)
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        Ok(destination)
+    }
+
     /// `_write_overrides_into_default_profile`.
     fn write_overrides_into_default_profile(
         &self,
@@ -503,6 +547,48 @@ impl Supervisor {
             self.check_mod_welcome(mod_id)?;
         }
         Ok(())
+    }
+}
+
+fn collect_export_files(root: &Path, directory: &Path, files: &mut Vec<(String, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if name != ".git" && name != "__pycache__" {
+                collect_export_files(root, &path, files);
+            }
+            continue;
+        }
+        if !path.is_file()
+            || path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(METADATA_FILENAME))
+        {
+            continue;
+        }
+        let suffix = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| format!(".{}", extension.to_lowercase()))
+            .unwrap_or_default();
+        if !ALLOWED_MOD_SUFFIXES.contains(&suffix.as_str()) {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if let Ok(data) = std::fs::read(&path) {
+            files.push((relative, data));
+        }
     }
 }
 

@@ -2897,24 +2897,18 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _load_standard_test_targets(self) -> list[dict[str, str]]:
         targets_file = self._resolve_test_targets_file()
-        targets: list[dict[str, str]] = []
+        text = None
         if targets_file is not None and targets_file.exists():
-            pattern = re.compile(r'^\s*(.+?)\s*=\s*"(.+)"\s*$')
-            for raw in targets_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-                match = pattern.match(raw.strip())
-                if not match:
-                    continue
-                name = match.group(1).strip()
-                value = match.group(2).strip()
-                targets.append(self._convert_test_target(name, value))
-        if targets:
-            return self._append_selected_service_test_targets(targets)
-
-        defaults = [
-            ("Google Main", "https://www.google.com"),
-            ("Google DNS 8.8.8.8", "PING:8.8.8.8"),
-        ]
-        return self._append_selected_service_test_targets([self._convert_test_target(name, value) for name, value in defaults])
+            text = targets_file.read_text(encoding="utf-8", errors="ignore")
+        selected = list(self.settings.get().selected_service_ids or [])
+        native = core_bridge.diagnostics_standard_targets_json(
+            text,
+            json.dumps(selected),
+        )
+        if native is None:
+            raise RuntimeError("Rust core does not provide diagnostic targets")
+        value = json.loads(native)
+        return [dict(item) for item in value if isinstance(item, dict)]
 
     def _resolve_test_targets_file(self) -> Path | None:
         """utils/targets.txt актуального runtime (v2), затем база, затем merged.
@@ -2933,73 +2927,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 return candidate
         return None
 
-    def _append_selected_service_test_targets(self, targets: list[dict[str, str]]) -> list[dict[str, str]]:
-        result = self._filter_unselected_service_test_targets(targets)
-        seen: set[tuple[str, str]] = set()
-        for target in result:
-            marker = (
-                str(target.get("type", "")),
-                str(target.get("url") or target.get("host") or target.get("name") or ""),
-            )
-            seen.add(marker)
-        for service_id in list(dict.fromkeys([*ALWAYS_APPLY_SERVICE_IDS, *list(self.settings.get().selected_service_ids or [])])):
-            rule = SERVICE_RULES.get(str(service_id))
-            if rule is None:
-                continue
-            for name, value in rule.test_targets:
-                converted = self._convert_test_target(name, value)
-                marker = (
-                    str(converted.get("type", "")),
-                    str(converted.get("url") or converted.get("host") or converted.get("name") or ""),
-                )
-                if marker in seen:
-                    continue
-                seen.add(marker)
-                result.append(converted)
-        return result
-
-    def _filter_unselected_service_test_targets(self, targets: list[dict[str, str]]) -> list[dict[str, str]]:
-        selected = {str(item) for item in self.settings.get().selected_service_ids or []}
-        service_domains: dict[str, set[str]] = {}
-        for service_id, rule in SERVICE_RULES.items():
-            domains = {item.lower().lstrip(".") for item in rule.list_general if "/" not in item and "*" not in item}
-            for _name, value in rule.test_targets:
-                converted = self._convert_test_target(_name, value)
-                host = str(converted.get("host", "")).lower().lstrip(".")
-                if host:
-                    domains.add(host)
-            service_domains[service_id] = domains
-
-        filtered: list[dict[str, str]] = []
-        for target in targets:
-            host = str(target.get("host", "")).lower().lstrip(".")
-            name = str(target.get("name", "")).lower()
-            matched_service = ""
-            if host:
-                for service_id, domains in service_domains.items():
-                    if any(host == domain or host.endswith(f".{domain}") for domain in domains):
-                        matched_service = service_id
-                        break
-            if not matched_service:
-                for service_id, domains in service_domains.items():
-                    title_token = service_id.replace("-desktop", "").replace("-", " ")
-                    if title_token and title_token in name:
-                        matched_service = service_id
-                        break
-                    if any(domain.split(".", 1)[0] in name for domain in domains):
-                        matched_service = service_id
-                        break
-            if matched_service and matched_service not in selected and str(matched_service) not in ALWAYS_APPLY_SERVICE_IDS:
-                continue
-            filtered.append(target)
-        return filtered
-
     def _convert_test_target(self, name: str, value: str) -> dict[str, str]:
-        if value.upper().startswith("PING:"):
-            host = value.split(":", 1)[1].strip()
-            return {"name": name, "type": "ping", "host": host}
-        host = value.replace("https://", "").replace("http://", "").split("/", 1)[0].strip()
-        return {"name": name, "type": "url", "url": value, "host": host}
+        native = core_bridge.diagnostics_convert_target_json(name, value)
+        if native is None:
+            raise RuntimeError("Rust core does not provide diagnostic target conversion")
+        return dict(json.loads(native))
 
     def _probe_target_entry(
         self,

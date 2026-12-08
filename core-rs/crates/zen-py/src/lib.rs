@@ -319,6 +319,12 @@ fn diagnostics_aggregate_json(entries_json: &str) -> PyResult<String> {
     serde_json::to_string(&aggregate).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
+/// `components._convert_test_target`: one `targets.txt` row to a target object.
+#[pyfunction]
+fn diagnostics_convert_target_json(name: &str, value: &str) -> String {
+    serde_json::to_string(&diagnostics::convert_test_target(name, value)).unwrap_or_default()
+}
+
 /// `components._load_standard_test_targets` without touching the disk:
 /// the caller passes the contents of `utils/targets.txt` (or `None`).
 #[pyfunction]
@@ -335,6 +341,30 @@ fn diagnostics_standard_targets_json(
         zen_core::service_rules::load_rules(),
     );
     serde_json::to_string(&targets).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `ProcessManager.list_zapret_generals`: selectable `general.bat` files.
+#[pyfunction]
+fn general_options_json(paths_json: &str) -> PyResult<String> {
+    let value: Value = serde_json::from_str(paths_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid paths JSON: {error}")))?;
+    let paths: zen_core::paths::AppPaths = serde_json::from_value(value.clone())
+        .map_err(|error| PyValueError::new_err(format!("invalid paths object: {error}")))?;
+    let runtime_pack = value
+        .get("runtime_pack")
+        .and_then(Value::as_str)
+        .filter(|pack| !pack.is_empty())
+        .unwrap_or(zen_core::paths::WINDOWS_RUNTIME_PACK);
+    let entries = zen_core::runtime::general_options(&paths, runtime_pack, true);
+    serde_json::to_string(&entries).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Is this collection value managed by the app (not user-removable)?
+#[pyfunction]
+fn collections_is_managed(paths_json: &str, kind: &str, value: &str) -> PyResult<bool> {
+    let collections = zen_core::collections::Collections::from_json(paths_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(collections.is_managed_collection_value(kind, value))
 }
 
 /// Build the diagnostics result object for one strategy run.
@@ -667,6 +697,9 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(diagnostics_aggregate_json, module)?)?;
     module.add_function(wrap_pyfunction!(diagnostics_build_result, module)?)?;
     module.add_function(wrap_pyfunction!(diagnostics_standard_targets_json, module)?)?;
+    module.add_function(wrap_pyfunction!(diagnostics_convert_target_json, module)?)?;
+    module.add_function(wrap_pyfunction!(collections_is_managed, module)?)?;
+    module.add_function(wrap_pyfunction!(general_options_json, module)?)?;
     module.add_function(wrap_pyfunction!(compare_versions, module)?)?;
     module.add_function(wrap_pyfunction!(autotune_decide_json, module)?)?;
     module.add_function(wrap_pyfunction!(mods_normalize_index_json, module)?)?;
