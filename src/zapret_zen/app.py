@@ -20,7 +20,6 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from zapret_zen.runtime_env import development_install_root, is_packaged_runtime, packaged_install_root, packaged_resource_root
-from zapret_zen.workers import run_tg_ws_proxy_worker
 
 def _startup_trace(message: str) -> None:
     try:
@@ -422,15 +421,12 @@ def _run_inner(argv: list[str] | None = None) -> int:
         pass
     runtime_argv = list(argv if argv is not None else sys.argv[1:])
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--worker", choices=["tg-ws-proxy"], default="")
     parser.add_argument("--autostart-launch", action="store_true")
     parser.add_argument("--skip-autosettings", action="store_true")
     parser.add_argument("--uninstall", action="store_true")
     parser.add_argument("--install-dir", default="")
     parser.add_argument("--silent", action="store_true")
     parser.add_argument("--diagnose-window", action="store_true")
-    from zapret_zen.cli_args import build_worker_arg_group
-    build_worker_arg_group(parser)
     known, _ = parser.parse_known_args(runtime_argv)
 
     if known.uninstall:
@@ -488,23 +484,6 @@ def _run_inner(argv: list[str] | None = None) -> int:
         _startup_trace(f"run: diagnose-window wrote {target} (code={code})")
         sys.stdout.flush()
         os._exit(code)
-
-    if known.worker == "tg-ws-proxy":
-        _startup_trace("run: worker=tg-ws-proxy")
-        from zapret_zen.cli_args import parse_bool_flag
-        return run_tg_ws_proxy_worker(
-            host=known.tg_host,
-            port=known.tg_port,
-            secret=known.tg_secret,
-            verbose=known.tg_verbose,
-            dc_ip=list(known.tg_dc_ip or []),
-            cfproxy_enabled=parse_bool_flag(known.tg_cfproxy_enabled),
-            cfproxy_priority=parse_bool_flag(known.tg_cfproxy_priority),
-            cfproxy_domain=known.tg_cfproxy_domain,
-            fake_tls_domain=known.tg_fake_tls_domain,
-            buf_kb=known.tg_buf_kb,
-            pool_size=known.tg_pool_size,
-        )
 
     # Ранняя валидация запуска после обновления: если предыдущая версия упала
     # при старте (фаза "launching" без подтверждения "healthy") — спавним внешний
