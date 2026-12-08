@@ -19,6 +19,34 @@ pub struct Registry {
     handlers: HashMap<&'static str, Handler>,
 }
 
+/// `_reconfigure_zapret`: stop the engine, run the edit, rebuild the runtime and
+/// restart when it was running. Errors leave the engine stopped, like Python.
+fn reconfigure<T>(
+    supervisor: &mut Supervisor,
+    edit: impl FnOnce(&mut Supervisor) -> Result<T, ActionError>,
+) -> Result<T, ActionError> {
+    let was_running = supervisor.state(zen_core::components::ZAPRET).is_running();
+    if was_running {
+        let _ = supervisor.stop(zen_core::components::ZAPRET);
+    }
+    let value = edit(supervisor)?;
+    supervisor.rebuild_runtime()?;
+    if was_running {
+        supervisor.start(zen_core::components::ZAPRET)?;
+    }
+    Ok(value)
+}
+
+fn snapshot_with_mods(supervisor: &Supervisor) -> Value {
+    let mut snapshot = supervisor.snapshot();
+    if let Some(mods) = supervisor.mods_payload().as_object() {
+        for (key, value) in mods {
+            snapshot[key.as_str()] = value.clone();
+        }
+    }
+    snapshot
+}
+
 impl Default for Registry {
     fn default() -> Self {
         Self::new()
@@ -230,6 +258,7 @@ impl Registry {
             if was_running {
                 supervisor.stop(zen_core::components::ZAPRET)?;
             }
+            supervisor.rebuild_merge()?;
             supervisor.rebuild_runtime()?;
             if was_running {
                 supervisor.start(zen_core::components::ZAPRET)?;
@@ -696,6 +725,182 @@ impl Registry {
                 Some(&stop),
                 Some(&mut events),
             )
+        });
+        handlers.insert("create_mod", |supervisor, payload, _| {
+            let entry = supervisor.create_mod(
+                payload.get("name").and_then(Value::as_str).unwrap_or(""),
+                payload
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                payload.get("author").and_then(Value::as_str).unwrap_or(""),
+            )?;
+            let mut result = snapshot_with_mods(supervisor);
+            result["mod_id"] = entry.get("id").cloned().unwrap_or(Value::Null);
+            Ok(result)
+        });
+        handlers.insert("update_mod_metadata", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            supervisor.update_mod_metadata(
+                &mod_id,
+                payload.get("name").and_then(Value::as_str).unwrap_or(""),
+                payload
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                payload.get("author").and_then(Value::as_str).unwrap_or(""),
+                payload.get("version").and_then(Value::as_str).unwrap_or(""),
+            )?;
+            let mut result = snapshot_with_mods(supervisor);
+            result["mod_id"] = json!(mod_id);
+            result["files"] = json!(supervisor.list_mod_files(&mod_id)?);
+            Ok(result)
+        });
+        handlers.insert("load_mod_editor", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            supervisor.load_mod_editor(&mod_id)
+        });
+        handlers.insert("read_mod_file", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+            supervisor.read_mod_file(&mod_id, path)
+        });
+        handlers.insert("write_mod_file", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+            let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+            let edited = reconfigure(supervisor, |supervisor| {
+                supervisor.write_mod_file(&mod_id, path, content)
+            })?;
+            let mut result = snapshot_with_mods(supervisor);
+            result["mod_id"] = edited["mod_id"].clone();
+            result["path"] = edited["path"].clone();
+            result["files"] = edited["files"].clone();
+            result["general_options"] = json!(supervisor.general_options_payload());
+            Ok(result)
+        });
+        handlers.insert("delete_mod_file", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+            let deleted = reconfigure(supervisor, |supervisor| {
+                supervisor.delete_mod_file(&mod_id, path)
+            })?;
+            let mut result = snapshot_with_mods(supervisor);
+            result["mod_id"] = deleted["mod_id"].clone();
+            result["files"] = deleted["files"].clone();
+            result["general_options"] = json!(supervisor.general_options_payload());
+            Ok(result)
+        });
+        handlers.insert("move_mod", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let direction = payload
+                .get("direction")
+                .and_then(Value::as_i64)
+                .unwrap_or(0) as i32;
+            if !mod_id.is_empty() && direction != 0 {
+                reconfigure(supervisor, |supervisor| {
+                    supervisor.move_mod(&mod_id, direction)
+                })?;
+            }
+            Ok(snapshot_with_mods(supervisor))
+        });
+        handlers.insert("set_mod_emoji", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let emoji = payload
+                .get("emoji")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !mod_id.is_empty() && !emoji.is_empty() {
+                supervisor.set_mod_emoji(&mod_id, &emoji)?;
+            }
+            Ok(snapshot_with_mods(supervisor))
+        });
+        handlers.insert("remove_mod", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !mod_id.is_empty() {
+                reconfigure(supervisor, |supervisor| supervisor.remove_mod(&mod_id))?;
+            }
+            let mut result = snapshot_with_mods(supervisor);
+            result["mod_id"] = json!(mod_id);
+            Ok(result)
+        });
+        handlers.insert("toggle_mod", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if mod_id.is_empty() {
+                return Ok(Value::Object(Default::default()));
+            }
+            reconfigure(supervisor, |supervisor| supervisor.toggle_mod(&mod_id))?;
+            let mut result = snapshot_with_mods(supervisor);
+            result["mod_id"] = json!(mod_id);
+            Ok(result)
+        });
+        handlers.insert("load_files_payload", |supervisor, payload, _| {
+            let mode_index = payload
+                .get("mode_index")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let collection_id = payload
+                .get("collection_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let file_filter = payload
+                .get("file_filter")
+                .and_then(Value::as_str)
+                .unwrap_or("all")
+                .trim()
+                .to_string();
+            let files_payload =
+                supervisor.files_payload(mode_index, &collection_id, &file_filter)?;
+            Ok(json!({"files_payload": files_payload}))
         });
         handlers.insert("list_components", |supervisor, _, _| {
             Ok(json!({

@@ -375,6 +375,110 @@ impl Supervisor {
         Ok(())
     }
 
+    /// `MergeEngine.rebuild`: merge enabled mod payloads over `base_config.json`
+    /// and write `merged_runtime/config.json` plus `merge_state.json`.
+    pub fn rebuild_merge(&mut self) -> Result<Value, ActionError> {
+        let merged_dir = self.paths.merged_runtime_dir.clone();
+        self.backup_directory(&merged_dir, "pre-rebuild")?;
+        let base = read_json_value(
+            &self.paths.default_packs_dir.join("base_config.json"),
+            Value::Object(serde_json::Map::new()),
+        );
+        let installed =
+            read_json_value(&self.paths.installed_mods_path(), Value::Array(Vec::new()));
+        let mut layers = Vec::new();
+        let mut active_layers = vec!["base".to_string()];
+        if let Some(items) = installed.as_array() {
+            for item in items {
+                let Some(object) = item.as_object() else {
+                    continue;
+                };
+                if !object.get("enabled").is_some_and(python_truthy) {
+                    continue;
+                }
+                let path = object
+                    .get("path")
+                    .map(python_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if path.is_empty() {
+                    continue;
+                }
+                let payload = read_json_value(
+                    &Path::new(&path).join("payload.json"),
+                    Value::Object(serde_json::Map::new()),
+                );
+                if !payload.is_object() {
+                    continue;
+                }
+                let layer = object
+                    .get("id")
+                    .map(python_str)
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| path.clone());
+                active_layers.push(layer);
+                layers.push(payload);
+            }
+        }
+        let merged = zen_core::merge::merge_object(Some(&base), &layers);
+        let merged_path = merged_dir.join("config.json");
+        zen_core::jsonio::write_json_pretty(&merged_path, &merged)
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        let state = json!({
+            "profile_id": self.settings.get().active_profile_id,
+            "merged_path": merged_path.to_string_lossy(),
+            "active_layers": active_layers,
+            "rebuilt_at": zen_core::time::utc_now().isoformat(),
+        });
+        zen_core::jsonio::write_json_pretty(&self.paths.data_dir.join("merge_state.json"), &state)
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        Ok(state)
+    }
+
+    /// `StorageManager.create_backup`: copy the directory under
+    /// `backups/<stamp>-<reason>/` and keep the five newest backups.
+    pub(crate) fn backup_directory(
+        &self,
+        source: &Path,
+        reason: &str,
+    ) -> Result<PathBuf, ActionError> {
+        let stamp = zen_core::time::utc_now().backup_stamp();
+        let backup_dir = self.paths.backups_dir.join(format!("{stamp}-{reason}"));
+        if source.is_dir() {
+            let name = source
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("merged_runtime"));
+            copy_directory(source, &backup_dir.join(name))?;
+        } else if source.exists() {
+            std::fs::create_dir_all(&backup_dir)?;
+            let name = source
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("backup"));
+            std::fs::copy(source, backup_dir.join(name))?;
+        }
+        self.cleanup_backups(5);
+        Ok(backup_dir)
+    }
+
+    fn cleanup_backups(&self, max_keep: usize) {
+        let Ok(entries) = std::fs::read_dir(&self.paths.backups_dir) else {
+            return;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        names.reverse();
+        for name in names.into_iter().skip(max_keep) {
+            let _ = std::fs::remove_dir_all(self.paths.backups_dir.join(name));
+        }
+    }
+
     /// `ModsManager.list_installed`: register mods found on disk, then return
     /// the sanitized `installed_mods.json` entries.
     pub fn installed_mods_payload(&self) -> Vec<Value> {
@@ -2067,6 +2171,20 @@ fn index_category(item: &Value) -> String {
     }
 }
 
+fn copy_directory(source: &Path, target: &Path) -> Result<(), ActionError> {
+    std::fs::create_dir_all(target)?;
+    for entry in std::fs::read_dir(source)?.flatten() {
+        let path = entry.path();
+        let destination = target.join(entry.file_name());
+        if path.is_dir() {
+            copy_directory(&path, &destination)?;
+        } else if path.is_file() {
+            std::fs::copy(&path, &destination)?;
+        }
+    }
+    Ok(())
+}
+
 fn sanitize_installed_mod(item: &Value) -> Value {
     json!({
         "id": string_field(item, "id"),
@@ -2841,5 +2959,69 @@ mod tests {
         assert!(!log_has_queue_binding(&path, offset));
         assert!(recent_log_error(&path).is_empty());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rebuild_merge_applies_enabled_layers_and_keeps_backups() {
+        let paths = temp_paths("merge");
+        std::fs::create_dir_all(
+            paths
+                .default_packs_dir
+                .join("base_config.json")
+                .parent()
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            paths.default_packs_dir.join("base_config.json"),
+            r#"{"name":"base","list":[1],"nested":{"keep":true}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(paths.merged_runtime_dir.join("zapret")).unwrap();
+        std::fs::write(paths.merged_runtime_dir.join("config.json"), "{}").unwrap();
+        let enabled_dir = paths.mods_dir.join("m1");
+        std::fs::create_dir_all(&enabled_dir).unwrap();
+        std::fs::write(
+            enabled_dir.join("payload.json"),
+            r#"{"name":"mod","list":[2],"nested":{"extra":1}}"#,
+        )
+        .unwrap();
+        let disabled_dir = paths.mods_dir.join("m2");
+        std::fs::create_dir_all(&disabled_dir).unwrap();
+        std::fs::write(disabled_dir.join("payload.json"), r#"{"name":"off"}"#).unwrap();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(
+            paths.installed_mods_path(),
+            serde_json::to_string(&json!([
+                {"id":"m1","path":enabled_dir.to_string_lossy(),"enabled":true},
+                {"id":"m2","path":disabled_dir.to_string_lossy(),"enabled":false}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        for index in 0..7 {
+            std::fs::create_dir_all(paths.backups_dir.join(format!("2020010{index}-000000-old")))
+                .unwrap();
+        }
+
+        let mut supervisor =
+            Supervisor::with_platform(paths.clone(), Box::new(FakePlatform::new())).unwrap();
+        let state = supervisor.rebuild_merge().unwrap();
+        assert_eq!(state["active_layers"], json!(["base", "m1"]));
+        let merged: Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.merged_runtime_dir.join("config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(merged["name"], "mod");
+        assert_eq!(merged["list"], json!([1, 2]));
+        assert_eq!(merged["nested"]["keep"], true);
+        assert_eq!(merged["nested"]["extra"], 1);
+        let stored: Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.data_dir.join("merge_state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["merged_path"], state["merged_path"]);
+        let backups = std::fs::read_dir(&paths.backups_dir).unwrap().count();
+        assert_eq!(backups, 5);
     }
 }

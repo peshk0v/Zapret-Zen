@@ -6,6 +6,8 @@
 
 pub mod actions;
 pub mod diagnostics;
+pub mod files;
+pub mod mods;
 pub mod protocol;
 pub mod supervisor;
 

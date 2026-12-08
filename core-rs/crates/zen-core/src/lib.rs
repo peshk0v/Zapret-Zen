@@ -15,6 +15,7 @@ pub mod hosts;
 pub mod install;
 pub mod jsonio;
 pub mod lists;
+pub mod merge;
 pub mod mods;
 pub mod paths;
 pub mod ports;
@@ -26,6 +27,7 @@ pub mod settings;
 pub mod smart_select;
 pub mod strategy;
 pub mod tg_proxy;
+pub mod time;
 pub mod updates;
 
 /// Version of the core contract, exposed to Python (`zapret_zen_core.__version__`).

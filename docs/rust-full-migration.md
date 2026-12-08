@@ -30,8 +30,11 @@ i18n, обработка событий, вызовы моста). Любая б
 | Этап 6: mods payload, `load_startup_snapshot`, `rebuild_merge_runtime`, `write_file_text` | готово | `263dae3` |
 | Routing composer в `zen-core` + применение в `start_zapret` | готово | `c26a147` |
 | Загрузка тестовых таргетов (`targets.txt`, фильтр сервисов) | готово | `b03f247` |
-| Этап 2/3: оркестрация диагностики в `zen-supervisor::diagnostics` | готово | этот коммит |
-| Этапы 3 (моды/обновления/tg-tuning), 6 (моды/обновления целиком), 7 | **не завершены** | — |
+| Этап 2/3: оркестрация диагностики в `zen-supervisor::diagnostics` | готово | `49215b0` |
+| `MergeEngine.rebuild` + UTC-хелперы в `zen-core` | готово | этот коммит |
+| `load_files_payload` (записи файлов/генералов/hosts) | готово | этот коммит |
+| Редактор модов, create/update/remove/move/emoji/toggle (локальные) | готово | этот коммит |
+| Этапы 3 (install/import/updates/tg-tuning), 6 (моды/обновления целиком), 7 | **не завершены** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
@@ -133,6 +136,7 @@ i18n, обработка событий, вызовы моста). Любая б
 | `services/zapret_v2_state.py` (276) | WS/game-filter режимы, порты | — | `test_youtube_strategy` | `zen-core::{command,diagnostics}` (дубли уже есть) | — | Python |
 | `services/zapret_probes.py` (246) | Пробы таргетов, агрегация | `subprocess`, `shutil` | `test_smart_scan` | `zen-core::diagnostics` (оценка) + `zen-platform::probe` (curl/ping) | — | Rust (оценка), Python (запуск) |
 | `services/runtime_diagnostics.py` (681) | Оркестратор диагностики/автовыбора/smart | — | `test_smart_autoselect` | `zen-supervisor::diagnostics` (готово) | — | Python — fallback до этапа 7 |
+| `services/merge.py` (79) | Слияние `base_config.json` с payload включённых модов, `merge_state.json`, бэкапы | ФС | — | `zen-core::merge` + `Supervisor::rebuild_merge` (готово) | — | Python — fallback до этапа 7 |
 | `services/smart_autoselect.py` (303) | Чистый алгоритм автоподбора | — | `test_smart_autoselect` | `zen-core::smart_select` (**новый**) | — | Python |
 | `services/diagnostics.py` (141) | Статические проверки каталогов/компонентов/модов | файлы | — | `zen-core::diagnostics` | — | Python |
 | `services/mods.py` (1479) | CRUD модов, импорт GitHub/путей, метаданные | файлы, сеть | `test_update_safety` | `zen-core::mods` + `zen-platform` | ничего | Python (Rust-парсер не подключён) |
@@ -295,6 +299,12 @@ silent_update_mods, shutdown
   настройки восстанавливаются снапшотом, YouTube WS-режим фиксируется на
   прогон (`begin_youtube_ws_session`). `target_results` с задержками входит в
   агрегат, поэтому smart-матрица строится из того же результата.
+- Файловый браузер и редактор модов: `load_files_payload`, `create_mod`,
+  `update_mod_metadata`, `load_mod_editor`, `read/write/delete_mod_file`,
+  `move_mod`, `set_mod_emoji`, `remove_mod`, `toggle_mod` (локальные моды и
+  записи индекса без скачивания). Установка/импорт из GitHub, проверка и
+  обновление модов пока остаются в Python: для них нужен HTTP-клиент и
+  zip-распаковка в Rust.
 - В Rust уже работают: `ping`, `core_version`, `list_actions`,
   `load_components_payload`, `select_general`, `set_favorite_generals`,
   `set_general_autotest_done`, `set_youtube_ws_mode`,

@@ -1,0 +1,700 @@
+//! `ModsManager` editing operations: create/update/remove, the file editor,
+//! ordering, emoji, enable/disable and declared-settings application.
+//!
+//! Network operations (installing Zapret-Mods bundles and GitHub imports) still
+//! live in the Python runtime; this module deliberately keeps `installed_mods`
+//! compatible with those paths by editing the same JSON file and `mod.json`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use zen_core::jsonio::{python_str, python_truthy, read_json_value, write_json_pretty};
+use zen_core::mods;
+use zen_core::settings::AppSettings;
+
+use crate::protocol::ActionError;
+use crate::supervisor::Supervisor;
+
+const METADATA_FILENAME: &str = "mod.json";
+const UNKNOWN_AUTHOR: &str = "неизвестен";
+const ALLOWED_MOD_SUFFIXES: [&str; 5] = [".txt", ".ps1", ".bat", ".json", ".lua"];
+const EMOJI_CHOICES: [&str; 12] = [
+    "✨", "🪄", "🔥", "⚡", "🧩", "🎮", "🌐", "🛡️", "🚀", "💎", "📦", "🧪",
+];
+
+fn emoji_for(name: &str) -> String {
+    let index = name
+        .bytes()
+        .fold(0usize, |acc, byte| acc.wrapping_add(byte as usize))
+        % EMOJI_CHOICES.len();
+    EMOJI_CHOICES[index].to_string()
+}
+
+fn string_field(value: &Value, key: &str) -> String {
+    value.get(key).map(python_str).unwrap_or_default()
+}
+
+fn path_string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn metadata_text(entry: &Value) -> String {
+    serde_json::to_string_pretty(&mods::metadata_payload(entry, None)).unwrap_or_default()
+}
+
+impl Supervisor {
+    fn installed_mods_raw(&self) -> Vec<Value> {
+        // `installed_mods_payload` performs auto-registration as a side effect.
+        let _ = self.installed_mods_payload();
+        read_json_value(&self.paths.installed_mods_path(), Value::Array(Vec::new()))
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(Value::is_object)
+            .collect()
+    }
+
+    fn write_installed_mods(&self, items: &[Value]) -> Result<(), ActionError> {
+        write_json_pretty(
+            &self.paths.installed_mods_path(),
+            &Value::Array(items.to_vec()),
+        )
+        .map_err(|error| ActionError::new(error.to_string()))
+    }
+
+    fn find_installed_mod(&self, mod_id: &str) -> Option<Value> {
+        self.installed_mods_raw()
+            .into_iter()
+            .find(|item| string_field(item, "id") == mod_id)
+    }
+
+    fn mod_root(&self, mod_id: &str) -> Result<PathBuf, ActionError> {
+        let entry = self
+            .find_installed_mod(mod_id)
+            .ok_or_else(|| ActionError::new(format!("Modification not found: {mod_id}")))?;
+        let root = PathBuf::from(string_field(&entry, "path"));
+        if !root.exists() {
+            return Err(ActionError::new(format!(
+                "Modification path not found: {}",
+                root.display()
+            )));
+        }
+        Ok(root)
+    }
+
+    /// `_safe_mod_file`: extension allowlist, no absolute/`..` paths, no escape
+    /// from the mod directory.
+    fn safe_mod_file(
+        root: &Path,
+        relative_path: &str,
+        must_exist: bool,
+    ) -> Result<PathBuf, ActionError> {
+        let relative = relative_path.trim().replace('\\', "/");
+        let candidate = Path::new(&relative);
+        let supported = candidate
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| format!(".{}", extension.to_lowercase()))
+            .is_some_and(|suffix| ALLOWED_MOD_SUFFIXES.contains(&suffix.as_str()));
+        if !supported
+            || candidate
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(METADATA_FILENAME))
+        {
+            return Err(ActionError::new(
+                "Modification files can only be .txt, .ps1, .bat, or .lua.",
+            ));
+        }
+        if relative.is_empty()
+            || relative.starts_with('/')
+            || candidate
+                .components()
+                .any(|component| component == std::path::Component::ParentDir)
+        {
+            return Err(ActionError::new("Invalid modification file path."));
+        }
+        let resolved_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let target = resolved_root.join(&relative);
+        let resolved_target = if target.exists() {
+            std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone())
+        } else {
+            target.clone()
+        };
+        if !resolved_target.starts_with(&resolved_root) {
+            return Err(ActionError::new(
+                "Modification file path escapes the mod folder.",
+            ));
+        }
+        if must_exist && !resolved_target.exists() {
+            return Err(ActionError::new(format!(
+                "Modification file not found: {relative}"
+            )));
+        }
+        Ok(resolved_target)
+    }
+
+    /// `ModsManager.list_files`.
+    pub fn list_mod_files(&self, mod_id: &str) -> Result<Vec<Value>, ActionError> {
+        let root = self.mod_root(mod_id)?;
+        let mut records = Vec::new();
+        collect_mod_files(&root, &root, &mut records);
+        records.sort_by_key(|record| {
+            record
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_lowercase()
+        });
+        Ok(records)
+    }
+
+    /// `backend_worker._handle_load_mod_editor`.
+    pub fn load_mod_editor(&self, mod_id: &str) -> Result<Value, ActionError> {
+        let entry = self
+            .find_installed_mod(mod_id)
+            .ok_or_else(|| ActionError::new(format!("Modification not found: {mod_id}")))?;
+        Ok(json!({
+            "mod": entry,
+            "files": self.list_mod_files(mod_id)?,
+        }))
+    }
+
+    pub fn read_mod_file(&self, mod_id: &str, path: &str) -> Result<Value, ActionError> {
+        let root = self.mod_root(mod_id)?;
+        let target = Self::safe_mod_file(&root, path, true)?;
+        let content = std::fs::read(&target)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        Ok(json!({"mod_id": mod_id, "path": path, "content": content}))
+    }
+
+    fn refresh_general_scripts(&self, mod_id: &str) -> Result<(), ActionError> {
+        let root = self.mod_root(mod_id)?;
+        let mut scripts: Vec<String> = std::fs::read_dir(&root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        let name = path.file_name()?.to_str()?.to_string();
+                        let lowered = name.to_ascii_lowercase();
+                        (path.is_file()
+                            && lowered.ends_with(".bat")
+                            && !lowered.starts_with("service"))
+                        .then_some(name)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        scripts.sort();
+        let mut items = self.installed_mods_raw();
+        for item in &mut items {
+            if string_field(item, "id") == mod_id {
+                if let Some(object) = item.as_object_mut() {
+                    object.insert("general_scripts".into(), json!(scripts));
+                }
+            }
+        }
+        self.write_installed_mods(&items)
+    }
+
+    pub fn write_mod_file(
+        &mut self,
+        mod_id: &str,
+        path: &str,
+        content: &str,
+    ) -> Result<Value, ActionError> {
+        let root = self.mod_root(mod_id)?;
+        let target = Self::safe_mod_file(&root, path, false)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&target, content)?;
+        self.refresh_general_scripts(mod_id)?;
+        self.rebuild_merge()?;
+        Ok(json!({"mod_id": mod_id, "path": path, "files": self.list_mod_files(mod_id)?}))
+    }
+
+    pub fn delete_mod_file(&mut self, mod_id: &str, path: &str) -> Result<Value, ActionError> {
+        let root = self.mod_root(mod_id)?;
+        let target = Self::safe_mod_file(&root, path, true)?;
+        std::fs::remove_file(&target)?;
+        self.refresh_general_scripts(mod_id)?;
+        self.rebuild_merge()?;
+        Ok(json!({"mod_id": mod_id, "files": self.list_mod_files(mod_id)?}))
+    }
+
+    pub fn create_mod(
+        &mut self,
+        name: &str,
+        description: &str,
+        author: &str,
+    ) -> Result<Value, ActionError> {
+        let name = name.trim();
+        let name = if name.is_empty() { "Custom mod" } else { name };
+        let id = mods::unique_mod_id(name, &zen_core::time::utc_now().compact_stamp());
+        let root = self.paths.mods_dir.join(&id);
+        std::fs::create_dir_all(root.join("lists"))?;
+        std::fs::create_dir_all(root.join("utils"))?;
+        std::fs::write(root.join("lists").join("list-general.txt"), "")?;
+        let author = author.trim();
+        let entry = json!({
+            "id": id,
+            "version": zen_core::time::utc_now().date(),
+            "path": path_string(&root),
+            "name": if name.is_empty() { id.clone() } else { name.to_string() },
+            "author": if author.is_empty() { UNKNOWN_AUTHOR } else { author },
+            "description": description.trim(),
+            "source_url": "",
+            "enabled": false,
+            "source_type": "zapret_bundle",
+            "general_scripts": [],
+            "emoji": emoji_for(name),
+            "installed_at": zen_core::time::utc_now().isoformat(),
+        });
+        let mut items = self.installed_mods_raw();
+        items.insert(0, entry.clone());
+        self.write_installed_mods(&items)?;
+        std::fs::write(root.join(METADATA_FILENAME), metadata_text(&entry))?;
+        Ok(entry)
+    }
+
+    pub fn update_mod_metadata(
+        &mut self,
+        mod_id: &str,
+        name: &str,
+        description: &str,
+        author: &str,
+        version: &str,
+    ) -> Result<Value, ActionError> {
+        let mut items = self.installed_mods_raw();
+        let mut updated = None;
+        for item in &mut items {
+            if string_field(item, "id") != mod_id {
+                continue;
+            }
+            let current_name = string_field(item, "name");
+            let current_author = string_field(item, "author");
+            let current_version = string_field(item, "version");
+            let object = item
+                .as_object_mut()
+                .ok_or_else(|| ActionError::new("installed mod is not an object"))?;
+            let name = name.trim();
+            let author = author.trim();
+            let version = version.trim();
+            object.insert(
+                "name".into(),
+                json!(if !name.is_empty() {
+                    name.to_string()
+                } else if !current_name.is_empty() {
+                    current_name
+                } else {
+                    mod_id.to_string()
+                }),
+            );
+            object.insert("description".into(), json!(description.trim()));
+            object.insert(
+                "author".into(),
+                json!(if !author.is_empty() {
+                    author.to_string()
+                } else if !current_author.is_empty() {
+                    current_author
+                } else {
+                    UNKNOWN_AUTHOR.to_string()
+                }),
+            );
+            object.insert(
+                "version".into(),
+                json!(if !version.is_empty() {
+                    version.to_string()
+                } else if !current_version.is_empty() {
+                    current_version
+                } else {
+                    zen_core::time::utc_now().date()
+                }),
+            );
+            updated = Some(item.clone());
+            break;
+        }
+        let entry =
+            updated.ok_or_else(|| ActionError::new(format!("Modification not found: {mod_id}")))?;
+        self.write_installed_mods(&items)?;
+        let root = PathBuf::from(string_field(&entry, "path"));
+        if root.exists() {
+            std::fs::write(root.join(METADATA_FILENAME), metadata_text(&entry))?;
+        }
+        Ok(entry)
+    }
+
+    pub fn move_mod(&mut self, mod_id: &str, direction: i32) -> Result<(), ActionError> {
+        let mut items = self.installed_mods_raw();
+        let index = items
+            .iter()
+            .position(|item| string_field(item, "id") == mod_id);
+        let Some(index) = index else {
+            return Ok(());
+        };
+        let target = (index as i32 + direction).clamp(0, items.len() as i32 - 1) as usize;
+        if target != index {
+            let item = items.remove(index);
+            items.insert(target, item);
+            self.write_installed_mods(&items)?;
+            self.rebuild_merge()?;
+        }
+        Ok(())
+    }
+
+    pub fn set_mod_emoji(&mut self, mod_id: &str, emoji: &str) -> Result<(), ActionError> {
+        let emoji = emoji.trim();
+        if emoji.is_empty() {
+            return Ok(());
+        }
+        let mut items = self.installed_mods_raw();
+        for item in &mut items {
+            if string_field(item, "id") == mod_id {
+                if let Some(object) = item.as_object_mut() {
+                    object.insert("emoji".into(), json!(emoji));
+                }
+            }
+        }
+        self.write_installed_mods(&items)
+    }
+
+    pub fn remove_mod(&mut self, mod_id: &str) -> Result<(), ActionError> {
+        let items: Vec<Value> = self
+            .installed_mods_raw()
+            .into_iter()
+            .filter(|item| string_field(item, "id") != mod_id)
+            .collect();
+        self.write_installed_mods(&items)?;
+        let root = self.paths.mods_dir.join(mod_id);
+        if root.exists() {
+            self.backup_directory(&root, "pre-remove-mod")?;
+            std::fs::remove_dir_all(&root)?;
+        }
+        self.rebuild_merge()?;
+        Ok(())
+    }
+
+    /// `_write_overrides_into_default_profile`.
+    fn write_overrides_into_default_profile(
+        &self,
+        overrides: &BTreeMap<String, Value>,
+    ) -> Result<(), ActionError> {
+        let path = self.paths.data_dir.join("profiles.json");
+        let raw = read_json_value(&path, Value::Array(Vec::new()));
+        let Some(profiles) = raw.as_array() else {
+            return Ok(());
+        };
+        let mut profiles = profiles.clone();
+        for profile in &mut profiles {
+            let Some(object) = profile.as_object_mut() else {
+                continue;
+            };
+            if object.get("id").map(python_str).as_deref() != Some("default") {
+                continue;
+            }
+            let mut snapshot = object
+                .get("settings_snapshot")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (key, value) in overrides {
+                snapshot.insert(key.clone(), value.clone());
+            }
+            object.insert("settings_snapshot".into(), Value::Object(snapshot));
+            write_json_pretty(&path, &Value::Array(profiles))
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    /// `apply_declared_settings`: write manifest settings into the default
+    /// profile and apply them to live settings when that profile is active.
+    fn apply_declared_settings(&mut self, mod_id: &str) -> Result<bool, ActionError> {
+        let root = self.mod_root(mod_id)?;
+        let metadata = std::fs::read(root.join(METADATA_FILENAME))
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .ok()
+            .and_then(|text| {
+                serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok()
+            })
+            .unwrap_or(Value::Null);
+        let overrides = mods::declared_settings(&metadata);
+        if overrides.is_empty() {
+            return Ok(false);
+        }
+        self.write_overrides_into_default_profile(&overrides)?;
+        if self.settings.get().active_profile_id.trim() == "default" {
+            let mut merged = self.settings.values().clone();
+            for (key, value) in &overrides {
+                merged.insert(key.clone(), value.clone());
+            }
+            let next = AppSettings::from_values(&merged);
+            self.settings.update(|settings| *settings = next.clone())?;
+        }
+        Ok(true)
+    }
+
+    /// `_check_mod_welcome`: stash the manifest welcome text for the UI.
+    fn check_mod_welcome(&mut self, mod_id: &str) -> Result<(), ActionError> {
+        let Ok(root) = self.mod_root(mod_id) else {
+            return Ok(());
+        };
+        let metadata = std::fs::read(root.join(METADATA_FILENAME))
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .ok()
+            .and_then(|text| {
+                serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok()
+            })
+            .unwrap_or(Value::Null);
+        let welcome = metadata
+            .get("welcome")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if welcome.is_empty() {
+            return Ok(());
+        }
+        let name = metadata
+            .get("name")
+            .map(python_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| mod_id.to_string());
+        self.settings.update(|settings| {
+            settings
+                .pending_mod_welcome
+                .insert("mod_name".into(), name.clone());
+            settings
+                .pending_mod_welcome
+                .insert("text".into(), welcome.clone());
+        })?;
+        Ok(())
+    }
+
+    /// `toggle_mod`: enable/disable an installed mod, installing a local index
+    /// entry on first use. Zapret-Mods downloads stay in the Python runtime.
+    pub fn toggle_mod(&mut self, mod_id: &str) -> Result<(), ActionError> {
+        let mut items = self.installed_mods_raw();
+        let index = items
+            .iter()
+            .position(|item| string_field(item, "id") == mod_id);
+        let (index, was_enabled) = match index {
+            Some(index) => (
+                index,
+                items[index].get("enabled").is_some_and(python_truthy),
+            ),
+            None => {
+                let item = self
+                    .mods_index_payload()
+                    .into_iter()
+                    .find(|item| string_field(item, "id") == mod_id)
+                    .ok_or_else(|| ActionError::new(format!("Modification not found: {mod_id}")))?;
+                let source_url = string_field(&item, "source_url");
+                if mods::is_repo_mod_source(&source_url) {
+                    return Err(ActionError::unsupported(
+                        "Zapret-Mods download; still provided by the Python runtime",
+                    ));
+                }
+                let root = self.paths.mods_dir.join(mod_id);
+                std::fs::create_dir_all(&root)?;
+                let payload = root.join("payload.json");
+                if !payload.exists() {
+                    write_json_pretty(
+                        &payload,
+                        &json!({
+                            "rules": [format!("{mod_id}-rule")],
+                            "metadata": {"installed_from": source_url},
+                        }),
+                    )
+                    .map_err(|error| ActionError::new(error.to_string()))?;
+                }
+                let entry = json!({
+                    "id": mod_id,
+                    "version": string_field(&item, "version"),
+                    "path": path_string(&root),
+                    "name": string_field(&item, "name"),
+                    "author": string_field(&item, "author"),
+                    "description": string_field(&item, "description"),
+                    "source_url": source_url,
+                    "enabled": false,
+                    "source_type": "generic",
+                    "general_scripts": [],
+                    "emoji": emoji_for(mod_id),
+                    "installed_at": zen_core::time::utc_now().isoformat(),
+                });
+                items.push(entry);
+                (items.len() - 1, false)
+            }
+        };
+
+        if let Some(object) = items[index].as_object_mut() {
+            object.insert("enabled".into(), json!(!was_enabled));
+        }
+        self.write_installed_mods(&items)?;
+        let enabled_ids = mods::sorted_enabled_ids(&items);
+        self.settings
+            .update(|settings| settings.enabled_mod_ids = enabled_ids)?;
+        self.rebuild_merge()?;
+        if !was_enabled {
+            self.apply_declared_settings(mod_id)?;
+            self.check_mod_welcome(mod_id)?;
+        }
+        Ok(())
+    }
+}
+
+fn collect_mod_files(root: &Path, directory: &Path, records: &mut Vec<Value>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if name != ".git" && name != "__pycache__" {
+                collect_mod_files(root, &path, records);
+            }
+            continue;
+        }
+        if !path.is_file()
+            || path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(METADATA_FILENAME))
+        {
+            continue;
+        }
+        let suffix = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| format!(".{}", extension.to_lowercase()))
+            .unwrap_or_default();
+        if !ALLOWED_MOD_SUFFIXES.contains(&suffix.as_str()) {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        records.push(json!({"path": relative, "size": size}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::FakePlatform;
+    use zen_core::paths::AppPaths;
+
+    use super::*;
+
+    fn supervisor(tag: &str) -> Supervisor {
+        let root = std::env::temp_dir().join(format!("zen-mods-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::portable(&root);
+        for dir in [
+            &paths.mods_dir,
+            &paths.data_dir,
+            &paths.default_packs_dir,
+            &paths.backups_dir,
+            &paths.merged_runtime_dir,
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(
+            paths.default_packs_dir.join("base_config.json"),
+            r#"{"base":true}"#,
+        )
+        .unwrap();
+        Supervisor::with_platform(paths, Box::new(FakePlatform::new())).expect("supervisor")
+    }
+
+    #[test]
+    fn create_and_edit_a_mod_round_trip() {
+        let mut supervisor = supervisor("create");
+        let entry = supervisor.create_mod("My Mod", "desc", "author").unwrap();
+        let id = string_field(&entry, "id");
+        assert!(id.starts_with("my-mod-"));
+        assert_eq!(entry["name"], "My Mod");
+        assert_eq!(entry["author"], "author");
+
+        let editor = supervisor.load_mod_editor(&id).unwrap();
+        assert_eq!(editor["mod"]["id"], json!(id));
+        assert_eq!(editor["files"].as_array().unwrap().len(), 1);
+        assert_eq!(editor["files"][0]["path"], "lists/list-general.txt");
+
+        supervisor
+            .write_mod_file(&id, "lists/list-general.txt", "example.com\n")
+            .unwrap();
+        let read = supervisor
+            .read_mod_file(&id, "lists/list-general.txt")
+            .unwrap();
+        assert_eq!(read["content"], "example.com\n");
+        let files = supervisor.list_mod_files(&id).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["path"], "lists/list-general.txt");
+
+        assert!(
+            supervisor
+                .write_mod_file(&id, "../escape.txt", "x")
+                .is_err()
+        );
+        assert!(supervisor.write_mod_file(&id, "payload.bin", "x").is_err());
+
+        supervisor
+            .update_mod_metadata(&id, "Renamed", "new desc", "", "2.0")
+            .unwrap();
+        let updated = supervisor.find_installed_mod(&id).unwrap();
+        assert_eq!(updated["name"], "Renamed");
+        assert_eq!(updated["version"], "2.0");
+        assert_eq!(updated["description"], "new desc");
+        assert_eq!(updated["author"], "author");
+
+        supervisor.set_mod_emoji(&id, "🔥").unwrap();
+        assert_eq!(supervisor.find_installed_mod(&id).unwrap()["emoji"], "🔥");
+
+        supervisor
+            .delete_mod_file(&id, "lists/list-general.txt")
+            .unwrap();
+        assert!(supervisor.list_mod_files(&id).unwrap().is_empty());
+        supervisor.remove_mod(&id).unwrap();
+        assert!(supervisor.find_installed_mod(&id).is_none());
+    }
+
+    #[test]
+    fn toggle_enables_the_mod_and_applies_manifest_settings() {
+        let mut supervisor = supervisor("toggle");
+        let entry = supervisor.create_mod("Toggle", "", "").unwrap();
+        let id = string_field(&entry, "id");
+        let root = PathBuf::from(string_field(&entry, "path"));
+        std::fs::write(
+            root.join(METADATA_FILENAME),
+            r#"{"name":"Toggle","settings":{"ipset_mode":"none"}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("payload.json"), r#"{"rules":["toggle"]}"#).unwrap();
+
+        supervisor.toggle_mod(&id).unwrap();
+        let updated = supervisor.find_installed_mod(&id).unwrap();
+        assert_eq!(updated["enabled"], true);
+        assert_eq!(supervisor.settings.get().zapret_ipset_mode, "none");
+        assert_eq!(supervisor.settings.get().enabled_mod_ids, vec![id.clone()]);
+
+        supervisor.toggle_mod(&id).unwrap();
+        assert_eq!(
+            supervisor.find_installed_mod(&id).unwrap()["enabled"],
+            false
+        );
+        assert!(supervisor.settings.get().enabled_mod_ids.is_empty());
+    }
+}
