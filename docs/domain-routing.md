@@ -133,8 +133,9 @@ runtime/zapret2-linux/bin/nfqws2 @/path/to/command.args
 # => rc 0, "command line parameters verified"
 ```
 
-На этой ветке оба шага выполнены на Linux: 183 аргумента, 18 профилей,
-`--dry-run` вернул 0. Windows-запуск вживую не проверялся (нет VM).
+На этой ветке оба шага выполнены на Linux: составная команда из 183
+аргументов, `--dry-run` вернул 0 и `command line parameters verified`.
+Windows-запуск вживую не проверялся (нет VM).
 
 ## Известные ограничения
 
