@@ -5,12 +5,9 @@
 возвращают ``None`` либо результат переданного ``fallback``. Благодаря этому
 импорт безопасен и в собранном, и в «чистом» окружении.
 
-Rust-путь разрешается переменной окружения ``ZAPRET_ZEN_CORE``: ``rust``
-включает его (если модуль собран), ``python`` принудительно выключает, а без
-переменной пакетная сборка использует нативное ядро при его наличии. Запуск
-из исходников без переменной остаётся на Python-реализации
-(``docs/rust-core-migration.md``, раздел 5). Сама проверка доступности модуля
-от флага не зависит — его печатает ``version()``.
+Rust-ядро обязательно: ``ZAPRET_ZEN_CORE`` больше не переключает реализацию.
+Если модуль не собран, :func:`require_native` выбрасывает понятную ошибку с
+командой сборки, а не включает молчаливый Python-fallback.
 
 Этап 10 добавляет фасад для доменных функций этапов 8–9 (tg-ws-proxy,
 диагностика, автотюн, моды, обновления). Каждая обёртка сохраняет контракт
@@ -24,7 +21,6 @@ import copy
 import dataclasses
 import importlib
 import json
-import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -62,27 +58,20 @@ def version() -> str | None:
 
 
 def enabled() -> bool:
-    """Разрешён ли Rust-путь: флаг ``ZAPRET_ZEN_CORE`` и собранный модуль.
+    """Собран ли нативный модуль. Флаг ``ZAPRET_ZEN_CORE`` больше не действует."""
+    return available()
 
-    ``ZAPRET_ZEN_CORE=python`` принудительно выключает Rust, ``rust`` включает
-    его (если модуль собран). Без флага пакетная сборка использует нативное
-    ядро, если оно доступно; запуск из исходников остаётся на Python, пока
-    флаг не задан явно. Значения, отличные от ``rust``/``python``, выключают.
-    """
-    value = os.environ.get(ENV_FLAG, "").strip().lower()
-    if value == "python":
-        return False
-    if value == RUST_VALUE:
-        return available()
-    if value:
-        return False
-    # Без флага: packaged-сборка идёт на Rust, если модуль собран.
-    try:
-        from zapret_zen.runtime_env import is_packaged_runtime
 
-        return is_packaged_runtime() and available()
-    except Exception:  # noqa: BLE001 - старт UI не должен падать из-за проверки
-        return False
+def require_native() -> None:
+    """Tребовать нативное ядро с инструкцией по сборке (этап 7)."""
+    if available():
+        return
+    raise RuntimeError(
+        "Нативное ядро zapret_zen_core не найдено. Соберите его командой "
+        "`VIRTUAL_ENV=$PWD/.venv maturin develop --release "
+        "--manifest-path core-rs/crates/zen-py/Cargo.toml`; "
+        "Python-fallback удалён."
+    )
 
 
 def _invoke(

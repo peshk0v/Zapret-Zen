@@ -38,7 +38,7 @@ i18n, обработка событий, вызовы моста). Любая б
 | HTTP-слой `zen-platform::http` + `check_component_updates` | готово | `db404c5` |
 | ZIP-распаковка `zen-platform::archive`, `update_zapret_runtime`, `update_tg_ws_proxy_runtime` | готово | `ca79faa` |
 | Install/import модов, `check_mod_updates`, `silent_update_mods`, `run_tg_proxy_tuning`, `set_selected_services`, autotest runtime | готово | этот коммит |
-| Этап 7: удаление `ZAPRET_ZEN_CORE` и Python-fallback | **не завершён** | — |
+| Этап 7: sidecar-only транспорт, обязательное нативное ядро, запуск движка через `zen-privileged` | готово | этот коммит |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит

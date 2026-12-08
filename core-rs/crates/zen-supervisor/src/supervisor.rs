@@ -25,6 +25,7 @@ use zen_core::components::{
 use zen_core::dialect::{self, Dialect, DialectOptions};
 use zen_core::jsonio::{python_str, python_truthy, read_json_value};
 use zen_core::paths::AppPaths;
+use zen_core::ports;
 use zen_core::qnum::{self, QnumAllocator};
 use zen_core::routing;
 use zen_core::runtime::{self, PrepareSelection};
@@ -38,6 +39,8 @@ use zen_platform::{
     CaptureConfig, ChildHandle, FirewallRule, PlatformError, PlatformSystem, SpawnSpec,
 };
 
+#[cfg(target_os = "linux")]
+use crate::privileged;
 use crate::protocol::ActionError;
 
 pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(4);
@@ -116,6 +119,7 @@ pub struct Supervisor {
     probe_runner: Arc<dyn ProbeRunner>,
     probe_tools: Option<ProbeTools>,
     ws_session_mode: Option<String>,
+    privileged_pid: Option<u32>,
 }
 
 impl Supervisor {
@@ -145,6 +149,7 @@ impl Supervisor {
             probe_runner: Arc::new(SystemRunner),
             probe_tools: None,
             ws_session_mode: None,
+            privileged_pid: None,
         })
     }
 
@@ -2167,55 +2172,106 @@ impl Supervisor {
                 command_plan.executable.clone()
             }
         };
-        if dialect == Dialect::Linux {
-            if let Err(error) = self.platform.check_capture_privileges() {
+        let use_privileged = dialect == Dialect::Linux && !self.platform.is_elevated();
+        let engine_pid: u32;
+        let mut handle: Option<ChildHandle> = None;
+        if use_privileged {
+            #[cfg(target_os = "linux")]
+            {
+                let mut argv = vec![program.to_string_lossy().into_owned()];
+                argv.extend(command_plan.argv.clone());
+                let capture = &command_plan.capture;
+                let tcp = ports::format_port_ranges(
+                    &capture
+                        .tcp_out
+                        .iter()
+                        .chain(capture.tcp_in.iter())
+                        .copied()
+                        .collect::<Vec<_>>(),
+                );
+                let udp = ports::format_port_ranges(
+                    &capture
+                        .udp_out
+                        .iter()
+                        .chain(capture.udp_in.iter())
+                        .copied()
+                        .collect::<Vec<_>>(),
+                );
+                match privileged::start_engine(&argv, &tcp, &udp, &bin_dir, &log_path) {
+                    Ok(pid) => {
+                        self.privileged_pid = Some(pid);
+                        engine_pid = pid;
+                    }
+                    Err(error) => {
+                        return Ok(self.fail_zapret_start(component_id, Some(&active_root), error));
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
                 return Ok(self.fail_zapret_start(
                     component_id,
                     Some(&active_root),
-                    error.to_string(),
+                    "privileged engine launch is not supported on this platform",
                 ));
             }
-            let capture = CaptureConfig::new(qnum, command_plan.capture.clone());
-            if let Err(error) = self.platform.apply_capture(&capture) {
-                return Ok(self.fail_zapret_start(
-                    component_id,
-                    Some(&active_root),
-                    format!("cannot install NFQUEUE rules: {error}"),
-                ));
+        } else {
+            if dialect == Dialect::Linux {
+                if let Err(error) = self.platform.check_capture_privileges() {
+                    return Ok(self.fail_zapret_start(
+                        component_id,
+                        Some(&active_root),
+                        error.to_string(),
+                    ));
+                }
+                let capture = CaptureConfig::new(qnum, command_plan.capture.clone());
+                if let Err(error) = self.platform.apply_capture(&capture) {
+                    return Ok(self.fail_zapret_start(
+                        component_id,
+                        Some(&active_root),
+                        format!("cannot install NFQUEUE rules: {error}"),
+                    ));
+                }
             }
+
+            let mut env: Vec<(String, String)> = Vec::new();
+            if let Some(lib_dir) = bin_dir.parent().map(|root| root.join("lib")) {
+                if lib_dir.is_dir() {
+                    env.push((
+                        "LD_LIBRARY_PATH".to_string(),
+                        lib_dir.to_string_lossy().into_owned(),
+                    ));
+                }
+            }
+            let spec = SpawnSpec {
+                program,
+                args: command_plan.argv.clone(),
+                cwd: Some(bin_dir.clone()),
+                env,
+                stdout_log: Some(log_path.clone()),
+                new_process_group: true,
+            };
+            let spawned = match self.platform.spawn(&spec) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    let message =
+                        admin_required_message(&error).unwrap_or_else(|| error.to_string());
+                    return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
+                }
+            };
+            if dialect == Dialect::Linux {
+                let _ = self.platform.set_capture_pid(spawned.pid);
+            }
+            engine_pid = spawned.pid;
+            self.children.insert(component_id.to_string(), spawned);
+            handle = Some(spawned);
         }
 
-        let mut env: Vec<(String, String)> = Vec::new();
-        if let Some(lib_dir) = bin_dir.parent().map(|root| root.join("lib")) {
-            if lib_dir.is_dir() {
-                env.push((
-                    "LD_LIBRARY_PATH".to_string(),
-                    lib_dir.to_string_lossy().into_owned(),
-                ));
-            }
-        }
-        let spec = SpawnSpec {
-            program,
-            args: command_plan.argv.clone(),
-            cwd: Some(bin_dir.clone()),
-            env,
-            stdout_log: Some(log_path.clone()),
-            new_process_group: true,
-        };
-        let handle = match self.platform.spawn(&spec) {
-            Ok(handle) => handle,
-            Err(error) => {
-                let message = admin_required_message(&error).unwrap_or_else(|| error.to_string());
-                return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
-            }
-        };
-        if dialect == Dialect::Linux {
-            let _ = self.platform.set_capture_pid(handle.pid);
-        }
-        self.children.insert(component_id.to_string(), handle);
-
-        let ready = if dialect == Dialect::Linux {
-            self.wait_linux_ready(&handle, &log_path, log_offset)
+        let ready = if use_privileged {
+            self.wait_privileged_ready(qnum)
+        } else if dialect == Dialect::Linux {
+            let handle = handle.as_ref().expect("direct engine handle");
+            self.wait_linux_ready(handle, &log_path, log_offset)
         } else {
             let image = command_plan
                 .executable
@@ -2260,7 +2316,7 @@ impl Supervisor {
             self.track_active_driver_services();
         }
 
-        let state = ComponentState::running(component_id, handle.pid);
+        let state = ComponentState::running(component_id, engine_pid);
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
     }
@@ -2381,6 +2437,10 @@ impl Supervisor {
         if let Some(child) = self.children.remove(component_id) {
             let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
         }
+        #[cfg(target_os = "linux")]
+        if self.privileged_pid.take().is_some() {
+            let _ = privileged::stop_engine();
+        }
         let _ = self.platform.teardown_capture();
         if self.platform.name() == "windows" {
             self.cleanup_zapret_driver_services(active_root);
@@ -2400,6 +2460,10 @@ impl Supervisor {
 
     fn stop_zapret(&mut self) -> ComponentState {
         let active_root = self.current_zapret_runtime.take();
+        #[cfg(target_os = "linux")]
+        if self.privileged_pid.take().is_some() {
+            let _ = privileged::stop_engine();
+        }
         if let Some(child) = self.children.remove(ZAPRET) {
             let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
         }
@@ -2436,6 +2500,30 @@ impl Supervisor {
         }
         self.states.insert(ZAPRET.to_string(), state.clone());
         state
+    }
+
+    /// Linux readiness for a helper-started engine: the daemon must still own a
+    /// live pid and report the NFQUEUE as bound.
+    #[cfg(target_os = "linux")]
+    fn wait_privileged_ready(&self, qnum: u16) -> bool {
+        for _ in 0..LINUX_READY_ATTEMPTS {
+            let Ok(status) = privileged::status() else {
+                return false;
+            };
+            if status.get("pid").and_then(Value::as_u64).unwrap_or(0) == 0 {
+                return false;
+            }
+            let bound = status
+                .get("queue_bound")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let status_qnum = status.get("qnum").and_then(Value::as_u64).unwrap_or(0);
+            if bound && status_qnum == u64::from(qnum) {
+                return true;
+            }
+            std::thread::sleep(LINUX_READY_INTERVAL);
+        }
+        false
     }
 
     /// Linux readiness: the process must still be alive and the log must show

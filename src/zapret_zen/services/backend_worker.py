@@ -1371,12 +1371,9 @@ def _handle_silent_update_mods(context, payload, emit_progress):
 class BackendWorkerClient(QObject):
     """Execute backend actions on the Python worker or the Rust sidecar.
 
-    Default behaviour is unchanged: a multiprocessing worker started in
-    ``__init__``. With ``ZAPRET_ZEN_CORE=rust`` and an available
-    ``zapret-zen-core`` binary, requests go to the sidecar instead; if the
-    sidecar cannot start or dies, the client fails over to a lazily created
-    Python worker so no request is silently dropped. ``ZAPRET_ZEN_CORE=python``
-    (or any value except ``rust``) forces the Python worker.
+    All requests go to the Rust sidecar. The Python worker and the
+    ``ZAPRET_ZEN_CORE`` switch were removed in stage 7: a missing sidecar is
+    reported as an explicit task error instead of a silent fallback.
     """
 
     task_finished = Signal(dict)
@@ -1399,23 +1396,25 @@ class BackendWorkerClient(QObject):
         self._python_started = False
         self._sidecar = None
 
-        if _sidecar_requested():
-            self._sidecar = _create_sidecar(on_progress=self._on_sidecar_progress)
-            if self._sidecar is not None:
-                supported = self._sidecar.supported_actions()
-                if supported:
-                    self._sidecar_actions = supported
-                    # Replay early state tasks through the same router so an
-                    # unsupported action starts the Python worker.
-                    bootstrap, self._bootstrap_tasks = self._bootstrap_tasks, []
-                    for action, payload in bootstrap:
-                        self.submit(action, payload)
-                else:
-                    # A sidecar that cannot answer `list_actions` is unusable.
-                    self._failover_to_python()
-        if self._sidecar is None and not self._python_started:
-            # No Rust sidecar: keep the historical behaviour exactly.
-            self._start_python_worker()
+        self._backend_error = ""
+        self._sidecar = _create_sidecar(on_progress=self._on_sidecar_progress)
+        if self._sidecar is not None:
+            supported = self._sidecar.supported_actions()
+            if supported:
+                self._sidecar_actions = supported
+                bootstrap, self._bootstrap_tasks = self._bootstrap_tasks, []
+                for action, payload in bootstrap:
+                    self.submit(action, payload)
+            else:
+                self._backend_error = (
+                    "Rust sidecar did not answer `list_actions`. Rebuild it with "
+                    "`cargo build --release -p zen-core-cli`."
+                )
+        else:
+            self._backend_error = (
+                "Rust sidecar `zapret-zen-core` was not found. Build it with "
+                "`cargo build --release -p zen-core-cli` or reinstall the app."
+            )
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(40)
@@ -1478,26 +1477,27 @@ class BackendWorkerClient(QObject):
                 pass
             self._cancel_paths[task_id] = cancel_path
             task_payload["cancel_path"] = cancel_path
-        if self._sidecar is not None:
-            if self._sidecar.available:
-                supported = self._sidecar_actions
-                if supported is None or action in supported:
-                    try:
-                        self._sidecar_submit(task_id, action, task_payload)
-                        return task_id
-                    except Exception:
-                        pass
-            else:
-                # The sidecar is gone: fail over and keep the request.
-                self._failover_to_python()
-                self._python_tasks.add(task_id)
-                self._submit_python(task_id, action, task_payload)
+        supported = self._sidecar_actions
+        if (
+            self._sidecar is not None
+            and self._sidecar.available
+            and (supported is None or action in supported)
+        ):
+            try:
+                self._sidecar_submit(task_id, action, task_payload)
                 return task_id
-        # Transitional routing (removed in stage 7): actions the sidecar does
-        # not implement yet stay on the Python worker.
-        self._ensure_python_worker()
-        self._python_tasks.add(task_id)
-        self._submit_python(task_id, action, task_payload)
+            except Exception as error:  # noqa: BLE001 - report, do not fall back
+                self._backend_error = f"Rust sidecar request failed: {error}"
+        self.task_failed.emit(
+            {
+                "id": task_id,
+                "action": action,
+                "ok": False,
+                "error": self._backend_error
+                or f"Rust sidecar is unavailable or does not implement `{action}`.",
+                "source": "backend",
+            }
+        )
         return task_id
 
     def cancel(self, task_id: str) -> None:
@@ -1520,11 +1520,10 @@ class BackendWorkerClient(QObject):
         if self._sidecar is not None:
             self._drain_sidecar()
             if self._sidecar is not None and self._sidecar.at_eof():
-                # Reader hit EOF: pending requests already failed; new ones go
-                # to the Python worker.
-                self._failover_to_python()
-        if self._result_queue is not None:
-            self._drain_python()
+                self._backend_error = (
+                    "Rust sidecar exited. Restart the app after rebuilding "
+                    "`cargo build --release -p zen-core-cli`."
+                )
 
     def _drain_sidecar(self) -> None:
         for message in self._sidecar.poll():
@@ -1603,19 +1602,7 @@ def _sidecar_requested() -> bool:
     flag here prevents a non-root sidecar from reporting a broken "partial"
     zapret state.
     """
-    if os.environ.get("ZAPRET_ZEN_CORE", "").strip().lower() != "rust":
-        return False
-    # An explicit binary is a developer/test override: try it even when the
-    # process is not privileged, so the sidecar wiring can be exercised without
-    # root. Privileged actions inside it still fail on their own.
-    if os.environ.get("ZAPRET_ZEN_CORE_SIDECAR", "").strip():
-        return True
-    try:
-        from zapret_zen.services import platform_compat
-
-        return platform_compat.IS_WINDOWS or platform_compat.is_privileged()
-    except Exception:
-        return False
+    return True
 
 
 def _create_sidecar(on_progress) -> Any:
