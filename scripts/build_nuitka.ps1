@@ -124,6 +124,12 @@ foreach ($pattern in $excludeFilePatterns) {
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
+# Strategies live in the repository root `strategies/`; ship the whole tree.
+$strategiesSource = Join-Path $root "strategies"
+if (Test-Path $strategiesSource) {
+    Copy-Item -LiteralPath $strategiesSource -Destination (Join-Path $stagingRoot "strategies") -Recurse -Force
+}
+
 # tg-ws-proxy keeps its bridge domain list under .github/ and tg_proxy_tuner reads it as the
 # offline fallback, so put that single data file back after the .github cleanup.
 $cfDomainsSource = Join-Path $root "runtime" "tg-ws-proxy" ".github" "cfproxy-domains.txt"
@@ -221,6 +227,31 @@ if (Test-Path $runtimeTarget) {
     Remove-Item $runtimeTarget -Recurse -Force
 }
 Copy-Item $runtimeStage $runtimeTarget -Recurse -Force
+
+$strategiesStage = Join-Path $stagingRoot "strategies"
+$strategiesTarget = Join-Path $distDir.FullName "strategies"
+if (Test-Path $strategiesStage) {
+    if (Test-Path $strategiesTarget) {
+        Remove-Item $strategiesTarget -Recurse -Force
+    }
+    Copy-Item $strategiesStage $strategiesTarget -Recurse -Force
+}
+
+# Лицензии и уведомления сторонних компонентов едут рядом с exe.
+foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
+    $source = Join-Path $root $name
+    if (Test-Path $source) {
+        Copy-Item -LiteralPath $source -Destination (Join-Path $distDir.FullName $name) -Force
+    }
+}
+$licensesSource = Join-Path $root 'LICENSES'
+$licensesTarget = Join-Path $distDir.FullName 'LICENSES'
+if (Test-Path $licensesSource) {
+    if (Test-Path $licensesTarget) {
+        Remove-Item $licensesTarget -Recurse -Force
+    }
+    Copy-Item -LiteralPath $licensesSource -Destination $licensesTarget -Recurse -Force
+}
 
 $qpaPlugin = Get-ChildItem $distDir.FullName -Recurse -File -Filter 'qwindows.dll' -ErrorAction SilentlyContinue |
     Where-Object { $_.DirectoryName -match '\\platforms$' } |

@@ -114,6 +114,7 @@
 | **zapret-discord-youtube** 2.0.0 (ядро `winws2`) | [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) |
 | **tg-ws-proxy** | [Flowseal](https://github.com/Flowseal/tg-ws-proxy) |
 | **zapret ecosystem** | [bol-van](https://github.com/bol-van/zapret-win-bundle) |
+| **NetZapret** 1.8.0 (пресеты стратегий, Lua, списки) | [RixyPow](https://github.com/RixyPow/netzapret) |
 
 > [!CAUTION]
 > ### Авторство и правовая информация
@@ -173,6 +174,8 @@ YouTube грузится частично или зависает, превью 
 - **zapret2** (`winws2`/`nfqws2`) — в upstream **нет файла лицензии**, поэтому он
   не называется MIT; условия запрашиваются у автора upstream;
 - **Flowseal/zapret-discord-youtube** — MIT (текст пака);
+- **RixyPow/netzapret** — MIT (пресеты стратегий, Lua-модули, блобы и списки
+  в `strategies/netzapret/`, текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt));
 - **WinDivert** — LGPLv3 или GPLv2 (без изменений, ссылка на исходники);
 - **Cygwin** (`cygwin1.dll` 3.4.10) — GPLv3 + исключение;
 - **tg-ws-proxy-rs** — MIT;

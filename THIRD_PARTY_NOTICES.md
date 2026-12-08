@@ -19,6 +19,7 @@
 | **Zapret Zen** | `src/`, `core-rs/` — исходники приложения | MIT | Сохранить [`LICENSE`](LICENSE) (текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt)) |
 | **zapret2** (`winws2.exe`, `nfqws2`, Lua) | Исполняемое ядро для Windows/Linux + Lua-скрипты | Файла лицензии в upstream нет | Не называть MIT; атрибуция автору (`bol-van`), условия — запрашивать у upstream |
 | **Flowseal/zapret-discord-youtube** | Пак стратегий: `runtime/zapret-discord-youtube/` (`.bat`, `lists/`, `lua/`, `utils/`) | MIT (текст пака) | Сохранить `LICENSE.txt` пака; пометить происхождение бинарников |
+| **RixyPow/netzapret** | Lua-модуль малого окна приёма `nz-video.lua` (Linux-пак) | MIT | Уведомление об авторстве в этом файле; текст MIT |
 | **WinDivert** (`WinDivert.dll`, `WinDivert64.sys`) | Драйвер перехвата трафика (Windows) | LGPLv3 **или** GPLv2 (на выбор) | Текст лицензии, ссылка на исходники, без изменений |
 | **Cygwin** (`cygwin1.dll` 3.4.10) | Совместимостный слой POSIX (Windows-runtime) | GPLv3 + исключение (Cygwin special exception) | Текст лицензии и предложение исходников |
 | **tg-ws-proxy-rs** | Прокси для Telegram через WebSocket (`tg-ws-proxy`) | MIT | Уведомление об авторстве в этом файле и в разделе About |
@@ -55,11 +56,28 @@
   (`zapret-discord-youtube`) покрывает обвязку пака, но не переопределяет права на
   сам двоичный файл `winws2.exe`/исходники zapret2.
 
+### RixyPow/netzapret — MIT
+
+- **Что поставляем:** `strategies/netzapret/` — все пресеты NetZapret v1.8.0,
+  переведённые в формат `.bat` (`Universal V8`–`V14`, `Default v1`–`v5`,
+  `shadow probes`, `white sni`, `ALL TCP & UDP`), вместе с используемыми ими
+  Lua-модулями (`lua/`), payload-блобами (`bin/`), списками доменов/IP
+  (`lists/`) и частями WinDivert-фильтров (`windivert.filter/`).
+  `nz_first2` также используется стратегией `strategies/zapret2-linux/zapret-zen-youtube.bat`.
+- **Лицензия:** MIT, © 2026 RixyPow. Полный текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
+- **Происхождение:** <https://github.com/RixyPow/netzapret> (релиз v1.8.0);
+  файлы пресетов, Lua, блобов и списков перенесены без изменения содержимого,
+  изменена только форма записи пресетов (обёртка `.bat` и пути `%~dp0`).
+  Скрипт импорта — `scripts/import_netzapret_presets.py`.
+- **Замечание:** `zapret-lib.lua` и `zapret-antidpi.lua` в наборе побайтово
+  совпадают с файлами zapret2 v1.0.8 (bol-van). Текст их лицензии —
+  [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
+
 ### Flowseal/zapret-discord-youtube — MIT (текст пака)
 
-- **Что поставляем:** `runtime/zapret-discord-youtube/` — набор `.bat`-стратегий,
-  списки доменов/IP (`lists/`), Lua (`lua/`), утилиты (`utils/`), а также
-  бинарники в `bin/` (см. ниже про происхождение).
+- **Что поставляем:** `strategies/zapret/` — набор `.bat`-стратегий пака;
+  `runtime/zapret-discord-youtube/` — списки доменов/IP (`lists/`), Lua (`lua/`),
+  утилиты (`utils/`), а также бинарники в `bin/` (см. ниже про происхождение).
 - **Лицензия:** MIT. Оригинальный `LICENSE.txt` пака сохраняется рядом со своей
   копией (если он присутствует в каталоге пака). Текст — MIT, copyright
   `2016-2026 bol-van`, `2024-2026 Flowseal`.

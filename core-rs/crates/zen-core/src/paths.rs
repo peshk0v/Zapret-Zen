@@ -65,6 +65,20 @@ impl AppPaths {
         Self::new(install_root, data_root)
     }
 
+    /// Root of the repository/bundle `strategies/` directory.
+    pub fn strategies_dir(&self) -> PathBuf {
+        self.install_root.join("strategies")
+    }
+
+    /// Directory that holds the built-in strategies of a runtime pack.
+    pub fn strategy_pack(&self, runtime_pack: &str) -> PathBuf {
+        let name = match runtime_pack {
+            LINUX_RUNTIME_PACK => "zapret2-linux",
+            _ => "zapret",
+        };
+        self.strategies_dir().join(name)
+    }
+
     pub fn settings_path(&self) -> PathBuf {
         self.data_dir.join("settings.json")
     }

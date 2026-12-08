@@ -81,6 +81,14 @@ if [[ -d runtime/zapret-discord-youtube/bin ]]; then
   chmod 0644 runtime/zapret2-linux/bin/*.bin 2>/dev/null || true
 fi
 
+# --- strategies ------------------------------------------------------------
+# Strategies live in the repository root `strategies/`, not inside the engine
+# pack: the pack keeps bin/lua/lists, the scripts and per-source lua stay
+# together under strategies/<source>/.
+if [[ ! -d strategies ]]; then
+  warn "strategies/ is missing; the bundle will ship no strategies"
+fi
+
 # --- bundle nfqws2 runtime libraries ---------------------------------------
 # The portable tar.gz cannot rely on distro packages; deb/rpm/AUR also carry
 # the pack, so keep one layout everywhere.
@@ -210,9 +218,12 @@ install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
 #
 # Sync the pack from the build tree instead and restore the modes nfqws2 needs
 # after it drops privileges.
-log "copying the runtime pack into the bundle"
+log "copying the runtime pack and strategies into the bundle"
 mkdir -p "$DIST/runtime"
 cp -a runtime/. "$DIST/runtime/"
+if [[ -d strategies ]]; then
+  cp -a strategies "$DIST/strategies"
+fi
 if [[ -d "$DIST/runtime/zapret2-linux/bin" ]]; then
   find "$DIST/runtime/zapret2-linux/bin" -type f ! -name nfqws2 -exec chmod 0644 {} +
   nfqws2_bin="$DIST/runtime/zapret2-linux/bin/nfqws2"

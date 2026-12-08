@@ -97,6 +97,8 @@ const TRANSLATION_RULES: &[TranslationRule] = &[
     rule_prefix("--hostlist-exclude=", Action::PathValue),
     rule_prefix("--ipset=", Action::PathValue),
     rule_prefix("--ipset-exclude=", Action::PathValue),
+    rule_prefix("--ipset-ip=", Action::Keep),
+    rule_prefix("--ipset-exclude-ip=", Action::Keep),
     rule_prefix("--filter-tcp=", Action::Keep),
     rule_prefix("--filter-udp=", Action::Keep),
     rule_prefix("--filter-l7=", Action::Keep),
@@ -391,6 +393,36 @@ mod tests {
         assert!(Dialect::Linux.is_posix_engine());
         assert!(Dialect::Macos.is_posix_engine());
         assert!(!Dialect::Windows.is_posix_engine());
+    }
+
+    #[test]
+    fn nz_first2_survives_linux_translation_and_wf_empty_is_dropped() {
+        let input = plan(&[
+            "--wf-tcp-out=80,443",
+            "--wf-udp-out=443",
+            "--wf-tcp-empty=1",
+            "--lua-init=@lua\\nz-video.lua",
+            "--ipset-ip=74.125.0.0/16,173.194.0.0/16",
+            "--lua-desync=nz_first2:syn:far=35:scale=1",
+            "--payload=all",
+            "--new",
+        ]);
+        let linux = translate(input, Dialect::Linux, &options());
+        assert_eq!(linux.argv[0], "--qnum=200");
+        assert!(!linux.argv.iter().any(|arg| arg.starts_with("--wf-")));
+        assert!(
+            linux
+                .argv
+                .iter()
+                .any(|arg| arg == "--lua-desync=nz_first2:syn:far=35:scale=1")
+        );
+        assert!(
+            linux
+                .argv
+                .iter()
+                .any(|arg| arg == "--ipset-ip=74.125.0.0/16,173.194.0.0/16")
+        );
+        assert!(linux.argv.iter().any(|arg| arg == "--payload=all"));
     }
 
     // Host-independent: the macOS translation must match the Linux one for

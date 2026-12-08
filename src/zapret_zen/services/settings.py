@@ -31,11 +31,43 @@ DEFAULT_TG_DC_IP = "2:149.154.167.220\n4:149.154.167.220"
 
 
 class SettingsManager:
+    WINDOWS_STRATEGY_PREFIX = "windows-strategies|"
+    WINDOWS_STRATEGY_MIGRATION = "linux_windows_strategy_demoted.flag"
+
     def __init__(self, storage: StorageManager) -> None:
         self.storage = storage
         self._settings_path = self.storage.paths.data_dir / "settings.json"
         self._settings = self.load()
         self._on_save_callbacks: list[Callable[[], None]] = []
+        self._migrate_linux_windows_strategy()
+
+    def _migrate_linux_windows_strategy(self) -> None:
+        """Once per data dir: drop a Windows-pack strategy chosen by autotune.
+
+        Until the ordering fix, autotune kept the first configuration, which on
+        Linux was a translated Windows ALT* profile that runs under nfqws2 but
+        does not defeat the DPI. Reset the selection and the autotune flag so
+        the next launch picks the native ``general.bat``; a manual choice made
+        after this migration is left alone.
+        """
+        from zapret_zen.services import platform_compat as platform
+
+        if not platform.IS_LINUX:
+            return
+        data_dir = self.storage.paths.data_dir
+        marker = data_dir / self.WINDOWS_STRATEGY_MIGRATION
+        if marker.exists():
+            return
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            marker.write_text("1\n", encoding="utf-8")
+        except OSError:
+            return
+        selected = str(getattr(self._settings, "selected_zapret_general", "") or "")
+        if not selected.startswith(self.WINDOWS_STRATEGY_PREFIX):
+            return
+        logger.info("settings: dropping translated Windows strategy %s on Linux", selected)
+        self.update(selected_zapret_general="", general_autotest_done=False)
 
     def add_on_save_callback(self, callback: Callable[[], None]) -> None:
         self._on_save_callbacks.append(callback)

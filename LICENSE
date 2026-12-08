@@ -20,3 +20,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Third-party notices
+
+This product includes the Lua module `nz-video.lua` from NetZapret
+(https://github.com/RixyPow/netzapret), Copyright (c) 2026 RixyPow,
+licensed under the MIT License. The full list of third-party components
+and their licenses is in THIRD_PARTY_NOTICES.md.

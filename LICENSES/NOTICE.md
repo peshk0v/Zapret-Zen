@@ -35,6 +35,11 @@ GPL v2 можно получить по ссылке <https://www.gnu.org/licens
 - **Flowseal/zapret-discord-youtube:** лицензия пака — MIT; её текст как правило
   идёт внутри каталога пака `runtime/zapret-discord-youtube/LICENSE.txt` и
   сохраняется на месте, а не дублируется в этот каталог.
+- **RixyPow/netzapret (пресеты стратегий):** все пресеты NetZapret v1.8.0
+  (`strategies/netzapret/` — `.bat`, `lua/`, `bin/`, `lists/`,
+  `windivert.filter/`) распространяются под MIT, © 2026 RixyPow.
+  Текст лицензии — [`MIT.txt`](MIT.txt); происхождение и список файлов —
+  в [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ## Почему возникает «GPLv3 или GPLv2» для WinDivert
 

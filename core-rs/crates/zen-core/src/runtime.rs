@@ -21,7 +21,7 @@ use crate::paths::AppPaths;
 use crate::service_rules::{self, ServiceRule};
 
 /// Folders overlaid from an enabled bundle on top of the base runtime.
-pub const RUNTIME_OVERLAY_FOLDERS: [&str; 3] = ["bin", "lua", "utils"];
+pub const RUNTIME_OVERLAY_FOLDERS: [&str; 4] = ["bin", "lua", "utils", "windivert.filter"];
 
 const COPY_IGNORED_NAMES: [&str; 5] = [
     ".git",
@@ -80,7 +80,14 @@ impl PrepareSelection {
             .and_then(Value::as_str)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| paths.base_zapret_runtime());
+            .unwrap_or_else(|| {
+                let strategy = paths.strategy_pack(crate::paths::WINDOWS_RUNTIME_PACK);
+                if strategy.is_dir() {
+                    strategy
+                } else {
+                    paths.base_zapret_runtime()
+                }
+            });
         let script_name = value
             .get("selected_script_name")
             .and_then(Value::as_str)
@@ -221,7 +228,12 @@ pub fn get_zapret_bundles_for_pack(
         })
         .unwrap_or_default();
 
-    let base = paths.zapret_runtime(runtime_pack);
+    let strategy_base = paths.strategy_pack(runtime_pack);
+    let base = if strategy_base.is_dir() {
+        strategy_base
+    } else {
+        paths.zapret_runtime(runtime_pack)
+    };
     let mut bundles = Vec::new();
     for raw in installed_mods(paths) {
         if raw.get("source_type").and_then(Value::as_str) != Some("zapret_bundle") {
@@ -648,7 +660,7 @@ pub fn prepare_runtime_with_layout(
     }
 
     let lists_target = active_root.join("lists");
-    for folder in ["lists", "bin", "lua", "utils"] {
+    for folder in ["lists", "bin", "lua", "utils", "windivert.filter"] {
         let target = active_root.join(folder);
         std::fs::create_dir_all(&target).map_err(|error| CoreError::io(&target, error))?;
     }
@@ -771,7 +783,7 @@ mod tests {
             (crate::paths::LINUX_RUNTIME_PACK, "nfqws2"),
         ] {
             let base = paths.zapret_runtime(pack);
-            for folder in ["bin", "lists", "lua", "utils"] {
+            for folder in ["bin", "lists", "lua", "utils", "windivert.filter"] {
                 std::fs::create_dir_all(base.join(folder)).unwrap();
             }
             std::fs::write(

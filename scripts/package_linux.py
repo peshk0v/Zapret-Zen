@@ -149,6 +149,17 @@ def copy_tree(source: Path, target: Path) -> None:
     shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
 
 
+def _copy_license_texts(target: Path) -> None:
+    """Canonical licence texts travel with every artefact."""
+    licenses = ROOT / "LICENSES"
+    if not licenses.is_dir():
+        return
+    destination = target / "LICENSES"
+    if destination.exists():
+        shutil.rmtree(destination, ignore_errors=True)
+    shutil.copytree(licenses, destination)
+
+
 def stage_payload(bundle: Path, stage: Path, version: str, package_format: str = "") -> Path:
     """Собрать FHS-раскладку пакета в ``stage`` и вернуть корень."""
     ensure_bundle(bundle)
@@ -211,6 +222,7 @@ def stage_payload(bundle: Path, stage: Path, version: str, package_format: str =
         source = ROOT / name
         if source.is_file():
             shutil.copy2(source, license_dir / name)
+    _copy_license_texts(license_dir)
 
     doc_dir = stage / "usr" / "share" / "doc" / APP_NAME
     doc_dir.mkdir(parents=True, exist_ok=True)
@@ -244,6 +256,7 @@ def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
             source = ROOT / name
             if source.is_file():
                 shutil.copy2(source, release_root / name)
+        _copy_license_texts(release_root)
         target = out / artifact_name(version, arch, "tar.gz")
         run(["tar", "-czf", str(target), "-C", temp, folder])
     return target

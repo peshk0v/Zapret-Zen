@@ -104,7 +104,7 @@ package() {
   cd "$srcdir/$pkgname-$pkgver"
 
   install -d "$pkgdir/usr/lib/$pkgname"
-  cp -a runtime ui_assets sample_data themes "$pkgdir/usr/lib/$pkgname/"
+  cp -a runtime strategies ui_assets sample_data themes "$pkgdir/usr/lib/$pkgname/"
   install -Dm755 core-rs/target/release/zapret-zen-core \
     "$pkgdir/usr/lib/$pkgname/zapret-zen-core"
   install -Dm755 "$srcdir/tgrs-target/release/tg-ws-proxy" \

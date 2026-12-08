@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "id": "netzapret",
+  "name": "NetZapret",
+  "description": "All NetZapret 1.8.0 presets with their Lua, blobs and lists",
+  "author": "RixyPow",
+  "version": "1.8.0",
+  "source_url": "https://github.com/RixyPow/netzapret",
+  "source_type": "strategies"
+}
