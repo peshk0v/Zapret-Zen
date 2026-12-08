@@ -34,17 +34,188 @@ impl Registry {
                 "protocol": crate::PROTOCOL_VERSION,
             }))
         });
-        handlers.insert("load_startup_snapshot", |supervisor, _, _| {
+        // `load_startup_snapshot` stays on the Python worker until the mods
+        // payload (auto-registration, index, welcome) is ported in stage 6.
+        handlers.insert("load_components_payload", |supervisor, _, _| {
+            supervisor.sync_telegram_component()?;
+            let options = supervisor.general_options_payload();
+            if supervisor
+                .settings
+                .get()
+                .selected_zapret_general
+                .trim()
+                .is_empty()
+            {
+                if let Some(first) = options.first().and_then(|option| option.get("id")) {
+                    let selected = first.as_str().unwrap_or_default().to_string();
+                    supervisor
+                        .settings
+                        .update(|settings| settings.selected_zapret_general = selected)?;
+                }
+            }
             let mut snapshot = supervisor.snapshot();
-            // Filled by the runtime-builder stage; the UI tolerates an empty list.
-            snapshot["general_options"] = json!([]);
-            snapshot["scaffold"] = json!(true);
+            snapshot["general_options"] = json!(options);
             Ok(snapshot)
         });
-        handlers.insert("load_components_payload", |supervisor, _, _| {
+        handlers.insert("select_general", |supervisor, payload, _| {
+            let selected = payload
+                .get("selected")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if selected.is_empty() {
+                return Ok(json!({}));
+            }
+            let was_running = supervisor.state(zen_core::components::ZAPRET).is_running();
+            if was_running {
+                supervisor.stop(zen_core::components::ZAPRET)?;
+            }
+            supervisor
+                .settings
+                .update(|settings| settings.selected_zapret_general = selected.clone())?;
+            let restarted = if was_running {
+                supervisor.start(zen_core::components::ZAPRET)?.is_running()
+            } else {
+                false
+            };
             let mut snapshot = supervisor.snapshot();
-            snapshot["general_options"] = json!([]);
+            snapshot["selected"] = json!(selected);
+            snapshot["zapret_restarted"] = json!(restarted);
             Ok(snapshot)
+        });
+        handlers.insert("set_favorite_generals", |supervisor, payload, _| {
+            let favorites: Vec<String> = payload
+                .get("favorites")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|item| !item.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            supervisor
+                .settings
+                .update(|settings| settings.favorite_zapret_generals = favorites)?;
+            Ok(supervisor.snapshot())
+        });
+        handlers.insert("set_general_autotest_done", |supervisor, payload, _| {
+            let done = payload.get("done").and_then(Value::as_bool).unwrap_or(true);
+            supervisor
+                .settings
+                .update(|settings| settings.general_autotest_done = done)?;
+            Ok(supervisor.snapshot())
+        });
+        handlers.insert("restart_zapret_if_running", |supervisor, _, _| {
+            let restarted = supervisor.restart_zapret_if_running()?;
+            let mut snapshot = supervisor.snapshot();
+            snapshot["zapret_restarted"] = json!(restarted);
+            Ok(snapshot)
+        });
+        handlers.insert("set_youtube_ws_mode", |supervisor, payload, _| {
+            let requested = payload
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !zen_core::settings::YOUTUBE_WS_MODES.contains(&requested.as_str()) {
+                return Ok(json!({
+                    "status": "error",
+                    "error": format!("Unsupported youtube ws mode: {requested:?}"),
+                    "allowed_modes": zen_core::settings::YOUTUBE_WS_MODES,
+                }));
+            }
+            let current = supervisor.settings.get().youtube_ws_mode.clone();
+            let was_running = supervisor.state(zen_core::components::ZAPRET).is_running();
+            let restarted = if requested == current {
+                false
+            } else {
+                if was_running {
+                    supervisor.stop(zen_core::components::ZAPRET)?;
+                }
+                supervisor
+                    .settings
+                    .update(|settings| settings.youtube_ws_mode = requested.clone())?;
+                supervisor.apply_youtube_ws_mode();
+                if was_running {
+                    supervisor.start(zen_core::components::ZAPRET)?.is_running()
+                } else {
+                    false
+                }
+            };
+            let mode = supervisor.apply_youtube_ws_mode();
+            let mut snapshot = supervisor.snapshot();
+            snapshot["status"] = json!("ok");
+            snapshot["youtube_ws_mode"] = json!(mode);
+            snapshot["zapret_restarted"] = json!(restarted);
+            Ok(snapshot)
+        });
+        handlers.insert("toggle_master_runtime", |supervisor, _, progress| {
+            supervisor.sync_telegram_component()?;
+            let components = supervisor.components();
+            let active: Vec<String> = components
+                .iter()
+                .filter(|component| {
+                    component.enabled && component.id != zen_core::components::DNS_MANAGER
+                })
+                .map(|component| component.id.clone())
+                .collect();
+            let running: Vec<String> = supervisor
+                .states()
+                .into_iter()
+                .filter(|state| {
+                    state.is_running() && state.component_id != zen_core::components::DNS_MANAGER
+                })
+                .map(|state| state.component_id)
+                .collect();
+            let mode = if !running.is_empty() {
+                for component_id in &running {
+                    progress(json!({
+                        "action": "toggle_master_runtime",
+                        "status": format!("stop_{component_id}"),
+                    }));
+                    supervisor.stop(component_id)?;
+                }
+                "disconnect"
+            } else {
+                for component_id in &active {
+                    progress(json!({
+                        "action": "toggle_master_runtime",
+                        "status": format!("start_{component_id}"),
+                    }));
+                    supervisor.start(component_id)?;
+                }
+                "connect"
+            };
+            progress(json!({"action": "toggle_master_runtime", "mode": mode}));
+            let mut snapshot = supervisor.snapshot();
+            snapshot["mode"] = json!(mode);
+            Ok(snapshot)
+        });
+        handlers.insert("start_enabled_components", |supervisor, payload, _| {
+            supervisor.sync_telegram_component()?;
+            let autostart_only = payload
+                .get("autostart_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            for component in supervisor.components() {
+                if component.id == zen_core::components::DNS_MANAGER || !component.enabled {
+                    continue;
+                }
+                if autostart_only && !component.autostart {
+                    continue;
+                }
+                if supervisor.state(&component.id).is_running() {
+                    continue;
+                }
+                supervisor.start(&component.id)?;
+            }
+            Ok(supervisor.snapshot())
         });
         handlers.insert("start_component", |supervisor, payload, progress| {
             let component_id = component_id(&payload)?;
@@ -338,11 +509,105 @@ mod tests {
         assert_eq!(supervisor.settings.get().youtube_ws_mode, "disabled");
     }
 
+    fn dispatch_action(supervisor: &mut Supervisor, action: &str, payload: Value) -> Value {
+        let registry = Registry::new();
+        let mut request = ActionRequest::new(action);
+        request.payload = payload;
+        let mut sink = |_value: Value| {};
+        let reply = registry.dispatch(supervisor, &request, &mut sink);
+        assert!(reply.ok, "{action}: {:?}", reply.error);
+        reply.payload.expect("payload")
+    }
+
+    #[test]
+    fn select_general_persists_without_restarting_a_stopped_engine() {
+        let mut supervisor = supervisor("select-general");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "select_general",
+            json!({"selected": "base|general.bat"}),
+        );
+        assert_eq!(payload["selected"], "base|general.bat");
+        assert_eq!(payload["zapret_restarted"], false);
+        assert_eq!(
+            supervisor.settings.get().selected_zapret_general,
+            "base|general.bat"
+        );
+    }
+
+    #[test]
+    fn favourite_and_autotest_flags_persist() {
+        let mut supervisor = supervisor("flags");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "set_favorite_generals",
+            json!({"favorites": ["a|one.bat", " b|two.bat ", ""]}),
+        );
+        assert_eq!(
+            payload["settings"]["favorite_zapret_generals"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            supervisor.settings.get().favorite_zapret_generals,
+            vec!["a|one.bat".to_string(), "b|two.bat".to_string()]
+        );
+        dispatch_action(
+            &mut supervisor,
+            "set_general_autotest_done",
+            json!({"done": true}),
+        );
+        assert!(supervisor.settings.get().general_autotest_done);
+    }
+
+    #[test]
+    fn youtube_ws_mode_validates_the_mode() {
+        let mut supervisor = supervisor("ws-mode-invalid");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "set_youtube_ws_mode",
+            json!({"mode": "nope"}),
+        );
+        assert_eq!(payload["status"], "error");
+        assert!(payload["error"].as_str().unwrap().contains("Unsupported"));
+        assert_eq!(
+            payload["allowed_modes"].as_array().unwrap().len(),
+            zen_core::settings::YOUTUBE_WS_MODES.len()
+        );
+    }
+
+    #[test]
+    fn load_components_payload_returns_options_and_a_default_selection() {
+        let (mut supervisor, _fake) = supervisor_with_runtime("components-payload");
+        let payload = dispatch_action(&mut supervisor, "load_components_payload", json!({}));
+        let options = payload["general_options"].as_array().expect("options");
+        assert!(
+            options
+                .iter()
+                .any(|option| option["id"] == "base|general.bat"),
+            "options: {options:?}"
+        );
+        let option = options
+            .iter()
+            .find(|option| option["id"] == "base|general.bat")
+            .unwrap();
+        assert_eq!(option["name"], "general.bat");
+        assert_eq!(option["bundle_id"], "base");
+        assert_eq!(
+            supervisor.settings.get().selected_zapret_general,
+            "base|general.bat"
+        );
+    }
+
     #[test]
     fn registry_exposes_known_actions() {
         let registry = Registry::new();
         assert!(registry.handles("ping"));
-        assert!(registry.handles("load_startup_snapshot"));
+        assert!(!registry.handles("load_startup_snapshot"));
+        assert!(registry.handles("load_components_payload"));
+        assert!(registry.handles("select_general"));
         assert!(registry.handles("start_component"));
         assert!(registry.handles("stop_component"));
         assert!(registry.handles("apply_youtube_ws_mode"));

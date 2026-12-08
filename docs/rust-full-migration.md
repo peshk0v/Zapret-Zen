@@ -273,12 +273,22 @@ silent_update_mods, shutdown
 
 ### Этап 3. Транспорт воркера
 
-**Сделано (первый инкремент):** действие `list_actions` возвращает реальный
-список обработчиков и версию протокола; `RustSidecarTransport.supported_actions`
-выполняет handshake при старте, а `BackendWorkerClient` отправляет в sidecar
-только поддерживаемые действия и временно оставляет остальные Python-воркеру
-(маршрутизация удаляется вместе с fallback на этапе 7). Sidecar без
-`list_actions` считается непригодным и заменяется Python-воркером.
+**Сделано:**
+
+- `list_actions` возвращает реальный список обработчиков и версию протокола;
+  `RustSidecarTransport.supported_actions` выполняет handshake при старте, а
+  `BackendWorkerClient` отправляет в sidecar только поддерживаемые действия и
+  временно оставляет остальные Python-воркеру (маршрутизация удаляется вместе с
+  fallback на этапе 7). Sidecar без `list_actions` считается непригодным.
+- В Rust уже работают: `ping`, `core_version`, `list_actions`,
+  `load_components_payload`, `select_general`, `set_favorite_generals`,
+  `set_general_autotest_done`, `set_youtube_ws_mode`,
+  `apply_youtube_ws_mode` (алиас), `restart_zapret_if_running`,
+  `toggle_master_runtime`, `start_enabled_components`, `start_component`,
+  `stop_component`, `list_components`, `settings_get`,
+  `ensure_quic_firewall_state`.
+- `load_startup_snapshot` намеренно остаётся на Python до этапа 6: без
+  mods-payload (авторегистрация, индекс, welcome) снимок был бы неполным.
 
 - Все действия из §4 реализуются в `zen-supervisor::actions` поверх
   `Supervisor`.

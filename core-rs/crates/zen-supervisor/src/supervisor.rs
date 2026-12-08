@@ -65,6 +65,7 @@ struct GeneralOption {
     id: String,
     name: String,
     bundle_id: String,
+    bundle_title: String,
     path: PathBuf,
 }
 
@@ -201,6 +202,81 @@ impl Supervisor {
                 "elevated": self.platform.is_elevated(),
             },
         })
+    }
+
+    /// `ProcessManager.list_zapret_generals`: the payload consumed by the UI.
+    pub fn general_options_payload(&self) -> Vec<Value> {
+        self.general_options()
+            .into_iter()
+            .map(|option| {
+                json!({
+                    "id": option.id,
+                    "name": option.name,
+                    "bundle": option.bundle_title,
+                    "bundle_id": option.bundle_id,
+                    "path": option.path.to_string_lossy(),
+                })
+            })
+            .collect()
+    }
+
+    /// `_sync_telegram_component_from_services`: keep the tg-ws-proxy
+    /// component enabled/autostart in sync with the selected services.
+    pub fn sync_telegram_component(&mut self) -> Result<(), ActionError> {
+        let settings = self.settings.get();
+        let selected: HashSet<String> = settings.selected_service_ids.iter().cloned().collect();
+        let mut enabled: HashSet<String> = settings.enabled_component_ids.iter().cloned().collect();
+        let mut autostart: HashSet<String> =
+            settings.autostart_component_ids.iter().cloned().collect();
+        if selected.contains("telegram-desktop") {
+            enabled.insert(TG_WS_PROXY.to_string());
+            autostart.insert(TG_WS_PROXY.to_string());
+        } else {
+            enabled.remove(TG_WS_PROXY);
+            autostart.remove(TG_WS_PROXY);
+        }
+        if enabled.contains(ZAPRET) {
+            autostart.insert(ZAPRET.to_string());
+        } else {
+            autostart.remove(ZAPRET);
+        }
+        let enabled_changed: Vec<String> = {
+            let mut current = settings.enabled_component_ids.clone();
+            current.sort();
+            let mut next: Vec<String> = enabled.into_iter().collect();
+            next.sort();
+            if current == next { Vec::new() } else { next }
+        };
+        let autostart_changed: Vec<String> = {
+            let mut current = settings.autostart_component_ids.clone();
+            current.sort();
+            let mut next: Vec<String> = autostart.into_iter().collect();
+            next.sort();
+            if current == next { Vec::new() } else { next }
+        };
+        if enabled_changed.is_empty() && autostart_changed.is_empty() {
+            return Ok(());
+        }
+        self.settings.update(|settings| {
+            if !enabled_changed.is_empty() {
+                settings.enabled_component_ids = enabled_changed.clone();
+            }
+            if !autostart_changed.is_empty() {
+                settings.autostart_component_ids = autostart_changed.clone();
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Stop zapret if it runs, then start it again (`_restart_zapret_if_running`).
+    pub fn restart_zapret_if_running(&mut self) -> Result<bool, ActionError> {
+        let was_running = self.state(ZAPRET).is_running();
+        if !was_running {
+            return Ok(false);
+        }
+        self.stop(ZAPRET)?;
+        let state = self.start(ZAPRET)?;
+        Ok(state.is_running())
     }
 
     /// Enable/disable the zapret component the same way
@@ -881,6 +957,7 @@ impl Supervisor {
                     id: format!("{}|{}", bundle.id, name),
                     name,
                     bundle_id: bundle.id.clone(),
+                    bundle_title: bundle.title.clone(),
                     path,
                 });
             }
