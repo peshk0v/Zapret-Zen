@@ -84,6 +84,35 @@ impl Registry {
             snapshot["zapret_restarted"] = json!(restarted);
             Ok(snapshot)
         });
+        handlers.insert("toggle_component_autostart", |supervisor, payload, _| {
+            let id = component_id(&payload)?;
+            let currently = supervisor
+                .settings
+                .get()
+                .autostart_component_ids
+                .iter()
+                .any(|item| item == &id);
+            let mut ids = supervisor.settings.get().autostart_component_ids.clone();
+            if currently {
+                ids.retain(|item| item != &id);
+            } else {
+                ids.push(id.clone());
+                ids.sort();
+            }
+            supervisor
+                .settings
+                .update(|settings| settings.autostart_component_ids = ids)?;
+            let component = supervisor
+                .components()
+                .into_iter()
+                .find(|component| component.id == id);
+            let mut snapshot = supervisor.snapshot();
+            snapshot["component"] = component
+                .as_ref()
+                .and_then(|component| serde_json::to_value(component).ok())
+                .unwrap_or(Value::Null);
+            Ok(snapshot)
+        });
         handlers.insert("add_collection_values", |supervisor, payload, _| {
             let collection_id = payload
                 .get("collection_id")
@@ -709,6 +738,38 @@ mod tests {
         assert_eq!(
             supervisor.settings.get().selected_zapret_general,
             "base|general.bat"
+        );
+    }
+
+    #[test]
+    fn component_autostart_toggles_and_reports_the_definition() {
+        let (mut supervisor, _fake) = supervisor_with_runtime("autostart");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "toggle_component_autostart",
+            json!({"component_id": "zapret"}),
+        );
+        assert_eq!(payload["component"]["id"], "zapret");
+        assert!(
+            supervisor
+                .settings
+                .get()
+                .autostart_component_ids
+                .iter()
+                .any(|id| id == "zapret")
+        );
+        dispatch_action(
+            &mut supervisor,
+            "toggle_component_autostart",
+            json!({"component_id": "zapret"}),
+        );
+        assert!(
+            !supervisor
+                .settings
+                .get()
+                .autostart_component_ids
+                .iter()
+                .any(|id| id == "zapret")
         );
     }
 
