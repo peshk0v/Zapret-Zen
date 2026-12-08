@@ -207,6 +207,183 @@ impl Supervisor {
         })
     }
 
+    /// Rebuild the visible runtime without launching the engine
+    /// (`_finish_zapret_reconfiguration` with `restart=false`).
+    pub fn rebuild_runtime(&mut self) -> Result<(), ActionError> {
+        let capabilities = self.platform.capabilities();
+        let runtime_pack = capabilities.runtime_pack;
+        let Some(option) = self.resolve_selected_general() else {
+            return Ok(());
+        };
+        let selection = PrepareSelection {
+            bundle_root: option
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.paths.zapret_runtime(runtime_pack)),
+            bundle_id: option.bundle_id.clone(),
+            script_name: option.name.clone(),
+            service_ids: self.settings.get().selected_service_ids.clone(),
+        };
+        let cache_root = self.platform.runtime_cache_root()?;
+        let plan = runtime::prepare_runtime_with_layout(
+            &self.paths,
+            &selection,
+            runtime_pack,
+            cache_root.as_deref(),
+        )
+        .map_err(|error| ActionError::new(error.to_string()))?;
+        let active_root = plan.active_root;
+        self.platform.prepare_runtime_directory(&active_root)?;
+        self.prepare_runtime_switches(&active_root)?;
+        self.ensure_zapret_user_lists(&active_root.join("lists"))?;
+        self.materialize_visible_runtime(&active_root)?;
+        self.current_zapret_runtime = Some(active_root);
+        Ok(())
+    }
+
+    /// `ModsManager.list_installed`: register mods found on disk, then return
+    /// the sanitized `installed_mods.json` entries.
+    pub fn installed_mods_payload(&self) -> Vec<Value> {
+        let path = self.paths.installed_mods_path();
+        let mut installed = read_json_value(&path, serde_json::Value::Array(Vec::new()));
+        let mut items: Vec<Value> = installed
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| item.is_object())
+            .collect();
+        let mut registered: HashSet<String> = items
+            .iter()
+            .filter_map(|item| item.get("id").map(python_str))
+            .collect();
+        let mut discovered = false;
+        if let Ok(entries) = std::fs::read_dir(&self.paths.mods_dir) {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .filter(|entry| entry.path().is_dir())
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect();
+            names.sort();
+            for name in names {
+                if registered.contains(&name) {
+                    continue;
+                }
+                let dir = self.paths.mods_dir.join(&name);
+                let meta_path = dir.join("mod.json");
+                let Some(text) = read_text_lossy(&meta_path) else {
+                    continue;
+                };
+                let Ok(meta) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if !meta.is_object() {
+                    continue;
+                }
+                let core = meta
+                    .get("core")
+                    .map(python_str)
+                    .unwrap_or_else(|| "zapret2".to_string())
+                    .trim()
+                    .to_ascii_lowercase();
+                if core != "zapret2" {
+                    continue;
+                }
+                let mut general_scripts: Vec<String> = Vec::new();
+                if let Ok(files) = std::fs::read_dir(&dir) {
+                    for file in files.flatten() {
+                        let path = file.path();
+                        if !path.is_file() {
+                            continue;
+                        }
+                        let Some(file_name) = path.file_name().and_then(|value| value.to_str())
+                        else {
+                            continue;
+                        };
+                        if file_name.to_ascii_lowercase().ends_with(".bat")
+                            && !file_name.to_ascii_lowercase().starts_with("service")
+                        {
+                            general_scripts.push(file_name.to_string());
+                        }
+                    }
+                }
+                general_scripts.sort();
+                let lists_exist = std::fs::read_dir(dir.join("lists"))
+                    .map(|mut entries| entries.next().is_some())
+                    .unwrap_or(false);
+                if general_scripts.is_empty() && !lists_exist {
+                    continue;
+                }
+                let emoji = {
+                    const CHOICES: [&str; 12] = [
+                        "✨", "🪄", "🔥", "⚡", "🧩", "🎮", "🌐", "🛡️", "🚀", "💎", "📦", "🧪",
+                    ];
+                    let index = name
+                        .bytes()
+                        .fold(0usize, |acc, byte| acc.wrapping_add(byte as usize))
+                        % CHOICES.len();
+                    CHOICES[index]
+                };
+                let entry = json!({
+                    "id": name,
+                    "version": meta.get("version").map(python_str).unwrap_or_else(|| "0".to_string()),
+                    "path": dir.to_string_lossy(),
+                    "name": meta.get("name").map(python_str).unwrap_or_else(|| name.clone()),
+                    "author": meta.get("author").map(python_str).unwrap_or_else(|| "неизвестен".to_string()),
+                    "description": meta.get("description").map(python_str).unwrap_or_default(),
+                    "source_url": meta.get("source_url").map(python_str).unwrap_or_default(),
+                    "enabled": false,
+                    "source_type": "zapret_bundle",
+                    "general_scripts": general_scripts,
+                    "emoji": emoji,
+                    "installed_at": "",
+                });
+                items.push(entry);
+                registered.insert(name);
+                discovered = true;
+            }
+        }
+        if discovered {
+            installed = serde_json::Value::Array(items.clone());
+            let text = serde_json::to_string_pretty(&installed).unwrap_or_default() + "\n";
+            let _ = std::fs::write(&path, text);
+        }
+        items
+            .into_iter()
+            .map(|item| sanitize_installed_mod(&item))
+            .collect()
+    }
+
+    /// `ModsManager.fetch_index` over the local cache (no network).
+    pub fn mods_index_payload(&self) -> Vec<Value> {
+        let raw = read_json_value(
+            &self.paths.cache_dir.join("mods_index.json"),
+            serde_json::Value::Array(Vec::new()),
+        );
+        raw.as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| item.is_object())
+            .filter(|item| {
+                item.get("id")
+                    .map(python_str)
+                    .is_none_or(|id| id != "unified-by-peshk0v")
+            })
+            .map(|item| sanitize_index_item(&item))
+            .collect()
+    }
+
+    /// `backend_worker._mods_payload`.
+    pub fn mods_payload(&self) -> Value {
+        json!({
+            "index": self.mods_index_payload(),
+            "installed": self.installed_mods_payload(),
+            "pending_mod_welcome": self.settings.get().pending_mod_welcome,
+        })
+    }
+
     /// Collection store bound to this install (runtime pack and TG proxy host).
     pub fn collections(&self) -> Collections {
         Collections::new(self.paths.clone())
@@ -1515,6 +1692,68 @@ fn path_mentions_runtime(image_path: &str, runtime_root: &Path) -> bool {
     let runtime =
         std::fs::canonicalize(runtime_root).unwrap_or_else(|_| runtime_root.to_path_buf());
     raw.contains(&runtime.to_string_lossy().to_ascii_lowercase())
+}
+
+fn string_field(item: &Value, key: &str) -> String {
+    item.get(key).map(python_str).unwrap_or_default()
+}
+
+fn string_list_field(item: &Value, key: &str) -> Vec<String> {
+    item.get(key)
+        .and_then(Value::as_array)
+        .map(|items| items.iter().map(python_str).collect())
+        .unwrap_or_default()
+}
+
+fn source_type(item: &Value) -> String {
+    let value = string_field(item, "source_type");
+    if value.is_empty() {
+        "generic".to_string()
+    } else {
+        value
+    }
+}
+
+fn index_category(item: &Value) -> String {
+    let value = string_field(item, "category");
+    if value.is_empty() {
+        "general".to_string()
+    } else {
+        value
+    }
+}
+
+fn sanitize_installed_mod(item: &Value) -> Value {
+    json!({
+        "id": string_field(item, "id"),
+        "version": string_field(item, "version"),
+        "path": string_field(item, "path"),
+        "name": string_field(item, "name"),
+        "author": string_field(item, "author"),
+        "description": string_field(item, "description"),
+        "source_url": string_field(item, "source_url"),
+        "enabled": item.get("enabled").is_some_and(python_truthy),
+        "source_type": source_type(item),
+        "general_scripts": string_list_field(item, "general_scripts"),
+        "emoji": string_field(item, "emoji"),
+        "installed_at": string_field(item, "installed_at"),
+    })
+}
+
+fn sanitize_index_item(item: &Value) -> Value {
+    json!({
+        "id": string_field(item, "id"),
+        "name": string_field(item, "name"),
+        "description": string_field(item, "description"),
+        "author": string_field(item, "author"),
+        "version": string_field(item, "version"),
+        "source_url": string_field(item, "source_url"),
+        "category": index_category(item),
+        "tags": string_list_field(item, "tags"),
+        "dependencies": string_list_field(item, "dependencies"),
+        "conflicts": string_list_field(item, "conflicts"),
+        "changelog": string_field(item, "changelog"),
+    })
 }
 
 #[cfg(test)]

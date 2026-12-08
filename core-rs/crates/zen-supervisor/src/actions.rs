@@ -34,8 +34,32 @@ impl Registry {
                 "protocol": crate::PROTOCOL_VERSION,
             }))
         });
-        // `load_startup_snapshot` stays on the Python worker until the mods
-        // payload (auto-registration, index, welcome) is ported in stage 6.
+        handlers.insert("load_startup_snapshot", |supervisor, _, _| {
+            supervisor.sync_telegram_component()?;
+            let options = supervisor.general_options_payload();
+            if supervisor
+                .settings
+                .get()
+                .selected_zapret_general
+                .trim()
+                .is_empty()
+            {
+                if let Some(first) = options.first().and_then(|option| option.get("id")) {
+                    let selected = first.as_str().unwrap_or_default().to_string();
+                    supervisor
+                        .settings
+                        .update(|settings| settings.selected_zapret_general = selected)?;
+                }
+            }
+            let mut snapshot = supervisor.snapshot();
+            if let Some(mods) = supervisor.mods_payload().as_object() {
+                for (key, value) in mods {
+                    snapshot[key.as_str()] = value.clone();
+                }
+            }
+            snapshot["general_options"] = json!(options);
+            Ok(snapshot)
+        });
         handlers.insert("load_components_payload", |supervisor, _, _| {
             supervisor.sync_telegram_component()?;
             let options = supervisor.general_options_payload();
@@ -198,6 +222,76 @@ impl Registry {
                 "collection_id": collection_id,
                 "collection_values": values,
             });
+            Ok(snapshot)
+        });
+        handlers.insert("rebuild_merge_runtime", |supervisor, _, _| {
+            let was_running = supervisor.state(zen_core::components::ZAPRET).is_running();
+            if was_running {
+                supervisor.stop(zen_core::components::ZAPRET)?;
+            }
+            supervisor.rebuild_runtime()?;
+            if was_running {
+                supervisor.start(zen_core::components::ZAPRET)?;
+            }
+            let mut snapshot = supervisor.snapshot();
+            if let Some(mods) = supervisor.mods_payload().as_object() {
+                for (key, value) in mods {
+                    snapshot[key.as_str()] = value.clone();
+                }
+            }
+            Ok(snapshot)
+        });
+        handlers.insert("write_file_text", |supervisor, payload, _| {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+            if !path.is_empty() {
+                let target = std::path::PathBuf::from(path);
+                let parent = target
+                    .parent()
+                    .ok_or_else(|| ActionError::new("path has no parent directory"))?;
+                let parent = parent
+                    .canonicalize()
+                    .map_err(|error| ActionError::new(format!("path is not writable: {error}")))?;
+                let name = target
+                    .file_name()
+                    .ok_or_else(|| ActionError::new("path has no file name"))?;
+                let resolved = parent.join(name);
+                let allowed = [
+                    &supervisor.paths.configs_dir,
+                    &supervisor.paths.default_packs_dir,
+                    &supervisor.paths.mods_dir,
+                    &supervisor.paths.runtime_dir,
+                    &supervisor.paths.merged_runtime_dir,
+                    &supervisor.paths.data_dir,
+                ]
+                .iter()
+                .any(|root| {
+                    root.canonicalize()
+                        .map(|root| resolved.starts_with(root))
+                        .unwrap_or(false)
+                });
+                if !allowed {
+                    return Err(ActionError::new(format!(
+                        "Path is outside allowed roots: {}",
+                        resolved.display()
+                    )));
+                }
+                let was_running = supervisor.state(zen_core::components::ZAPRET).is_running();
+                if was_running {
+                    supervisor.stop(zen_core::components::ZAPRET)?;
+                }
+                std::fs::write(&resolved, content)
+                    .map_err(|error| ActionError::new(format!("cannot write file: {error}")))?;
+                if was_running {
+                    supervisor.start(zen_core::components::ZAPRET)?;
+                }
+            }
+            let mut snapshot = supervisor.snapshot();
+            snapshot["path"] = json!(path);
             Ok(snapshot)
         });
         handlers.insert("apply_system_hosts", |supervisor, payload, _| {
@@ -649,6 +743,18 @@ mod tests {
         assert_eq!(supervisor.settings.get().youtube_ws_mode, "disabled");
     }
 
+    fn dispatch_reply(
+        supervisor: &mut Supervisor,
+        action: &str,
+        payload: Value,
+    ) -> crate::protocol::ActionReply {
+        let registry = Registry::new();
+        let mut request = ActionRequest::new(action);
+        request.payload = payload;
+        let mut sink = |_value: Value| {};
+        registry.dispatch(supervisor, &request, &mut sink)
+    }
+
     fn dispatch_action(supervisor: &mut Supervisor, action: &str, payload: Value) -> Value {
         let registry = Registry::new();
         let mut request = ActionRequest::new(action);
@@ -739,6 +845,86 @@ mod tests {
             supervisor.settings.get().selected_zapret_general,
             "base|general.bat"
         );
+    }
+
+    #[test]
+    fn write_file_text_guards_allowed_roots() {
+        let (mut supervisor, _fake) = supervisor_with_runtime("write-file");
+        let target = supervisor.paths.configs_dir.join("note.txt");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "write_file_text",
+            json!({"path": target.to_string_lossy(), "content": "hello"}),
+        );
+        assert_eq!(payload["path"], json!(target.to_string_lossy().to_string()));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
+
+        let outside = std::env::temp_dir().join(format!(
+            "zen-outside-{}-{}.txt",
+            std::process::id(),
+            "guard"
+        ));
+        let reply = dispatch_reply(
+            &mut supervisor,
+            "write_file_text",
+            json!({"path": outside.to_string_lossy(), "content": "nope"}),
+        );
+        assert!(!reply.ok);
+        assert!(
+            reply
+                .error
+                .unwrap_or_default()
+                .contains("outside allowed roots")
+        );
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn rebuild_merge_runtime_materializes_the_visible_tree() {
+        let (mut supervisor, _fake) = supervisor_with_runtime("rebuild");
+        let payload = dispatch_action(&mut supervisor, "rebuild_merge_runtime", json!({}));
+        assert!(payload.get("installed").is_some());
+        let visible = supervisor.paths.merged_runtime_dir.join("zapret");
+        assert!(visible.is_dir(), "visible runtime: {}", visible.display());
+    }
+
+    #[test]
+    fn startup_snapshot_includes_mods_and_options() {
+        let (mut supervisor, _fake) = supervisor_with_runtime("startup-snapshot");
+        let mod_dir = supervisor.paths.mods_dir.join("bundle-one");
+        std::fs::create_dir_all(mod_dir.join("lists")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.json"),
+            r#"{"name":"Bundle One","author":"tester","version":"1.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("general.bat"), "").unwrap();
+        std::fs::write(mod_dir.join("lists").join("list-general.txt"), "a.example").unwrap();
+        std::fs::create_dir_all(&supervisor.paths.cache_dir).unwrap();
+        std::fs::write(
+            supervisor.paths.cache_dir.join("mods_index.json"),
+            r#"[{"id":"bundle-one","name":"Bundle One","extra":"dropped"}]"#,
+        )
+        .unwrap();
+        let payload = dispatch_action(&mut supervisor, "load_startup_snapshot", json!({}));
+        let installed = payload["installed"].as_array().expect("installed");
+        assert!(
+            installed.iter().any(|item| item["id"] == "bundle-one"),
+            "installed: {installed:?}"
+        );
+        let entry = installed
+            .iter()
+            .find(|item| item["id"] == "bundle-one")
+            .unwrap();
+        assert_eq!(entry["source_type"], "zapret_bundle");
+        assert_eq!(entry["general_scripts"], json!(["general.bat"]));
+        assert_eq!(payload["index"][0]["id"], "bundle-one");
+        assert!(payload["index"][0].get("extra").is_none());
+        assert!(!payload["general_options"].as_array().unwrap().is_empty());
+        assert!(!payload["pending_mod_welcome"].is_null());
+        // Auto-registration is persisted for the next action.
+        let stored = std::fs::read_to_string(supervisor.paths.installed_mods_path()).unwrap();
+        assert!(stored.contains("bundle-one"));
     }
 
     #[test]
@@ -851,14 +1037,14 @@ mod tests {
     fn registry_exposes_known_actions() {
         let registry = Registry::new();
         assert!(registry.handles("ping"));
-        assert!(!registry.handles("load_startup_snapshot"));
+        assert!(registry.handles("load_startup_snapshot"));
         assert!(registry.handles("load_components_payload"));
         assert!(registry.handles("select_general"));
         assert!(registry.handles("start_component"));
         assert!(registry.handles("stop_component"));
         assert!(registry.handles("apply_youtube_ws_mode"));
         assert!(registry.handles("ensure_quic_firewall_state"));
-        assert!(!registry.handles("rebuild_merge_runtime"));
+        assert!(registry.handles("rebuild_merge_runtime"));
     }
 
     #[test]

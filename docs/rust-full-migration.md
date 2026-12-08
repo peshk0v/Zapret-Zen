@@ -26,8 +26,9 @@ i18n, обработка событий, вызовы моста). Любая б
 | Этап 3: capability handshake и безопасная маршрутизация | начат | `8782224` |
 | Этап 3: `select_general`, runtime toggles, youtube ws | готово | `add489e` |
 | Этап 3: коллекции и system hosts | готово | `e6e118e` |
-| Этап 4: Rust-helper `zen-privileged` | готово | этот коммит |
-| Этапы 3 (полный реестр), 6, 7 | **не завершены** | — |
+| Этап 4: Rust-helper `zen-privileged` | готово | `be80dca` |
+| Этап 6: mods payload, `load_startup_snapshot`, `rebuild_merge_runtime`, `write_file_text` | готово | этот коммит |
+| Этапы 3 (остальные действия), 6 (моды/обновления целиком), 7 | **не завершены** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
@@ -291,9 +292,12 @@ silent_update_mods, shutdown
   `stop_component`, `list_components`, `settings_get`,
   `ensure_quic_firewall_state`, `add_collection_values`,
   `remove_collection_value`, `reset_user_overrides`, `apply_system_hosts`,
-  `load_system_hosts`.
-- `load_startup_snapshot` намеренно остаётся на Python до этапа 6: без
-  mods-payload (авторегистрация, индекс, welcome) снимок был бы неполным.
+  `load_system_hosts`, `toggle_component_autostart`, `load_startup_snapshot`,
+  `rebuild_merge_runtime`, `write_file_text`.
+- `load_startup_snapshot` теперь отдаёт mods-payload: авторегистрация модов с
+  диска, нормализованный индекс из `cache/mods_index.json` и
+  `pending_mod_welcome`. Остальные действия модов/обновлений (установка,
+  импорт, сеть) пока остаются на Python.
 
 - Все действия из §4 реализуются в `zen-supervisor::actions` поверх
   `Supervisor`.
