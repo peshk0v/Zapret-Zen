@@ -315,6 +315,24 @@ fn diagnostics_aggregate_json(entries_json: &str) -> PyResult<String> {
     serde_json::to_string(&aggregate).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
+/// `components._load_standard_test_targets` without touching the disk:
+/// the caller passes the contents of `utils/targets.txt` (or `None`).
+#[pyfunction]
+fn diagnostics_standard_targets_json(
+    targets_text: Option<&str>,
+    selected_services_json: &str,
+) -> PyResult<String> {
+    let selected: Vec<String> =
+        serde_json::from_str(selected_services_json.trim_start_matches('\u{feff}'))
+            .map_err(|error| PyValueError::new_err(format!("invalid services JSON: {error}")))?;
+    let targets = diagnostics::standard_test_targets(
+        targets_text,
+        &selected,
+        zen_core::service_rules::load_rules(),
+    );
+    serde_json::to_string(&targets).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
 /// Build the diagnostics result object for one strategy run.
 #[pyfunction]
 fn diagnostics_build_result(
@@ -644,6 +662,7 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(probe_youtube_ws, module)?)?;
     module.add_function(wrap_pyfunction!(diagnostics_aggregate_json, module)?)?;
     module.add_function(wrap_pyfunction!(diagnostics_build_result, module)?)?;
+    module.add_function(wrap_pyfunction!(diagnostics_standard_targets_json, module)?)?;
     module.add_function(wrap_pyfunction!(compare_versions, module)?)?;
     module.add_function(wrap_pyfunction!(autotune_decide_json, module)?)?;
     module.add_function(wrap_pyfunction!(mods_normalize_index_json, module)?)?;
@@ -776,6 +795,15 @@ mod tests {
         let aggregate: serde_json::Value =
             serde_json::from_str(&diagnostics_aggregate_json(entries).unwrap()).unwrap();
         assert_eq!(aggregate["passed_targets"], 1);
+
+        let targets = diagnostics_standard_targets_json(
+            Some("@echo off\nGoogle = \"https://www.google.com\"\n"),
+            r#"["youtube"]"#,
+        )
+        .unwrap();
+        let targets: Vec<serde_json::Value> = serde_json::from_str(&targets).unwrap();
+        assert!(targets.iter().any(|target| target["name"] == "Google"));
+        assert!(targets.iter().any(|target| target["name"] == "YouTube"));
     }
 
     #[test]

@@ -34,7 +34,17 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Cloudflare",
+          "https://www.cloudflare.com"
+        ],
+        [
+          "Cloudflare DNS",
+          "PING:1.1.1.1"
+        ]
+      ]
     },
     {
       "id": "discord",
@@ -55,7 +65,17 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Discord",
+          "https://discord.com"
+        ],
+        [
+          "Discord Gateway",
+          "https://gateway.discord.gg"
+        ]
+      ]
     },
     {
       "id": "youtube",
@@ -83,7 +103,17 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "YouTube",
+          "https://www.youtube.com"
+        ],
+        [
+          "YouTube 204",
+          "https://www.youtube.com/generate_204"
+        ]
+      ]
     },
     {
       "id": "telegram-desktop",
@@ -95,7 +125,8 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": []
     },
     {
       "id": "clouds",
@@ -136,6 +167,20 @@
           "ipset-all.txt",
           "sample_data/default_services/clouds/lists/ipset-all.txt"
         ]
+      ],
+      "test_targets": [
+        [
+          "Amazon AWS",
+          "https://aws.amazon.com"
+        ],
+        [
+          "Bunny CDN",
+          "https://bunny.net"
+        ],
+        [
+          "OVHcloud",
+          "https://www.ovhcloud.com"
+        ]
       ]
     },
     {
@@ -166,7 +211,17 @@
       ],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Roblox",
+          "https://www.roblox.com"
+        ],
+        [
+          "Roblox CDN",
+          "https://setup.rbxcdn.com"
+        ]
+      ]
     },
     {
       "id": "tiktok",
@@ -186,7 +241,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "TikTok",
+          "https://www.tiktok.com"
+        ]
+      ]
     },
     {
       "id": "instagram",
@@ -204,7 +265,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Instagram",
+          "https://www.instagram.com"
+        ]
+      ]
     },
     {
       "id": "epic-games",
@@ -227,7 +294,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Epic Games",
+          "https://www.epicgames.com"
+        ]
+      ]
     },
     {
       "id": "battle-net",
@@ -245,7 +318,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Battle.net",
+          "https://www.battle.net"
+        ]
+      ]
     },
     {
       "id": "spotify",
@@ -269,7 +348,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Spotify",
+          "https://open.spotify.com"
+        ]
+      ]
     },
     {
       "id": "reddit",
@@ -287,7 +372,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Reddit",
+          "https://www.reddit.com"
+        ]
+      ]
     },
     {
       "id": "x-twitter",
@@ -308,7 +399,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "X",
+          "https://x.com"
+        ]
+      ]
     },
     {
       "id": "github",
@@ -328,7 +425,17 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "GitHub",
+          "https://github.com"
+        ],
+        [
+          "GitHub Raw",
+          "https://raw.githubusercontent.com"
+        ]
+      ]
     },
     {
       "id": "riot-games",
@@ -346,7 +453,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Riot Games",
+          "https://www.riotgames.com"
+        ]
+      ]
     },
     {
       "id": "league-of-legends",
@@ -391,7 +504,13 @@
           ]
         ]
       ],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "League of Legends",
+          "https://www.leagueoflegends.com"
+        ]
+      ]
     },
     {
       "id": "figma",
@@ -416,7 +535,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Figma",
+          "https://www.figma.com"
+        ]
+      ]
     },
     {
       "id": "netflix",
@@ -435,7 +560,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Netflix",
+          "https://www.netflix.com"
+        ]
+      ]
     },
     {
       "id": "facebook",
@@ -456,7 +587,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "Facebook",
+          "https://www.facebook.com"
+        ]
+      ]
     },
     {
       "id": "wplace",
@@ -470,7 +607,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "WPlace",
+          "https://wplace.live"
+        ]
+      ]
     },
     {
       "id": "facetime",
@@ -507,7 +650,13 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "FaceTime",
+          "https://facetime.apple.com"
+        ]
+      ]
     },
     {
       "id": "ai",
@@ -519,7 +668,8 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": []
     },
     {
       "id": "dnd",
@@ -556,7 +706,21 @@
       "hosts": [],
       "zapret2_args": [],
       "extra_lists": [],
-      "extra_list_files": []
+      "extra_list_files": [],
+      "test_targets": [
+        [
+          "D&D Beyond",
+          "https://www.dndbeyond.com"
+        ],
+        [
+          "Roll20",
+          "https://roll20.net"
+        ],
+        [
+          "Foundry VTT",
+          "https://foundryvtt.com"
+        ]
+      ]
     }
   ]
 }
