@@ -23,8 +23,11 @@ i18n, обработка событий, вызовы моста). Любая б
 | Этап 2: выполнение проб `curl`/`ping` в Rust | готово; оркестрация остаётся на этап 3 | `d66e456` |
 | Этап 5: только `tg-ws-proxy-rs` | готово, Python-порт удалён | `7c357cf` |
 | Этап 8: guard-тест (ratchet) | добавлен досрочно | этот коммит |
-| Этап 3: capability handshake и безопасная маршрутизация | начат | этот коммит |
-| Этапы 3 (полный реестр), 4, 6, 7 | **не завершены** | — |
+| Этап 3: capability handshake и безопасная маршрутизация | начат | `8782224` |
+| Этап 3: `select_general`, runtime toggles, youtube ws | готово | `add489e` |
+| Этап 3: коллекции и system hosts | готово | `e6e118e` |
+| Этап 4: Rust-helper `zen-privileged` | готово | этот коммит |
+| Этапы 3 (полный реестр), 6, 7 | **не завершены** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
@@ -167,7 +170,7 @@ i18n, обработка событий, вызовы моста). Любая б
 
 | Файл | Ответственность | Целевое состояние |
 | --- | --- | --- |
-| `packaging/linux/zapret-zen-privileged` (761) | Python helper: nftables, staging, `nfqws2`, Unix-сокет, `/etc/hosts`, QUIC | Rust-бинарник `zen-privileged`, путь и протокол сохраняются |
+| `packaging/linux/zapret-zen-privileged` (удалён) | Python helper: nftables, staging, `nfqws2`, Unix-сокет, `/etc/hosts`, QUIC | заменён Rust-бинарником `zen-privileged`; путь и протокол сохранены |
 | `packaging/linux/org.zapretzen.policy` | polkit-политика | без изменений (путь helper тот же) |
 | `packaging/linux/zapret-zen.desktop`, `zapret-zen-launcher` | запуск GUI | без изменений |
 | `packaging/aur/**` | PKGBUILD/AUR | правки только при смене состава файлов |
@@ -302,16 +305,22 @@ silent_update_mods, shutdown
 - Приёмка: `test_backend_worker_sidecar` на полном наборе действий; smoke
   `load_startup_snapshot → start_component → stop_component`.
 
-### Этап 4. Привилегированный helper
+### Этап 4. Привилегированный helper — выполнено
 
 - Новый крейт-бинарник `crates/zen-privileged` (Linux): подкоманды
-  `run`, `stop`, `status`, `write-hosts`, `quic`, `serve-privileged`.
+  `run`, `stop`, `status`, `write-hosts`, `quic`, `serve-privileged`,
+  `self-test`.
 - Сохраняются: путь установки, имена подкоманд, JSON-протокол сокета,
   `SO_PEERCRED`, права `0600`, staging в `/var/cache/zapret-zen`,
   `nfqws2`-only, снятие правил при выходе, parent-pid watchdog.
-- `packaging/linux/zapret-zen-privileged` остаётся shim-обёрткой или
-  заменяется бинарником в бандле; polkit-политика не меняется.
-- Приёмка: `test_privileged_helper`, ручной root-прогон
+- `packaging/linux/zapret-zen-privileged` удалён; `build_linux_bundle.sh`,
+  `package_linux.py` и AUR-`PKGBUILD` собирают и ставят
+  `core-rs/target/release/zapret-zen-privileged` по прежнему пути.
+  Polkit-политика не меняется.
+- `platform_compat.find_privileged_helper` ищет бинарник в
+  `core-rs/target/{release,debug}` при запуске из исходников.
+- Приёмка: `tests/test_privileged_helper.py` (self-test, polkit, упаковка),
+  `cargo test -p zen-privileged`, ручной root-прогон
   `docs/linux-nfqws2.md`.
 
 ### Этап 5. tg-ws-proxy

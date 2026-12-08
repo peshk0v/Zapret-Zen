@@ -18,6 +18,7 @@ Both halves are shipped together, but they are built and tested separately.
 | `zen-supervisor` | `crates/zen-supervisor` | Action registry (the same action names as `backend_worker.py`) and component supervisor. |
 | `zen-cli` | `crates/zen-cli` | `zapret-zen-core` sidecar: one JSON request per line on stdin, one reply per line on stdout. |
 | `zapret-zen-core-py` | `crates/zen-py` | PyO3 module `zapret_zen_core` imported by the Python UI. |
+| `zen-privileged` | `crates/zen-privileged` | Linux root helper (`zapret-zen-privileged`): nftables, runtime staging, `nfqws2`, `/etc/hosts`, QUIC, Unix socket. |
 
 ## Build and test the Rust side
 

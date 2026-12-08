@@ -177,11 +177,13 @@ def find_privileged_helper() -> Path | None:
     for candidate in HELPER_INSTALL_PATHS:
         if candidate.is_file():
             return candidate
-    # Запуск из исходников: helper лежит в packaging/linux.
+    # Запуск из исходников: Rust-helper лежит в core-rs/target/{release,debug}.
     try:
-        dev_helper = Path(__file__).resolve().parents[3] / "packaging" / "linux" / HELPER_NAME
-        if dev_helper.is_file():
-            return dev_helper
+        root = Path(__file__).resolve().parents[3]
+        for profile in ("release", "debug"):
+            dev_helper = root / "core-rs" / "target" / profile / HELPER_NAME
+            if dev_helper.is_file():
+                return dev_helper
     except (IndexError, OSError):
         pass
     found = shutil.which(HELPER_NAME)

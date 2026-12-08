@@ -6,6 +6,7 @@ members = [
     "crates/zen-supervisor",
     "crates/zen-cli",
     "crates/zen-py",
+    "crates/zen-privileged",
 ]
 # The PyO3 crate is built on demand (`maturin develop`); a plain
 # `cargo test` must not require a Python toolchain.
@@ -14,6 +15,7 @@ default-members = [
     "crates/zen-platform",
     "crates/zen-supervisor",
     "crates/zen-cli",
+    "crates/zen-privileged",
 ]
 
 [workspace.package]

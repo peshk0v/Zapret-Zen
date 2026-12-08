@@ -1,106 +1,83 @@
+"""Smoke tests for the Rust privileged helper.
+
+The rule rendering, argument-file expansion and port parsing are covered by
+`cargo test -p zen-privileged`. This module checks the built binary and the
+packaging contract: the polkit path, the absence of the old Python helper, and
+the `self-test` handshake used by CI and the release scripts.
+"""
+
 from __future__ import annotations
 
-import importlib.util
+import json
+import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
-HELPER = Path(__file__).resolve().parents[1] / "packaging" / "linux" / "zapret-zen-privileged"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HELPER = REPO_ROOT / "core-rs" / "target" / "release" / "zapret-zen-privileged"
+POLICY = REPO_ROOT / "packaging" / "linux" / "org.zapretzen.policy"
+PYTHON_HELPER = REPO_ROOT / "packaging" / "linux" / "zapret-zen-privileged"
 
-# The helper is a Linux program: it talks to nftables and imports `pwd`.
 LINUX_ONLY = unittest.skipUnless(
-    sys.platform.startswith("linux"), "packaging/linux/zapret-zen-privileged is Linux-only"
+    sys.platform.startswith("linux"), "the privileged helper is Linux-only"
 )
 
 
-def load_helper():
-    spec = importlib.util.spec_from_loader(
-        "zapret_zen_privileged",
-        importlib.machinery.SourceFileLoader("zapret_zen_privileged", str(HELPER)),
-    )
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
-
-
 @LINUX_ONLY
-class FullFlowTests(unittest.TestCase):
-    def test_detects_nz_first2_in_argv(self) -> None:
-        helper = load_helper()
-        self.assertTrue(
-            helper._wants_full_flow(["--lua-desync=nz_first2:reset:far=35"])
+@unittest.skipUnless(HELPER.is_file(), "build with: cargo build --release -p zen-privileged")
+class HelperBinaryTests(unittest.TestCase):
+    def test_self_test_reports_the_capture_contract(self) -> None:
+        result = subprocess.run(
+            [str(HELPER), "self-test"],
+            capture_output=True,
+            text=True,
+            check=False,
         )
-        self.assertFalse(
-            helper._wants_full_flow(["--lua-desync=multisplit:pos=1:seqovl=681"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["table"], "zapret_zen")
+        self.assertTrue(payload["queue_rule"])
+        self.assertTrue(payload["full_flow_switch"])
+
+    def test_unknown_subcommand_is_rejected_before_root(self) -> None:
+        result = subprocess.run(
+            [str(HELPER), "definitely-not-a-command"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unknown subcommand", result.stderr)
+
+
+class PackagingContractTests(unittest.TestCase):
+    def test_polkit_points_at_the_installed_helper(self) -> None:
+        policy = POLICY.read_text(encoding="utf-8")
+        self.assertIn(
+            "<annotate key=\"org.freedesktop.policykit.exec.path\">"
+            "/usr/libexec/zapret-zen/zapret-zen-privileged</annotate>",
+            policy,
         )
 
-    def test_capped_rules_by_default(self) -> None:
-        helper = load_helper()
-        script = helper._nft_script(["443"], ["443"], "200")
-        self.assertIn("ct original packets 1-12", script)
-        self.assertIn("ct reply packets 1-12", script)
-        self.assertIn("queue num 200 bypass", script)
+    def test_python_helper_is_gone(self) -> None:
+        self.assertFalse(PYTHON_HELPER.exists(), "the Python helper must stay removed")
 
-    def test_full_flow_drops_the_packet_caps_and_keeps_the_queue(self) -> None:
-        helper = load_helper()
-        script = helper._nft_script(["443"], ["443"], "200", full_flow=True)
-        self.assertNotIn("packets 1-12", script)
-        self.assertIn("tcp dport {443}", script)
-        self.assertIn("queue num 200 bypass", script)
-
-
-@LINUX_ONLY
-class ConfigFileTests(unittest.TestCase):
-    def _runtime(self, root: Path) -> Path:
-        executable = root / "bin" / "nfqws2"
-        executable.parent.mkdir(parents=True, exist_ok=True)
-        executable.write_text("#!/bin/sh\n", encoding="utf-8")
-        return executable
-
-    def test_expand_reads_ports_and_qnum_from_the_file(self) -> None:
-        helper = load_helper()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            executable = self._runtime(root)
-            args = root / "command.args"
-            args.write_text(
-                "--qnum=231\n--filter-tcp=443,8443\n--filter-udp=443\n"
-                "--lua-desync=nz_first2:reset:far=35\n",
-                encoding="utf-8",
-            )
-            expanded = helper._expand_config([str(executable), "@" + str(args)])
-            self.assertEqual(expanded[0], str(executable))
-            self.assertIn("--qnum=231", expanded)
-            self.assertTrue(helper._wants_full_flow(expanded))
-            tcp, udp, qnum, bin_dir = helper._parse_engine_args(expanded)
-            self.assertEqual(tcp, ["443", "8443"])
-            self.assertEqual(udp, ["443"])
-            self.assertEqual(qnum, "231")
-            self.assertEqual(bin_dir, executable.parent)
-
-    def test_staged_copy_points_at_the_staged_runtime(self) -> None:
-        helper = load_helper()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            active = root / "active"
-            staged = root / "staged"
-            executable = self._runtime(staged)
-            args = staged / "command.args"
-            args.write_text(
-                f"--hostlist={active}/lists/list-general.txt\n"
-                f"--lua-init=@{active}/lua/zapret-lib.lua\n",
-                encoding="utf-8",
-            )
-            helper._rewrite_staged_config(
-                [str(executable), "@" + str(args)], active, staged
-            )
-            text = args.read_text(encoding="utf-8")
-            self.assertNotIn(str(active), text)
-            self.assertIn(f"{staged}/lists/list-general.txt", text)
-            self.assertIn(f"{staged}/lua/zapret-lib.lua", text)
+    def test_packaging_scripts_install_the_rust_binary(self) -> None:
+        bundle = (REPO_ROOT / "scripts" / "build_linux_bundle.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("cargo build --release -p zen-privileged", bundle)
+        self.assertIn('install -m 0755 "$HELPER" "$DIST/libexec/zapret-zen-privileged"', bundle)
+        source_pkgbuild = (
+            REPO_ROOT / "packaging" / "aur" / "zapret-zen-source" / "PKGBUILD"
+        ).read_text(encoding="utf-8")
+        self.assertIn("cargo build --release -p zen-privileged", source_pkgbuild)
+        self.assertIn(
+            "core-rs/target/release/zapret-zen-privileged", source_pkgbuild
+        )
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)

@@ -151,6 +151,11 @@ cargo build --release -p zen-core-cli --manifest-path core-rs/Cargo.toml
 SIDECAR="$ROOT/core-rs/target/release/zapret-zen-core"
 [[ -x "$SIDECAR" ]] || { echo "error: sidecar not built: $SIDECAR" >&2; exit 1; }
 
+log "building zapret-zen-privileged helper"
+cargo build --release -p zen-privileged --manifest-path core-rs/Cargo.toml
+HELPER="$ROOT/core-rs/target/release/zapret-zen-privileged"
+[[ -x "$HELPER" ]] || { echo "error: helper not built: $HELPER" >&2; exit 1; }
+
 # --- Nuitka ----------------------------------------------------------------
 log "building Nuitka standalone bundle"
 rm -rf "$OUTPUT_DIR/zapret-zen.dist"
@@ -203,7 +208,7 @@ fi
 log "copying sidecar, native module and helper into bundle"
 install -m 0755 "$SIDECAR" "$DIST/zapret-zen-core"
 mkdir -p "$DIST/libexec"
-install -m 0755 packaging/linux/zapret-zen-privileged "$DIST/libexec/zapret-zen-privileged"
+install -m 0755 "$HELPER" "$DIST/libexec/zapret-zen-privileged"
 install -m 0644 packaging/linux/org.zapretzen.policy "$DIST/org.zapretzen.policy"
 install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
 
