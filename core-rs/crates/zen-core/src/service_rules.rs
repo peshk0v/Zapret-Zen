@@ -109,6 +109,43 @@ pub fn collect_list_entries(
     entries
 }
 
+/// Collect `hosts` entries for the selected services plus the always-applied
+/// ones, in `sorted(selected | ALWAYS_APPLY)` order (`FilesManager`).
+pub fn collect_hosts(selected: &[String], rules: &[ServiceRule]) -> Vec<String> {
+    let mut ids: Vec<String> = ALWAYS_APPLY_SERVICE_IDS
+        .iter()
+        .map(|id| id.to_string())
+        .chain(selected.iter().cloned())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let mut entries: Vec<String> = Vec::new();
+    for id in ids {
+        let Some(rule) = rules.iter().find(|rule| rule.id == id) else {
+            continue;
+        };
+        for entry in &rule.hosts {
+            let key = entry
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            let present = entries.iter().any(|existing: &String| {
+                existing
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_ascii_lowercase()
+                    == key
+            });
+            if !present {
+                entries.push(entry.clone());
+            }
+        }
+    }
+    entries
+}
+
 /// Collect `zapret2_args` extensions, keeping each distinct segment once and
 /// substituting `{lists}` with the runtime lists directory.
 pub fn collect_command_extensions(

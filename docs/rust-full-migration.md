@@ -286,7 +286,9 @@ silent_update_mods, shutdown
   `apply_youtube_ws_mode` (алиас), `restart_zapret_if_running`,
   `toggle_master_runtime`, `start_enabled_components`, `start_component`,
   `stop_component`, `list_components`, `settings_get`,
-  `ensure_quic_firewall_state`.
+  `ensure_quic_firewall_state`, `add_collection_values`,
+  `remove_collection_value`, `reset_user_overrides`, `apply_system_hosts`,
+  `load_system_hosts`.
 - `load_startup_snapshot` намеренно остаётся на Python до этапа 6: без
   mods-payload (авторегистрация, индекс, welcome) снимок был бы неполным.
 

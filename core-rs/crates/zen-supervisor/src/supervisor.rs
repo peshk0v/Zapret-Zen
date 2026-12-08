@@ -15,15 +15,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use zen_core::collections::Collections;
 use zen_core::command::{self, CommandOptions, YOUTUBE_WS_FILENAME};
 use zen_core::components::{
     ComponentDefinition, ComponentState, DNS_MANAGER, STATUS_RUNNING, STATUS_STOPPED, TG_WS_PROXY,
     ZAPRET, load_components,
 };
 use zen_core::dialect::{self, Dialect, DialectOptions};
+use zen_core::jsonio::{python_str, python_truthy, read_json_value};
 use zen_core::paths::AppPaths;
 use zen_core::qnum::{self, QnumAllocator};
 use zen_core::runtime::{self, PrepareSelection};
+use zen_core::service_rules;
 use zen_core::settings::{DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
 use zen_core::tg_proxy::{self, TG_WS_PROXY_BINARY, TgProxyOptions};
 use zen_platform::net::is_port_listening;
@@ -202,6 +205,73 @@ impl Supervisor {
                 "elevated": self.platform.is_elevated(),
             },
         })
+    }
+
+    /// Collection store bound to this install (runtime pack and TG proxy host).
+    pub fn collections(&self) -> Collections {
+        Collections::new(self.paths.clone())
+            .with_runtime_pack(self.platform.capabilities().runtime_pack)
+            .with_tg_proxy_host(self.settings.get().tg_proxy_host.clone())
+    }
+
+    /// `FilesManager.collect_mod_hosts_entries`: enabled mods first, then the
+    /// selected and always-applied service hosts.
+    pub fn collect_mod_hosts_entries(&self) -> Vec<String> {
+        let installed = read_json_value(
+            &self.paths.installed_mods_path(),
+            serde_json::Value::Array(Vec::new()),
+        );
+        let mut entries: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        if let Some(items) = installed.as_array() {
+            for item in items {
+                if !item.get("enabled").is_some_and(python_truthy) {
+                    continue;
+                }
+                let mod_path = PathBuf::from(item.get("path").map(python_str).unwrap_or_default());
+                if !mod_path.exists() {
+                    continue;
+                }
+                for candidate in [
+                    mod_path.join("hosts"),
+                    mod_path.join("lists").join("hosts.txt"),
+                    mod_path.join("lists").join("hosts"),
+                ] {
+                    if !candidate.is_file() {
+                        continue;
+                    }
+                    let Some(text) = read_text_lossy(&candidate) else {
+                        continue;
+                    };
+                    for raw in text.lines() {
+                        let line = raw.trim();
+                        if line.is_empty() || line.starts_with('#') {
+                            continue;
+                        }
+                        let key = line
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_ascii_lowercase();
+                        if seen.insert(key) {
+                            entries.push(line.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let selected = self.settings.get().selected_service_ids.clone();
+        for entry in service_rules::collect_hosts(&selected, service_rules::load_rules()) {
+            let key = entry
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            if seen.insert(key) {
+                entries.push(entry);
+            }
+        }
+        entries
     }
 
     /// `ProcessManager.list_zapret_generals`: the payload consumed by the UI.

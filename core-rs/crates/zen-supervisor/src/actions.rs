@@ -84,6 +84,117 @@ impl Registry {
             snapshot["zapret_restarted"] = json!(restarted);
             Ok(snapshot)
         });
+        handlers.insert("add_collection_values", |supervisor, payload, _| {
+            let collection_id = payload
+                .get("collection_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let raw = payload.get("raw").and_then(Value::as_str).unwrap_or("");
+            let was_running = supervisor.state(zen_core::components::ZAPRET).is_running();
+            if was_running {
+                supervisor.stop(zen_core::components::ZAPRET)?;
+            }
+            let values = supervisor
+                .collections()
+                .add_collection_values(&collection_id, raw)
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            if was_running {
+                supervisor.start(zen_core::components::ZAPRET)?;
+            }
+            let mut snapshot = supervisor.snapshot();
+            snapshot["files_payload"] = json!({
+                "mode_index": 1,
+                "collection_id": collection_id,
+                "collection_values": values,
+            });
+            Ok(snapshot)
+        });
+        handlers.insert("remove_collection_value", |supervisor, payload, _| {
+            let collection_id = payload
+                .get("collection_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let value = payload.get("value").and_then(Value::as_str).unwrap_or("");
+            let was_running = supervisor.state(zen_core::components::ZAPRET).is_running();
+            if was_running {
+                supervisor.stop(zen_core::components::ZAPRET)?;
+            }
+            let values = supervisor
+                .collections()
+                .remove_collection_value(&collection_id, value)
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            if was_running {
+                supervisor.start(zen_core::components::ZAPRET)?;
+            }
+            let mut snapshot = supervisor.snapshot();
+            snapshot["files_payload"] = json!({
+                "mode_index": 1,
+                "collection_id": collection_id,
+                "collection_values": values,
+            });
+            Ok(snapshot)
+        });
+        handlers.insert("reset_user_overrides", |supervisor, payload, _| {
+            let collection_id = payload
+                .get("collection_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let was_running = supervisor.state(zen_core::components::ZAPRET).is_running();
+            if was_running {
+                supervisor.stop(zen_core::components::ZAPRET)?;
+            }
+            let collections = supervisor.collections();
+            collections
+                .reset_user_overrides()
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            let values = if collection_id.is_empty() {
+                Vec::new()
+            } else {
+                collections
+                    .read_collection(&collection_id)
+                    .map_err(|error| ActionError::new(error.to_string()))?
+            };
+            if was_running {
+                supervisor.start(zen_core::components::ZAPRET)?;
+            }
+            let mut snapshot = supervisor.snapshot();
+            snapshot["files_payload"] = json!({
+                "mode_index": 1,
+                "collection_id": collection_id,
+                "collection_values": values,
+            });
+            Ok(snapshot)
+        });
+        handlers.insert("apply_system_hosts", |supervisor, payload, _| {
+            let action = payload
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("apply");
+            let entries = if action == "revert" {
+                Vec::new()
+            } else {
+                supervisor.collect_mod_hosts_entries()
+            };
+            let current = supervisor.platform.read_hosts().unwrap_or_default();
+            let updated = zen_core::hosts::apply_managed_block(&current, &entries);
+            match supervisor.platform.write_hosts(&updated) {
+                Ok(()) => Ok(json!({"ok": true, "message": ""})),
+                Err(error) => Ok(json!({"ok": false, "message": error.to_string()})),
+            }
+        });
+        handlers.insert("load_system_hosts", |supervisor, _, _| {
+            let content = supervisor.platform.read_hosts().unwrap_or_default();
+            Ok(json!({
+                "content": content,
+                "mod_entries": supervisor.collect_mod_hosts_entries(),
+            }))
+        });
         handlers.insert("set_favorite_generals", |supervisor, payload, _| {
             let favorites: Vec<String> = payload
                 .get("favorites")
@@ -598,6 +709,80 @@ mod tests {
         assert_eq!(
             supervisor.settings.get().selected_zapret_general,
             "base|general.bat"
+        );
+    }
+
+    #[test]
+    fn collection_actions_round_trip() {
+        let mut supervisor = supervisor("collection-actions");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "add_collection_values",
+            json!({"collection_id": "domains", "raw": "a.example.com, b.example.com"}),
+        );
+        assert_eq!(
+            payload["files_payload"]["collection_values"],
+            json!(["a.example.com", "b.example.com"])
+        );
+        let payload = dispatch_action(
+            &mut supervisor,
+            "remove_collection_value",
+            json!({"collection_id": "domains", "value": "a.example.com"}),
+        );
+        assert_eq!(
+            payload["files_payload"]["collection_values"],
+            json!(["b.example.com"])
+        );
+        let payload = dispatch_action(
+            &mut supervisor,
+            "reset_user_overrides",
+            json!({"collection_id": "domains"}),
+        );
+        assert_eq!(payload["files_payload"]["collection_values"], json!([]));
+    }
+
+    #[test]
+    fn hosts_actions_apply_and_revert_the_managed_block() {
+        let (mut supervisor, fake) = supervisor_with_runtime("hosts-actions");
+        let mod_root = supervisor.paths.mods_dir.join("bundle-one");
+        std::fs::create_dir_all(&mod_root).unwrap();
+        std::fs::write(mod_root.join("hosts"), "1.2.3.4 bundle-one.example\n").unwrap();
+        std::fs::write(
+            supervisor.paths.installed_mods_path(),
+            serde_json::to_string(&json!([{
+                "id": "bundle-one",
+                "enabled": true,
+                "path": mod_root.to_string_lossy(),
+            }]))
+            .unwrap(),
+        )
+        .unwrap();
+        *fake.state.hosts.lock().unwrap() = "127.0.0.1 localhost\n".to_string();
+        let payload = dispatch_action(&mut supervisor, "load_system_hosts", json!({}));
+        assert_eq!(payload["content"], "127.0.0.1 localhost\n");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "apply_system_hosts",
+            json!({"action": "apply"}),
+        );
+        assert_eq!(payload["ok"], true);
+        let applied = fake.state.hosts.lock().unwrap().clone();
+        assert!(applied.contains("# === Zapret Zen START ==="));
+        assert!(applied.contains("1.2.3.4 bundle-one.example"));
+        assert!(applied.contains("127.0.0.1 localhost"));
+        let payload = dispatch_action(
+            &mut supervisor,
+            "apply_system_hosts",
+            json!({"action": "revert"}),
+        );
+        assert_eq!(payload["ok"], true);
+        assert!(
+            !fake
+                .state
+                .hosts
+                .lock()
+                .unwrap()
+                .contains("Zapret Zen START")
         );
     }
 

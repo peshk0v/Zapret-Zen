@@ -99,6 +99,12 @@ impl Collections {
         }
     }
 
+    /// The TG proxy host is managed through the `ips` collection.
+    pub fn with_tg_proxy_host(mut self, host: impl Into<String>) -> Self {
+        self.tg_proxy_host = host.into();
+        self
+    }
+
     pub fn with_runtime_pack(mut self, pack: impl Into<String>) -> Self {
         let pack = pack.into();
         if !pack.trim().is_empty() {
