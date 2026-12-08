@@ -28,7 +28,7 @@ pub struct CommandOutput {
 
 /// Runs one command. Implemented by [`SystemRunner`] in production and by fakes
 /// in tests.
-pub trait ProbeRunner {
+pub trait ProbeRunner: Send + Sync {
     fn run(&self, program: &Path, args: &[String]) -> Option<CommandOutput>;
 }
 
@@ -162,8 +162,8 @@ fn curl_args(extra: &[&str], url: &str) -> Vec<String> {
 
 /// `(http status, latency_ms)` from one `curl` run. `status == 0` means the
 /// command did not produce a numeric status (connection/TLS failure).
-pub fn curl_probe<R: ProbeRunner>(
-    runner: &R,
+pub fn curl_probe(
+    runner: &dyn ProbeRunner,
     curl: &Path,
     url: &str,
     transport: ProbeTransport,
@@ -215,7 +215,7 @@ fn ping_args(host: &str) -> Vec<String> {
 }
 
 /// `_ping_target_measured`: success and latency from one ping run.
-pub fn ping_probe<R: ProbeRunner>(runner: &R, ping: &Path, host: &str) -> (bool, Option<f64>) {
+pub fn ping_probe(runner: &dyn ProbeRunner, ping: &Path, host: &str) -> (bool, Option<f64>) {
     if host.trim().is_empty() {
         return (false, None);
     }
@@ -232,8 +232,8 @@ pub fn ping_probe<R: ProbeRunner>(runner: &R, ping: &Path, host: &str) -> (bool,
 /// `_check_target_measured`: ping target or the HTTP/1.1 → TLS 1.2 → TLS 1.3
 /// ladder for URLs. An explicit HTTP 451 is `blocked` only when nothing ever
 /// answered.
-pub fn check_target_measured<R: ProbeRunner>(
-    runner: &R,
+pub fn check_target_measured(
+    runner: &dyn ProbeRunner,
     target: &Value,
     curl: Option<&Path>,
     ping: Option<&Path>,
@@ -290,8 +290,13 @@ pub fn check_target_measured<R: ProbeRunner>(
 ///
 /// `Skipped` when curl is unavailable or the run failed to start, matching the
 /// Python helper; `Blocked` for an explicit 451.
-pub fn youtube_ws_status<R: ProbeRunner>(runner: &R, url: &str, byte_range: &str) -> RawStatus {
-    let Some(curl) = find_program("curl") else {
+pub fn youtube_ws_status(
+    runner: &dyn ProbeRunner,
+    curl: Option<&Path>,
+    url: &str,
+    byte_range: &str,
+) -> RawStatus {
+    let Some(curl) = curl else {
         return RawStatus::Skipped;
     };
     let args = vec![
@@ -309,7 +314,7 @@ pub fn youtube_ws_status<R: ProbeRunner>(runner: &R, url: &str, byte_range: &str
         "%{http_code}".to_string(),
         url.to_string(),
     ];
-    let Some(output) = runner.run(&curl, &args) else {
+    let Some(output) = runner.run(curl, &args) else {
         return RawStatus::Skipped;
     };
     let code = output
@@ -331,7 +336,8 @@ pub fn check_target(target: &Value) -> (RawStatus, Option<f64>) {
 
 /// Real `youtube_ws_probe_status` with default URL and range.
 pub fn youtube_ws_status_system(url: &str) -> RawStatus {
-    youtube_ws_status(&SystemRunner, url, YOUTUBE_WS_PROBE_RANGE)
+    let curl = find_program("curl");
+    youtube_ws_status(&SystemRunner, curl.as_deref(), url, YOUTUBE_WS_PROBE_RANGE)
 }
 
 /// Timeout used by the Python `_run_quiet` helper; kept for documentation and
@@ -451,17 +457,17 @@ mod tests {
     fn ws_probe_maps_http_statuses() {
         let runner = FakeRunner::new(vec![output("206")]);
         assert_eq!(
-            youtube_ws_status(&runner, "https://x.example", "0-1"),
+            youtube_ws_status(&runner, Some(Path::new("curl")), "https://x.example", "0-1"),
             RawStatus::Ok
         );
         let runner = FakeRunner::new(vec![output("451")]);
         assert_eq!(
-            youtube_ws_status(&runner, "https://x.example", "0-1"),
+            youtube_ws_status(&runner, Some(Path::new("curl")), "https://x.example", "0-1"),
             RawStatus::Blocked
         );
         let runner = FakeRunner::new(vec![output("403")]);
         assert_eq!(
-            youtube_ws_status(&runner, "https://x.example", "0-1"),
+            youtube_ws_status(&runner, Some(Path::new("curl")), "https://x.example", "0-1"),
             RawStatus::Failed
         );
     }

@@ -301,17 +301,21 @@ fn probe_youtube_ws(url: &str) -> String {
 fn diagnostics_aggregate_json(entries_json: &str) -> PyResult<String> {
     let entries: Vec<Value> = serde_json::from_str(entries_json.trim_start_matches('\u{feff}'))
         .map_err(|error| PyValueError::new_err(format!("invalid entries JSON: {error}")))?;
-    let parsed: Vec<(Value, diagnostics::RawStatus)> = entries
+    let parsed: Vec<(Value, diagnostics::RawStatus, Option<f64>)> = entries
         .into_iter()
         .map(|entry| {
             let target = entry.get("target").cloned().unwrap_or(Value::Null);
             let status = entry.get("status").cloned().unwrap_or(Value::Null);
             let status: diagnostics::RawStatus = serde_json::from_value(status)
                 .map_err(|error| PyValueError::new_err(format!("invalid status: {error}")))?;
-            Ok((target, status))
+            let latency = entry
+                .get("latency_ms")
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite() && *value >= 0.0);
+            Ok((target, status, latency))
         })
         .collect::<PyResult<_>>()?;
-    let aggregate = diagnostics::evaluate_target_results(&parsed);
+    let aggregate = diagnostics::evaluate_target_results_measured(&parsed);
     serde_json::to_string(&aggregate).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 

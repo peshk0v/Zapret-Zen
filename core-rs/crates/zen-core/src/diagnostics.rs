@@ -293,6 +293,20 @@ pub struct TargetAggregate {
     pub blocked_targets: Vec<String>,
     pub skipped_targets: Vec<String>,
     pub informational_targets: Vec<InformationalTarget>,
+    /// Per-target verdicts consumed by the smart auto-select matrix.
+    #[serde(default)]
+    pub target_results: Vec<TargetResult>,
+}
+
+/// One meaningful target verdict (`zapret_probes.evaluate_target_results`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetResult {
+    pub name: String,
+    pub host: String,
+    #[serde(rename = "type")]
+    pub target_type: String,
+    pub status: String,
+    pub latency_ms: Option<f64>,
 }
 
 /// One informational entry (`{name, status, informational: true}`).
@@ -307,12 +321,24 @@ pub struct InformationalTarget {
 /// `zapret_probes.evaluate_target_results`: fold `(target, raw_status)` pairs
 /// into the aggregate used by a strategy result. List order is preserved.
 pub fn evaluate_target_results(entries: &[(Value, RawStatus)]) -> TargetAggregate {
+    let measured: Vec<(Value, RawStatus, Option<f64>)> = entries
+        .iter()
+        .map(|(target, status)| (target.clone(), *status, None))
+        .collect();
+    evaluate_target_results_measured(&measured)
+}
+
+/// `evaluate_target_results` with latencies (diagnostics passes triples).
+pub fn evaluate_target_results_measured(
+    entries: &[(Value, RawStatus, Option<f64>)],
+) -> TargetAggregate {
     let mut passed = 0usize;
     let mut failed = Vec::new();
     let mut blocked = Vec::new();
     let mut skipped = Vec::new();
     let mut info = Vec::new();
-    for (target, raw_status) in entries {
+    let mut target_results = Vec::new();
+    for (target, raw_status, latency) in entries {
         let label = target_label(target);
         if target_truthy(target, "informational") {
             info.push(InformationalTarget {
@@ -322,6 +348,16 @@ pub fn evaluate_target_results(entries: &[(Value, RawStatus)]) -> TargetAggregat
             });
             continue;
         }
+        target_results.push(TargetResult {
+            name: label.clone(),
+            host: target
+                .get("host")
+                .map(crate::jsonio::python_str)
+                .unwrap_or_default(),
+            target_type: target_type(target),
+            status: raw_status.as_str().to_string(),
+            latency_ms: *latency,
+        });
         if target_type(target) == "ws-probe" && *raw_status == RawStatus::Skipped {
             skipped.push(label);
             continue;
@@ -338,6 +374,7 @@ pub fn evaluate_target_results(entries: &[(Value, RawStatus)]) -> TargetAggregat
         blocked_targets: blocked,
         skipped_targets: skipped,
         informational_targets: info,
+        target_results,
     }
 }
 
@@ -372,6 +409,7 @@ pub fn build_result(aggregated: &TargetAggregate, all_targets: &[Value], ws_mode
         "blocked_targets": aggregated.blocked_targets,
         "skipped_targets": aggregated.skipped_targets,
         "informational_targets": aggregated.informational_targets,
+        "target_results": aggregated.target_results,
         "youtube_ws_mode": ws_mode,
         "youtube_ws_active": youtube_ws_active(ws_mode),
     })
@@ -1088,6 +1126,22 @@ mod tests {
     }
 
     #[test]
+    fn measured_results_keep_per_target_latency() {
+        let target = json!({"name": "A", "type": "url", "host": "a.com"});
+        let aggregate = evaluate_target_results_measured(&[
+            (target.clone(), RawStatus::Ok, Some(12.5)),
+            (target, RawStatus::Ok, None),
+        ]);
+        assert_eq!(aggregate.passed_targets, 2);
+        let results = &aggregate.target_results;
+        assert_eq!(results[0].latency_ms, Some(12.5));
+        assert_eq!(results[1].latency_ms, None);
+        assert_eq!(results[0].target_type, "url");
+        let result = build_result(&aggregate, &[], "disabled");
+        assert_eq!(result["target_results"][0]["latency_ms"], 12.5);
+    }
+
+    #[test]
     fn build_result_status_and_error_text() {
         let all = vec![
             target("A", "url", "a.com"),
@@ -1100,6 +1154,7 @@ mod tests {
             blocked_targets: vec!["C".into()],
             skipped_targets: vec![],
             informational_targets: vec![],
+            target_results: vec![],
         };
         let result = build_result(&aggregate, &all, "ws-disorder");
         assert_eq!(result["status"], "error");
@@ -1119,6 +1174,7 @@ mod tests {
                 blocked_targets: vec![],
                 skipped_targets: vec![],
                 informational_targets: vec![],
+                target_results: vec![],
             },
             &all,
             "disabled",
@@ -1137,6 +1193,7 @@ mod tests {
             blocked_targets: vec![],
             skipped_targets: vec![],
             informational_targets: vec![],
+            target_results: vec![],
         };
         let result = build_result(&aggregate, &all, "disabled");
         assert_eq!(result["error"], "failed targets: t0, t1, t2, t3, t4, t5");

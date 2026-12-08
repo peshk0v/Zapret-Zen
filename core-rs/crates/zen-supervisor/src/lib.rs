@@ -5,6 +5,7 @@
 //! without touching `main_window.py`.
 
 pub mod actions;
+pub mod diagnostics;
 pub mod protocol;
 pub mod supervisor;
 

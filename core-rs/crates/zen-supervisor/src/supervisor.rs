@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -31,6 +32,7 @@ use zen_core::service_rules;
 use zen_core::settings::{AppSettings, DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
 use zen_core::tg_proxy::{self, TG_WS_PROXY_BINARY, TgProxyOptions};
 use zen_platform::net::is_port_listening;
+use zen_platform::probe::{self, ProbeRunner, SystemRunner};
 use zen_platform::{
     CaptureConfig, ChildHandle, FirewallRule, PlatformError, PlatformSystem, SpawnSpec,
 };
@@ -91,6 +93,15 @@ impl Default for TgProxyReadiness {
     }
 }
 
+/// `curl`/`ping` paths used by diagnostics. `None` means "resolve from
+/// `PATH` on every probe", the Python behaviour; tests inject fixed paths so
+/// the verdict never depends on the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbeTools {
+    pub curl: Option<PathBuf>,
+    pub ping: Option<PathBuf>,
+}
+
 pub struct Supervisor {
     pub paths: AppPaths,
     pub settings: SettingsStore,
@@ -101,6 +112,9 @@ pub struct Supervisor {
     app_started_services: HashSet<String>,
     tg_proxy_readiness: TgProxyReadiness,
     diagnostic_override: bool,
+    probe_runner: Arc<dyn ProbeRunner>,
+    probe_tools: Option<ProbeTools>,
+    ws_session_mode: Option<String>,
 }
 
 impl Supervisor {
@@ -127,6 +141,9 @@ impl Supervisor {
             app_started_services: HashSet::new(),
             tg_proxy_readiness: TgProxyReadiness::default(),
             diagnostic_override: false,
+            probe_runner: Arc::new(SystemRunner),
+            probe_tools: None,
+            ws_session_mode: None,
         })
     }
 
@@ -631,6 +648,66 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Active runtime directory of the current `winws2`/`nfqws2` process.
+    pub(crate) fn current_runtime(&self) -> Option<&PathBuf> {
+        self.current_zapret_runtime.as_ref()
+    }
+
+    /// `youtube_ws_mode()`: a diagnostic session freezes the mode for the whole
+    /// run so strategies are compared over the same target set.
+    pub fn youtube_ws_mode(&self) -> String {
+        match &self.ws_session_mode {
+            Some(mode) => mode.clone(),
+            None => normalize_youtube_ws_mode(&self.settings.get().youtube_ws_mode),
+        }
+    }
+
+    /// `begin_youtube_ws_session`: optionally apply `mode`, then freeze it.
+    pub fn begin_youtube_ws_session(&mut self, mode: Option<&str>) -> Result<String, ActionError> {
+        let frozen = match mode {
+            Some(requested) => {
+                let normalized = normalize_youtube_ws_mode(requested);
+                if normalized != self.settings.get().youtube_ws_mode {
+                    self.settings
+                        .update(|settings| settings.youtube_ws_mode = normalized.clone())?;
+                }
+                self.apply_youtube_ws_mode();
+                normalized
+            }
+            None => normalize_youtube_ws_mode(&self.settings.get().youtube_ws_mode),
+        };
+        self.ws_session_mode = Some(frozen.clone());
+        Ok(frozen)
+    }
+
+    /// `end_youtube_ws_session`: drop the frozen mode.
+    pub fn end_youtube_ws_session(&mut self) {
+        self.ws_session_mode = None;
+    }
+
+    /// Replace the probe runner. Tests use a fake so no network is touched.
+    pub fn set_probe_runner(&mut self, runner: Arc<dyn ProbeRunner>) {
+        self.probe_runner = runner;
+    }
+
+    /// Pin `curl`/`ping` paths instead of resolving them from `PATH`.
+    pub fn set_probe_tools(&mut self, tools: Option<ProbeTools>) {
+        self.probe_tools = tools;
+    }
+
+    /// The runner diagnostics hand to [`probe::check_target_measured`].
+    pub(crate) fn probe_runner(&self) -> Arc<dyn ProbeRunner> {
+        Arc::clone(&self.probe_runner)
+    }
+
+    /// `shutil.which("curl")` / `shutil.which("ping")` unless pinned.
+    pub(crate) fn probe_tools(&self) -> ProbeTools {
+        self.probe_tools.clone().unwrap_or_else(|| ProbeTools {
+            curl: probe::find_program("curl"),
+            ping: probe::find_program("ping"),
+        })
+    }
+
     /// `_diagnostic_runtime_override`: diagnostics compare clean strategies and
     /// never apply the stored routes.
     pub fn set_diagnostic_override(&mut self, enabled: bool) {
@@ -722,7 +799,7 @@ impl Supervisor {
     /// Rewrite `utils/youtube_ws.enabled` in the active and visible runtime
     /// without restarting `winws2`.
     pub fn apply_youtube_ws_mode(&self) -> String {
-        let mode = normalize_youtube_ws_mode(&self.settings.get().youtube_ws_mode);
+        let mode = self.youtube_ws_mode();
         let mut targets: Vec<PathBuf> = Vec::new();
         if let Some(root) = &self.current_zapret_runtime {
             targets.push(root.clone());
@@ -1038,7 +1115,7 @@ impl Supervisor {
             bin_dir: Some(bin_dir.clone()),
             lists_dir: Some(lists_dir),
             lua_dir: Some(active_root.join("lua")),
-            youtube_ws_mode: Some(settings.youtube_ws_mode.clone()),
+            youtube_ws_mode: Some(self.youtube_ws_mode()),
             game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
             ..CommandOptions::default()
         };
@@ -1481,7 +1558,7 @@ impl Supervisor {
         std::fs::create_dir_all(&utils_dir)?;
         std::fs::create_dir_all(&lists_dir)?;
 
-        let youtube_mode = normalize_youtube_ws_mode(&settings.youtube_ws_mode);
+        let youtube_mode = self.youtube_ws_mode();
         ensure_youtube_ws_file(&utils_dir.join(YOUTUBE_WS_FILENAME), &youtube_mode)?;
 
         let mut ipset_mode = settings.zapret_ipset_mode.trim().to_ascii_lowercase();

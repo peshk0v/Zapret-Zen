@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use crate::diagnostics::DiagnosticEvent;
 use crate::protocol::{ActionError, ActionReply, ActionRequest, action_error_source};
 use crate::supervisor::Supervisor;
 
@@ -512,6 +513,189 @@ impl Registry {
             snapshot["blocked"] = json!(blocked);
             snapshot["applied"] = json!(applied);
             Ok(snapshot)
+        });
+        handlers.insert(
+            "run_general_diagnostic_single",
+            |supervisor, payload, progress| {
+                let general_id = payload
+                    .get("general_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let ipset_mode = payload
+                    .get("ipset_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("loaded")
+                    .trim()
+                    .to_string();
+                let game_mode = payload
+                    .get("game_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tcpudp")
+                    .trim()
+                    .to_string();
+                let cancel_path = payload
+                    .get("cancel_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let stop =
+                    || !cancel_path.is_empty() && std::path::Path::new(&cancel_path).exists();
+                let mut events = |event: DiagnosticEvent| {
+                    if let DiagnosticEvent::Progress {
+                        current,
+                        total,
+                        name,
+                    } = event
+                    {
+                        progress(json!({"current": current, "total": total, "name": name}));
+                    }
+                };
+                supervisor.run_general_diagnostic_single(
+                    &general_id,
+                    &ipset_mode,
+                    &game_mode,
+                    Some(&stop),
+                    Some(&mut events),
+                )
+            },
+        );
+        handlers.insert(
+            "run_general_diagnostic_batch",
+            |supervisor, payload, progress| {
+                let batch = payload
+                    .get("batch")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let targets = payload.get("targets").and_then(Value::as_array).cloned();
+                let cancel_path = payload
+                    .get("cancel_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let stop =
+                    || !cancel_path.is_empty() && std::path::Path::new(&cancel_path).exists();
+                let mut events = |event: DiagnosticEvent| match event {
+                    DiagnosticEvent::Progress {
+                        current,
+                        total,
+                        name,
+                    } => progress(json!({
+                        "kind": "progress",
+                        "current": current,
+                        "total": total,
+                        "name": name,
+                    })),
+                    DiagnosticEvent::GeneralResult(result) => progress(json!({
+                        "kind": "general_result",
+                        "result": result,
+                    })),
+                    DiagnosticEvent::ScanResult(result) => progress(json!({
+                        "kind": "scan_result",
+                        "result": result,
+                    })),
+                };
+                supervisor.run_general_diagnostic_batch(
+                    &batch,
+                    targets.as_deref(),
+                    Some(&stop),
+                    Some(&mut events),
+                )
+            },
+        );
+        handlers.insert(
+            "run_general_diagnostics",
+            |supervisor, payload, progress| {
+                let cancel_path = payload
+                    .get("cancel_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let stop =
+                    || !cancel_path.is_empty() && std::path::Path::new(&cancel_path).exists();
+                let mut events = |event: DiagnosticEvent| {
+                    if let DiagnosticEvent::Progress {
+                        current,
+                        total,
+                        name,
+                    } = event
+                    {
+                        progress(json!({"current": current, "total": total, "name": name}));
+                    }
+                };
+                supervisor.run_general_diagnostics(Some(&stop), Some(&mut events))
+            },
+        );
+        handlers.insert(
+            "run_settings_diagnostics",
+            |supervisor, payload, progress| {
+                let cancel_path = payload
+                    .get("cancel_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let stop =
+                    || !cancel_path.is_empty() && std::path::Path::new(&cancel_path).exists();
+                let mut events = |event: DiagnosticEvent| {
+                    if let DiagnosticEvent::Progress {
+                        current,
+                        total,
+                        name,
+                    } = event
+                    {
+                        progress(json!({"current": current, "total": total, "name": name}));
+                    }
+                };
+                supervisor.run_settings_diagnostics(Some(&stop), Some(&mut events))
+            },
+        );
+        handlers.insert("run_smart_autoselect", |supervisor, payload, progress| {
+            let ipset_mode = payload
+                .get("ipset_mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let game_mode = payload
+                .get("game_mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let cancel_path = payload
+                .get("cancel_path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let stop = || !cancel_path.is_empty() && std::path::Path::new(&cancel_path).exists();
+            let mut events = |event: DiagnosticEvent| match event {
+                DiagnosticEvent::Progress {
+                    current,
+                    total,
+                    name,
+                } => progress(json!({
+                    "kind": "progress",
+                    "current": current,
+                    "total": total,
+                    "name": name,
+                })),
+                DiagnosticEvent::ScanResult(result) => progress(json!({
+                    "kind": "scan_result",
+                    "result": result,
+                })),
+                DiagnosticEvent::GeneralResult(result) => progress(json!({
+                    "kind": "general_result",
+                    "result": result,
+                })),
+            };
+            supervisor.run_smart_autoselect(
+                ipset_mode.as_deref(),
+                game_mode.as_deref(),
+                Some(&stop),
+                Some(&mut events),
+            )
         });
         handlers.insert("list_components", |supervisor, _, _| {
             Ok(json!({

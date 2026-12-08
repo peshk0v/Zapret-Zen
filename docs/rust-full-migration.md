@@ -28,8 +28,10 @@ i18n, обработка событий, вызовы моста). Любая б
 | Этап 3: коллекции и system hosts | готово | `e6e118e` |
 | Этап 4: Rust-helper `zen-privileged` | готово | `be80dca` |
 | Этап 6: mods payload, `load_startup_snapshot`, `rebuild_merge_runtime`, `write_file_text` | готово | `263dae3` |
-| Routing composer в `zen-core` + применение в `start_zapret` | готово | этот коммит |
-| Этапы 3 (остальные действия), 6 (моды/обновления целиком), 7 | **не завершены** | — |
+| Routing composer в `zen-core` + применение в `start_zapret` | готово | `c26a147` |
+| Загрузка тестовых таргетов (`targets.txt`, фильтр сервисов) | готово | `b03f247` |
+| Этап 2/3: оркестрация диагностики в `zen-supervisor::diagnostics` | готово | этот коммит |
+| Этапы 3 (моды/обновления/tg-tuning), 6 (моды/обновления целиком), 7 | **не завершены** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
@@ -118,7 +120,7 @@ i18n, обработка событий, вызовы моста). Любая б
 | Модуль | Ответственность / I/O | ОС-зависимости | Тесты | Целевой крейт | Остаётся в Python | Подключено |
 | --- | --- | --- | --- | --- | --- | --- |
 | `services/backend_worker.py` (1600) | Реестр ~50 действий, процесс воркера, клиент, failover | `multiprocessing`, `subprocess`, файлы | `test_backend_worker_sidecar` | `zen-supervisor::actions` + `zen-cli` | тонкий `BackendWorkerClient.submit` | Rust (частично: 10 действий) |
-| `services/components.py` (3958) | `ProcessManager`: запуск/остановка движка, runtime, firewall, QUIC, пробы curl/ping, диагностическая матрица, маршрутизация | `subprocess`, `socket`, `ctypes`, `shutil`, `tempfile` | `test_command_parity`, `test_routing_integration`, `test_quic_firewall` | `zen-supervisor` (оркестрация) + `zen-platform` (процессы/firewall/пробы) + `zen-core` (argv/capture) | ничего (адаптер состояния) | Rust (запуск/стоп), Python (пробы, диагностика) |
+| `services/components.py` (3958) | `ProcessManager`: запуск/остановка движка, runtime, firewall, QUIC, пробы curl/ping, диагностическая матрица, маршрутизация | `subprocess`, `socket`, `ctypes`, `shutil`, `tempfile` | `test_command_parity`, `test_routing_integration`, `test_quic_firewall` | `zen-supervisor` (оркестрация) + `zen-platform` (процессы/firewall/пробы) + `zen-core` (argv/capture) | ничего (адаптер состояния) | Rust в sidecar-пути; Python — fallback до этапа 7 |
 | `services/core_bridge.py` (661) | Мост PyO3 + fallback | `os` | `test_rust_core` | `zen-py` | тонкие обёртки без fallback | Rust + Python fallback |
 | `services/settings.py` (371) | `SettingsManager`, миграции, сохранение | файлы | `test_settings_parity` | `zen-core::settings` | dataclass + вызов моста | Rust (load/save) |
 | `services/storage.py` (347) | JSON-хранилище, каталоги | файлы | косвенно | `zen-platform` (fs) | ничего | Python |
@@ -130,7 +132,7 @@ i18n, обработка событий, вызовы моста). Любая б
 | `services/engine_args.py` (98) | `@command.args` | файлы | `test_engine_args` | `zen-core::engine_args` | — | Python |
 | `services/zapret_v2_state.py` (276) | WS/game-filter режимы, порты | — | `test_youtube_strategy` | `zen-core::{command,diagnostics}` (дубли уже есть) | — | Python |
 | `services/zapret_probes.py` (246) | Пробы таргетов, агрегация | `subprocess`, `shutil` | `test_smart_scan` | `zen-core::diagnostics` (оценка) + `zen-platform::probe` (curl/ping) | — | Rust (оценка), Python (запуск) |
-| `services/runtime_diagnostics.py` (681) | Оркестратор диагностики/автовыбора/smart | — | `test_smart_autoselect` | `zen-supervisor::diagnostics` | — | Python |
+| `services/runtime_diagnostics.py` (681) | Оркестратор диагностики/автовыбора/smart | — | `test_smart_autoselect` | `zen-supervisor::diagnostics` (готово) | — | Python — fallback до этапа 7 |
 | `services/smart_autoselect.py` (303) | Чистый алгоритм автоподбора | — | `test_smart_autoselect` | `zen-core::smart_select` (**новый**) | — | Python |
 | `services/diagnostics.py` (141) | Статические проверки каталогов/компонентов/модов | файлы | — | `zen-core::diagnostics` | — | Python |
 | `services/mods.py` (1479) | CRUD модов, импорт GitHub/путей, метаданные | файлы, сеть | `test_update_safety` | `zen-core::mods` + `zen-platform` | ничего | Python (Rust-парсер не подключён) |
@@ -260,8 +262,9 @@ silent_update_mods, shutdown
 - `zen-py::smart_select_json(scans_json, domains_json, cancelled)`.
 - `services/smart_autoselect.py` делегирует в мост; Python-классы остаются
   совместимыми обёртками.
-- `runtime_diagnostics.run_smart_autoselect` продолжает оркестрировать пробы,
-  но решение принимает Rust.
+- `runtime_diagnostics.run_smart_autoselect` (Python-fallback) продолжает
+  оркестрировать пробы, но решение принимает Rust. В sidecar-пути пробы и
+  оркестрацию выполняет `zen-supervisor::diagnostics`.
 - Приёмка: `cargo test -p zen-core smart_select`, паритетный Python-тест
   (Rust vs Python на одном входе), существующие UI-тесты.
 
@@ -285,6 +288,13 @@ silent_update_mods, shutdown
   `BackendWorkerClient` отправляет в sidecar только поддерживаемые действия и
   временно оставляет остальные Python-воркеру (маршрутизация удаляется вместе с
   fallback на этапе 7). Sidecar без `list_actions` считается непригодным.
+- Диагностика целиком в Rust: `run_general_diagnostics`,
+  `run_general_diagnostic_single`, `run_general_diagnostic_batch`,
+  `run_settings_diagnostics`, `run_smart_autoselect`. Пробы идут через
+  `zen-platform::probe` на пуле из 8 потоков, отмена — по `cancel_path`,
+  настройки восстанавливаются снапшотом, YouTube WS-режим фиксируется на
+  прогон (`begin_youtube_ws_session`). `target_results` с задержками входит в
+  агрегат, поэтому smart-матрица строится из того же результата.
 - В Rust уже работают: `ping`, `core_version`, `list_actions`,
   `load_components_payload`, `select_general`, `set_favorite_generals`,
   `set_general_autotest_done`, `set_youtube_ws_mode`,

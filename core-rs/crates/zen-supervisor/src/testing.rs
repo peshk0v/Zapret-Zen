@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use zen_platform::probe::{CommandOutput, ProbeRunner};
 use zen_platform::{
     Autostart, CaptureFirewall, ChildHandle, Firewall, FirewallRule, HostsFile,
     PlatformCapabilities, PlatformSystem, ProcessControl, Result, ServiceControl, SpawnSpec,
@@ -239,5 +240,52 @@ impl PlatformSystem for FakePlatform {
                 supports_user_autostart: true,
             }
         }
+    }
+}
+
+type ProbeResponder = dyn Fn(&std::path::Path, &[String]) -> Option<CommandOutput> + Send + Sync;
+
+/// Probe runner backed by a closure: tests decide every `curl`/`ping` verdict.
+#[derive(Clone)]
+pub struct FakeProbeRunner {
+    respond: Arc<ProbeResponder>,
+}
+
+impl FakeProbeRunner {
+    pub fn new<F>(respond: F) -> Self
+    where
+        F: Fn(&std::path::Path, &[String]) -> Option<CommandOutput> + Send + Sync + 'static,
+    {
+        Self {
+            respond: Arc::new(respond),
+        }
+    }
+
+    /// Every URL reaches HTTP 200 with `latency_ms`, every ping replies.
+    pub fn healthy(latency_ms: f64) -> Self {
+        Self::new(move |program, args| {
+            let name = program
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let stdout = if name.contains("ping") {
+                format!("Reply from 127.0.0.1: bytes=32 time={latency_ms}ms TTL=64")
+            } else if args.iter().any(|arg| arg == "-r") {
+                "200".to_string()
+            } else {
+                format!("200 {}", latency_ms / 1000.0)
+            };
+            Some(CommandOutput {
+                success: true,
+                stdout,
+            })
+        })
+    }
+}
+
+impl ProbeRunner for FakeProbeRunner {
+    fn run(&self, program: &std::path::Path, args: &[String]) -> Option<CommandOutput> {
+        (self.respond)(program, args)
     }
 }
