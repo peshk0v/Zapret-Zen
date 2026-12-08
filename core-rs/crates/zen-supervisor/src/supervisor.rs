@@ -511,6 +511,533 @@ impl Supervisor {
         Value::Object(updates)
     }
 
+    /// Latest tg-ws-proxy release: `(tag, zipball_url)`.
+    fn fetch_latest_tgws_release(&self) -> Option<(String, String)> {
+        let client = HttpClient::system().ok()?;
+        let payload = client
+            .get_json("https://api.github.com/repos/Flowseal/tg-ws-proxy/releases/latest")
+            .ok()?;
+        let tag = payload
+            .get("tag_name")
+            .or_else(|| payload.get("name"))
+            .map(python_str)
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('v')
+            .to_string();
+        let source = payload
+            .get("zipball_url")
+            .map(python_str)
+            .filter(|url| !url.trim().is_empty())
+            .unwrap_or_else(|| {
+                "https://codeload.github.com/Flowseal/tg-ws-proxy/zip/refs/heads/main".to_string()
+            });
+        Some((tag, source))
+    }
+
+    fn find_extracted_tgws_root(root: &Path) -> Option<PathBuf> {
+        if root.join("proxy").join("tg_ws_proxy.py").is_file() {
+            return Some(root.to_path_buf());
+        }
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in &dirs {
+                if dir.join("proxy").join("tg_ws_proxy.py").is_file() {
+                    return Some(dir.clone());
+                }
+            }
+            for dir in dirs {
+                if let Some(found) = Self::find_extracted_tgws_root(&dir) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    fn mark_executables(root: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        Self::mark_executables(&path);
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("");
+                    let extension = path
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("");
+                    if name != "nfqws2" && extension != "sh" && extension != "py" {
+                        continue;
+                    }
+                    if let Ok(metadata) = std::fs::metadata(&path) {
+                        let mode = metadata.permissions().mode();
+                        let _ = std::fs::set_permissions(
+                            &path,
+                            std::fs::Permissions::from_mode(mode | 0o111),
+                        );
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = root;
+        }
+    }
+
+    /// `probe_tg_ws_proxy_worker`: start the shipped rs binary on a free port
+    /// and wait for the listener. Source layouts without a binary pass.
+    fn probe_tg_ws_proxy_runtime(root: &Path) -> (bool, String) {
+        let mut binary = None;
+        for name in ["tg-ws-proxy-rs.exe", "tg-ws-proxy-rs"] {
+            let candidate = root.join(name);
+            if candidate.is_file() {
+                binary = Some(candidate);
+                break;
+            }
+        }
+        let Some(binary) = binary else {
+            return (true, String::new());
+        };
+        let listener = match std::net::TcpListener::bind("127.0.0.1:0") {
+            Ok(listener) => listener,
+            Err(error) => {
+                return (
+                    false,
+                    format!("Could not reserve a local port for the probe: {error}"),
+                );
+            }
+        };
+        let port = match listener.local_addr() {
+            Ok(address) => address.port(),
+            Err(error) => return (false, format!("Could not read the probe port: {error}")),
+        };
+        drop(listener);
+        let secret = format!(
+            "{:016x}{:016x}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos() as u64)
+                .unwrap_or(0),
+            std::process::id()
+        );
+        let mut child = match std::process::Command::new(&binary)
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--secret",
+                &secret,
+            ])
+            .current_dir(root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) => {
+                return (
+                    false,
+                    format!("tg-ws-proxy-rs probe did not launch: {error}"),
+                );
+            }
+        };
+        for _ in 0..24 {
+            if let Ok(Some(status)) = child.try_wait() {
+                return (
+                    false,
+                    format!("tg-ws-proxy-rs probe exited with code {:?}.", status.code()),
+                );
+            }
+            if is_port_listening("127.0.0.1", port, Duration::from_millis(200)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (true, String::new());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        (
+            false,
+            format!("tg-ws-proxy-rs probe did not open port {port}."),
+        )
+    }
+
+    fn fetch_latest_zapret_release(&self) -> Option<(String, Vec<Value>, String)> {
+        let client = HttpClient::system().ok()?;
+        let payload = client
+            .get_json(
+                "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest",
+            )
+            .ok()?;
+        let version = payload
+            .get("tag_name")
+            .or_else(|| payload.get("name"))
+            .map(python_str)
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('v')
+            .to_string();
+        let assets = payload
+            .get("assets")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let zipball = payload
+            .get("zipball_url")
+            .map(python_str)
+            .unwrap_or_default();
+        Some((version, assets, zipball))
+    }
+
+    fn zapret_asset_rank(name: &str, version: &str) -> i32 {
+        let lowered = name.to_ascii_lowercase();
+        if !lowered.ends_with(".zip") {
+            return -1;
+        }
+        let expected = if version.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "zapret-discord-youtube-{}.zip",
+                version.to_ascii_lowercase()
+            )
+        };
+        if !expected.is_empty() && lowered == expected {
+            return 0;
+        }
+        if lowered.contains("-latest.zip") {
+            return 1;
+        }
+        2
+    }
+
+    fn find_extracted_zapret_root(&self, root: &Path) -> Option<PathBuf> {
+        let engine = self.platform.capabilities().engine;
+        let looks_like_core = |candidate: &Path| {
+            candidate.join("bin").is_dir()
+                && (candidate.join("bin").join(engine).is_file()
+                    || candidate.join("lua").join("zapret-lib.lua").is_file())
+        };
+        if looks_like_core(root) {
+            return Some(root.to_path_buf());
+        }
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in &dirs {
+                if looks_like_core(dir) {
+                    return Some(dir.clone());
+                }
+            }
+            for dir in dirs {
+                if let Some(found) = self.find_extracted_zapret_root(&dir) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    fn patch_zapret_local_version(runtime_root: &Path, version: &str) {
+        let version_file = runtime_root.join(".service").join("version.txt");
+        if version_file.is_file() {
+            let _ = std::fs::write(&version_file, format!("{version}\n"));
+        }
+        let service_bat = runtime_root.join("service.bat");
+        let Some(content) = read_text_lossy(&service_bat) else {
+            return;
+        };
+        let mut changed = false;
+        let updated: Vec<String> = content
+            .lines()
+            .map(|line| {
+                let lowered = line.to_ascii_lowercase();
+                if !lowered.contains("local_version") || !line.contains('=') {
+                    return line.to_string();
+                }
+                let Some((prefix, _)) = line.split_once('=') else {
+                    return line.to_string();
+                };
+                let quote = line.trim_end().ends_with('"');
+                let value = if quote {
+                    format!("{prefix}=\"{version}\"")
+                } else {
+                    format!("{prefix}={version}")
+                };
+                changed = true;
+                value
+            })
+            .collect();
+        if changed {
+            let _ = std::fs::write(&service_bat, updated.join("\n") + "\n");
+        }
+    }
+
+    /// `RuntimeUpdateManager.update_zapret_runtime` (Linux is package-managed).
+    pub fn update_zapret_runtime(&mut self) -> Result<Value, ActionError> {
+        if self.platform.name() == "linux" {
+            return Ok(json!({
+                "status": "unsupported",
+                "error": "На Linux движок nfqws2 собирается из исходников zapret2. Обновите пакет zapret-zen (AUR/deb/rpm), а не Windows-архив.",
+            }));
+        }
+        let (latest, assets, zipball) = self
+            .fetch_latest_zapret_release()
+            .ok_or_else(|| ActionError::new("No zapret archive URL found"))?;
+        let current = self.detect_zapret_version();
+        if !latest.is_empty() && current == latest {
+            return Ok(json!({"status": "up-to-date", "version": current}));
+        }
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        let mut ranked: Vec<(i32, usize, String, String)> = Vec::new();
+        for (index, asset) in assets.iter().enumerate() {
+            let name = asset.get("name").map(python_str).unwrap_or_default();
+            let url = asset
+                .get("browser_download_url")
+                .map(python_str)
+                .unwrap_or_default();
+            let rank = Self::zapret_asset_rank(&name, &latest);
+            if rank >= 0 && !url.is_empty() {
+                ranked.push((rank, index, url, name));
+            }
+        }
+        ranked.sort_by_key(|(rank, index, _, _)| (*rank, *index));
+        if let Some((_, _, url, name)) = ranked.into_iter().next() {
+            candidates.push((
+                url,
+                if name.is_empty() {
+                    "zapret-release.zip".into()
+                } else {
+                    name
+                },
+            ));
+        }
+        if !zipball.is_empty() {
+            candidates.push((zipball, "zapret-source.zip".to_string()));
+        }
+        if candidates.is_empty() {
+            return Ok(json!({"status": "error", "error": "No zapret archive URL found"}));
+        }
+
+        let temp_root = self
+            .paths
+            .cache_dir
+            .join(format!("zapret-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&temp_root)?;
+        let result = (|| -> Result<Value, ActionError> {
+            let client =
+                HttpClient::system().map_err(|error| ActionError::new(error.to_string()))?;
+            let mut source_root = None;
+            let mut last_error = String::new();
+            for (index, (url, name)) in candidates.iter().enumerate() {
+                let archive = temp_root.join(format!(
+                    "{index}_{}",
+                    Path::new(name)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "zapret.zip".to_string())
+                ));
+                let extract_root = temp_root.join(format!("extract_{index}"));
+                if client.download(url, &archive).is_err() {
+                    last_error = format!("download failed: {url}");
+                    continue;
+                }
+                if zen_platform::archive::extract_zip(&archive, &extract_root).is_err() {
+                    last_error = format!("Invalid zapret archive structure: {name}");
+                    continue;
+                }
+                Self::mark_executables(&extract_root);
+                if let Some(found) = self.find_extracted_zapret_root(&extract_root) {
+                    source_root = Some(found);
+                    break;
+                }
+                last_error = format!("Invalid zapret archive structure: {name}");
+            }
+            let Some(source_root) = source_root else {
+                return Ok(json!({
+                    "status": "error",
+                    "error": if last_error.is_empty() {
+                        "Invalid zapret archive".to_string()
+                    } else {
+                        last_error
+                    },
+                }));
+            };
+
+            let runtime_root = self
+                .paths
+                .zapret_runtime(self.platform.capabilities().runtime_pack);
+            let was_running = self.state(ZAPRET).is_running();
+            if was_running {
+                let _ = self.stop(ZAPRET);
+            }
+
+            let preserved_files: Vec<(String, Vec<u8>)> = [
+                "utils/game_filter.enabled",
+                "utils/youtube_ws.enabled",
+                "utils/check_updates.enabled",
+            ]
+            .iter()
+            .filter_map(|relative| {
+                std::fs::read(runtime_root.join(relative))
+                    .ok()
+                    .map(|data| ((*relative).to_string(), data))
+            })
+            .collect();
+            let mut preserved_lists: Vec<(String, Vec<u8>)> = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(runtime_root.join("lists")) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !name.ends_with("-user.txt") {
+                        continue;
+                    }
+                    if let Ok(data) = std::fs::read(entry.path()) {
+                        preserved_lists.push((name, data));
+                    }
+                }
+            }
+
+            if runtime_root.exists() {
+                self.backup_directory(&runtime_root, "pre-update-zapret")?;
+                std::fs::remove_dir_all(&runtime_root)?;
+            }
+            copy_directory(&source_root, &runtime_root)?;
+            for (relative, data) in &preserved_files {
+                let target = runtime_root.join(relative);
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(target, data);
+            }
+            for (name, data) in &preserved_lists {
+                let _ = std::fs::write(runtime_root.join("lists").join(name), data);
+            }
+            let ws_mode = self.youtube_ws_mode();
+            if !ws_mode.is_empty() {
+                let _ = ensure_youtube_ws_file(
+                    &runtime_root.join("utils").join(YOUTUBE_WS_FILENAME),
+                    &ws_mode,
+                );
+            }
+            if !latest.is_empty() {
+                Self::patch_zapret_local_version(&runtime_root, &latest);
+            }
+            self.rebuild_runtime()?;
+            if was_running {
+                let _ = self.start(ZAPRET);
+            }
+            Ok(json!({
+                "status": "updated",
+                "version": if latest.is_empty() { current } else { latest },
+            }))
+        })();
+        let _ = std::fs::remove_dir_all(&temp_root);
+        result
+    }
+
+    /// `RuntimeUpdateManager.update_tg_ws_proxy_runtime`.
+    pub fn update_tg_ws_proxy_runtime(&mut self) -> Result<Value, ActionError> {
+        let (latest, source_url) = self
+            .fetch_latest_tgws_release()
+            .ok_or_else(|| ActionError::new("No tg-ws-proxy source archive found"))?;
+        let current = self.detect_tgws_version();
+        if !latest.is_empty() && current == latest {
+            return Ok(json!({"status": "up-to-date", "version": current}));
+        }
+        let temp_root = self
+            .paths
+            .cache_dir
+            .join(format!("tgws-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&temp_root)?;
+        let result = (|| -> Result<Value, ActionError> {
+            let client =
+                HttpClient::system().map_err(|error| ActionError::new(error.to_string()))?;
+            let archive = temp_root.join("tg-ws-proxy.zip");
+            client
+                .download(&source_url, &archive)
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            let extract_root = temp_root.join("extract");
+            zen_platform::archive::extract_zip(&archive, &extract_root)
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            let source_root = Self::find_extracted_tgws_root(&extract_root)
+                .ok_or_else(|| ActionError::new("Invalid tg-ws-proxy archive structure"))?;
+            Self::mark_executables(&source_root);
+
+            let runtime_root = self.paths.runtime_dir.join("tg-ws-proxy");
+            let was_running = self.state(TG_WS_PROXY).is_running();
+            if was_running {
+                let _ = self.stop(TG_WS_PROXY);
+            }
+            let backup = if runtime_root.exists() {
+                Some(self.backup_directory(&runtime_root, "pre-update-tgws")?)
+            } else {
+                None
+            };
+            if runtime_root.exists() {
+                std::fs::remove_dir_all(&runtime_root)?;
+            }
+            copy_directory(&source_root, &runtime_root)?;
+            let (probe_ok, probe_error) = Self::probe_tg_ws_proxy_runtime(&runtime_root);
+            if !probe_ok {
+                if let Some(backup) = &backup {
+                    let _ = std::fs::remove_dir_all(&runtime_root);
+                    let source = backup.join("tg-ws-proxy");
+                    if source.is_dir() {
+                        copy_directory(&source, &runtime_root)?;
+                    }
+                    if was_running {
+                        let _ = self.start(TG_WS_PROXY);
+                    }
+                    return Ok(json!({
+                        "status": "rolled-back",
+                        "version": current,
+                        "error": probe_error,
+                    }));
+                }
+            }
+            if !probe_ok {
+                return Ok(json!({
+                    "status": "error",
+                    "version": if latest.is_empty() { current } else { latest },
+                    "error": probe_error,
+                }));
+            }
+            self.rebuild_runtime()?;
+            if was_running {
+                let _ = self.start(TG_WS_PROXY);
+            }
+            Ok(json!({
+                "status": "updated",
+                "version": if latest.is_empty() { current } else { latest },
+            }))
+        })();
+        let _ = std::fs::remove_dir_all(&temp_root);
+        result
+    }
+
     /// `MergeEngine.rebuild`: merge enabled mod payloads over `base_config.json`
     /// and write `merged_runtime/config.json` plus `merge_state.json`.
     pub fn rebuild_merge(&mut self) -> Result<Value, ActionError> {
@@ -2307,7 +2834,7 @@ fn index_category(item: &Value) -> String {
     }
 }
 
-fn copy_directory(source: &Path, target: &Path) -> Result<(), ActionError> {
+pub(crate) fn copy_directory(source: &Path, target: &Path) -> Result<(), ActionError> {
     std::fs::create_dir_all(target)?;
     for entry in std::fs::read_dir(source)?.flatten() {
         let path = entry.path();
@@ -3095,6 +3622,58 @@ mod tests {
         assert!(!log_has_queue_binding(&path, offset));
         assert!(recent_log_error(&path).is_empty());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn zapret_asset_ranking_prefers_the_versioned_archive() {
+        assert_eq!(
+            Supervisor::zapret_asset_rank("zapret-discord-youtube-1.9.7.zip", "1.9.7"),
+            0
+        );
+        assert_eq!(
+            Supervisor::zapret_asset_rank("zapret-discord-youtube-latest.zip", "1.9.7"),
+            1
+        );
+        assert_eq!(Supervisor::zapret_asset_rank("other.zip", "1.9.7"), 2);
+        assert_eq!(Supervisor::zapret_asset_rank("notes.txt", "1.9.7"), -1);
+    }
+
+    #[test]
+    fn zapret_local_version_is_patched_in_both_places() {
+        let root = std::env::temp_dir().join(format!("zen-zapret-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".service")).unwrap();
+        std::fs::write(root.join(".service").join("version.txt"), "old\n").unwrap();
+        std::fs::write(
+            root.join("service.bat"),
+            "set \"LOCAL_VERSION=old\"\r\nother line\r\n",
+        )
+        .unwrap();
+        Supervisor::patch_zapret_local_version(&root, "1.9.7");
+        assert_eq!(
+            std::fs::read_to_string(root.join(".service").join("version.txt")).unwrap(),
+            "1.9.7\n"
+        );
+        let bat = std::fs::read_to_string(root.join("service.bat")).unwrap();
+        assert!(bat.contains("LOCAL_VERSION=\"1.9.7\""), "{bat}");
+        assert!(bat.contains("other line"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tgws_archive_root_and_probe_are_detected() {
+        let root = std::env::temp_dir().join(format!("zen-tgws-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let extracted = root.join("tg-ws-proxy-main");
+        std::fs::create_dir_all(extracted.join("proxy")).unwrap();
+        std::fs::write(extracted.join("proxy").join("tg_ws_proxy.py"), "").unwrap();
+        let found = Supervisor::find_extracted_tgws_root(&root).unwrap();
+        assert_eq!(found, extracted);
+        assert_eq!(
+            Supervisor::probe_tg_ws_proxy_runtime(&extracted),
+            (true, String::new())
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

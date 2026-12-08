@@ -35,7 +35,8 @@ i18n, обработка событий, вызовы моста). Любая б
 | `load_files_payload` (записи файлов/генералов/hosts) | готово | этот коммит |
 | Редактор модов, create/update/remove/move/emoji/toggle (локальные) | готово | `2a07906` |
 | `set_tg_proxy_tuning_done` | готово | `c66cdaf` |
-| HTTP-слой `zen-platform::http` + `check_component_updates` | готово | этот коммит |
+| HTTP-слой `zen-platform::http` + `check_component_updates` | готово | `db404c5` |
+| ZIP-распаковка `zen-platform::archive`, `update_zapret_runtime`, `update_tg_ws_proxy_runtime` | готово | этот коммит |
 | Этапы 3 (install/import/updates/tg-tuning), 6 (моды/обновления целиком), 7 | **не завершены** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
