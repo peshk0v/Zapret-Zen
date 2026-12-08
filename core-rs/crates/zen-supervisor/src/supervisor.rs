@@ -1518,6 +1518,192 @@ impl Supervisor {
         Ok(())
     }
 
+    /// `_set_zapret_enabled_from_components` + `_handler_set_selected_services`.
+    pub fn set_selected_services(&mut self, requested: &[String]) -> Result<Value, ActionError> {
+        let allowed: HashSet<&str> = service_rules::SERVICE_PRESET_ORDER
+            .iter()
+            .copied()
+            .collect();
+        let selected: HashSet<String> = requested
+            .iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| allowed.contains(id.as_str()))
+            .collect();
+        let ordered: Vec<String> = service_rules::SERVICE_PRESET_ORDER
+            .iter()
+            .filter(|id| selected.contains(**id))
+            .map(|id| (*id).to_string())
+            .collect();
+        let settings = self.settings.get();
+        let before: HashSet<String> = settings.selected_service_ids.iter().cloned().collect();
+        let mut enabled: HashSet<String> = settings.enabled_component_ids.iter().cloned().collect();
+        let mut autostart: HashSet<String> =
+            settings.autostart_component_ids.iter().cloned().collect();
+        let has_zapret_services = selected
+            .iter()
+            .any(|id| id != "telegram-desktop" && id != "ai");
+
+        if has_zapret_services {
+            enabled.insert(ZAPRET.to_string());
+            autostart.insert(ZAPRET.to_string());
+        } else {
+            enabled.remove(ZAPRET);
+            autostart.remove(ZAPRET);
+        }
+        if selected.contains("telegram-desktop") {
+            enabled.insert(TG_WS_PROXY.to_string());
+            autostart.insert(TG_WS_PROXY.to_string());
+        } else {
+            enabled.remove(TG_WS_PROXY);
+            autostart.remove(TG_WS_PROXY);
+        }
+
+        if before.contains("telegram-desktop") && !selected.contains("telegram-desktop") {
+            if self.state(TG_WS_PROXY).is_running() {
+                let _ = self.stop(TG_WS_PROXY);
+            }
+        } else if !before.contains("telegram-desktop")
+            && selected.contains("telegram-desktop")
+            && self.states().iter().any(|state| state.is_running())
+        {
+            let _ = self.start(TG_WS_PROXY);
+        }
+        if !has_zapret_services && self.state(ZAPRET).is_running() {
+            let _ = self.stop(ZAPRET);
+        }
+
+        let was_running = self.state(ZAPRET).is_running();
+        if was_running {
+            let _ = self.stop(ZAPRET);
+        }
+        let mut enabled_list: Vec<String> = enabled.into_iter().collect();
+        enabled_list.sort();
+        let mut autostart_list: Vec<String> = autostart.into_iter().collect();
+        autostart_list.sort();
+        self.settings.update(|settings| {
+            settings.selected_service_ids = ordered.clone();
+            settings.enabled_component_ids = enabled_list.clone();
+            settings.autostart_component_ids = autostart_list.clone();
+        })?;
+        let mut restarted = false;
+        if was_running {
+            self.rebuild_merge()?;
+            self.rebuild_runtime()?;
+            restarted = self.start(ZAPRET)?.is_running();
+        }
+        Ok(json!({
+            "selected_service_ids": ordered,
+            "zapret_restarted": restarted,
+        }))
+    }
+
+    /// `ProcessManager.toggle_component_enabled`.
+    pub fn toggle_component_enabled(&mut self, component_id: &str) -> Result<Value, ActionError> {
+        let current_enabled = self
+            .settings
+            .get()
+            .enabled_component_ids
+            .iter()
+            .any(|id| id == component_id);
+        if component_id == ZAPRET {
+            let target = !current_enabled;
+            self.set_zapret_enabled(target)?;
+            if target && self.states().iter().any(ComponentState::is_running) {
+                let _ = self.start(ZAPRET);
+            }
+        } else {
+            let mut enabled: Vec<String> = self.settings.get().enabled_component_ids.clone();
+            if current_enabled {
+                enabled.retain(|id| id != component_id);
+            } else {
+                enabled.push(component_id.to_string());
+                enabled.sort();
+            }
+            self.settings
+                .update(|settings| settings.enabled_component_ids = enabled)?;
+        }
+        if component_id == TG_WS_PROXY {
+            let enabled = !current_enabled;
+            let selected: HashSet<String> = self
+                .settings
+                .get()
+                .selected_service_ids
+                .iter()
+                .cloned()
+                .collect();
+            let mut services: HashSet<String> = selected.clone();
+            let mut autostart: Vec<String> = self.settings.get().autostart_component_ids.clone();
+            if enabled {
+                services.insert("telegram-desktop".to_string());
+                if !autostart.iter().any(|id| id == TG_WS_PROXY) {
+                    autostart.push(TG_WS_PROXY.to_string());
+                }
+            } else {
+                services.remove("telegram-desktop");
+                autostart.retain(|id| id != TG_WS_PROXY);
+                if self.state(TG_WS_PROXY).is_running() {
+                    let _ = self.stop(TG_WS_PROXY);
+                }
+            }
+            let ordered: Vec<String> = service_rules::SERVICE_PRESET_ORDER
+                .iter()
+                .filter(|id| services.contains(**id))
+                .map(|id| (*id).to_string())
+                .collect();
+            autostart.sort();
+            self.settings.update(|settings| {
+                settings.selected_service_ids = ordered.clone();
+                settings.autostart_component_ids = autostart.clone();
+            })?;
+        }
+        let component = self
+            .components()
+            .into_iter()
+            .find(|component| component.id == component_id);
+        Ok(component
+            .and_then(|component| serde_json::to_value(component).ok())
+            .unwrap_or(Value::Null))
+    }
+
+    /// `_prepare_general_autotest_runtime`.
+    pub fn prepare_general_autotest_runtime(&mut self) -> Result<Value, ActionError> {
+        let settings = self.settings.get();
+        let restore = json!({
+            "was_running": self.state(ZAPRET).is_running(),
+            "selected_runtime_mode": settings.selected_runtime_mode,
+            "zapret_running": self.state(ZAPRET).is_running(),
+            "enabled_component_ids": settings.enabled_component_ids,
+        });
+        if self.state(ZAPRET).is_running() {
+            let _ = self.stop(ZAPRET);
+        }
+        Ok(restore)
+    }
+
+    /// `_restore_general_autotest_runtime`.
+    pub fn restore_general_autotest_runtime(
+        &mut self,
+        restore: &Value,
+    ) -> Result<bool, ActionError> {
+        if !restore.get("was_running").is_some_and(python_truthy) {
+            return Ok(false);
+        }
+        let mode = restore
+            .get("selected_runtime_mode")
+            .map(python_str)
+            .unwrap_or_default();
+        if mode.trim().is_empty() {
+            return Ok(false);
+        }
+        if restore.get("zapret_running").is_some_and(python_truthy) || mode == "zapret" {
+            self.rebuild_merge()?;
+            self.rebuild_runtime()?;
+            let _ = self.start(ZAPRET);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn start(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
         if component_id == ZAPRET {
             return self.start_zapret(component_id);

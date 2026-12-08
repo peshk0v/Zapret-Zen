@@ -625,6 +625,17 @@ impl Registry {
                         "kind": "scan_result",
                         "result": result,
                     })),
+                    DiagnosticEvent::StageProgress {
+                        stage,
+                        current,
+                        total,
+                        name,
+                    } => progress(json!({
+                        "stage": stage,
+                        "current": current,
+                        "total": total,
+                        "name": name,
+                    })),
                 };
                 supervisor.run_general_diagnostic_batch(
                     &batch,
@@ -718,6 +729,17 @@ impl Registry {
                     "kind": "general_result",
                     "result": result,
                 })),
+                DiagnosticEvent::StageProgress {
+                    stage,
+                    current,
+                    total,
+                    name,
+                } => progress(json!({
+                    "stage": stage,
+                    "current": current,
+                    "total": total,
+                    "name": name,
+                })),
             };
             supervisor.run_smart_autoselect(
                 ipset_mode.as_deref(),
@@ -725,6 +747,177 @@ impl Registry {
                 Some(&stop),
                 Some(&mut events),
             )
+        });
+        handlers.insert("check_mod_updates", |supervisor, _, _| {
+            Ok(json!({"mods": supervisor.check_mod_updates()}))
+        });
+        handlers.insert("silent_update_mods", |supervisor, _, _| {
+            let mods = supervisor.silent_update_mods();
+            let mut result = snapshot_with_mods(supervisor);
+            result["mods"] = json!(mods);
+            Ok(result)
+        });
+        handlers.insert("set_selected_services", |supervisor, payload, _| {
+            let service_ids: Vec<String> = payload
+                .get("service_ids")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let client_revision = payload
+                .get("client_revision")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let selected = supervisor.set_selected_services(&service_ids)?;
+            let mut result = snapshot_with_mods(supervisor);
+            result["selected_service_ids"] = selected["selected_service_ids"].clone();
+            result["zapret_restarted"] = selected["zapret_restarted"].clone();
+            result["client_revision"] = json!(client_revision);
+            result["general_options"] = json!(supervisor.general_options_payload());
+            Ok(result)
+        });
+        handlers.insert("toggle_component_enabled", |supervisor, payload, _| {
+            let component_id = payload
+                .get("component_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if component_id.is_empty() {
+                return Ok(Value::Object(Default::default()));
+            }
+            let component = supervisor.toggle_component_enabled(&component_id)?;
+            let mut result = supervisor.snapshot();
+            result["component"] = component;
+            Ok(result)
+        });
+        handlers.insert("prepare_general_autotest_runtime", |supervisor, _, _| {
+            let restore = supervisor.prepare_general_autotest_runtime()?;
+            let mut result = supervisor.snapshot();
+            result["restore_runtime"] = restore;
+            Ok(result)
+        });
+        handlers.insert(
+            "restore_general_autotest_runtime",
+            |supervisor, payload, _| {
+                let restore = payload
+                    .get("restore_runtime")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let restored = supervisor.restore_general_autotest_runtime(&restore)?;
+                let mut result = supervisor.snapshot();
+                result["runtime_restored"] = json!(restored);
+                Ok(result)
+            },
+        );
+        handlers.insert("install_mod", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !mod_id.is_empty() {
+                reconfigure(supervisor, |supervisor| supervisor.install_mod(&mod_id))?;
+            }
+            let mut result = snapshot_with_mods(supervisor);
+            result["mod_id"] = json!(mod_id);
+            Ok(result)
+        });
+        handlers.insert("import_mod_from_paths", |supervisor, payload, _| {
+            let paths: Vec<String> = payload
+                .get("paths")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|path| !path.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let previous = payload
+                .get("previous_selected_general")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let entry = reconfigure(supervisor, |supervisor| {
+                supervisor.import_mod_from_paths(&paths)
+            })?;
+            if !previous.is_empty() {
+                supervisor.settings.update(|settings| {
+                    settings.selected_zapret_general = previous.clone();
+                })?;
+            }
+            let mut result = snapshot_with_mods(supervisor);
+            result["paths"] = json!(paths);
+            result["mod_id"] = entry.get("id").cloned().unwrap_or(Value::Null);
+            result["general_options"] = json!(supervisor.general_options_payload());
+            Ok(result)
+        });
+        handlers.insert("import_mod_from_path", |supervisor, payload, _| {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let previous = payload
+                .get("previous_selected_general")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let entry = reconfigure(supervisor, |supervisor| {
+                supervisor.import_mod_from_paths(std::slice::from_ref(&path))
+            })?;
+            if !previous.is_empty() {
+                supervisor.settings.update(|settings| {
+                    settings.selected_zapret_general = previous.clone();
+                })?;
+            }
+            let mut result = snapshot_with_mods(supervisor);
+            result["path"] = json!(path);
+            result["mod_id"] = entry.get("id").cloned().unwrap_or(Value::Null);
+            result["general_options"] = json!(supervisor.general_options_payload());
+            Ok(result)
+        });
+        handlers.insert("import_mod_from_github", |supervisor, payload, _| {
+            let repo_url = payload
+                .get("repo_url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let previous = payload
+                .get("previous_selected_general")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let entry = reconfigure(supervisor, |supervisor| {
+                supervisor.import_mod_from_github(&repo_url)
+            })?;
+            if !previous.is_empty() {
+                supervisor.settings.update(|settings| {
+                    settings.selected_zapret_general = previous.clone();
+                })?;
+            }
+            let mut result = snapshot_with_mods(supervisor);
+            result["repo_url"] = json!(repo_url);
+            result["mod_id"] = entry.get("id").cloned().unwrap_or(Value::Null);
+            result["general_options"] = json!(supervisor.general_options_payload());
+            Ok(result)
         });
         handlers.insert("create_mod", |supervisor, payload, _| {
             let entry = supervisor.create_mod(
@@ -928,6 +1121,38 @@ impl Registry {
         });
         handlers.insert("check_component_updates", |supervisor, _, _| {
             Ok(json!({"updates": supervisor.check_component_updates()}))
+        });
+        handlers.insert("run_tg_proxy_tuning", |supervisor, payload, progress| {
+            let mode = payload
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("full")
+                .trim()
+                .to_ascii_lowercase();
+            let mut events = |event: DiagnosticEvent| {
+                if let DiagnosticEvent::StageProgress {
+                    stage,
+                    current,
+                    total,
+                    name,
+                } = event
+                {
+                    progress(json!({
+                        "stage": stage,
+                        "current": current,
+                        "total": total,
+                        "name": name,
+                    }));
+                }
+            };
+            let mut result = supervisor.run_tg_proxy_tuning(&mode, Some(&mut events))?;
+            let snapshot = supervisor.snapshot();
+            if let (Some(result), Some(snapshot)) = (result.as_object_mut(), snapshot.as_object()) {
+                for (key, value) in snapshot {
+                    result.insert(key.clone(), value.clone());
+                }
+            }
+            Ok(result)
         });
         handlers.insert("set_tg_proxy_tuning_done", |supervisor, payload, _| {
             let done = payload

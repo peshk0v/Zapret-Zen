@@ -49,6 +49,22 @@ impl UtcNow {
     }
 }
 
+/// Build a timestamp from epoch seconds (GitHub `published_at`).
+pub fn from_epoch_seconds(seconds: i64) -> UtcNow {
+    let days = seconds.div_euclid(86_400);
+    let rest = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    UtcNow {
+        year,
+        month,
+        day,
+        hour: (rest / 3600) as u32,
+        minute: ((rest % 3600) / 60) as u32,
+        second: (rest % 60) as u32,
+        micros: 0,
+    }
+}
+
 /// Current UTC time.
 pub fn utc_now() -> UtcNow {
     let now = SystemTime::now()

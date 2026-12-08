@@ -59,6 +59,32 @@ pub fn load_rules() -> &'static [ServiceRule] {
     })
 }
 
+/// UI order of the service presets (`SERVICE_PRESETS`), used when persisting
+/// `selected_service_ids`. Always-apply services are not part of the list.
+pub const SERVICE_PRESET_ORDER: [&str; 21] = [
+    "discord",
+    "youtube",
+    "telegram-desktop",
+    "roblox",
+    "dnd",
+    "tiktok",
+    "instagram",
+    "epic-games",
+    "battle-net",
+    "spotify",
+    "reddit",
+    "x-twitter",
+    "github",
+    "riot-games",
+    "league-of-legends",
+    "figma",
+    "ai",
+    "netflix",
+    "facebook",
+    "wplace",
+    "facetime",
+];
+
 /// Look a rule up by preset id.
 pub fn find_rule(id: &str) -> Option<&'static ServiceRule> {
     load_rules().iter().find(|rule| rule.id == id)

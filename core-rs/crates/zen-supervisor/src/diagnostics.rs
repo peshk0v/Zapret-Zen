@@ -49,6 +49,12 @@ pub enum DiagnosticEvent {
     },
     GeneralResult(Value),
     ScanResult(Value),
+    StageProgress {
+        stage: String,
+        current: usize,
+        total: usize,
+        name: String,
+    },
 }
 
 fn emit(events: &mut Option<&mut dyn FnMut(DiagnosticEvent)>, event: DiagnosticEvent) {

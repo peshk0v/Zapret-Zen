@@ -7,9 +7,11 @@
 pub mod actions;
 pub mod diagnostics;
 pub mod files;
+pub mod mod_install;
 pub mod mods;
 pub mod protocol;
 pub mod supervisor;
+pub mod tg_tuning;
 
 #[cfg(test)]
 pub(crate) mod testing;

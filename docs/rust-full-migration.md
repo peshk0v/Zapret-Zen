@@ -36,8 +36,9 @@ i18n, обработка событий, вызовы моста). Любая б
 | Редактор модов, create/update/remove/move/emoji/toggle (локальные) | готово | `2a07906` |
 | `set_tg_proxy_tuning_done` | готово | `c66cdaf` |
 | HTTP-слой `zen-platform::http` + `check_component_updates` | готово | `db404c5` |
-| ZIP-распаковка `zen-platform::archive`, `update_zapret_runtime`, `update_tg_ws_proxy_runtime` | готово | этот коммит |
-| Этапы 3 (install/import/updates/tg-tuning), 6 (моды/обновления целиком), 7 | **не завершены** | — |
+| ZIP-распаковка `zen-platform::archive`, `update_zapret_runtime`, `update_tg_ws_proxy_runtime` | готово | `ca79faa` |
+| Install/import модов, `check_mod_updates`, `silent_update_mods`, `run_tg_proxy_tuning`, `set_selected_services`, autotest runtime | готово | этот коммит |
+| Этап 7: удаление `ZAPRET_ZEN_CORE` и Python-fallback | **не завершён** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит

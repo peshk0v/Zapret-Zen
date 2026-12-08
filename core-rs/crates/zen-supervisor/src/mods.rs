@@ -23,7 +23,7 @@ const EMOJI_CHOICES: [&str; 12] = [
     "✨", "🪄", "🔥", "⚡", "🧩", "🎮", "🌐", "🛡️", "🚀", "💎", "📦", "🧪",
 ];
 
-fn emoji_for(name: &str) -> String {
+pub(crate) fn emoji_for(name: &str) -> String {
     let index = name
         .bytes()
         .fold(0usize, |acc, byte| acc.wrapping_add(byte as usize))
@@ -31,20 +31,20 @@ fn emoji_for(name: &str) -> String {
     EMOJI_CHOICES[index].to_string()
 }
 
-fn string_field(value: &Value, key: &str) -> String {
+pub(crate) fn string_field(value: &Value, key: &str) -> String {
     value.get(key).map(python_str).unwrap_or_default()
 }
 
-fn path_string(path: &Path) -> String {
+pub(crate) fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn metadata_text(entry: &Value) -> String {
+pub(crate) fn metadata_text(entry: &Value) -> String {
     serde_json::to_string_pretty(&mods::metadata_payload(entry, None)).unwrap_or_default()
 }
 
 impl Supervisor {
-    fn installed_mods_raw(&self) -> Vec<Value> {
+    pub(crate) fn installed_mods_raw(&self) -> Vec<Value> {
         // `installed_mods_payload` performs auto-registration as a side effect.
         let _ = self.installed_mods_payload();
         read_json_value(&self.paths.installed_mods_path(), Value::Array(Vec::new()))
@@ -56,7 +56,7 @@ impl Supervisor {
             .collect()
     }
 
-    fn write_installed_mods(&self, items: &[Value]) -> Result<(), ActionError> {
+    pub(crate) fn write_installed_mods(&self, items: &[Value]) -> Result<(), ActionError> {
         write_json_pretty(
             &self.paths.installed_mods_path(),
             &Value::Array(items.to_vec()),
@@ -64,13 +64,13 @@ impl Supervisor {
         .map_err(|error| ActionError::new(error.to_string()))
     }
 
-    fn find_installed_mod(&self, mod_id: &str) -> Option<Value> {
+    pub(crate) fn find_installed_mod(&self, mod_id: &str) -> Option<Value> {
         self.installed_mods_raw()
             .into_iter()
             .find(|item| string_field(item, "id") == mod_id)
     }
 
-    fn mod_root(&self, mod_id: &str) -> Result<PathBuf, ActionError> {
+    pub(crate) fn mod_root(&self, mod_id: &str) -> Result<PathBuf, ActionError> {
         let entry = self
             .find_installed_mod(mod_id)
             .ok_or_else(|| ActionError::new(format!("Modification not found: {mod_id}")))?;
@@ -171,7 +171,7 @@ impl Supervisor {
         Ok(json!({"mod_id": mod_id, "path": path, "content": content}))
     }
 
-    fn refresh_general_scripts(&self, mod_id: &str) -> Result<(), ActionError> {
+    pub(crate) fn refresh_general_scripts(&self, mod_id: &str) -> Result<(), ActionError> {
         let root = self.mod_root(mod_id)?;
         let mut scripts: Vec<String> = std::fs::read_dir(&root)
             .map(|entries| {
@@ -415,7 +415,7 @@ impl Supervisor {
 
     /// `apply_declared_settings`: write manifest settings into the default
     /// profile and apply them to live settings when that profile is active.
-    fn apply_declared_settings(&mut self, mod_id: &str) -> Result<bool, ActionError> {
+    pub(crate) fn apply_declared_settings(&mut self, mod_id: &str) -> Result<bool, ActionError> {
         let root = self.mod_root(mod_id)?;
         let metadata = std::fs::read(root.join(METADATA_FILENAME))
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
@@ -441,7 +441,7 @@ impl Supervisor {
     }
 
     /// `_check_mod_welcome`: stash the manifest welcome text for the UI.
-    fn check_mod_welcome(&mut self, mod_id: &str) -> Result<(), ActionError> {
+    pub(crate) fn check_mod_welcome(&mut self, mod_id: &str) -> Result<(), ActionError> {
         let Ok(root) = self.mod_root(mod_id) else {
             return Ok(());
         };
@@ -477,62 +477,19 @@ impl Supervisor {
         Ok(())
     }
 
-    /// `toggle_mod`: enable/disable an installed mod, installing a local index
-    /// entry on first use. Zapret-Mods downloads stay in the Python runtime.
+    /// `toggle_mod`: enable/disable an installed mod, installing it on first use.
     pub fn toggle_mod(&mut self, mod_id: &str) -> Result<(), ActionError> {
         let mut items = self.installed_mods_raw();
         let index = items
             .iter()
             .position(|item| string_field(item, "id") == mod_id);
-        let (index, was_enabled) = match index {
-            Some(index) => (
-                index,
-                items[index].get("enabled").is_some_and(python_truthy),
-            ),
-            None => {
-                let item = self
-                    .mods_index_payload()
-                    .into_iter()
-                    .find(|item| string_field(item, "id") == mod_id)
-                    .ok_or_else(|| ActionError::new(format!("Modification not found: {mod_id}")))?;
-                let source_url = string_field(&item, "source_url");
-                if mods::is_repo_mod_source(&source_url) {
-                    return Err(ActionError::unsupported(
-                        "Zapret-Mods download; still provided by the Python runtime",
-                    ));
-                }
-                let root = self.paths.mods_dir.join(mod_id);
-                std::fs::create_dir_all(&root)?;
-                let payload = root.join("payload.json");
-                if !payload.exists() {
-                    write_json_pretty(
-                        &payload,
-                        &json!({
-                            "rules": [format!("{mod_id}-rule")],
-                            "metadata": {"installed_from": source_url},
-                        }),
-                    )
-                    .map_err(|error| ActionError::new(error.to_string()))?;
-                }
-                let entry = json!({
-                    "id": mod_id,
-                    "version": string_field(&item, "version"),
-                    "path": path_string(&root),
-                    "name": string_field(&item, "name"),
-                    "author": string_field(&item, "author"),
-                    "description": string_field(&item, "description"),
-                    "source_url": source_url,
-                    "enabled": false,
-                    "source_type": "generic",
-                    "general_scripts": [],
-                    "emoji": emoji_for(mod_id),
-                    "installed_at": zen_core::time::utc_now().isoformat(),
-                });
-                items.push(entry);
-                (items.len() - 1, false)
-            }
+        let Some(index) = index else {
+            // Not installed yet: install (including a Zapret-Mods download) and
+            // enable it, which is what toggling an absent mod means.
+            self.install_mod(mod_id)?;
+            return Ok(());
         };
-
+        let was_enabled = items[index].get("enabled").is_some_and(python_truthy);
         if let Some(object) = items[index].as_object_mut() {
             object.insert("enabled".into(), json!(!was_enabled));
         }
