@@ -148,6 +148,34 @@ def normalize_ip(
     return _invoke("normalize_ip", (value,), fallback)
 
 
+def smart_normalize_domain(
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Домен для smart-маршрутизации (``smart_autoselect.normalize_domain``)."""
+    return _invoke("smart_normalize_domain", (str(value),), fallback)
+
+
+def smart_select_json(
+    scans_json: str,
+    domains_json: str,
+    cancelled: bool = False,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Решение умного автоподбора по матрице сканов как JSON.
+
+    ``None`` означает, что Rust-путь выключен, модуль не собран или вызов
+    упал: вызывающая сторона обязана использовать Python-реализацию.
+    """
+    return _invoke(
+        "smart_select_json",
+        (str(scans_json), str(domains_json), bool(cancelled)),
+        fallback,
+    )
+
+
 def subtract_port_ranges(
     value: str,
     excluded: str,

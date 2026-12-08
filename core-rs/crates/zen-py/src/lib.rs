@@ -20,6 +20,7 @@ use zen_core::lists;
 use zen_core::ports;
 use zen_core::runtime;
 use zen_core::settings;
+use zen_core::smart_select;
 use zen_core::strategy;
 use zen_core::{autotune, diagnostics, mods, tg_proxy, updates};
 use zen_supervisor::action_error_source;
@@ -242,6 +243,19 @@ fn tg_proxy_connect_links(host: &str, port: u16, secret: &str) -> Vec<String> {
 #[pyfunction]
 fn tg_proxy_normalize_secret(raw: &str) -> (String, Option<String>) {
     tg_proxy::normalize_secret(raw)
+}
+
+/// Normalize a user domain exactly like `smart_autoselect.normalize_domain`.
+#[pyfunction]
+fn smart_normalize_domain(value: &str) -> String {
+    smart_select::normalize_domain(value)
+}
+
+/// Run the smart auto-select algorithm over the JSON scan matrix.
+#[pyfunction]
+fn smart_select_json(scans_json: &str, domains_json: &str, cancelled: bool) -> PyResult<String> {
+    smart_select::select_smart_json(scans_json, domains_json, cancelled)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 /// Fold `(target, raw_status)` pairs into the diagnostics aggregate JSON.
@@ -568,6 +582,8 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(exclude_udp_ports, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_domain, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_ip, module)?)?;
+    module.add_function(wrap_pyfunction!(smart_normalize_domain, module)?)?;
+    module.add_function(wrap_pyfunction!(smart_select_json, module)?)?;
     module.add_function(wrap_pyfunction!(known_settings_keys, module)?)?;
     module.add_function(wrap_pyfunction!(default_settings_json, module)?)?;
     module.add_function(wrap_pyfunction!(settings_load_json, module)?)?;
@@ -614,6 +630,20 @@ mod tests {
     #[test]
     fn wrappers_expose_core_behaviour() {
         assert_eq!(core_version(), zen_core::CORE_VERSION);
+        assert_eq!(
+            smart_normalize_domain("HTTPS://A.Example.COM:443/x"),
+            "a.example.com"
+        );
+        let scans = r#"[
+            {"strategy_id":"base","order":0,"covered":["a.example","b.example"],"latencies":{},"status":"ok","error":""},
+            {"strategy_id":"rest","order":1,"covered":["c.example"],"latencies":{},"status":"ok","error":""}
+        ]"#;
+        let selection: Value = serde_json::from_str(
+            &smart_select_json(scans, r#"["a.example","b.example","c.example"]"#, false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(selection["base_strategy_id"], "base");
+        assert_eq!(selection["rules"][0]["strategy_id"], "rest");
         assert_eq!(
             normalize_domain("HTTPS://WWW.Example.COM/x"),
             "example.com".to_string()
@@ -726,7 +756,24 @@ mod tests {
             "deb",
         ))
         .unwrap();
-        assert_eq!(detected["method"], "linux_deb");
+        // The shared package markers take precedence over `env_format`, so a
+        // host with Zapret-Zen installed from a package reports that package
+        // instead of the synthetic `deb`. Keep the deterministic checks below
+        // for the classification itself.
+        let host_markers = ["linux_deb", "linux_rpm", "linux_aur"];
+        let shared = std::path::Path::new(zen_core::install::MARKER_DIR);
+        let host_packaged = shared.join(zen_core::install::AUR_MARKER_NAME).is_file()
+            || shared.join(zen_core::install::DEB_MARKER_NAME).is_file()
+            || shared.join(zen_core::install::RPM_MARKER_NAME).is_file();
+        let detected_method = detected["method"].as_str().unwrap_or_default();
+        if host_packaged {
+            assert!(
+                host_markers.contains(&detected_method),
+                "unexpected packaged method: {detected_method}"
+            );
+        } else {
+            assert_eq!(detected_method, "linux_deb");
+        }
         // The same classification path is used on Windows/macOS hosts, where
         // package-owner probes are unavailable.
         assert_eq!(

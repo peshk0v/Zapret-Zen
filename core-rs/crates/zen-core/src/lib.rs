@@ -22,6 +22,7 @@ pub mod qnum;
 pub mod runtime;
 pub mod service_rules;
 pub mod settings;
+pub mod smart_select;
 pub mod strategy;
 pub mod tg_proxy;
 pub mod updates;

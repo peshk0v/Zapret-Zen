@@ -10,11 +10,14 @@ in and writes the returned rules through
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 from urllib.parse import urlsplit
+
+from . import core_bridge
 
 __all__ = [
     "SmartRoute",
@@ -60,13 +63,8 @@ def _split_host(value: str) -> str:
     return host.rstrip(".")
 
 
-def normalize_domain(value: str) -> str:
-    """Lowercase registrable-looking host name, or "" when not routable.
-
-    Accepts URLs, ``host:port``, trailing dots, uppercase and punycode
-    (``xn--``) labels. Returns "" for empty input, IP literals (v4/v6),
-    underscore labels and anything that is not a syntactically valid DNS name.
-    """
+def _python_normalize_domain(value: str) -> str:
+    """Python-эталон нормализации (fallback и parity-тесты)."""
     if not isinstance(value, str):
         return ""
     host = _split_host(value)
@@ -89,6 +87,22 @@ def normalize_domain(value: str) -> str:
     if labels[-1].isdigit():
         return ""
     return host
+
+
+def normalize_domain(value: str) -> str:
+    """Lowercase registrable-looking host name, or "" when not routable.
+
+    Accepts URLs, ``host:port``, trailing dots, uppercase and punycode
+    (``xn--``) labels. Returns "" for empty input, IP literals (v4/v6),
+    underscore labels and anything that is not a syntactically valid DNS name.
+    The algorithm lives in Rust (``zen-core::smart_select``); the Python copy
+    remains only as a fallback until the cutover stage.
+    """
+    if isinstance(value, str) and core_bridge.enabled():
+        result = core_bridge.smart_normalize_domain(value)
+        if isinstance(result, str):
+            return result
+    return _python_normalize_domain(value)
 
 
 def is_routable_domain(value: str) -> bool:
@@ -177,7 +191,7 @@ def _dedupe_domains(values: Iterable[str]) -> list[str]:
     ordered: list[str] = []
     seen: set[str] = set()
     for raw in values:
-        domain = normalize_domain(raw)
+        domain = _python_normalize_domain(raw)
         if not domain or domain in seen:
             continue
         seen.add(domain)
@@ -200,7 +214,7 @@ def _normalize_scans(scans: Iterable[StrategyScan]) -> list[StrategyScan]:
             order = index
         covered = frozenset(
             domain
-            for domain in (normalize_domain(item) for item in scan.covered)
+            for domain in (_python_normalize_domain(item) for item in scan.covered)
             if domain
         )
         result.append(
@@ -216,6 +230,64 @@ def _normalize_scans(scans: Iterable[StrategyScan]) -> list[StrategyScan]:
     return result
 
 
+def _json_safe_latencies(values: Mapping[str, float]) -> dict[str, object]:
+    """Drop non-finite floats: JSON cannot represent NaN/Infinity for Rust."""
+    result: dict[str, object] = {}
+    for key, value in dict(values or {}).items():
+        if isinstance(value, float) and not math.isfinite(value):
+            continue
+        result[str(key)] = value
+    return result
+
+
+def _scans_payload(scans: Iterable[StrategyScan]) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for index, scan in enumerate(scans):
+        try:
+            order = int(scan.order)
+        except (TypeError, ValueError):
+            order = index
+        rows.append(
+            {
+                "strategy_id": str(scan.strategy_id),
+                "order": order,
+                "covered": [str(item) for item in scan.covered],
+                "latencies": _json_safe_latencies(scan.latencies),
+                "status": str(scan.status),
+                "error": str(scan.error or ""),
+            }
+        )
+    return rows
+
+
+def _selection_from_payload(
+    payload: Mapping[str, object], cancelled: bool
+) -> SmartSelection:
+    def _strings(value: object) -> tuple[str, ...]:
+        return tuple(str(item) for item in (value or ()))  # type: ignore[union-attr]
+
+    rules = tuple(
+        SmartRoute(
+            strategy_id=str(rule.get("strategy_id", "")),
+            domains=_strings(rule.get("domains")),
+            average_latency=rule.get("average_latency"),  # type: ignore[arg-type]
+        )
+        for rule in (payload.get("rules") or ())  # type: ignore[union-attr]
+        if isinstance(rule, dict)
+    )
+    base_id = payload.get("base_strategy_id")
+    return SmartSelection(
+        status=str(payload.get("status", "")),
+        cancelled=bool(payload.get("cancelled", cancelled)),
+        base_strategy_id=str(base_id) if base_id else None,
+        base_covered=_strings(payload.get("base_covered")),
+        rules=rules,
+        uncovered=_strings(payload.get("uncovered")),
+        scanned=_strings(payload.get("scanned")),
+        average_latency=payload.get("average_latency"),  # type: ignore[arg-type]
+    )
+
+
 def select_smart(
     scans: Iterable[StrategyScan],
     *,
@@ -223,6 +295,33 @@ def select_smart(
     cancelled: bool = False,
 ) -> SmartSelection:
     """Pick the base strategy and cover the rest with greedy routing rules."""
+    scan_list = list(scans)
+    domain_values = list(all_domains)
+    if core_bridge.enabled():
+        payload_json = core_bridge.smart_select_json(
+            json.dumps(_scans_payload(scan_list), ensure_ascii=False),
+            json.dumps([str(item) for item in domain_values], ensure_ascii=False),
+            bool(cancelled),
+        )
+        if isinstance(payload_json, str):
+            try:
+                payload = json.loads(payload_json)
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict):
+                return _selection_from_payload(payload, cancelled)
+    return _python_select_smart(
+        scan_list, all_domains=domain_values, cancelled=cancelled
+    )
+
+
+def _python_select_smart(
+    scans: Iterable[StrategyScan],
+    *,
+    all_domains: Iterable[str],
+    cancelled: bool = False,
+) -> SmartSelection:
+    """Python reference implementation, kept until the cutover stage."""
     domains = _dedupe_domains(all_domains)
     domain_set = set(domains)
     normalized = _normalize_scans(scans)
