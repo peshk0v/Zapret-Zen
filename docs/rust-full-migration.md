@@ -293,7 +293,10 @@ silent_update_mods, shutdown
   `ensure_quic_firewall_state`, `add_collection_values`,
   `remove_collection_value`, `reset_user_overrides`, `apply_system_hosts`,
   `load_system_hosts`, `toggle_component_autostart`, `load_startup_snapshot`,
-  `rebuild_merge_runtime`, `write_file_text`.
+  `rebuild_merge_runtime`, `write_file_text`, `apply_settings`.
+- `apply_settings` переносит обновление настроек, перезапуск zapret/tg-ws-proxy,
+  QUIC и rebuild runtime. Смена DNS-настроек при запущенном `dns-manager`
+  возвращает явную ошибку: DNS-менеджер ещё не перенесён.
 - `load_startup_snapshot` теперь отдаёт mods-payload: авторегистрация модов с
   диска, нормализованный индекс из `cache/mods_index.json` и
   `pending_mod_welcome`. Остальные действия модов/обновлений (установка,

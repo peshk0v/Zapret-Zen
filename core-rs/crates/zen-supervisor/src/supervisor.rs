@@ -27,7 +27,7 @@ use zen_core::paths::AppPaths;
 use zen_core::qnum::{self, QnumAllocator};
 use zen_core::runtime::{self, PrepareSelection};
 use zen_core::service_rules;
-use zen_core::settings::{DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
+use zen_core::settings::{AppSettings, DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
 use zen_core::tg_proxy::{self, TG_WS_PROXY_BINARY, TgProxyOptions};
 use zen_platform::net::is_port_listening;
 use zen_platform::{
@@ -205,6 +205,119 @@ impl Supervisor {
                 "elevated": self.platform.is_elevated(),
             },
         })
+    }
+
+    /// `backend_worker._handle_apply_settings`: merge the payload into the
+    /// settings store, then stop/restart what the change affects.
+    ///
+    /// The DNS manager is still a Python/Windows component; a DNS change while
+    /// it runs is refused explicitly instead of leaving it stale.
+    pub fn apply_settings(&mut self, payload: &Value) -> Result<Value, ActionError> {
+        let client_revision = payload
+            .get("client_revision")
+            .and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+            })
+            .unwrap_or(0);
+        let before = self.settings.get().clone();
+        let mut values = self.settings.values().clone();
+        if let Some(object) = payload.as_object() {
+            for (key, value) in object {
+                if key != "client_revision" {
+                    values.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let mut next = AppSettings::from_values(&values);
+        next.normalize();
+        let zapret_changed = (
+            &before.zapret_ipset_mode,
+            &before.zapret_game_filter_mode,
+            &before.zapret_udp_exclude_ports,
+            &before.selected_zapret_general,
+            &before.youtube_ws_mode,
+        ) != (
+            &next.zapret_ipset_mode,
+            &next.zapret_game_filter_mode,
+            &next.zapret_udp_exclude_ports,
+            &next.selected_zapret_general,
+            &next.youtube_ws_mode,
+        );
+        let tg_changed = (
+            &before.tg_proxy_host,
+            before.tg_proxy_port,
+            &before.tg_proxy_secret,
+            &before.tg_proxy_dc_ip,
+            before.tg_proxy_cfproxy_enabled,
+            before.tg_proxy_cfproxy_priority,
+            &before.tg_proxy_cfproxy_domain,
+            &before.tg_proxy_fake_tls_domain,
+            before.tg_proxy_buf_kb,
+            before.tg_proxy_pool_size,
+        ) != (
+            &next.tg_proxy_host,
+            next.tg_proxy_port,
+            &next.tg_proxy_secret,
+            &next.tg_proxy_dc_ip,
+            next.tg_proxy_cfproxy_enabled,
+            next.tg_proxy_cfproxy_priority,
+            &next.tg_proxy_cfproxy_domain,
+            &next.tg_proxy_fake_tls_domain,
+            next.tg_proxy_buf_kb,
+            next.tg_proxy_pool_size,
+        );
+        let dns_changed = (
+            &before.selected_dns_preset,
+            before.dns_custom_server,
+            &before.dns_custom_doh,
+        ) != (
+            &next.selected_dns_preset,
+            next.dns_custom_server,
+            &next.dns_custom_doh,
+        );
+        let dns_running = self.state(DNS_MANAGER).is_running();
+        if dns_changed && dns_running {
+            return Err(ActionError::new(
+                "DNS settings changed while dns-manager is running; the Rust supervisor cannot restart the DNS manager yet",
+            ));
+        }
+
+        let zapret_was_running = self.state(ZAPRET).is_running();
+        let tg_was_running = self.state(TG_WS_PROXY).is_running();
+        if zapret_changed && zapret_was_running {
+            self.stop(ZAPRET)?;
+        }
+
+        let theme_changed = before.theme != next.theme;
+        let language_changed = before.language != next.language;
+        let autostart_changed = before.autostart_windows != next.autostart_windows;
+        let quic_changed = before.zapret_block_quic != next.zapret_block_quic;
+        let quic_after = next.zapret_block_quic;
+        self.settings.update(|settings| *settings = next)?;
+
+        if tg_changed && tg_was_running {
+            let _ = self.stop(TG_WS_PROXY);
+            let _ = self.start(TG_WS_PROXY);
+        }
+        let mut zapret_restarted = false;
+        if zapret_changed {
+            self.rebuild_runtime()?;
+            if zapret_was_running {
+                zapret_restarted = self.start(ZAPRET)?.is_running();
+            }
+        }
+        if quic_changed {
+            self.set_quic_blocked(quic_after);
+        }
+        let mut snapshot = self.snapshot();
+        snapshot["theme_changed"] = json!(theme_changed);
+        snapshot["language_changed"] = json!(language_changed);
+        snapshot["autostart_changed"] = json!(autostart_changed);
+        snapshot["client_revision"] = json!(client_revision);
+        snapshot["zapret_restarted"] = json!(zapret_restarted);
+        Ok(snapshot)
     }
 
     /// Rebuild the visible runtime without launching the engine

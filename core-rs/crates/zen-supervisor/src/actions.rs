@@ -350,6 +350,9 @@ impl Registry {
             snapshot["zapret_restarted"] = json!(restarted);
             Ok(snapshot)
         });
+        handlers.insert("apply_settings", |supervisor, payload, _| {
+            supervisor.apply_settings(&payload)
+        });
         handlers.insert("set_youtube_ws_mode", |supervisor, payload, _| {
             let requested = payload
                 .get("mode")
@@ -844,6 +847,48 @@ mod tests {
         assert_eq!(
             supervisor.settings.get().selected_zapret_general,
             "base|general.bat"
+        );
+    }
+
+    #[test]
+    fn apply_settings_updates_flags_and_ignores_unknown_keys() {
+        let mut supervisor = supervisor("apply-settings");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "apply_settings",
+            json!({
+                "theme": "dark",
+                "language": "ru",
+                "autostart_windows": true,
+                "client_revision": 7,
+                "unknown_key": "ignored",
+            }),
+        );
+        assert_eq!(payload["theme_changed"], true);
+        assert_eq!(payload["language_changed"], true);
+        assert_eq!(payload["autostart_changed"], true);
+        assert_eq!(payload["client_revision"], 7);
+        assert_eq!(payload["zapret_restarted"], false);
+        assert_eq!(supervisor.settings.get().theme, "dark");
+        assert_eq!(supervisor.settings.get().language, "ru");
+        assert!(supervisor.settings.get().autostart_windows);
+        assert!(!supervisor.settings.values().contains_key("unknown_key"));
+    }
+
+    #[test]
+    fn apply_settings_rebuilds_after_a_zapret_change() {
+        let (mut supervisor, _fake) = supervisor_with_runtime("apply-zapret");
+        let payload = dispatch_action(
+            &mut supervisor,
+            "apply_settings",
+            json!({"zapret_ipset_mode": "any", "client_revision": 2}),
+        );
+        assert_eq!(payload["zapret_restarted"], false);
+        assert_eq!(supervisor.settings.get().zapret_ipset_mode, "any");
+        assert_eq!(payload["client_revision"], 2);
+        assert!(
+            supervisor.paths.merged_runtime_dir.join("zapret").is_dir(),
+            "apply_settings must rebuild the visible runtime"
         );
     }
 
