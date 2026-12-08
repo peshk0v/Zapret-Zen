@@ -28,6 +28,7 @@ identity, and anything else is dropped with a warning.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
@@ -37,6 +38,7 @@ from zapret_zen.domain.routing import (
     normalize_hosts,
     normalize_rules,
 )
+from zapret_zen.services import core_bridge
 
 CAPTURE_PREFIXES: tuple[str, ...] = (
     "--wf-tcp-out=",
@@ -524,6 +526,59 @@ def _route_profiles(
     return result
 
 
+def _rust_rules_payload(rules: Any) -> Any:
+    """Serializable rule list for the Rust composer."""
+    normalized = normalize_rules(rules)
+    if not normalized:
+        return []
+    return [rule.to_mapping() for rule in normalized]
+
+
+def _compose_via_rust(
+    base: Sequence[str], rules: Any, strategies: Mapping[str, Sequence[str]]
+) -> ComposeResult | None:
+    if not core_bridge.enabled():
+        return None
+    payload = core_bridge.compose_routing(
+        list(base), _rust_rules_payload(rules), dict(strategies)
+    )
+    if not isinstance(payload, str):
+        return None
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("argv"), list):
+        return None
+
+    def _issues(key: str) -> list[RoutingIssue]:
+        result: list[RoutingIssue] = []
+        for item in data.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                index = int(item.get("index", -1))
+            except (TypeError, ValueError):
+                index = -1
+            result.append(
+                RoutingIssue(
+                    rule_id=str(item.get("rule_id", "")),
+                    code=str(item.get("code", "")),
+                    message=str(item.get("message", "")),
+                    level=str(item.get("level", "error")),
+                    index=index,
+                )
+            )
+        return result
+
+    return ComposeResult(
+        argv=[str(item) for item in data["argv"]],
+        applied=[str(item) for item in (data.get("applied") or [])],
+        skipped=_issues("skipped"),
+        warnings=_issues("warnings"),
+    )
+
+
 def compose_with_report(
     base_argv: Sequence[str],
     rules: Any,
@@ -532,6 +587,9 @@ def compose_with_report(
     """Compose base argv and routing rules, explaining every skipped rule."""
     base = [str(arg) for arg in base_argv]
     available: Mapping[str, Sequence[str]] = strategies or {}
+    native = _compose_via_rust(base, rules, available)
+    if native is not None:
+        return native
     normalized = normalize_rules(rules)
     issues = validate_rules(normalized, available)
     errors = {issue.index for issue in issues if issue.level == "error"}

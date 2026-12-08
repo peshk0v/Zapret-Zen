@@ -217,6 +217,28 @@ def probe_youtube_ws(
     return _invoke("probe_youtube_ws", (str(url),), fallback)
 
 
+def compose_routing(
+    base_argv: list[str],
+    rules: Any,
+    strategies: Mapping[str, Any],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Собрать argv с маршрутами (``strategy_composer.compose_with_report``)."""
+    return _invoke(
+        "compose_routing_json",
+        (
+            json.dumps([str(item) for item in base_argv], ensure_ascii=False),
+            json.dumps(rules, ensure_ascii=False),
+            json.dumps(
+                {str(key): [str(item) for item in value] for key, value in dict(strategies).items()},
+                ensure_ascii=False,
+            ),
+        ),
+        fallback,
+    )
+
+
 def subtract_port_ranges(
     value: str,
     excluded: str,

@@ -18,6 +18,7 @@ use zen_core::command as command_compiler;
 use zen_core::install::{self, InstallMethod, TargetArch};
 use zen_core::lists;
 use zen_core::ports;
+use zen_core::routing;
 use zen_core::runtime;
 use zen_core::settings;
 use zen_core::smart_select;
@@ -250,6 +251,17 @@ fn tg_proxy_normalize_secret(raw: &str) -> (String, Option<String>) {
 #[pyfunction]
 fn smart_normalize_domain(value: &str) -> String {
     smart_select::normalize_domain(value)
+}
+
+/// Compose routing profiles into the base argv (`strategy_composer`).
+#[pyfunction]
+fn compose_routing_json(
+    base_json: &str,
+    rules_json: &str,
+    strategies_json: &str,
+) -> PyResult<String> {
+    routing::compose_json(base_json, rules_json, strategies_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 /// Run the smart auto-select algorithm over the JSON scan matrix.
@@ -610,6 +622,7 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize_ip, module)?)?;
     module.add_function(wrap_pyfunction!(smart_normalize_domain, module)?)?;
     module.add_function(wrap_pyfunction!(smart_select_json, module)?)?;
+    module.add_function(wrap_pyfunction!(compose_routing_json, module)?)?;
     module.add_function(wrap_pyfunction!(known_settings_keys, module)?)?;
     module.add_function(wrap_pyfunction!(default_settings_json, module)?)?;
     module.add_function(wrap_pyfunction!(settings_load_json, module)?)?;
@@ -673,6 +686,14 @@ mod tests {
         .unwrap();
         assert_eq!(selection["base_strategy_id"], "base");
         assert_eq!(selection["rules"][0]["strategy_id"], "rest");
+        let routed = compose_routing_json(
+            r#"["--filter-tcp=443","--name=base"]"#,
+            r#"[{"id":"r","hostlist":["a.example"],"strategy_id":"s"}]"#,
+            r#"{"s":["--filter-tcp=443","--name=s"]}"#,
+        )
+        .unwrap();
+        let routed: Value = serde_json::from_str(&routed).unwrap();
+        assert_eq!(routed["applied"], serde_json::json!(["r"]));
         assert_eq!(parse_ping_latency("time<1ms"), Some(0.5));
         let target: Value =
             serde_json::from_str(&probe_target_json(r#"{"type":"url","url":""}"#).unwrap())

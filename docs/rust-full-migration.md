@@ -27,7 +27,8 @@ i18n, обработка событий, вызовы моста). Любая б
 | Этап 3: `select_general`, runtime toggles, youtube ws | готово | `add489e` |
 | Этап 3: коллекции и system hosts | готово | `e6e118e` |
 | Этап 4: Rust-helper `zen-privileged` | готово | `be80dca` |
-| Этап 6: mods payload, `load_startup_snapshot`, `rebuild_merge_runtime`, `write_file_text` | готово | этот коммит |
+| Этап 6: mods payload, `load_startup_snapshot`, `rebuild_merge_runtime`, `write_file_text` | готово | `263dae3` |
+| Routing composer в `zen-core` + применение в `start_zapret` | готово | этот коммит |
 | Этапы 3 (остальные действия), 6 (моды/обновления целиком), 7 | **не завершены** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
@@ -294,6 +295,12 @@ silent_update_mods, shutdown
   `remove_collection_value`, `reset_user_overrides`, `apply_system_hosts`,
   `load_system_hosts`, `toggle_component_autostart`, `load_startup_snapshot`,
   `rebuild_merge_runtime`, `write_file_text`, `apply_settings`.
+- `zen-core::routing` — полный порт `domain/routing.py` и
+  `strategy_composer.py` (`normalize_rules`, `validate_rules`,
+  `compose_with_report`, `strategy_sections`), экспорт
+  `compose_routing_json`; `strategy_composer` делегирует. `start_zapret`
+  собирает маршруты до базовых профилей, объединяет capture-порты и уважает
+  `diagnostic_override`.
 - `apply_settings` переносит обновление настроек, перезапуск zapret/tg-ws-proxy,
   QUIC и rebuild runtime. Смена DNS-настроек при запущенном `dns-manager`
   возвращает явную ошибку: DNS-менеджер ещё не перенесён.

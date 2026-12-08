@@ -25,6 +25,7 @@ use zen_core::dialect::{self, Dialect, DialectOptions};
 use zen_core::jsonio::{python_str, python_truthy, read_json_value};
 use zen_core::paths::AppPaths;
 use zen_core::qnum::{self, QnumAllocator};
+use zen_core::routing;
 use zen_core::runtime::{self, PrepareSelection};
 use zen_core::service_rules;
 use zen_core::settings::{AppSettings, DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
@@ -99,6 +100,7 @@ pub struct Supervisor {
     current_zapret_runtime: Option<PathBuf>,
     app_started_services: HashSet<String>,
     tg_proxy_readiness: TgProxyReadiness,
+    diagnostic_override: bool,
 }
 
 impl Supervisor {
@@ -124,6 +126,7 @@ impl Supervisor {
             current_zapret_runtime: None,
             app_started_services: HashSet::new(),
             tg_proxy_readiness: TgProxyReadiness::default(),
+            diagnostic_override: false,
         })
     }
 
@@ -628,6 +631,12 @@ impl Supervisor {
         Ok(())
     }
 
+    /// `_diagnostic_runtime_override`: diagnostics compare clean strategies and
+    /// never apply the stored routes.
+    pub fn set_diagnostic_override(&mut self, enabled: bool) {
+        self.diagnostic_override = enabled;
+    }
+
     /// Stop zapret if it runs, then start it again (`_restart_zapret_if_running`).
     pub fn restart_zapret_if_running(&mut self) -> Result<bool, ActionError> {
         let was_running = self.state(ZAPRET).is_running();
@@ -1033,7 +1042,7 @@ impl Supervisor {
             game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
             ..CommandOptions::default()
         };
-        let command_plan =
+        let mut command_plan =
             match command::compile(&self.paths, &settings_json, &option.name, dialect, &options) {
                 Ok(plan) => plan,
                 Err(error) => {
@@ -1044,6 +1053,24 @@ impl Supervisor {
                     ));
                 }
             };
+        if !self.diagnostic_override {
+            if let Err(error) = self.compose_routing(
+                &mut command_plan,
+                dialect,
+                &settings_json,
+                &bin_dir,
+                &active_root,
+                options.lists_dir.as_deref(),
+                &active_root.join("lua"),
+                settings,
+            ) {
+                return Ok(self.fail_zapret_start(
+                    component_id,
+                    Some(&active_root),
+                    error.to_string(),
+                ));
+            }
+        }
         let qnum = if dialect == Dialect::Linux {
             let mut used = Vec::new();
             for candidate in qnum::DEFAULT_QNUM..=qnum::LAST_QNUM {
@@ -1206,6 +1233,113 @@ impl Supervisor {
         let state = ComponentState::running(component_id, handle.pid);
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
+    }
+
+    /// Compose the stored `routing_rules` into the base command and merge every
+    /// route's capture plan (Python `_apply_routing_rules` + `_routing_strategies`).
+    #[allow(clippy::too_many_arguments)]
+    fn compose_routing(
+        &self,
+        command_plan: &mut command::CommandPlan,
+        dialect: Dialect,
+        settings_json: &str,
+        bin_dir: &Path,
+        active_root: &Path,
+        lists_dir: Option<&Path>,
+        lua_dir: &Path,
+        settings: &AppSettings,
+    ) -> Result<(), ActionError> {
+        let rules = settings.routing_rules.clone();
+        if rules.is_empty() {
+            return Ok(());
+        }
+        let normalized = routing::normalize_rules(&serde_json::Value::Array(rules.clone()));
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        let options_by_id: HashMap<String, PathBuf> = self
+            .general_options()
+            .into_iter()
+            .map(|option| (option.id, option.path))
+            .collect();
+        let mut strategies: HashMap<String, Vec<String>> = HashMap::new();
+        let mut route_plans: Vec<command::CommandPlan> = Vec::new();
+        for rule in &normalized {
+            if !rule.enabled || rule.strategy_id.is_empty() {
+                continue;
+            }
+            if strategies.contains_key(&rule.strategy_id) {
+                continue;
+            }
+            let Some(script) = options_by_id.get(&rule.strategy_id) else {
+                continue;
+            };
+            if !script.is_file() {
+                continue;
+            }
+            let route_options = CommandOptions {
+                script_path: Some(script.clone()),
+                bin_dir: Some(bin_dir.to_path_buf()),
+                lists_dir: lists_dir.map(Path::to_path_buf),
+                lua_dir: Some(lua_dir.to_path_buf()),
+                include_service_extensions: Some(false),
+                apply_vpn_priority: Some(false),
+                youtube_ws_mode: Some(settings.youtube_ws_mode.clone()),
+                game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
+                ..CommandOptions::default()
+            };
+            let name = script
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            match command::compile(&self.paths, settings_json, name, dialect, &route_options) {
+                Ok(plan) => {
+                    strategies.insert(rule.strategy_id.clone(), plan.argv.clone());
+                    route_plans.push(plan);
+                }
+                Err(error) => {
+                    self.log_routing(&format!(
+                        "route strategy {} failed to compile: {error}",
+                        rule.strategy_id
+                    ));
+                }
+            }
+        }
+        if strategies.is_empty() {
+            return Ok(());
+        }
+        let base_argv = command_plan.argv.clone();
+        let composed =
+            routing::compose_with_report(&base_argv, &serde_json::Value::Array(rules), &strategies);
+        for issue in composed.warnings.iter().chain(composed.skipped.iter()) {
+            self.log_routing(&format!(
+                "{} [{}] {}: {}",
+                issue.rule_id, issue.code, issue.level, issue.message
+            ));
+        }
+        if composed.applied.is_empty() {
+            return Ok(());
+        }
+        command_plan.argv = composed.argv;
+        for plan in route_plans {
+            merge_capture(&mut command_plan.capture, &plan.capture);
+        }
+        let _ = active_root;
+        Ok(())
+    }
+
+    fn log_routing(&self, message: &str) {
+        let path = self.paths.logs_dir.join("routing.log");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{message}");
+        }
     }
 
     fn fail_zapret_start(
@@ -1807,6 +1941,26 @@ fn path_mentions_runtime(image_path: &str, runtime_root: &Path) -> bool {
     raw.contains(&runtime.to_string_lossy().to_ascii_lowercase())
 }
 
+fn merge_capture(target: &mut command::CapturePlan, source: &command::CapturePlan) {
+    for (destination, values) in [
+        (&mut target.tcp_out, &source.tcp_out),
+        (&mut target.udp_out, &source.udp_out),
+        (&mut target.tcp_in, &source.tcp_in),
+        (&mut target.udp_in, &source.udp_in),
+    ] {
+        for range in values {
+            if !destination.contains(range) {
+                destination.push(*range);
+            }
+        }
+    }
+    for raw in &source.raw_parts {
+        if !target.raw_parts.contains(raw) {
+            target.raw_parts.push(raw.clone());
+        }
+    }
+}
+
 fn string_field(item: &Value, key: &str) -> String {
     item.get(key).map(python_str).unwrap_or_default()
 }
@@ -2108,6 +2262,91 @@ mod tests {
         assert_eq!(stopped.status, STATUS_STOPPED);
         assert!(fake.state.captures.lock().unwrap().is_empty());
         assert!(fake.state.capture_teardowns.load(Ordering::SeqCst) >= 2);
+    }
+
+    fn routing_supervisor(tag: &str) -> (Supervisor, FakePlatform) {
+        let (mut supervisor, fake) = supervisor_linux(tag);
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        queue_log_on_spawn(&fake, &supervisor);
+        let runtime = supervisor
+            .paths
+            .zapret_runtime(zen_core::paths::LINUX_RUNTIME_PACK);
+        std::fs::write(
+            runtime.join("general.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80,443 --filter-tcp=443 --name=base\n",
+        )
+        .unwrap();
+        std::fs::write(
+            runtime.join("zapret-zen-youtube.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80,443,8443 --filter-tcp=443 --hostlist=list-google.txt --name=youtube\n",
+        )
+        .unwrap();
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.routing_rules = vec![json!({
+                    "id": "yt",
+                    "enabled": true,
+                    "hostlist": ["googlevideo.com"],
+                    "strategy_id": "base|zapret-zen-youtube.bat",
+                    "sections": [],
+                })];
+            })
+            .unwrap();
+        (supervisor, fake)
+    }
+
+    #[test]
+    fn linux_start_applies_routing_profiles_before_the_base() {
+        let (mut supervisor, fake) = routing_supervisor("linux-routing");
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+
+        let spawned = fake.state.spawned.lock().unwrap();
+        let args = &spawned[0].args;
+        let route = args
+            .iter()
+            .position(|argument| argument == "--name=routing:yt")
+            .expect("route profile");
+        let base = args
+            .iter()
+            .position(|argument| argument.starts_with("--name=") && argument != "--name=routing:yt")
+            .expect("base profile");
+        assert!(route < base, "route must come before the base profile");
+        assert!(
+            args.iter()
+                .any(|argument| argument == "--hostlist-domains=googlevideo.com")
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|argument| argument.starts_with("--hostlist=list-")),
+            "include lists of the route strategy must be replaced: {args:?}"
+        );
+        assert!(args.iter().any(|argument| argument == "--new"));
+        drop(spawned);
+
+        let captures = fake.state.captures.lock().unwrap();
+        assert!(
+            captures[0].plan.tcp_out.contains(&(8443, 8443)),
+            "route capture ports must be queued: {:?}",
+            captures[0].plan.tcp_out
+        );
+    }
+
+    #[test]
+    fn diagnostic_override_skips_routing_profiles() {
+        let (mut supervisor, fake) = routing_supervisor("linux-routing-diagnostic");
+        supervisor.set_diagnostic_override(true);
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert!(
+            !spawned[0]
+                .args
+                .iter()
+                .any(|argument| argument.starts_with("--name=routing:"))
+        );
     }
 
     #[test]

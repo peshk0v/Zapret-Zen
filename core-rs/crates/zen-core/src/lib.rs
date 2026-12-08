@@ -19,6 +19,7 @@ pub mod mods;
 pub mod paths;
 pub mod ports;
 pub mod qnum;
+pub mod routing;
 pub mod runtime;
 pub mod service_rules;
 pub mod settings;
