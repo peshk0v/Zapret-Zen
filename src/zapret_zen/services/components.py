@@ -22,6 +22,7 @@ from typing import Any, Callable
 from zapret_zen.domain import ComponentDefinition, ComponentState
 from zapret_zen.runtime_env import is_packaged_runtime
 from zapret_zen.services import core_bridge
+from zapret_zen.services import engine_args
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.services import privileged_daemon
 from zapret_zen.services.tg_supervisor import TgProxySupervisor, TgProxySupervisorError
@@ -695,7 +696,9 @@ class ProcessManager:
                 self._states[component_id] = state
                 self.logging.log("error", "Zapret command parse failed", script=str(active_script))
                 return state
-            process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
+            process, engine_pid = self._spawn_zapret_engine(
+                zapret2_command, bin_dir, args_root=active_root
+            )
             if process is not None:
                 self._processes[component_id] = process
             # Linux: nfqws2 уже запущен воркером, ждём привязку к NFQUEUE.
@@ -852,7 +855,9 @@ class ProcessManager:
                 )
                 self._states[component_id] = state
                 return state
-            process, engine_pid = self._spawn_zapret_engine(zapret2_command, bin_dir)
+            process, engine_pid = self._spawn_zapret_engine(
+                zapret2_command, bin_dir, args_root=active_root
+            )
             if process is not None:
                 self._processes[component_id] = process
             attempts = 10 if platform.IS_WINDOWS else 40
@@ -904,12 +909,28 @@ class ProcessManager:
         self._states[component_id] = state
         return state
 
-    def _spawn_zapret_engine(self, command: list[str], bin_dir: Path):
-        """Запустить nfqws2 через единый воркер или напрямую (fallback)."""
+    def _spawn_zapret_engine(self, command: list[str], bin_dir: Path, *, args_root: Path | None = None):
+        """Запустить nfqws2 через единый воркер или напрямую (fallback).
+
+        ``args_root`` включает запуск через ``active_root/command.args``:
+        составная команда маршрутизации не помещается в лимит Windows, поэтому
+        движок получает ``[exe, "@<file>"]``. ``--qnum`` и порты при этом
+        остаются в файле, а на Linux порты всё равно передаются helper-у явно.
+        """
         command = self._ensure_engine_qnum(command)
         if platform.IS_LINUX:
             if not self._linux_capture_tcp and not self._linux_capture_udp:
                 self._capture_from_engine_args(command)
+        if args_root is not None:
+            launch, args_path = engine_args.launch_via_file(command, Path(args_root))
+            self.logging.log(
+                "info",
+                "Zapret engine command written to file",
+                path=str(args_path),
+                args=len(command) - 1,
+            )
+            command = launch
+        if platform.IS_LINUX:
             try:
                 reply = privileged_daemon.start_engine(
                     command,
