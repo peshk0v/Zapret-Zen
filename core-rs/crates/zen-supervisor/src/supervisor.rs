@@ -31,6 +31,7 @@ use zen_core::runtime::{self, PrepareSelection};
 use zen_core::service_rules;
 use zen_core::settings::{AppSettings, DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
 use zen_core::tg_proxy::{self, TG_WS_PROXY_BINARY, TgProxyOptions};
+use zen_platform::http::HttpClient;
 use zen_platform::net::is_port_listening;
 use zen_platform::probe::{self, ProbeRunner, SystemRunner};
 use zen_platform::{
@@ -373,6 +374,141 @@ impl Supervisor {
         self.materialize_visible_runtime(&active_root)?;
         self.current_zapret_runtime = Some(active_root);
         Ok(())
+    }
+
+    /// `StorageManager._detect_tgws_version`.
+    pub fn detect_tgws_version(&self) -> String {
+        let root = self.paths.runtime_dir.join("tg-ws-proxy");
+        if let Some(text) = read_text_lossy(&root.join("proxy").join("__init__.py")) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with("__version__") && line.contains('=') {
+                    let value = line
+                        .split_once('=')
+                        .map(|(_, value)| value)
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'');
+                    if !value.is_empty() {
+                        return value.to_string();
+                    }
+                }
+            }
+        }
+        if let Some(text) = read_text_lossy(&root.join("pyproject.toml")) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with("version") && line.contains('=') {
+                    let value = line
+                        .split_once('=')
+                        .map(|(_, value)| value)
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'');
+                    if !value.is_empty() {
+                        return value.to_string();
+                    }
+                }
+            }
+        }
+        "unknown".to_string()
+    }
+
+    /// `StorageManager._detect_zapret_version`.
+    pub fn detect_zapret_version(&self) -> String {
+        let root = self
+            .paths
+            .zapret_runtime(self.platform.capabilities().runtime_pack);
+        if let Some(text) = read_text_lossy(&root.join("service.bat")) {
+            for line in text.lines() {
+                if !line.contains("LOCAL_VERSION") {
+                    continue;
+                }
+                let value = line
+                    .split_once('=')
+                    .map(|(_, value)| value)
+                    .unwrap_or("")
+                    .replace("set", "")
+                    .replace("LOCAL_VERSION", "")
+                    .replace('=', "")
+                    .trim()
+                    .trim_matches('"')
+                    .to_string();
+                if !value.is_empty() {
+                    return value;
+                }
+            }
+        }
+        if let Some(text) = read_text_lossy(&root.join(".service").join("version.txt")) {
+            let value = text.trim().trim_start_matches('v').to_string();
+            if !value.is_empty() {
+                return value;
+            }
+        }
+        "unknown".to_string()
+    }
+
+    fn fetch_latest_release_version(repository: &str) -> Option<String> {
+        let client = HttpClient::system().ok()?;
+        let payload = client
+            .get_json(&format!(
+                "https://api.github.com/repos/{repository}/releases/latest"
+            ))
+            .ok()?;
+        let raw = payload
+            .get("tag_name")
+            .or_else(|| payload.get("name"))
+            .map(python_str)
+            .unwrap_or_default();
+        let version = raw.trim().trim_start_matches('v').to_string();
+        (!version.is_empty()).then_some(version)
+    }
+
+    /// `ProcessManager.check_component_updates` (network failures are skipped,
+    /// exactly like Python).
+    pub fn check_component_updates(&self) -> Value {
+        let mut updates = serde_json::Map::new();
+        if self.platform.name() != "linux" {
+            if let Some(latest) =
+                Self::fetch_latest_release_version("Flowseal/zapret-discord-youtube")
+            {
+                let current = self.detect_zapret_version();
+                if !latest.is_empty()
+                    && current != "unknown"
+                    && !current.is_empty()
+                    && latest != current
+                {
+                    updates.insert(
+                        "zapret".into(),
+                        json!({
+                            "latest_version": latest,
+                            "current_version": current,
+                            "component_name": "Zapret",
+                        }),
+                    );
+                }
+            }
+        }
+        if let Some(latest) = Self::fetch_latest_release_version("Flowseal/tg-ws-proxy") {
+            let current = self.detect_tgws_version();
+            if !latest.is_empty()
+                && current != "unknown"
+                && !current.is_empty()
+                && latest != current
+            {
+                updates.insert(
+                    "tg_ws_proxy".into(),
+                    json!({
+                        "latest_version": latest,
+                        "current_version": current,
+                        "component_name": "TG WS Proxy",
+                    }),
+                );
+            }
+        }
+        Value::Object(updates)
     }
 
     /// `MergeEngine.rebuild`: merge enabled mod payloads over `base_config.json`
@@ -2959,6 +3095,20 @@ mod tests {
         assert!(!log_has_queue_binding(&path, offset));
         assert!(recent_log_error(&path).is_empty());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn component_versions_are_detected_from_the_runtime() {
+        let paths = temp_paths("versions");
+        let pack = paths.base_zapret_runtime();
+        std::fs::create_dir_all(pack.join(".service")).unwrap();
+        std::fs::write(pack.join("service.bat"), "set LOCAL_VERSION=1.9.7\r\n").unwrap();
+        let tg = paths.runtime_dir.join("tg-ws-proxy").join("proxy");
+        std::fs::create_dir_all(&tg).unwrap();
+        std::fs::write(tg.join("__init__.py"), "__version__ = \"2.4.0\"\n").unwrap();
+        let supervisor = Supervisor::with_platform(paths, Box::new(FakePlatform::new())).unwrap();
+        assert_eq!(supervisor.detect_zapret_version(), "1.9.7");
+        assert_eq!(supervisor.detect_tgws_version(), "2.4.0");
     }
 
     #[test]

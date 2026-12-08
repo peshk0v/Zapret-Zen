@@ -34,7 +34,8 @@ i18n, обработка событий, вызовы моста). Любая б
 | `MergeEngine.rebuild` + UTC-хелперы в `zen-core` | готово | этот коммит |
 | `load_files_payload` (записи файлов/генералов/hosts) | готово | этот коммит |
 | Редактор модов, create/update/remove/move/emoji/toggle (локальные) | готово | `2a07906` |
-| `set_tg_proxy_tuning_done` | готово | этот коммит |
+| `set_tg_proxy_tuning_done` | готово | `c66cdaf` |
+| HTTP-слой `zen-platform::http` + `check_component_updates` | готово | этот коммит |
 | Этапы 3 (install/import/updates/tg-tuning), 6 (моды/обновления целиком), 7 | **не завершены** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на

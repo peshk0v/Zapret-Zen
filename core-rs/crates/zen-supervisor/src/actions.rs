@@ -903,6 +903,9 @@ impl Registry {
                 supervisor.files_payload(mode_index, &collection_id, &file_filter)?;
             Ok(json!({"files_payload": files_payload}))
         });
+        handlers.insert("check_component_updates", |supervisor, _, _| {
+            Ok(json!({"updates": supervisor.check_component_updates()}))
+        });
         handlers.insert("set_tg_proxy_tuning_done", |supervisor, payload, _| {
             let done = payload
                 .get("done")
