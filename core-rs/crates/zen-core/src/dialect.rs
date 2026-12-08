@@ -410,14 +410,18 @@ mod tests {
         let linux = translate(input, Dialect::Linux, &options());
         assert_eq!(linux.argv[0], "--qnum=200");
         assert!(!linux.argv.iter().any(|arg| arg.starts_with("--wf-")));
-        assert!(linux
-            .argv
-            .iter()
-            .any(|arg| arg == "--lua-desync=nz_first2:syn:far=35:scale=1"));
-        assert!(linux
-            .argv
-            .iter()
-            .any(|arg| arg == "--ipset-ip=74.125.0.0/16,173.194.0.0/16"));
+        assert!(
+            linux
+                .argv
+                .iter()
+                .any(|arg| arg == "--lua-desync=nz_first2:syn:far=35:scale=1")
+        );
+        assert!(
+            linux
+                .argv
+                .iter()
+                .any(|arg| arg == "--ipset-ip=74.125.0.0/16,173.194.0.0/16")
+        );
         assert!(linux.argv.iter().any(|arg| arg == "--payload=all"));
     }
 
