@@ -7,6 +7,7 @@ on:
       - "codex/**"
       - "feat/rust-core-migration"
       - "feat/linux-build"
+      - "feat/domain-routing"
       - "fix/platforms-check"
   pull_request:
   workflow_dispatch:
@@ -130,6 +131,13 @@ jobs:
 
       - name: Python tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      # The routing page test needs a real QApplication; the aggregate run gets
+      # a QCoreApplication from the backend sidecar tests, so it runs here.
+      - name: Python routing UI tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest tests.test_routing_ui -v
 
   build-windows-x64:
     runs-on: windows-latest

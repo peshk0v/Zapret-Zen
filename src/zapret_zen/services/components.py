@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from zapret_zen.domain import ComponentDefinition, ComponentState
+from zapret_zen.domain.routing import normalize_rules
 from zapret_zen.runtime_env import is_packaged_runtime
 from zapret_zen.services import core_bridge
 from zapret_zen.services import engine_args
@@ -33,6 +34,7 @@ from zapret_zen.services.service_catalog import ALWAYS_APPLY_SERVICE_IDS
 from zapret_zen.services.service_rules import SERVICE_RULES
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.storage import StorageManager
+from zapret_zen.services.strategy_composer import compose_with_report
 from zapret_zen.services.strategy_parser import (
     WINWS2_EXE,
     parse_strategy_text,
@@ -241,6 +243,7 @@ class ProcessManager:
             get_youtube_ws_mode=self.youtube_ws_mode,
             begin_youtube_ws_session=self.begin_youtube_ws_session,
             end_youtube_ws_session=self.end_youtube_ws_session,
+            routing_summary=self.describe_routing_rules,
         )
         self.updates = RuntimeUpdateManager(
             storage, logging, self.github,
@@ -678,6 +681,9 @@ class ProcessManager:
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            zapret2_command = self._apply_routing_rules(
+                zapret2_command, bin_dir=bin_dir, lists_dir=lists_dir
+            )
             if platform.IS_LINUX:
                 self.logging.log(
                     "info",
@@ -838,6 +844,9 @@ class ProcessManager:
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
+            zapret2_command = self._apply_routing_rules(
+                zapret2_command, bin_dir=bin_dir, lists_dir=lists_dir
+            )
             if platform.IS_LINUX:
                 self.logging.log(
                     "info",
@@ -2466,6 +2475,159 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 continue
             lines.append(line)
         return lines
+
+    def _union_capture_ports(self, *values: object) -> str:
+        result: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            for token in str(value or "").split(","):
+                token = token.strip()
+                if token and token not in seen:
+                    seen.add(token)
+                    result.append(token)
+        return ",".join(result)
+
+    def _routing_strategies(
+        self,
+        rules: list,
+        *,
+        bin_dir: Path,
+        lists_dir: Path,
+    ) -> tuple[dict[str, list[str]], str, str]:
+        """argv of every routed strategy plus its Linux capture ports.
+
+        Parsing uses the active runtime binaries and lists, so the generated
+        profiles point at the same files as the base strategy. The capture
+        plan of each strategy is collected because on Linux it is not part of
+        argv and the composer can only union ``--wf-*`` tokens.
+        """
+        options = {str(option["id"]): option for option in self.list_zapret_generals()}
+        strategies: dict[str, list[str]] = {}
+        capture_tcp: list[str] = []
+        capture_udp: list[str] = []
+        saved_tcp, saved_udp = self._linux_capture_tcp, self._linux_capture_udp
+        try:
+            for rule in rules:
+                strategy_id = str(rule.strategy_id or "")
+                if not strategy_id or strategy_id in strategies:
+                    continue
+                option = options.get(strategy_id)
+                if option is None:
+                    continue  # composer reports it as unknown-strategy
+                script = Path(str(option.get("path", "")))
+                if not script.exists():
+                    continue
+                self._linux_capture_tcp = ""
+                self._linux_capture_udp = ""
+                try:
+                    command = self._extract_zapret2_command(
+                        script, bin_dir=bin_dir, lists_dir=lists_dir
+                    )
+                except Exception as error:  # noqa: BLE001 - one bad rule must not break start
+                    self.logging.log(
+                        "warning",
+                        "Routing strategy parse failed",
+                        strategy=strategy_id,
+                        error=str(error),
+                    )
+                    continue
+                if len(command) < 2:
+                    continue
+                strategies[strategy_id] = command[1:]
+                capture_tcp.extend(
+                    token for token in str(self._linux_capture_tcp).split(",") if token
+                )
+                capture_udp.extend(
+                    token for token in str(self._linux_capture_udp).split(",") if token
+                )
+        finally:
+            self._linux_capture_tcp, self._linux_capture_udp = saved_tcp, saved_udp
+        return strategies, ",".join(dict.fromkeys(capture_tcp)), ",".join(dict.fromkeys(capture_udp))
+
+    def _apply_routing_rules(
+        self,
+        command: list[str],
+        *,
+        bin_dir: Path,
+        lists_dir: Path,
+    ) -> list[str]:
+        """Insert domain routes before the base profiles.
+
+        Without enabled rules the command is returned untouched. Diagnostics
+        and autotune run with routing disabled on purpose: they compare bare
+        strategies, and leftover routes would change the measured result.
+        """
+        if not command:
+            return command
+        rules = normalize_rules(getattr(self.settings.get(), "routing_rules", []))
+        enabled = [rule for rule in rules if rule.enabled]
+        if not enabled:
+            return command
+        if getattr(self, "_diagnostic_runtime_override", False):
+            self.logging.log(
+                "debug",
+                "Routing rules skipped during diagnostics",
+                rules=len(enabled),
+            )
+            return command
+        try:
+            strategies, capture_tcp, capture_udp = self._routing_strategies(
+                enabled, bin_dir=bin_dir, lists_dir=lists_dir
+            )
+            result = compose_with_report(command[1:], rules, strategies)
+        except Exception as error:  # noqa: BLE001 - routing must never block the engine
+            self.logging.log("error", "Routing composition failed", error=str(error))
+            return command
+        for issue in result.skipped:
+            self.logging.log(
+                "warning",
+                "Routing rule skipped",
+                rule=issue.rule_id,
+                code=issue.code,
+                reason=issue.message,
+            )
+        for issue in result.warnings:
+            self.logging.log(
+                "warning",
+                "Routing rule warning",
+                rule=issue.rule_id,
+                code=issue.code,
+                reason=issue.message,
+            )
+        if not result.applied:
+            if enabled:
+                self.logging.log(
+                    "warning",
+                    "No routing rule could be applied",
+                    rules=len(enabled),
+                )
+            return command
+        if platform.IS_LINUX:
+            self._linux_capture_tcp = self._union_capture_ports(
+                self._linux_capture_tcp, capture_tcp
+            )
+            self._linux_capture_udp = self._union_capture_ports(
+                self._linux_capture_udp, capture_udp
+            )
+        self.logging.log(
+            "info",
+            "Routing rules applied",
+            rules=result.applied,
+            argv=len(result.argv),
+        )
+        return [command[0], *result.argv]
+
+    def describe_routing_rules(self) -> dict[str, object]:
+        """Rules and validation issues for diagnostics and the UI."""
+        rules = normalize_rules(getattr(self.settings.get(), "routing_rules", []))
+        enabled = [rule for rule in rules if rule.enabled]
+        return {
+            "rules": [rule.to_mapping() for rule in rules],
+            "enabled": len(enabled),
+            "strategies": len(
+                {rule.strategy_id for rule in enabled if rule.strategy_id}
+            ),
+        }
 
     def auto_select_working_general(self) -> dict[str, object] | None:
         return self.diagnostics.auto_select_working_general()

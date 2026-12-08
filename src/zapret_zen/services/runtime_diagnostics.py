@@ -27,6 +27,7 @@ class RuntimeDiagnostics:
         get_youtube_ws_mode: Callable[[], str] | None = None,
         begin_youtube_ws_session: Callable[[str | None], str] | None = None,
         end_youtube_ws_session: Callable[[], None] | None = None,
+        routing_summary: Callable[[], dict[str, object]] | None = None,
     ) -> None:
         self.logging = logging
         self.settings = settings
@@ -42,6 +43,7 @@ class RuntimeDiagnostics:
         self._get_youtube_ws_mode = get_youtube_ws_mode
         self._begin_youtube_ws_session = begin_youtube_ws_session
         self._end_youtube_ws_session = end_youtube_ws_session
+        self._routing_summary = routing_summary
         self._diagnostic_runtime_override = False
 
     # --- Youtube WS -------------------------------------------------------
@@ -430,9 +432,19 @@ class RuntimeDiagnostics:
             if self._reset_batch_state is not None:
                 self._reset_batch_state()
         best = max(results, key=lambda r: int(r.get("passed_targets", 0))) if results else None
-        return self.apply_youtube_ws_metadata(
-            {"results": results, "best": best, "status": "ok" if results else "error"}
-        )
+        report: dict[str, object] = {
+            "results": results,
+            "best": best,
+            "status": "ok" if results else "error",
+        }
+        if self._routing_summary is not None:
+            try:
+                # Diagnostics never apply routes, but the report says what is
+                # stored so a surprising autotune result can be explained.
+                report["routing"] = self._routing_summary()
+            except Exception:
+                pass
+        return self.apply_youtube_ws_metadata(report)
 
     def _run_general_connectivity_check(
         self,
