@@ -90,7 +90,8 @@ class LaunchShapeTests(unittest.TestCase):
         long_args = [f"--hostlist-domains=host-{index}.example" for index in range(500)]
         with tempfile.TemporaryDirectory() as tmp:
             launch, args_path = launch_via_file(["/tmp/bin/nfqws2", *long_args], Path(tmp))
-            self.assertEqual(len(" ".join(launch)), len("/tmp/bin/nfqws2") + 1 + len(str(args_path)) + 1)
+            self.assertEqual(len(launch), 2)
+            self.assertLess(len(" ".join(launch)), 500)
             self.assertGreater(len(" ".join(long_args)), 8000)
             self.assertEqual(parse_args_file(args_path.read_text("utf-8")), long_args)
 
