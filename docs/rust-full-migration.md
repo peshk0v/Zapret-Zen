@@ -41,6 +41,12 @@ i18n, обработка событий, вызовы моста). Любая б
 | Этап 7: sidecar-only транспорт, обязательное нативное ядро, запуск движка через `zen-privileged` | готово | `6cb43c8`/`79a85de` |
 | UI: файлы, моды, компоненты и merge через sidecar/callbacks | готово | `e4f76a3` |
 | DNS-пресеты, Telegram-прокси и self-check в Rust | готово | `fe9aa9a` |
+| Реестр зеркал `zen-core::mirrors` + `update_mirrors.json` | готово | `6a60c2c` |
+| Фоновый refresh зеркал при старте sidecar | готово | `d53716a` |
+| `app_update_context` (method/arch/elevation/block_reason) | готово | `592e4c4` |
+| `check_app_update`: GitHub/SourceForge/Codeberg + Atom, кэш, TTL | готово | `30e504e` |
+| `prepare_app_update`/`prepare_local_update`, staging и `update_state` | готово | `d0d5546` |
+| `launch_app_update`, `update_guard`/`update_backups`, UI-callbacks, удаление Python | **осталось** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
@@ -291,6 +297,14 @@ silent_update_mods, shutdown
 | 8 | `update_guard`/`update_backups` | `zen-supervisor::app_update` (сохранить имена файлов и JSON) | state-machine, backup layout |
 | 9 | UI: `context.updates.*` → backend-callbacks | `ui/main_window.py`, `bootstrap.py` | UI-тесты, визуал не меняется |
 | 10 | Удалить Python-модули и обновить guard-allowlist | `services/{updates,install_method,update_guard,update_backups,github_network}.py` | guard |
+
+Текущий статус ветки: шаги 1–6 плана выполнены (контекст, реестр зеркал,
+фоновая загрузка/кэш реестра, `check_app_update`, `prepare_*`, staging и
+`update_state`). Шаги 7–10 (`launch_app_update`, `update_guard`/
+`update_backups`, перевод UI на callbacks, удаление Python-модулей) ещё не
+сделаны; до их завершения Python-путь остаётся рабочим, а новые action'ы
+(`app_update_context`, `check_app_update`, `refresh_update_mirrors`,
+`prepare_*`, `stage/staged/consume/discard_staged_update`) доступны sidecar'у.
 
 Ключевые инварианты:
 
