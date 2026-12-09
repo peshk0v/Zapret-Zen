@@ -328,12 +328,7 @@ pub fn render_rollback(
 }
 
 #[cfg(windows)]
-fn launch_windows_script(
-    name: &str,
-    script: &str,
-    log_path: &Path,
-    cwd: &Path,
-) -> Result<u32, String> {
+fn launch_windows_script(name: &str, script: &str, cwd: &Path) -> Result<u32, String> {
     let root = zen_platform::process::update_temp_dir();
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let script_path = root.join(name);
