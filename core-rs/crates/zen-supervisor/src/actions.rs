@@ -1167,32 +1167,6 @@ impl Registry {
                 supervisor.files_payload(mode_index, &collection_id, &file_filter)?;
             Ok(json!({"files_payload": files_payload}))
         });
-        handlers.insert("update_zapret_runtime", |supervisor, _, progress| {
-            if supervisor.state(zen_core::components::ZAPRET).is_running() {
-                progress(json!({"zapret_restart": true}));
-            }
-            let mut result = supervisor.update_zapret_runtime()?;
-            let snapshot = supervisor.snapshot();
-            if let (Some(result), Some(snapshot)) = (result.as_object_mut(), snapshot.as_object()) {
-                for (key, value) in snapshot {
-                    result.insert(key.clone(), value.clone());
-                }
-            }
-            Ok(result)
-        });
-        handlers.insert("update_tg_ws_proxy_runtime", |supervisor, _, _| {
-            let mut result = supervisor.update_tg_ws_proxy_runtime()?;
-            let snapshot = supervisor.snapshot();
-            if let (Some(result), Some(snapshot)) = (result.as_object_mut(), snapshot.as_object()) {
-                for (key, value) in snapshot {
-                    result.insert(key.clone(), value.clone());
-                }
-            }
-            Ok(result)
-        });
-        handlers.insert("check_component_updates", |supervisor, _, _| {
-            Ok(json!({"updates": supervisor.check_component_updates()}))
-        });
         handlers.insert("refresh_update_mirrors", |supervisor, _, _| {
             Ok(crate::app_update::refresh_update_mirrors(&supervisor.paths))
         });

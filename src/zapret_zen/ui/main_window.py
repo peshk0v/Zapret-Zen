@@ -4898,11 +4898,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._update_install_dialog: AppDialog | None = None
         self._update_install_label: QLabel | None = None
         self._update_install_bar: QProgressBar | None = None
-        self._component_update_queue: list = []
         self._update_check_dialog: AppDialog | None = None
         self._update_check_label: QLabel | None = None
-        self._component_update_dialog: AppDialog | None = None
-        self._component_update_label: QLabel | None = None
         self._last_prompted_update_version = ""
         self._compositor_fallback_applied = True
         self._native_corner_rounding = True
@@ -5794,16 +5791,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not self._onboarding_active:
             QTimer.singleShot(3600, self._maybe_run_first_general_autotest)
         QTimer.singleShot(4800, self._check_updates_on_start)
-        QTimer.singleShot(5600, self._check_component_updates_background)
         # tg-ws-proxy включён, Telegram не найден -> окно с копируемой ссылкой (однократно).
         QTimer.singleShot(6500, self._maybe_show_tg_proxy_connect_dialog)
-
-    def _check_component_updates_background(self) -> None:
-        if self._launch_hidden:
-            return
-        if not self.context.settings.get().check_updates_on_start:
-            return
-        self._submit_backend_task("check_component_updates")
 
     def _runtime_window_icon(self) -> QIcon:
         png_path = self._icons_dir / "app.png"
@@ -10727,10 +10716,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._notify_component_errors_from_payload(payload)
         self._notify_telegram_proxy_status_from_payload(payload)
         self._notify_zapret_restart_from_payload(payload)
-        if action in {"update_zapret_runtime", "update_tg_ws_proxy_runtime"}:
-            self._invalidate_general_options_cache()
-            self._page_payload_cache.clear()
-        elif action in {"toggle_mod", "toggle_component_enabled", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "rebuild_merge_runtime", "set_selected_services", "select_runtime_mode"}:
+        if action in {"toggle_mod", "toggle_component_enabled", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "rebuild_merge_runtime", "set_selected_services", "select_runtime_mode"}:
             self._page_payload_cache.clear()
             if action in {"toggle_mod", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "rebuild_merge_runtime"} and isinstance(payload, dict):
                 raw_index = payload.get("index")
@@ -10935,62 +10921,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if action == "run_settings_diagnostics":
             self._show_settings_diagnostics_result(payload)
             return
-        if action == "update_zapret_runtime":
-            self._close_component_update_dialog()
-            status = str(payload.get("status", ""))
-            if status == "up-to-date":
-                self._show_info("Zapret", self._t("The latest Zapret version is already installed."))
-            elif status == "updated":
-                self._show_info("Zapret", self._t("Zapret was updated successfully."))
-                self._toast_notification("success", "Zapret", self._t("Zapret was updated successfully."))
-            else:
-                message = str(payload.get("error", self._t("Failed to update Zapret.")))
-                self._toast_notification("error", "Zapret", message)
-                self._show_error("Zapret", message)
-            self._mark_dirty("dashboard", "components", "files", "logs")
-            return
-        if action == "update_tg_ws_proxy_runtime":
-            self._close_component_update_dialog()
-            status = str(payload.get("status", ""))
-            if status == "up-to-date":
-                self._show_info("TG WS Proxy", self._t("The latest TG WS Proxy version is already installed."))
-            elif status == "updated":
-                self._show_info("TG WS Proxy", self._t("TG WS Proxy was updated successfully."))
-                self._toast_notification("success", "TG WS Proxy", self._t("TG WS Proxy was updated successfully."))
-            elif status == "rolled-back":
-                details = str(payload.get("error", "") or "").strip()
-                message = self._t(
-                    "Новая версия TG WS Proxy не запустилась, оставлена предыдущая.",
-                    "The new TG WS Proxy version failed to start, the previous one was restored.",
-                )
-                if details:
-                    message = f"{message}\n{details}"
-                self._toast_notification("error", "TG WS Proxy", message)
-                self._show_error("TG WS Proxy", message)
-            else:
-                message = str(payload.get("error", self._t("Failed to update TG WS Proxy.")))
-                self._toast_notification("error", "TG WS Proxy", message)
-                self._show_error("TG WS Proxy", message)
-            self._mark_dirty("dashboard", "components", "files", "logs")
-            return
-        if action == "check_component_updates":
-            updates = payload.get("updates", {}) if isinstance(payload, dict) else {}
-            if not isinstance(updates, dict) or not updates:
-                return
-            settings = self.context.settings.get()
-            dismissed = dict(settings.dismissed_component_updates)
-            pending = []
-            for component_id, info in updates.items():
-                if not isinstance(info, dict):
-                    continue
-                latest = str(info.get("latest_version", "")).strip()
-                if latest and dismissed.get(component_id) != latest:
-                    pending.append((component_id, info))
-            if pending:
-                self._component_update_queue = pending
-                self._component_update_queue_index = 0
-                QTimer.singleShot(0, self._show_next_component_update)
-            return
         if action == "run_tg_proxy_tuning":
             self._close_tg_proxy_tuning_dialog()
             if not isinstance(payload, dict):
@@ -11103,8 +11033,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if str(action_id).startswith("mod:"):
                 self._pending_mod_add_ids.discard(str(action_id)[4:])
                 self._mark_dirty("mods")
-        if action in {"update_zapret_runtime", "update_tg_ws_proxy_runtime"}:
-            self._close_component_update_dialog()
         title = self._backend_error_title(source)
         self._toast_notification("error", title, error)
         self._show_error(title, error)
@@ -13266,55 +13194,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             error=str(payload.get("error", "")),
         )
 
-    def _show_next_component_update(self) -> None:
-        queue = getattr(self, "_component_update_queue", [])
-        if not queue:
-            return
-        component_id, info = queue[0]
-        name = str(info.get("component_name", component_id))
-        current = str(info.get("current_version", ""))
-        latest = str(info.get("latest_version", ""))
-        msg = self._t(
-            f"A new version of {name} is available:\n{current} → {latest}\n\nWould you like to update now?"
-        )
-        dialog = AppDialog(self, self.context, self._t("Update Available"))
-        label = QLabel(msg)
-        label.setWordWrap(True)
-        dialog.body_layout.addWidget(label)
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        btn_row.addStretch()
-        update_btn = QPushButton(self._t("Обновить"))
-        update_btn.setObjectName("DialogPrimaryButton")
-        update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        update_btn.setMinimumHeight(36)
-        update_btn.clicked.connect(lambda: dialog.done(1))
-        btn_row.addWidget(update_btn)
-        dismiss_btn = QPushButton(self._t("Не обновлять"))
-        dismiss_btn.setObjectName("DialogSecondaryButton")
-        dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        dismiss_btn.setMinimumHeight(36)
-        dismiss_btn.clicked.connect(lambda: dialog.done(2))
-        btn_row.addWidget(dismiss_btn)
-        cancel_btn = QPushButton(self._t("Cancel"))
-        cancel_btn.setObjectName("DialogSecondaryButton")
-        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        cancel_btn.setMinimumHeight(36)
-        cancel_btn.clicked.connect(dialog.reject)
-        btn_row.addWidget(cancel_btn)
-        dialog.body_layout.addLayout(btn_row)
-        result = dialog.exec()
-        if result == 1:
-            self._start_component_update(component_id)
-        elif result == 2:
-            settings = self.context.settings.get()
-            settings.dismissed_component_updates[component_id] = latest
-            self.context.settings.save()
-        queue.pop(0)
-        self._component_update_queue = queue
-        if queue:
-            QTimer.singleShot(200, self._show_next_component_update)
-
     def _start_update_check(self, manual: bool) -> None:
         if self._update_check_in_progress:
             return
@@ -13456,45 +13335,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         except Exception:
             pass
 
-    def _show_component_update_dialog(self, component_name: str) -> None:
-        text = self._t(
-            f"Проверка обновлений {component_name}...",
-            f"Checking {component_name} updates...",
-        )
-        if self._component_update_dialog is not None and self._component_update_label is not None:
-            try:
-                self._component_update_label.setText(text)
-                self._component_update_dialog.prepare_and_center()
-                self._component_update_dialog.show()
-                self._component_update_dialog.raise_()
-                self._component_update_dialog.activateWindow()
-            except Exception:
-                pass
-            return
-        dialog = AppDialog(self, self.context, self._t("Updates"))
-        label = QLabel(text)
-        label.setWordWrap(True)
-        dialog.body_layout.addWidget(label)
-        dialog.prepare_and_center()
-        dialog.show()
-        dialog.raise_()
-        dialog.activateWindow()
-        self._component_update_dialog = dialog
-        self._component_update_label = label
-
-    def _close_component_update_dialog(self) -> None:
-        dialog = self._component_update_dialog
-        self._component_update_dialog = None
-        self._component_update_label = None
-        if dialog is None:
-            return
-        try:
-            dialog.close()
-            dialog.deleteLater()
-        except Exception:
-            pass
-
-    @staticmethod
     def _strip_markdown_images(text: str) -> str:
         text = re.sub(r'<img\s+[^>]*>', '', text, flags=re.IGNORECASE)
         text = re.sub(r'!\[[^\]]*\]\([^)]+\)', '', text)
@@ -13531,8 +13371,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         grid.setColumnStretch(4, 1)
 
         components = [
-            ("tg_ws_proxy", "TG WS Proxy"),
-            ("zapret", "Zapret"),
             ("application", self._t("Приложение", "Application")),
         ]
         self._update_manager_dialog = dialog
@@ -13565,13 +13403,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         btn_row.addStretch(1)
-        update_all_btn = QPushButton(self._t("Обновить всё", "Update All"))
-        update_all_btn.setObjectName("DialogPrimaryButton")
-        update_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        update_all_btn.setMinimumHeight(36)
-        update_all_btn.setEnabled(False)
-        update_all_btn.clicked.connect(self._update_manager_update_all)
-        btn_row.addWidget(update_all_btn)
         close_btn = QPushButton(self._t("Закрыть", "Close"))
         close_btn.setObjectName("DialogSecondaryButton")
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -13579,7 +13410,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         close_btn.clicked.connect(dialog.reject)
         btn_row.addWidget(close_btn)
         dialog.body_layout.addLayout(btn_row)
-        self._update_manager_update_all_btn = update_all_btn
 
         dialog.setMinimumWidth(640)
         dialog.prepare_and_center()
@@ -13591,19 +13421,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         def _run_checks() -> None:
             for cid, _name in components:
                 try:
-                    if cid == "tg_ws_proxy":
-                        release = self.context.processes.updates.fetch_latest_tg_ws_proxy_release()
-                        latest = str(release.get("latest_version", "")).strip()
-                        current = self.context.storage._detect_tgws_version()
-                        info: dict[str, str] = {"current_version": current, "latest_version": latest}
-                        info["status"] = "available" if (latest and current and latest != current) else "up-to-date"
-                    elif cid == "zapret":
-                        release = self.context.processes.updates.fetch_latest_zapret_release()
-                        latest = str(release.get("latest_version", "")).strip()
-                        current = self.context.storage._detect_zapret_version()
-                        info = {"current_version": current, "latest_version": latest}
-                        info["status"] = "available" if (latest and current and latest != current) else "up-to-date"
-                    elif cid == "application":
+                    if cid == "application":
                         branch = self.context.settings.get().update_branch
                         release = self.context.updates.fetch_latest_application_release(update_branch=branch)
                         info = {
@@ -13676,15 +13494,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 status_label_item = dialog.findChild(QLabel) if dialog else None
                 if status_label_item:
                     status_label_item.setText(self._t("Проверка завершена.", "Check complete."))
-                has_any = any(
-                    str(r.get("status", "")) == "available"
-                    and bool(r.get("self_update_allowed", True))
-                    and not bool(r.get("managed_by_package_manager"))
-                    for r in results.values()
-                )
-                all_btn = getattr(self, "_update_manager_update_all_btn", None)
-                if all_btn:
-                    all_btn.setEnabled(has_any)
         except Exception:
             pass
 
@@ -13703,82 +13512,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
                 return
             QTimer.singleShot(150, lambda i=info: self._start_update_apply(None, i))
-        elif component_id == "tg_ws_proxy":
-            QTimer.singleShot(150, self._update_tg_ws_proxy_runtime)
-        elif component_id == "zapret":
-            QTimer.singleShot(150, self._update_zapret_runtime)
-
-    def _update_manager_update_all(self) -> None:
-        try:
-            results = dict(getattr(self, "_update_manager_results", {}))
-            queue: list[str] = []
-            for cid in ("tg_ws_proxy", "zapret", "application"):
-                info = results.get(cid, {})
-                if (
-                    str(info.get("status", "")) == "available"
-                    and bool(info.get("self_update_allowed", True))
-                    and not bool(info.get("managed_by_package_manager"))
-                ):
-                    queue.append(cid)
-            if not queue:
-                self._toast_notification("info", self._t("Менеджер обновлений", "Update Manager"), self._t("Нет доступных обновлений.", "No updates available."))
-                return
-            self._update_all_queue = list(queue)
-            dialog = getattr(self, "_update_manager_dialog", None)
-            if dialog is not None:
-                dialog.reject()
-            QTimer.singleShot(150, self._update_all_next)
-        except Exception as exc:
-            self._toast_notification("error", self._t("Менеджер обновлений", "Update Manager"), str(exc))
-
-    def _update_all_next(self) -> None:
-        try:
-            queue = getattr(self, "_update_all_queue", [])
-            if not queue:
-                self.refresh_all()
-                return
-            cid = queue[0]
-            results = dict(getattr(self, "_update_manager_results", {}))
-            info = results.get(cid, {})
-            name = "TG WS Proxy" if cid == "tg_ws_proxy" else ("Zapret" if cid == "zapret" else self._t("Приложение", "Application"))
-            current = str(info.get("current_version", ""))
-            latest = str(info.get("latest_version", ""))
-            dialog = AppDialog(self, self.context, self._t("Обновление", "Update"))
-            label = QLabel(self._t(
-                f"Обновление {name}: {current} → {latest}\n\nПродолжить?",
-                f"Update {name}: {current} → {latest}\n\nContinue?",
-            ))
-            label.setWordWrap(True)
-            dialog.body_layout.addWidget(label)
-            btn_row = QHBoxLayout()
-            btn_row.addStretch(1)
-            yes_btn = QPushButton(self._t("Да", "Yes"))
-            yes_btn.setObjectName("DialogPrimaryButton")
-            yes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            yes_btn.setMinimumHeight(36)
-            yes_btn.clicked.connect(dialog.accept)
-            btn_row.addWidget(yes_btn)
-            skip_btn = QPushButton(self._t("Пропустить", "Skip"))
-            skip_btn.setObjectName("DialogSecondaryButton")
-            skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            skip_btn.setMinimumHeight(36)
-            skip_btn.clicked.connect(dialog.reject)
-            btn_row.addWidget(skip_btn)
-            dialog.body_layout.addLayout(btn_row)
-            dialog.prepare_and_center()
-            result = dialog.exec()
-            queue.pop(0)
-            self._update_all_queue = queue
-            if result == QDialog.DialogCode.Accepted:
-                if cid == "application":
-                    self._start_update_apply(None, info)
-                elif cid == "tg_ws_proxy":
-                    self._update_tg_ws_proxy_runtime()
-                elif cid == "zapret":
-                    self._update_zapret_runtime()
-            QTimer.singleShot(200, self._update_all_next)
-        except Exception as exc:
-            self._toast_notification("error", self._t("Обновление", "Update"), str(exc))
 
     @staticmethod
     def _update_prompt_key(release: dict[str, object]) -> str:
@@ -17758,28 +17491,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._t("TG Proxy"),
                 f"{self._t('Failed to open Telegram connection prompt.')}\n{error}",
             )
-
-    def _update_zapret_runtime(self) -> None:
-        try:
-            self._show_component_update_dialog("Zapret")
-            self._submit_backend_task("update_zapret_runtime")
-        except Exception as error:
-            self._close_component_update_dialog()
-            self._show_error("Zapret", str(error))
-
-    def _update_tg_ws_proxy_runtime(self) -> None:
-        try:
-            self._show_component_update_dialog("TG WS Proxy")
-            self._submit_backend_task("update_tg_ws_proxy_runtime")
-        except Exception as error:
-            self._close_component_update_dialog()
-            self._show_error("TG WS Proxy", str(error))
-
-    def _start_component_update(self, component_id: str) -> None:
-        if component_id == "zapret":
-            self._update_zapret_runtime()
-        elif component_id == "tg_ws_proxy":
-            self._update_tg_ws_proxy_runtime()
 
     def _telegram_release_asset_url(self, release: object, *, want_arm: bool) -> str:
         if not isinstance(release, dict):

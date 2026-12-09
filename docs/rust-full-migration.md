@@ -51,6 +51,7 @@ i18n, обработка событий, вызовы моста). Любая б
 | `update_backups` (create/list/prune/estimate/restore) в Rust | готово | `e31c90b` |
 | PyO3-мост self-update (`zen-py`) и тонкие адаптеры Python | готово | этот коммит |
 | Удаление `linux_install.py` и `win_update_launch.py` | готово | этот коммит |
+| Runtime-обновления компонентов убраны из UI и actions, перенесены в `dev_run` | готово | этот коммит |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
