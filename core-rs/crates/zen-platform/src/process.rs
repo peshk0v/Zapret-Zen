@@ -85,7 +85,7 @@ pub fn spawn_detached(
         use std::os::windows::process::CommandExt;
 
         let _ = elevated;
-        let mut out = std::fs::OpenOptions::new()
+        let out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(log)?;
@@ -167,7 +167,7 @@ pub fn update_temp_dir() -> PathBuf {
     temp_dir()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

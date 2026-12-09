@@ -120,6 +120,7 @@ pub struct Supervisor {
     probe_runner: Arc<dyn ProbeRunner>,
     probe_tools: Option<ProbeTools>,
     ws_session_mode: Option<String>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     privileged_pid: Option<u32>,
 }
 
@@ -2489,6 +2490,7 @@ impl Supervisor {
         };
         let use_privileged = dialect == Dialect::Linux && !self.platform.is_elevated();
         let engine_pid: u32;
+        #[cfg_attr(not(target_os = "linux"), allow(unused_assignments))]
         let mut handle: Option<ChildHandle> = None;
         if use_privileged {
             #[cfg(target_os = "linux")]
