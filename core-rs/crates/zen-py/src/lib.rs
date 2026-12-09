@@ -672,6 +672,320 @@ fn extract_tar_update_json(archive: &str, destination: &str) -> PyResult<String>
     }
 }
 
+/// Deserialize `AppPaths` from the JSON bridge used by the Python layer.
+fn paths_from_json(paths_json: &str) -> PyResult<zen_core::paths::AppPaths> {
+    serde_json::from_str(paths_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid paths JSON: {error}")))
+}
+
+fn parse_method(method: &str) -> InstallMethod {
+    InstallMethod::parse(method).unwrap_or(InstallMethod::Windows)
+}
+
+/// `app_update_context`: install method, arch, elevation and block reason.
+#[pyfunction]
+#[pyo3(signature = (method, install_root, executable, platform, arch, aur_package, elevation_tool, reason, install_root_writable, is_elevated))]
+#[allow(clippy::too_many_arguments)]
+fn app_update_context_json(
+    method: &str,
+    install_root: &str,
+    executable: &str,
+    platform: &str,
+    arch: &str,
+    aur_package: &str,
+    elevation_tool: &str,
+    reason: &str,
+    install_root_writable: bool,
+    is_elevated: bool,
+) -> PyResult<String> {
+    let context = install::app_update_context(&install::UpdateContextInput {
+        method: parse_method(method),
+        install_root,
+        executable,
+        platform,
+        arch: TargetArch::parse(arch).unwrap_or(TargetArch::X86_64),
+        aur_package,
+        elevation_tool,
+        reason,
+        install_root_writable,
+        is_elevated,
+    });
+    serde_json::to_string(&context).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `check_app_update`: mirrors, cache and the Atom fallback.
+#[pyfunction]
+#[pyo3(signature = (paths_json, current_version, method, arch, update_branch="", force=false))]
+fn check_app_update_json(
+    paths_json: &str,
+    current_version: &str,
+    method: &str,
+    arch: &str,
+    update_branch: &str,
+    force: bool,
+) -> PyResult<String> {
+    let paths = paths_from_json(paths_json)?;
+    let request = zen_supervisor::app_update::CheckRequest {
+        current_version,
+        update_branch,
+        force,
+        method: parse_method(method),
+        arch: TargetArch::parse(arch).unwrap_or(TargetArch::X86_64),
+    };
+    let mut emit = |_stage: &str, _detail: &str| {};
+    let result = zen_supervisor::app_update::check_app_update(&paths, &request, &mut emit);
+    serde_json::to_string(&result).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `prepare_update`: download, verify and unpack a release asset.
+#[pyfunction]
+fn prepare_app_update_json(
+    paths_json: &str,
+    release_json: &str,
+    method: &str,
+    arch: &str,
+) -> PyResult<String> {
+    let paths = paths_from_json(paths_json)?;
+    let release: Value = serde_json::from_str(release_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid release JSON: {error}")))?;
+    let mut emit = |_stage: &str, _detail: &str| {};
+    let prepared = zen_supervisor::app_update::prepare_app_update(
+        &paths,
+        &release,
+        parse_method(method),
+        TargetArch::parse(arch).unwrap_or(TargetArch::X86_64),
+        &mut emit,
+    )
+    .map_err(PyValueError::new_err)?;
+    serde_json::to_string(&prepared).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `prepare_local_update`: validate a user-selected package.
+#[pyfunction]
+fn prepare_local_update_json(
+    paths_json: &str,
+    update_path: &str,
+    method: &str,
+) -> PyResult<String> {
+    let _paths = paths_from_json(paths_json)?;
+    let prepared = zen_supervisor::app_update::prepare_local_update(
+        Path::new(update_path),
+        parse_method(method),
+    )
+    .map_err(PyValueError::new_err)?;
+    serde_json::to_string(&prepared).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `stage_prepared_update`: keep the payload for the next launch.
+#[pyfunction]
+fn stage_prepared_update_json(paths_json: &str, prepared_json: &str) -> PyResult<String> {
+    let paths = paths_from_json(paths_json)?;
+    let prepared: Value = serde_json::from_str(prepared_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid prepared JSON: {error}")))?;
+    let staged = zen_supervisor::app_update::stage_prepared_update(&paths, &prepared)
+        .map_err(PyValueError::new_err)?;
+    serde_json::to_string(&staged).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `staged_update_info`: manifest of a valid staged payload, else `None`.
+#[pyfunction]
+#[pyo3(signature = (paths_json, staging_supported=true))]
+fn staged_update_info_json(paths_json: &str, staging_supported: bool) -> PyResult<Option<String>> {
+    let paths = paths_from_json(paths_json)?;
+    if !staging_supported {
+        zen_supervisor::app_update::discard_staged_update(&paths);
+        return Ok(None);
+    }
+    Ok(zen_supervisor::app_update::staged_update_info(&paths)
+        .and_then(|value| serde_json::to_string(&value).ok()))
+}
+
+/// `consume_staged_update`: valid staged payload, otherwise clear the staging.
+#[pyfunction]
+#[pyo3(signature = (paths_json, staging_supported=true))]
+fn consume_staged_update_json(
+    paths_json: &str,
+    staging_supported: bool,
+) -> PyResult<Option<String>> {
+    let paths = paths_from_json(paths_json)?;
+    if !staging_supported {
+        zen_supervisor::app_update::discard_staged_update(&paths);
+        return Ok(None);
+    }
+    Ok(zen_supervisor::app_update::consume_staged_update(&paths)
+        .and_then(|value| serde_json::to_string(&value).ok()))
+}
+
+/// `discard_staged_update`.
+#[pyfunction]
+fn discard_staged_update(paths_json: &str) -> PyResult<()> {
+    zen_supervisor::app_update::discard_staged_update(&paths_from_json(paths_json)?);
+    Ok(())
+}
+
+/// `launch_update`: run the platform updater.
+#[pyfunction]
+#[pyo3(signature = (paths_json, prepared_json, parent_pid, launch_exe, elevated))]
+fn launch_app_update_json(
+    paths_json: &str,
+    prepared_json: &str,
+    parent_pid: u32,
+    launch_exe: &str,
+    elevated: bool,
+) -> PyResult<String> {
+    let paths = paths_from_json(paths_json)?;
+    let prepared: Value = serde_json::from_str(prepared_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid prepared JSON: {error}")))?;
+    let result = zen_supervisor::app_update::launch_app_update(
+        &paths,
+        &prepared,
+        parent_pid,
+        Path::new(launch_exe),
+        elevated,
+    )
+    .map_err(PyValueError::new_err)?;
+    serde_json::to_string(&result).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `evaluate_startup_update_state`.
+#[pyfunction]
+fn evaluate_startup_update_state(
+    paths_json: &str,
+    packaged: bool,
+    parent_pid: u32,
+) -> PyResult<String> {
+    let paths = paths_from_json(paths_json)?;
+    Ok(
+        zen_supervisor::app_update::evaluate_startup_update_state(&paths, packaged, parent_pid)
+            .to_string(),
+    )
+}
+
+/// `confirm_launch_healthy`.
+#[pyfunction]
+fn confirm_launch_healthy(paths_json: &str) -> PyResult<()> {
+    zen_supervisor::app_update::confirm_launch_healthy(&paths_from_json(paths_json)?);
+    Ok(())
+}
+
+/// `start_manual_rollback`.
+#[pyfunction]
+fn start_manual_rollback(
+    paths_json: &str,
+    backup_id: &str,
+    packaged: bool,
+    parent_pid: u32,
+) -> PyResult<bool> {
+    let paths = paths_from_json(paths_json)?;
+    Ok(zen_supervisor::app_update::start_manual_rollback(
+        &paths, backup_id, packaged, parent_pid,
+    ))
+}
+
+/// `read_update_state`.
+#[pyfunction]
+fn read_update_state_json(paths_json: &str) -> PyResult<String> {
+    let paths = paths_from_json(paths_json)?;
+    serde_json::to_string(&zen_supervisor::app_update::read_update_state(&paths))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `write_update_state`: merge fields and stamp `updated_at`.
+#[pyfunction]
+fn write_update_state_json(paths_json: &str, fields_json: &str) -> PyResult<String> {
+    let paths = paths_from_json(paths_json)?;
+    let fields: Value = serde_json::from_str(fields_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid state JSON: {error}")))?;
+    serde_json::to_string(&zen_supervisor::app_update::write_update_state(
+        &paths, fields,
+    ))
+    .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `clear_update_state`.
+#[pyfunction]
+fn clear_update_state(paths_json: &str) -> PyResult<()> {
+    zen_supervisor::app_update::clear_update_state(&paths_from_json(paths_json)?);
+    Ok(())
+}
+
+/// `clear_failed_update_state`.
+#[pyfunction]
+fn clear_failed_update_state(paths_json: &str) -> PyResult<()> {
+    zen_supervisor::app_update::clear_failed_update_state(&paths_from_json(paths_json)?);
+    Ok(())
+}
+
+/// `record_installed_build_stamp`.
+#[pyfunction]
+fn record_installed_build_stamp(paths_json: &str, packaged: bool) -> PyResult<()> {
+    zen_supervisor::app_update::record_installed_build_stamp(
+        &paths_from_json(paths_json)?,
+        packaged,
+    );
+    Ok(())
+}
+
+/// `create_update_backup`.
+#[pyfunction]
+fn create_update_backup_json(
+    paths_json: &str,
+    packaged: bool,
+    version_from: &str,
+) -> PyResult<Option<String>> {
+    let paths = paths_from_json(paths_json)?;
+    Ok(zen_supervisor::update_backups::create_update_backup(
+        &paths,
+        packaged,
+        version_from,
+        zen_supervisor::app_update::now_epoch(),
+    )
+    .and_then(|value| serde_json::to_string(&value).ok()))
+}
+
+/// `list_update_backups`.
+#[pyfunction]
+fn list_update_backups_json(paths_json: &str) -> PyResult<String> {
+    let paths = paths_from_json(paths_json)?;
+    serde_json::to_string(&zen_supervisor::update_backups::list_update_backups(&paths))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `get_update_backup`.
+#[pyfunction]
+fn get_update_backup_json(paths_json: &str, backup_id: &str) -> PyResult<Option<String>> {
+    let paths = paths_from_json(paths_json)?;
+    Ok(
+        zen_supervisor::update_backups::get_backup(&paths, backup_id)
+            .and_then(|value| serde_json::to_string(&value).ok()),
+    )
+}
+
+/// `prune_update_backups`.
+#[pyfunction]
+fn prune_update_backups(paths_json: &str, keep_count: i64) -> PyResult<usize> {
+    let paths = paths_from_json(paths_json)?;
+    Ok(zen_supervisor::update_backups::prune(&paths, keep_count))
+}
+
+/// `estimate_update_backups_size`.
+#[pyfunction]
+fn estimate_update_backups_size(paths_json: &str, keep_count: i64) -> PyResult<u64> {
+    let paths = paths_from_json(paths_json)?;
+    Ok(zen_supervisor::update_backups::estimate_total_size(
+        &paths, keep_count,
+    ))
+}
+
+/// `restore_update_backup`.
+#[pyfunction]
+fn restore_update_backup(paths_json: &str, packaged: bool, backup_id: &str) -> PyResult<bool> {
+    let paths = paths_from_json(paths_json)?;
+    Ok(zen_supervisor::update_backups::restore_update_backup(
+        &paths, packaged, backup_id,
+    ))
+}
+
 #[pymodule]
 fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", zen_core::CORE_VERSION)?;
@@ -730,6 +1044,29 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(available_install_programs, module)?)?;
     module.add_function(wrap_pyfunction!(package_install_commands_json, module)?)?;
     module.add_function(wrap_pyfunction!(extract_tar_update_json, module)?)?;
+    module.add_function(wrap_pyfunction!(app_update_context_json, module)?)?;
+    module.add_function(wrap_pyfunction!(check_app_update_json, module)?)?;
+    module.add_function(wrap_pyfunction!(prepare_app_update_json, module)?)?;
+    module.add_function(wrap_pyfunction!(prepare_local_update_json, module)?)?;
+    module.add_function(wrap_pyfunction!(stage_prepared_update_json, module)?)?;
+    module.add_function(wrap_pyfunction!(staged_update_info_json, module)?)?;
+    module.add_function(wrap_pyfunction!(consume_staged_update_json, module)?)?;
+    module.add_function(wrap_pyfunction!(discard_staged_update, module)?)?;
+    module.add_function(wrap_pyfunction!(launch_app_update_json, module)?)?;
+    module.add_function(wrap_pyfunction!(evaluate_startup_update_state, module)?)?;
+    module.add_function(wrap_pyfunction!(confirm_launch_healthy, module)?)?;
+    module.add_function(wrap_pyfunction!(start_manual_rollback, module)?)?;
+    module.add_function(wrap_pyfunction!(read_update_state_json, module)?)?;
+    module.add_function(wrap_pyfunction!(write_update_state_json, module)?)?;
+    module.add_function(wrap_pyfunction!(clear_update_state, module)?)?;
+    module.add_function(wrap_pyfunction!(clear_failed_update_state, module)?)?;
+    module.add_function(wrap_pyfunction!(record_installed_build_stamp, module)?)?;
+    module.add_function(wrap_pyfunction!(create_update_backup_json, module)?)?;
+    module.add_function(wrap_pyfunction!(list_update_backups_json, module)?)?;
+    module.add_function(wrap_pyfunction!(get_update_backup_json, module)?)?;
+    module.add_function(wrap_pyfunction!(prune_update_backups, module)?)?;
+    module.add_function(wrap_pyfunction!(estimate_update_backups_size, module)?)?;
+    module.add_function(wrap_pyfunction!(restore_update_backup, module)?)?;
     Ok(())
 }
 

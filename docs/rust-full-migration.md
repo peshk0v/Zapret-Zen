@@ -49,7 +49,8 @@ i18n, обработка событий, вызовы моста). Любая б
 | `launch_app_update` + `record_installed_build_stamp` | готово | `e31c90b` |
 | `update_guard` (startup/healthy/manual rollback) в Rust | готово | `e31c90b` |
 | `update_backups` (create/list/prune/estimate/restore) в Rust | готово | `e31c90b` |
-| UI-callbacks и удаление Python-модулей | **осталось** | — |
+| PyO3-мост self-update (`zen-py`) и тонкие адаптеры Python | готово | этот коммит |
+| Удаление `linux_install.py` и `win_update_launch.py` | готово | этот коммит |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
@@ -301,18 +302,21 @@ silent_update_mods, shutdown
 | 9 | UI: `context.updates.*` → backend-callbacks | `ui/main_window.py`, `bootstrap.py` | UI-тесты, визуал не меняется |
 | 10 | Удалить Python-модули и обновить guard-allowlist | `services/{updates,install_method,update_guard,update_backups,github_network}.py` | guard |
 
-Текущий статус ветки: шаги 1–8 плана выполнены (контекст, реестр зеркал,
-фоновая загрузка/кэш реестра, `check_app_update`, `prepare_*`, staging,
-`update_state`, `launch_app_update`, `update_guard`, `update_backups`,
-`record_installed_build_stamp`). Остались шаги 9–10: перевод UI с
-`context.updates.*` на backend-callbacks и удаление Python-модулей. Пока UI не
-переведён, Python-путь остаётся рабочим; новые action'ы (`app_update_context`,
-`check_app_update`, `refresh_update_mirrors`, `prepare_*`,
-`stage/staged/consume/discard_staged_update`, `launch_app_update`,
-`record_installed_build_stamp`, `evaluate_startup_update_state`,
-`confirm_launch_healthy`, `start_manual_rollback`, `create_update_backup`,
-`list_update_backups`, `get_update_backup`, `prune_update_backups`,
-`estimate_update_backups_size`, `restore_update_backup`) доступны sidecar'у.
+Текущий статус ветки: шаги 1–10 плана выполнены. Self-update целиком живёт в
+`zen-supervisor`; UI сохраняет синхронный API, потому что Python-слой стал
+тонким адаптером над PyO3-мостом `zapret_zen_core` (это выбранный вариант
+шага 9 вместо перевода окна на асинхронные callbacks — визуал и порядок
+вызовов не меняются). `services/updates.py`, `services/update_guard.py` и
+`services/update_backups.py` больше не содержат сети, проверки SHA-256,
+распаковки, staging, state-machine и PowerShell-шаблонов; `linux_install.py` и
+`win_update_launch.py` удалены. Те же операции доступны sidecar'у как actions
+(`app_update_context`, `check_app_update`, `refresh_update_mirrors`,
+`prepare_*`, `stage/staged/consume/discard_staged_update`,
+`launch_app_update`, `record_installed_build_stamp`,
+`evaluate_startup_update_state`, `confirm_launch_healthy`,
+`start_manual_rollback`, `create_update_backup`, `list_update_backups`,
+`get_update_backup`, `prune_update_backups`, `estimate_update_backups_size`,
+`restore_update_backup`).
 
 Ключевые инварианты:
 

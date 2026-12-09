@@ -48,7 +48,6 @@ ALLOWLIST: dict[str, set[str]] = {
     # Stage 3/6: process inspection and installation helpers.
     "github_network.py": {"ssl", "urllib.error", "urllib.request"},
     "install_method.py": {"subprocess"},
-    "linux_install.py": {"subprocess", "tarfile"},
     "mods.py": {"ctypes", "zipfile"},
     "platform_compat.py": {"subprocess"},
     "privileged_daemon.py": {"socket", "subprocess"},
@@ -56,10 +55,7 @@ ALLOWLIST: dict[str, set[str]] = {
     "rust_sidecar.py": {"subprocess"},
     "runtime_updates.py": {"zipfile"},
     "settings.py": {"ctypes", "winreg"},
-    "update_guard.py": {"subprocess"},
-    "updates.py": {"zipfile"},
     "vpn_detector.py": {"subprocess"},
-    "win_update_launch.py": {"subprocess"},
     # Stage 2/7: probe execution has a Rust path; the Python fallback goes away
     # with the cutover.
     "zapret_probes.py": {"subprocess"},
@@ -74,7 +70,6 @@ STAGE = {
     "components.py": "stage 3 (supervisor)",
     "github_network.py": "stage 6 (github client)",
     "install_method.py": "stage 6 (install)",
-    "linux_install.py": "stage 6 (install)",
     "mods.py": "stage 6 (mods)",
     "platform_compat.py": "stage 3 (platform paths)",
     "privileged_daemon.py": "stage 4 (privileged helper)",
@@ -82,10 +77,7 @@ STAGE = {
     "rust_sidecar.py": "stage 3 (sidecar transport)",
     "runtime_updates.py": "stage 6 (updates)",
     "settings.py": "stage 3 (settings migrations)",
-    "update_guard.py": "stage 6 (updates)",
-    "updates.py": "stage 6 (updates)",
     "vpn_detector.py": "stage 3 (windows platform)",
-    "win_update_launch.py": "stage 6 (updates)",
     "zapret_probes.py": "stage 7 (no fallback)",
     "zapret_runtime.py": "stage 6 (runtime)",
     "tg_proxy_tuner.py": "stage 2 (autotune probes)",

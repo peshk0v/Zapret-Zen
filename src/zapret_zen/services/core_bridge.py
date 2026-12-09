@@ -811,3 +811,244 @@ def extract_tar_update_json(
     return _invoke(
         "extract_tar_update_json", (str(archive), str(destination)), fallback
     )
+
+
+# ── Self-update pipeline (Rust `zen-supervisor`) ────────────────────────────
+
+
+def app_update_context_json(
+    method: str,
+    install_root: str,
+    executable: str,
+    platform: str,
+    arch: str,
+    aur_package: str = "",
+    elevation_tool: str = "",
+    reason: str = "",
+    install_root_writable: bool = False,
+    is_elevated: bool = False,
+) -> str | None:
+    """Install context (method, arch, elevation, block reason) as JSON."""
+    return _invoke(
+        "app_update_context_json",
+        (
+            str(method),
+            str(install_root),
+            str(executable),
+            str(platform),
+            str(arch),
+            str(aur_package),
+            str(elevation_tool),
+            str(reason),
+            bool(install_root_writable),
+            bool(is_elevated),
+        ),
+        None,
+    )
+
+
+def check_app_update_json(
+    paths_json: str,
+    current_version: str,
+    method: str,
+    arch: str,
+    update_branch: str = "",
+    force: bool = False,
+) -> str | None:
+    """Release check through the mirror registry, as JSON."""
+    return _invoke(
+        "check_app_update_json",
+        (
+            str(paths_json),
+            str(current_version),
+            str(method),
+            str(arch),
+            str(update_branch),
+            bool(force),
+        ),
+        None,
+    )
+
+
+def prepare_app_update_json(
+    paths_json: str,
+    release_json: str,
+    method: str,
+    arch: str,
+) -> str | None:
+    """Download, verify and unpack the release asset, as JSON."""
+    return _invoke(
+        "prepare_app_update_json",
+        (str(paths_json), str(release_json), str(method), str(arch)),
+        None,
+    )
+
+
+def prepare_local_update_json(
+    paths_json: str,
+    update_path: str,
+    method: str,
+) -> str | None:
+    """Validate a user-selected update package, as JSON."""
+    return _invoke(
+        "prepare_local_update_json",
+        (str(paths_json), str(update_path), str(method)),
+        None,
+    )
+
+
+def stage_prepared_update_json(paths_json: str, prepared_json: str) -> str | None:
+    """Move a prepared payload into `cache/pending_update`."""
+    return _invoke(
+        "stage_prepared_update_json", (str(paths_json), str(prepared_json)), None
+    )
+
+
+def staged_update_info_json(
+    paths_json: str, staging_supported: bool = True
+) -> str | None:
+    """Manifest of a valid staged payload, or `None`."""
+    return _invoke(
+        "staged_update_info_json",
+        (str(paths_json), bool(staging_supported)),
+        None,
+    )
+
+
+def consume_staged_update_json(
+    paths_json: str, staging_supported: bool = True
+) -> str | None:
+    """Valid staged payload, otherwise clear the staging."""
+    return _invoke(
+        "consume_staged_update_json",
+        (str(paths_json), bool(staging_supported)),
+        None,
+    )
+
+
+def discard_staged_update(paths_json: str) -> None:
+    """Delete `cache/pending_update`."""
+    _invoke("discard_staged_update", (str(paths_json),), None)
+
+
+def launch_app_update_json(
+    paths_json: str,
+    prepared_json: str,
+    parent_pid: int,
+    launch_exe: str,
+    elevated: bool,
+) -> str | None:
+    """Start the platform updater for a prepared payload."""
+    return _invoke(
+        "launch_app_update_json",
+        (
+            str(paths_json),
+            str(prepared_json),
+            int(parent_pid),
+            str(launch_exe),
+            bool(elevated),
+        ),
+        None,
+    )
+
+
+def evaluate_startup_update_state(
+    paths_json: str, packaged: bool, parent_pid: int
+) -> str | None:
+    """`continue` or `rollback` for the startup update state machine."""
+    return _invoke(
+        "evaluate_startup_update_state",
+        (str(paths_json), bool(packaged), int(parent_pid)),
+        None,
+    )
+
+
+def confirm_launch_healthy(paths_json: str) -> None:
+    """Mark the post-update start as healthy."""
+    _invoke("confirm_launch_healthy", (str(paths_json),), None)
+
+
+def start_manual_rollback(
+    paths_json: str, backup_id: str, packaged: bool, parent_pid: int
+) -> bool | None:
+    """Spawn the external rollback script for one backup."""
+    return _invoke(
+        "start_manual_rollback",
+        (str(paths_json), str(backup_id), bool(packaged), int(parent_pid)),
+        None,
+    )
+
+
+def read_update_state_json(paths_json: str) -> str | None:
+    """`update_state.json` as JSON."""
+    return _invoke("read_update_state_json", (str(paths_json),), None)
+
+
+def write_update_state_json(paths_json: str, fields_json: str) -> str | None:
+    """Merge fields into `update_state.json` and stamp `updated_at`."""
+    return _invoke(
+        "write_update_state_json", (str(paths_json), str(fields_json)), None
+    )
+
+
+def clear_update_state(paths_json: str) -> None:
+    """Delete `update_state.json`."""
+    _invoke("clear_update_state", (str(paths_json),), None)
+
+
+def clear_failed_update_state(paths_json: str) -> None:
+    """Drop only `rolled_back`/`unhealthy` phases."""
+    _invoke("clear_failed_update_state", (str(paths_json),), None)
+
+
+def record_installed_build_stamp(paths_json: str, packaged: bool) -> None:
+    """Persist when the running build was applied."""
+    _invoke("record_installed_build_stamp", (str(paths_json), bool(packaged)), None)
+
+
+def create_update_backup_json(
+    paths_json: str, packaged: bool, version_from: str
+) -> str | None:
+    """Create an update backup, returning its metadata as JSON."""
+    return _invoke(
+        "create_update_backup_json",
+        (str(paths_json), bool(packaged), str(version_from)),
+        None,
+    )
+
+
+def list_update_backups_json(paths_json: str) -> str | None:
+    """All update backups, newest first, as JSON."""
+    return _invoke("list_update_backups_json", (str(paths_json),), None)
+
+
+def get_update_backup_json(paths_json: str, backup_id: str) -> str | None:
+    """One update backup's metadata as JSON."""
+    return _invoke(
+        "get_update_backup_json", (str(paths_json), str(backup_id)), None
+    )
+
+
+def prune_update_backups(paths_json: str, keep_count: int) -> int | None:
+    """Keep the newest `keep_count` backups."""
+    return _invoke(
+        "prune_update_backups", (str(paths_json), int(keep_count)), None
+    )
+
+
+def estimate_update_backups_size(paths_json: str, keep_count: int) -> int | None:
+    """Estimated total size of `keep_count` backups."""
+    return _invoke(
+        "estimate_update_backups_size", (str(paths_json), int(keep_count)), None
+    )
+
+
+def restore_update_backup(
+    paths_json: str, packaged: bool, backup_id: str
+) -> bool | None:
+    """Restore a backup payload over the installation directory."""
+    return _invoke(
+        "restore_update_backup",
+        (str(paths_json), bool(packaged), str(backup_id)),
+        None,
+    )
