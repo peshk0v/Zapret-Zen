@@ -37,6 +37,13 @@ fn reconfigure<T>(
     Ok(value)
 }
 
+fn staging_supported(supervisor: &Supervisor) -> bool {
+    supervisor
+        .app_update_context()
+        .get("supports_silent_staging")
+        .is_some_and(zen_core::jsonio::python_truthy)
+}
+
 fn snapshot_with_mods(supervisor: &Supervisor) -> Value {
     let mut snapshot = supervisor.snapshot();
     if let Some(mods) = supervisor.mods_payload().as_object() {
@@ -1253,6 +1260,60 @@ impl Registry {
                 .settings
                 .update(|settings| settings.tg_proxy_tuning_done = done)?;
             Ok(supervisor.snapshot())
+        });
+        handlers.insert("prepare_app_update", |supervisor, payload, progress| {
+            let release = payload.get("release").cloned().unwrap_or(payload);
+            let method = supervisor.host_install_method();
+            let arch = zen_core::install::TargetArch::parse(std::env::consts::ARCH)
+                .unwrap_or(zen_core::install::TargetArch::X86_64);
+            let mut emit = |stage: &str, detail: &str| {
+                progress(json!({"stage": stage, "detail": detail}));
+            };
+            crate::app_update::prepare_app_update(
+                &supervisor.paths,
+                &release,
+                method,
+                arch,
+                &mut emit,
+            )
+            .map_err(ActionError::new)
+        });
+        handlers.insert("prepare_local_update", |supervisor, payload, _| {
+            let path = payload
+                .get("path")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            let method = supervisor.host_install_method();
+            crate::app_update::prepare_local_update(std::path::Path::new(&path), method)
+                .map_err(ActionError::new)
+        });
+        handlers.insert("stage_prepared_update", |supervisor, payload, _| {
+            if !staging_supported(supervisor) {
+                return Err(ActionError::new(
+                    "Background update staging is only supported for the Windows portable build.",
+                ));
+            }
+            let prepared = payload.get("prepared").cloned().unwrap_or(payload);
+            crate::app_update::stage_prepared_update(&supervisor.paths, &prepared)
+                .map_err(ActionError::new)
+        });
+        handlers.insert("staged_update_info", |supervisor, _, _| {
+            if !staging_supported(supervisor) {
+                crate::app_update::discard_staged_update(&supervisor.paths);
+                return Ok(Value::Null);
+            }
+            Ok(crate::app_update::staged_update_info(&supervisor.paths).unwrap_or(Value::Null))
+        });
+        handlers.insert("consume_staged_update", |supervisor, _, _| {
+            if !staging_supported(supervisor) {
+                crate::app_update::discard_staged_update(&supervisor.paths);
+                return Ok(Value::Null);
+            }
+            Ok(crate::app_update::consume_staged_update(&supervisor.paths).unwrap_or(Value::Null))
+        });
+        handlers.insert("discard_staged_update", |supervisor, _, _| {
+            crate::app_update::discard_staged_update(&supervisor.paths);
+            Ok(json!({}))
         });
         handlers.insert("list_components", |supervisor, _, _| {
             Ok(json!({
