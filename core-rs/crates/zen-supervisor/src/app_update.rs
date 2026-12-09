@@ -1104,9 +1104,29 @@ fn spawn_tar_helper(
     if !archive.is_file() {
         return Err(format!("Update archive not found: {}", archive.display()));
     }
-    let sidecar = std::env::current_exe().map_err(|error| error.to_string())?;
     let log =
         zen_platform::process::update_temp_dir().join(format!("apply_update_{}.log", now_epoch()));
+    // Called from the UI (PyO3) `current_exe` is the app, not the sidecar, so
+    // look for `zapret-zen-core` next to the install tree/launcher or on PATH.
+    let sidecar = [
+        install_root.join("zapret-zen-core"),
+        launch_exe
+            .parent()
+            .map(|parent| parent.join("zapret-zen-core"))
+            .unwrap_or_default(),
+        zen_platform::probe::find_program("zapret-zen-core").unwrap_or_default(),
+    ]
+    .into_iter()
+    .find(|path| path.is_file());
+    let Some(sidecar) = sidecar else {
+        if elevated {
+            return Err(
+                "The update helper `zapret-zen-core` was not found next to the application."
+                    .to_string(),
+            );
+        }
+        return spawn_shell_tar_helper(archive, install_root, launch_exe, parent_pid, &log);
+    };
     let args = vec![
         "apply-update".to_string(),
         "--archive".to_string(),
@@ -1128,6 +1148,38 @@ fn spawn_tar_helper(
         "pid": pid,
         "log": log.to_string_lossy(),
     }))
+}
+
+/// POSIX fallback when the sidecar is absent: wait for the UI, swap the tree.
+#[cfg(target_os = "linux")]
+fn spawn_shell_tar_helper(
+    archive: &Path,
+    install_root: &Path,
+    launch_exe: &Path,
+    parent_pid: u32,
+    log: &Path,
+) -> Result<Value, String> {
+    let body = format!(
+        "#!/bin/sh\nset -eu\npid={parent_pid}\nsrc={src}\ndst={dst}\napp={app}\nlog={log}\npreserve=\"data mods configs cache logs backups portable.flag\"\nwhile kill -0 \"$pid\" 2>/dev/null; do sleep 0.3; done\nstage=\"${{dst}}.update-$$\"\nold=\"${{dst}}.old-$$\"\nrm -rf \"$stage\" \"$old\"\nmkdir -p \"$stage\"\ntar -xzf \"$src\" -C \"$stage\"\npayload=\"$stage\"\nfor candidate in \"$stage\"/*; do\n  if [ -d \"$candidate\" ] && [ -x \"$candidate/zapret-zen\" ]; then payload=\"$candidate\"; break; fi\ndone\nif [ ! -x \"$payload/zapret-zen\" ]; then\n  echo \"update payload has no zapret-zen executable\" >>\"$log\"\n  rm -rf \"$stage\"\n  exit 1\nfi\nif [ -d \"$dst\" ]; then mv \"$dst\" \"$old\"; fi\nif ! mv \"$payload\" \"$dst\"; then\n  if [ -d \"$old\" ]; then mv \"$old\" \"$dst\"; fi\n  rm -rf \"$stage\"\n  exit 1\nfi\nfor name in $preserve; do\n  if [ -e \"$old/$name\" ] && [ ! -e \"$dst/$name\" ]; then mv \"$old/$name\" \"$dst/$name\"; fi\ndone\nrm -rf \"$old\" \"$stage\"\nsetsid \"$app\" >>\"$log\" 2>&1 &\n",
+        src = sh_quote(&archive.to_string_lossy()),
+        dst = sh_quote(&install_root.to_string_lossy()),
+        app = sh_quote(&launch_exe.to_string_lossy()),
+        log = sh_quote(&log.to_string_lossy()),
+    );
+    let (pid, _) =
+        zen_platform::process::spawn_shell_script(&format!("apply_tar_{parent_pid}.sh"), &body)
+            .map_err(|error| format!("Cannot start the update helper: {error}"))?;
+    Ok(json!({
+        "mode": "detached",
+        "helper": "shell",
+        "pid": pid,
+        "log": log.to_string_lossy(),
+    }))
+}
+
+#[cfg(target_os = "linux")]
+fn sh_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Apply a prepared update (`launch_update`).
