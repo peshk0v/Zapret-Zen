@@ -19,6 +19,10 @@ pub const REPO_URL: &str = "https://github.com/peshk0v/Zapret-Zen";
 pub const SOURCEFORGE_PROJECT_URL: &str = "https://sourceforge.net/projects/zapret-zen";
 /// Codeberg mirror (`CODEBERG_PROJECT_URL`).
 pub const CODEBERG_PROJECT_URL: &str = "https://codeberg.org/peshk0v/Zapret-Zen";
+/// Codeberg releases page (`CODEBERG_RELEASES_URL`).
+pub const CODEBERG_RELEASES_URL: &str = "https://codeberg.org/peshk0v/Zapret-Zen/releases";
+/// GitHub releases Atom feed (`ATOM_FEED`), used when the API is rate-limited.
+pub const ATOM_FEED: &str = "https://github.com/peshk0v/Zapret-Zen/releases.atom";
 /// Check-result cache file (`_CACHE_FILE`).
 pub const CACHE_FILE: &str = "app_update_check.json";
 /// Check-result cache TTL (`_CACHE_TTL_SECONDS`).
@@ -45,17 +49,24 @@ pub fn version_key_of(version: &str) -> Vec<i64> {
     version_key(version)
 }
 
-/// `_normalize_release_entries(payload, include_prerelease)`.
+/// A parsed release entry together with its raw `assets` array.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedRelease {
+    pub entry: ReleaseEntry,
+    pub assets: Vec<Value>,
+}
+
+/// `_normalize_release_entries` plus the assets of each release.
 ///
 /// Drops non-objects, drafts and (unless `include_prerelease`) prereleases,
 /// reads `tag_name` or `name` with a leading `v` stripped, then sorts by
 /// version descending. Python's `sort(key=..., reverse=True)` is stable, so
 /// equal versions keep their input order.
-pub fn normalize_release_entries(payload: &Value, include_prerelease: bool) -> Vec<ReleaseEntry> {
+pub fn parse_release_payload(payload: &Value, include_prerelease: bool) -> Vec<ParsedRelease> {
     let Some(items) = payload.as_array() else {
         return Vec::new();
     };
-    let mut entries = Vec::new();
+    let mut releases = Vec::new();
     for item in items {
         if !item.is_object() {
             continue;
@@ -87,29 +98,397 @@ pub fn normalize_release_entries(payload: &Value, include_prerelease: bool) -> V
             .get("html_url")
             .map(crate::jsonio::python_str)
             .unwrap_or_default();
+        releases.push(ParsedRelease {
+            entry: ReleaseEntry {
+                version,
+                body: item
+                    .get("body")
+                    .map(crate::jsonio::python_str)
+                    .unwrap_or_default(),
+                html_url: if html.is_empty() {
+                    format!("{REPO_URL}/releases")
+                } else {
+                    html
+                },
+                published_at: item
+                    .get("published_at")
+                    .map(crate::jsonio::python_str)
+                    .unwrap_or_default(),
+                updated_at: item
+                    .get("updated_at")
+                    .map(crate::jsonio::python_str)
+                    .unwrap_or_default(),
+            },
+            assets: item
+                .get("assets")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        });
+    }
+    releases.sort_by(|left, right| compare_versions(&right.entry.version, &left.entry.version));
+    releases
+}
+
+/// `_normalize_release_entries(payload, include_prerelease)`.
+pub fn normalize_release_entries(payload: &Value, include_prerelease: bool) -> Vec<ReleaseEntry> {
+    parse_release_payload(payload, include_prerelease)
+        .into_iter()
+        .map(|release| release.entry)
+        .collect()
+}
+
+/// Build a check result from `parse_release_payload` output.
+///
+/// `source` tags the result (`codeberg`, `sourceforge`) and adjusts the release
+/// URL for mirrors, exactly like the Python fallbacks.
+pub fn compose_from_parsed(
+    releases: &[ParsedRelease],
+    current_version: &str,
+    method: InstallMethod,
+    arch: TargetArch,
+    installed_stamp: Option<i64>,
+    source: &str,
+) -> Value {
+    if releases.is_empty() {
+        let label = match source {
+            "codeberg" => "Codeberg",
+            "sourceforge" => "SourceForge",
+            _ => "GitHub",
+        };
+        return json!({
+            "status": "error",
+            "current_version": current_version,
+            "latest_version": current_version,
+            "error": format!("No {label} releases were found."),
+            "html_url": release_page_url(source),
+            "releases": [],
+            "install_method": method.as_str(),
+            "managed_by_package_manager": method.managed_by_package_manager(),
+            "self_update_allowed": method.self_update_allowed(),
+            "source": source,
+        });
+    }
+    let entries: Vec<ReleaseEntry> = releases.iter().map(|item| item.entry.clone()).collect();
+    let assets: Vec<Vec<Value>> = releases.iter().map(|item| item.assets.clone()).collect();
+    let mut result = compose_release_result_for(
+        &entries,
+        &assets,
+        current_version,
+        method,
+        arch,
+        installed_stamp,
+    );
+    if !source.is_empty() {
+        result["source"] = Value::String(source.to_string());
+    }
+    if source == "codeberg"
+        && !result
+            .get("html_url")
+            .map(crate::jsonio::python_str)
+            .unwrap_or_default()
+            .contains("codeberg.org")
+    {
+        result["html_url"] = Value::String(CODEBERG_RELEASES_URL.to_string());
+    }
+    result
+}
+
+fn release_page_url(source: &str) -> String {
+    match source {
+        "codeberg" => CODEBERG_RELEASES_URL.to_string(),
+        "sourceforge" => format!("{SOURCEFORGE_PROJECT_URL}/files/"),
+        _ => format!("{REPO_URL}/releases"),
+    }
+}
+
+/// `_is_prerelease_version`: a trailing `b<number>` (e.g. `3.0b1`).
+pub fn is_prerelease_version(version: &str) -> bool {
+    let lower = version.to_ascii_lowercase();
+    match lower.rfind('b') {
+        Some(index) => {
+            let rest = &lower[index + 1..];
+            !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// `_detect_sourceforge_asset_name`: the first matching download filename.
+pub fn sourceforge_asset_name(html: &str, method: InstallMethod, arch: TargetArch) -> String {
+    let is_separator = |ch: char| {
+        ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']')
+    };
+    for token in html.split(is_separator) {
+        // A download URL is `…/<asset>` or `…/<asset>/download`; test every
+        // path segment so the asset name wins over the trailing verb.
+        for segment in token.split('/') {
+            let clean = segment.split(['?', '&']).next().unwrap_or(segment);
+            let lower = clean.to_ascii_lowercase();
+            if method == InstallMethod::Windows {
+                let wanted = format!("win_{}.zip", arch.windows());
+                if lower.starts_with("zapret") && lower.ends_with(&wanted) {
+                    return clean.to_string();
+                }
+            } else {
+                let extension = method.asset_extension();
+                if !lower.contains("zapret") {
+                    continue;
+                }
+                let arch_suffix = format!("-linux-{}.{extension}", arch.linux());
+                let amd_suffix = format!("-linux-amd64.{extension}");
+                if lower.ends_with(&arch_suffix)
+                    || (arch == TargetArch::X86_64 && lower.ends_with(&amd_suffix))
+                {
+                    return clean.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// `_fetch_latest_via_sourceforge` result from the files page HTML.
+pub fn compose_sourceforge_result(
+    html: &str,
+    current_version: &str,
+    method: InstallMethod,
+    arch: TargetArch,
+    include_prerelease: bool,
+) -> Option<Value> {
+    let mut versions = extract_sourceforge_versions(html);
+    if !include_prerelease {
+        versions.retain(|version| !is_prerelease_version(version));
+    }
+    let latest = versions.first()?.clone();
+    let mut asset_name = sourceforge_asset_name(html, method, arch);
+    if asset_name.is_empty() {
+        asset_name = install::expected_asset_name(method, arch, &latest);
+    }
+    let status = if compare_versions(&latest, current_version) == std::cmp::Ordering::Greater {
+        "available"
+    } else {
+        "up-to-date"
+    };
+    Some(json!({
+        "status": status,
+        "current_version": current_version,
+        "latest_version": latest,
+        "html_url": format!("{SOURCEFORGE_PROJECT_URL}/files/"),
+        "body": "SourceForge",
+        "asset_name": asset_name,
+        "asset_url": sourceforge_asset_url(&asset_name),
+        "asset_kind": method.asset_kind(),
+        "asset_digest": "",
+        "install_method": method.as_str(),
+        "managed_by_package_manager": method.managed_by_package_manager(),
+        "self_update_allowed": method.self_update_allowed(),
+        "requires_elevation": method.requires_elevation(),
+        "package_manager_hint": method.package_manager_hint(),
+        "target_arch": arch.as_str(),
+        "is_hotfix": "",
+        "source": "sourceforge",
+    }))
+}
+
+/// `_normalize_atom_entries`: releases from the GitHub Atom feed.
+///
+/// The feed has no assets, so a same-version hotfix cannot be detected from it.
+pub fn normalize_atom_entries(text: &str) -> Vec<ReleaseEntry> {
+    let mut entries = Vec::new();
+    for block in extract_blocks(text, "entry") {
+        let title = html_unescape(&tag_text(block, "title"));
+        let href = first_link_href(block);
+        let updated = tag_text(block, "updated");
+        let content = html_unescape(&tag_text(block, "content"));
+        let body: String = strip_tags(&content).trim().chars().take(4000).collect();
+        let mut version = extract_release_tag(&href);
+        version = version.trim_start_matches('v').to_string();
+        if version.is_empty() {
+            version = release_title_version(&title);
+        }
+        if version.is_empty() {
+            continue;
+        }
         entries.push(ReleaseEntry {
             version,
-            body: item
-                .get("body")
-                .map(crate::jsonio::python_str)
-                .unwrap_or_default(),
-            html_url: if html.is_empty() {
+            body,
+            html_url: if href.is_empty() {
                 format!("{REPO_URL}/releases")
             } else {
-                html
+                href
             },
-            published_at: item
-                .get("published_at")
-                .map(crate::jsonio::python_str)
-                .unwrap_or_default(),
-            updated_at: item
-                .get("updated_at")
-                .map(crate::jsonio::python_str)
-                .unwrap_or_default(),
+            published_at: updated.clone(),
+            updated_at: updated,
         });
     }
     sort_by_version_desc(&mut entries);
     entries
+}
+
+/// Build a check result from Atom entries (assets are always empty).
+pub fn compose_atom_result(
+    entries: &[ReleaseEntry],
+    current_version: &str,
+    method: InstallMethod,
+    arch: TargetArch,
+    installed_stamp: Option<i64>,
+) -> Value {
+    let assets = vec![Vec::new(); entries.len()];
+    compose_release_result_for(
+        entries,
+        &assets,
+        current_version,
+        method,
+        arch,
+        installed_stamp,
+    )
+}
+
+fn extract_blocks<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let open = format!("<{name}");
+    let close = format!("</{name}>");
+    let mut blocks = Vec::new();
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find(&open) {
+        let start = cursor + relative;
+        let after = start + open.len();
+        let valid = text[after..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch == '>' || ch == '/' || ch.is_whitespace());
+        if !valid {
+            cursor = after;
+            continue;
+        }
+        let Some(end_relative) = text[start..].find(&close) else {
+            break;
+        };
+        let end = start + end_relative + close.len();
+        blocks.push(&text[start..end]);
+        cursor = end;
+    }
+    blocks
+}
+
+fn tag_text(block: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let Some(start) = block.find(&open) else {
+        return String::new();
+    };
+    let Some(gt) = block[start..].find('>') else {
+        return String::new();
+    };
+    let content_start = start + gt + 1;
+    let Some(end) = block[content_start..].find(&close) else {
+        return String::new();
+    };
+    block[content_start..content_start + end].trim().to_string()
+}
+
+fn first_link_href(block: &str) -> String {
+    let Some(start) = block.find("<link") else {
+        return String::new();
+    };
+    let rest = &block[start..];
+    let Some(gt) = rest.find('>') else {
+        return String::new();
+    };
+    attribute_value(&rest[..=gt], "href")
+}
+
+fn attribute_value(tag: &str, name: &str) -> String {
+    for quote in ['"', '\''] {
+        let pattern = format!("{name}={quote}");
+        if let Some(start) = tag.find(&pattern) {
+            let rest = &tag[start + pattern.len()..];
+            if let Some(end) = rest.find(quote) {
+                return html_unescape(&rest[..end]);
+            }
+        }
+    }
+    String::new()
+}
+
+fn strip_tags(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut inside = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => output.push(ch),
+            _ => {}
+        }
+    }
+    output
+}
+
+/// `\s*release\s+v?(.+?)\s*$`, case-insensitive.
+fn release_title_version(title: &str) -> String {
+    let trimmed = title.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower
+        .starts_with("release")
+        .then(|| trimmed["release".len()..].trim())
+    else {
+        return String::new();
+    };
+    let rest = rest
+        .strip_prefix('v')
+        .or_else(|| rest.strip_prefix('V'))
+        .unwrap_or(rest)
+        .trim();
+    rest.to_string()
+}
+
+/// Minimal Atom/XML entity decoder (`&amp;`, `&lt;`, `&gt;`, `&quot;`,
+/// `&#39;`, `&apos;` and numeric character references).
+pub fn html_unescape(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        output.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let Some(end) = tail.find(';') else {
+            output.push_str(tail);
+            return output;
+        };
+        let entity = &tail[1..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" | "#39" => Some('\''),
+            _ => entity
+                .strip_prefix('#')
+                .and_then(|number| {
+                    if let Some(hex) = number
+                        .strip_prefix('x')
+                        .or_else(|| number.strip_prefix('X'))
+                    {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        number.parse::<u32>().ok()
+                    }
+                })
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(ch) => {
+                output.push(ch);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                output.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    output.push_str(rest);
+    output
 }
 
 /// Stable descending sort, matching `sorted(..., key=version_key, reverse=True)`.
@@ -997,6 +1376,172 @@ mod tests {
         let entries = normalize_release_entries(&payload, true);
         assert!(entries.iter().any(|entry| entry.version == "3.0.0"));
         assert!(entries.iter().any(|entry| entry.version == "Plain 4.0.0"));
+    }
+
+    #[test]
+    fn parsed_releases_keep_assets_and_sort() {
+        let payload = json!([
+            {"tag_name": "v1.0.0", "assets": [{"name": "old.zip"}]},
+            {"tag_name": "v2.0.0", "assets": [{"name": "new.zip"}]}
+        ]);
+        let parsed = parse_release_payload(&payload, false);
+        assert_eq!(parsed[0].entry.version, "2.0.0");
+        assert_eq!(parsed[0].assets[0]["name"], "new.zip");
+        assert_eq!(parsed[1].entry.version, "1.0.0");
+    }
+
+    #[test]
+    fn compose_from_parsed_tags_the_source() {
+        let payload = json!([
+            {"tag_name": "v2.0.0", "assets": [{"name": "Zapret-Zen-portable-win_x64.zip", "browser_download_url": "dl"}]}
+        ]);
+        let parsed = parse_release_payload(&payload, false);
+        let result = compose_from_parsed(
+            &parsed,
+            "1.0.0",
+            InstallMethod::Windows,
+            TargetArch::X86_64,
+            None,
+            "codeberg",
+        );
+        assert_eq!(result["status"], "available");
+        assert_eq!(result["source"], "codeberg");
+        assert_eq!(result["asset_name"], "Zapret-Zen-portable-win_x64.zip");
+
+        let empty = compose_from_parsed(
+            &[],
+            "1.0.0",
+            InstallMethod::Windows,
+            TargetArch::X86_64,
+            None,
+            "codeberg",
+        );
+        assert_eq!(empty["status"], "error");
+        assert!(empty["error"].as_str().unwrap().contains("Codeberg"));
+    }
+
+    #[test]
+    fn prerelease_detection_matches_the_release_workflow() {
+        assert!(is_prerelease_version("3.0b1"));
+        assert!(is_prerelease_version("3.0B12"));
+        assert!(!is_prerelease_version("3.0.1"));
+        assert!(!is_prerelease_version("abc"));
+        assert!(!is_prerelease_version("3.0b"));
+    }
+
+    #[test]
+    fn sourceforge_result_uses_the_page_asset() {
+        let html = r#"
+            <a href="/files/v2.0.0/">Zapret Zen v2.0.0</a>
+            <a href="/files/Zapret-Zen-2.0.0/zapret-zen-v2.0.0-linux-x86_64.deb/download">deb</a>
+        "#;
+        let name = sourceforge_asset_name(html, InstallMethod::LinuxDeb, TargetArch::X86_64);
+        assert_eq!(name, "zapret-zen-v2.0.0-linux-x86_64.deb");
+        let result = compose_sourceforge_result(
+            html,
+            "1.0.0",
+            InstallMethod::LinuxDeb,
+            TargetArch::X86_64,
+            false,
+        )
+        .unwrap();
+        assert_eq!(result["status"], "available");
+        assert_eq!(result["latest_version"], "2.0.0");
+        assert_eq!(result["source"], "sourceforge");
+        assert_eq!(
+            result["asset_url"],
+            "https://sourceforge.net/projects/zapret-zen/files/zapret-zen-v2.0.0-linux-x86_64.deb/download"
+        );
+        assert!(
+            compose_sourceforge_result(
+                "nothing",
+                "1.0.0",
+                InstallMethod::Windows,
+                TargetArch::X86_64,
+                false
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn sourceforge_result_picks_the_newest_listed_version() {
+        let html = r#"<a href="/files/v1.4.0/">old</a><a href="/files/v1.5.0/">stable</a>"#;
+        let result = compose_sourceforge_result(
+            html,
+            "1.0.0",
+            InstallMethod::LinuxDeb,
+            TargetArch::X86_64,
+            false,
+        )
+        .unwrap();
+        assert_eq!(result["latest_version"], "1.5.0");
+        // Already newer than the running build -> up to date, no download.
+        let current = compose_sourceforge_result(
+            html,
+            "2.0.0",
+            InstallMethod::LinuxDeb,
+            TargetArch::X86_64,
+            false,
+        )
+        .unwrap();
+        assert_eq!(current["status"], "up-to-date");
+    }
+
+    #[test]
+    fn atom_entries_parse_title_link_and_body() {
+        let feed = r#"<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>Release v2.0.0</title>
+    <link href="https://github.com/peshk0v/Zapret-Zen/releases/tag/v2.0.0"/>
+    <updated>2024-01-02T00:00:00Z</updated>
+    <content type="html">&lt;p&gt;notes &amp; fixes&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <title>Release v1.0.0</title>
+    <link href="https://github.com/peshk0v/Zapret-Zen/releases/tag/v1.0.0"/>
+    <updated>2023-01-01T00:00:00Z</updated>
+    <content type="html">older</content>
+  </entry>
+</feed>"#;
+        let entries = normalize_atom_entries(feed);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].version, "2.0.0");
+        assert_eq!(entries[0].body, "notes & fixes");
+        assert_eq!(
+            entries[0].html_url,
+            "https://github.com/peshk0v/Zapret-Zen/releases/tag/v2.0.0"
+        );
+        let result = compose_atom_result(
+            &entries,
+            "1.0.0",
+            InstallMethod::Windows,
+            TargetArch::X86_64,
+            None,
+        );
+        assert_eq!(result["status"], "available");
+        assert_eq!(result["latest_version"], "2.0.0");
+        assert_eq!(result["releases"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn atom_entries_fall_back_to_the_title() {
+        let feed = r#"<feed><entry><title>Release v3.1.0</title><updated>2024-01-01T00:00:00Z</updated></entry></feed>"#;
+        let entries = normalize_atom_entries(feed);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].version, "3.1.0");
+        assert!(normalize_atom_entries("<feed></feed>").is_empty());
+    }
+
+    #[test]
+    fn html_unescape_handles_entities() {
+        assert_eq!(
+            html_unescape("a &amp; b &lt;c&gt; &#39;d&#39; &#x41;"),
+            "a & b <c> 'd' A"
+        );
+        assert_eq!(html_unescape("plain"), "plain");
+        assert_eq!(html_unescape("broken &"), "broken &");
     }
 
     #[test]

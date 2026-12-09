@@ -16,8 +16,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use zen_core::mirrors::{self, MirrorCache, RefreshStatus};
+use zen_core::install::{InstallMethod, TargetArch};
+use zen_core::mirrors::{self, MirrorCache, MirrorKind, RefreshStatus};
 use zen_core::paths::AppPaths;
+use zen_core::updates::{self, ReleaseEntry};
 use zen_platform::http::HttpClient;
 
 /// Short timeouts so a blocked registry host cannot linger in the background.
@@ -48,6 +50,234 @@ pub fn write_mirror_cache(paths: &AppPaths, cache: &MirrorCache) -> std::io::Res
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     bytes.push(b'\n');
     atomic_write(&path, &bytes)
+}
+
+/// `cache/installed_build_stamp.json` (`_INSTALL_BUILD_STAMP_FILE`).
+pub const BUILD_STAMP_FILE: &str = "installed_build_stamp.json";
+/// Timeouts and size caps for the release metadata requests.
+const META_CONNECT_TIMEOUT_SECS: u64 = 6;
+const META_REQUEST_TIMEOUT_SECS: u64 = 12;
+const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ATOM_BYTES: usize = 2 * 1024 * 1024;
+
+/// Inputs for one application update check.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckRequest<'a> {
+    pub current_version: &'a str,
+    pub update_branch: &'a str,
+    pub force: bool,
+    pub method: InstallMethod,
+    pub arch: TargetArch,
+}
+
+/// Current time as epoch seconds.
+pub fn now_epoch() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Time the running build was installed (`_installed_build_timestamp`).
+pub fn installed_build_timestamp(paths: &AppPaths) -> Option<i64> {
+    let stamp = paths.cache_dir.join(BUILD_STAMP_FILE);
+    if let Ok(text) = std::fs::read_to_string(stamp) {
+        if let Ok(value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+            let installed_at = value
+                .get("installed_at")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            if let Some(parsed) = updates::parse_github_datetime(&installed_at) {
+                return Some(parsed);
+            }
+        }
+    }
+    let executable = std::env::current_exe().ok()?;
+    let modified = std::fs::metadata(executable).ok()?.modified().ok()?;
+    modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs() as i64)
+}
+
+fn read_check_cache(paths: &AppPaths) -> Option<Value> {
+    let text = std::fs::read_to_string(updates::cache_path(paths)).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+fn write_check_cache(paths: &AppPaths, payload: &Value) -> std::io::Result<()> {
+    let path = updates::cache_path(paths);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut bytes = serde_json::to_vec_pretty(payload)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    bytes.push(b'\n');
+    atomic_write(&path, &bytes)
+}
+
+/// Remember a check result in `app_update_check.json` when the status is
+/// terminal (`available`/`up-to-date`).
+fn finish(paths: &AppPaths, result: Value, branch: &str, now: i64) -> Value {
+    if let Some(payload) = updates::cache_payload(&result, branch, now) {
+        let _ = write_check_cache(paths, &payload);
+    }
+    result
+}
+
+/// Check GitHub/SourceForge/Codeberg (and the Atom fallback) for a newer app.
+///
+/// The cache is consulted first unless `force`; on total failure a stale cache
+/// result is returned, otherwise a normal `status=error` object. This never
+/// panics and never shows UI: the caller decides whether to surface the result.
+pub fn check_app_update(
+    paths: &AppPaths,
+    request: &CheckRequest<'_>,
+    progress: &mut dyn FnMut(&str, &str),
+) -> Value {
+    let now = now_epoch();
+    let cache = read_check_cache(paths);
+    if !request.force {
+        if let Some(cache) = cache.as_ref() {
+            if let Some(result) = updates::cached_check_result(
+                cache,
+                request.current_version,
+                request.update_branch,
+                false,
+                now,
+            ) {
+                return result;
+            }
+        }
+    }
+
+    let installed = installed_build_timestamp(paths);
+    let include_prerelease = updates::channel_includes_prerelease(request.update_branch);
+    let mut errors: Vec<String> = Vec::new();
+    if let Ok(client) = HttpClient::system() {
+        for mirror in effective_mirrors(paths) {
+            progress(&format!("check-{}", mirror.kind.as_str()), &mirror.id);
+            match mirror.kind {
+                MirrorKind::GitHub | MirrorKind::Codeberg => {
+                    let source = if mirror.kind == MirrorKind::Codeberg {
+                        "codeberg"
+                    } else {
+                        ""
+                    };
+                    match fetch_release_json(&client, &mirror.api) {
+                        Ok(payload) => {
+                            let parsed =
+                                updates::parse_release_payload(&payload, include_prerelease);
+                            if parsed.is_empty() {
+                                errors.push(format!("{}: no releases", mirror.id));
+                                continue;
+                            }
+                            let result = updates::compose_from_parsed(
+                                &parsed,
+                                request.current_version,
+                                request.method,
+                                request.arch,
+                                installed,
+                                source,
+                            );
+                            return finish(paths, result, request.update_branch, now);
+                        }
+                        Err(error) => errors.push(format!("{}: {error}", mirror.id)),
+                    }
+                }
+                MirrorKind::SourceForge => {
+                    let page = format!("{}/files/", mirror.project_url.trim_end_matches('/'));
+                    match client.get_text_limited(
+                        &page,
+                        META_CONNECT_TIMEOUT_SECS,
+                        META_REQUEST_TIMEOUT_SECS,
+                        MAX_HTML_BYTES,
+                    ) {
+                        Ok(html) => {
+                            if let Some(result) = updates::compose_sourceforge_result(
+                                &html,
+                                request.current_version,
+                                request.method,
+                                request.arch,
+                                include_prerelease,
+                            ) {
+                                return finish(paths, result, request.update_branch, now);
+                            }
+                            errors.push("sourceforge: no versions".to_string());
+                        }
+                        Err(error) => errors.push(format!("sourceforge: {error}")),
+                    }
+                }
+            }
+        }
+
+        progress("check-github-fallback", "");
+        if let Ok(text) = client.get_text_limited(
+            updates::ATOM_FEED,
+            META_CONNECT_TIMEOUT_SECS,
+            META_REQUEST_TIMEOUT_SECS,
+            MAX_ATOM_BYTES,
+        ) {
+            let mut entries = updates::normalize_atom_entries(&text);
+            if !include_prerelease {
+                entries
+                    .retain(|entry: &ReleaseEntry| !updates::is_prerelease_version(&entry.version));
+            }
+            if !entries.is_empty() {
+                let result = updates::compose_atom_result(
+                    &entries,
+                    request.current_version,
+                    request.method,
+                    request.arch,
+                    installed,
+                );
+                return finish(paths, result, request.update_branch, now);
+            }
+        }
+    } else {
+        errors.push("curl is not available".to_string());
+    }
+
+    if let Some(cache) = cache.as_ref() {
+        if let Some(result) = updates::cached_check_result(
+            cache,
+            request.current_version,
+            request.update_branch,
+            true,
+            now,
+        ) {
+            return result;
+        }
+    }
+    json!({
+        "status": "error",
+        "current_version": request.current_version,
+        "latest_version": request.current_version,
+        "error": updates::friendly_network_error("other"),
+        "html_url": format!("{}/releases", updates::REPO_URL),
+        "releases": [],
+        "install_method": request.method.as_str(),
+        "managed_by_package_manager": request.method.managed_by_package_manager(),
+        "self_update_allowed": request.method.self_update_allowed(),
+        "_debug": errors,
+    })
+}
+
+fn fetch_release_json(client: &HttpClient, url: &str) -> Result<Value, String> {
+    let text = client
+        .get_text_limited(
+            url,
+            META_CONNECT_TIMEOUT_SECS,
+            META_REQUEST_TIMEOUT_SECS,
+            MAX_JSON_BYTES,
+        )
+        .map_err(|error| error.to_string())?;
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim().is_empty() {
+        return Err("empty response".to_string());
+    }
+    serde_json::from_str(text).map_err(|error| format!("invalid JSON: {error}"))
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -204,6 +434,25 @@ mod tests {
         let paths = temp_paths("missing");
         assert!(load_mirror_cache(&paths).is_none());
         assert_eq!(effective_mirrors(&paths), mirrors::default_mirrors());
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn installed_build_stamp_is_read_from_the_cache() {
+        let paths = temp_paths("stamp");
+        let stamp = paths.cache_dir.join(BUILD_STAMP_FILE);
+        std::fs::write(
+            &stamp,
+            br#"{"installed_at":"2024-01-01T00:00:00+00:00","exe_mtime":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            installed_build_timestamp(&paths),
+            Some(zen_core::updates::parse_github_datetime("2024-01-01T00:00:00Z").unwrap())
+        );
+        std::fs::write(&stamp, b"{broken").unwrap();
+        // Falls back to the executable mtime, which is always present here.
+        assert!(installed_build_timestamp(&paths).is_some());
         let _ = std::fs::remove_dir_all(paths.install_root);
     }
 

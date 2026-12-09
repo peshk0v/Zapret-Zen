@@ -155,6 +155,11 @@ fn detect_host_install_method(
         .unwrap_or(InstallMethod::LinuxTarGz)
 }
 
+fn host_target_arch() -> zen_core::install::TargetArch {
+    zen_core::install::TargetArch::parse(std::env::consts::ARCH)
+        .unwrap_or(zen_core::install::TargetArch::X86_64)
+}
+
 #[cfg(target_os = "linux")]
 fn host_aur_package(install_root: &Path) -> String {
     zen_platform::linux::install::aur_package_name(install_root).unwrap_or_default()
@@ -564,11 +569,13 @@ impl Supervisor {
     /// Mirrors `detect_install_context`: the method comes from the package
     /// markers/owner databases, elevation from `pkexec` and the current UID,
     /// and writability from a short create/delete probe.
-    pub fn app_update_context(&self) -> Value {
-        use zen_core::install::{self, InstallMethod, TargetArch};
-
-        let platform = self.platform.name();
-        let install_root = self.paths.install_root.clone();
+    /// Package classification used by both the update context and the check.
+    pub fn host_install_method(&self) -> zen_core::install::InstallMethod {
+        use zen_core::install::InstallMethod;
+        if self.platform.name() != "linux" {
+            return InstallMethod::Windows;
+        }
+        let install_root = &self.paths.install_root;
         let executable =
             std::env::current_exe().unwrap_or_else(|_| install_root.join("zapret-zen"));
         let env_format = std::env::var("ZAPRET_ZEN_PACKAGE_FORMAT").unwrap_or_default();
@@ -580,11 +587,17 @@ impl Supervisor {
                 .as_str(),
             "1" | "true" | "yes" | "on"
         );
-        let method = if platform == "linux" {
-            detect_host_install_method(&install_root, &executable, &env_format, env_aur)
-        } else {
-            InstallMethod::Windows
-        };
+        detect_host_install_method(install_root, &executable, &env_format, env_aur)
+    }
+
+    pub fn app_update_context(&self) -> Value {
+        use zen_core::install::{self, InstallMethod};
+
+        let platform = self.platform.name();
+        let install_root = self.paths.install_root.clone();
+        let executable =
+            std::env::current_exe().unwrap_or_else(|_| install_root.join("zapret-zen"));
+        let method = self.host_install_method();
         let aur_package = if method == InstallMethod::LinuxAur {
             host_aur_package(&install_root)
         } else {
@@ -615,7 +628,7 @@ impl Supervisor {
         } else {
             String::new()
         };
-        let arch = TargetArch::parse(std::env::consts::ARCH).unwrap_or(TargetArch::X86_64);
+        let arch = host_target_arch();
         install::app_update_context(&install::UpdateContextInput {
             method,
             arch,

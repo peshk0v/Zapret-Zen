@@ -1182,6 +1182,37 @@ impl Registry {
         handlers.insert("app_update_context", |supervisor, _, _| {
             Ok(supervisor.app_update_context())
         });
+        handlers.insert("check_app_update", |supervisor, payload, progress| {
+            let current_version = payload
+                .get("current_version")
+                .map(zen_core::jsonio::python_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| zen_core::CORE_VERSION.to_string());
+            let update_branch = payload
+                .get("update_branch")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            let force = payload
+                .get("force")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let arch = zen_core::install::TargetArch::parse(std::env::consts::ARCH)
+                .unwrap_or(zen_core::install::TargetArch::X86_64);
+            let request = crate::app_update::CheckRequest {
+                current_version: &current_version,
+                update_branch: &update_branch,
+                force,
+                method: supervisor.host_install_method(),
+                arch,
+            };
+            let mut emit = |stage: &str, detail: &str| {
+                progress(json!({"stage": stage, "detail": detail}));
+            };
+            Ok(crate::app_update::check_app_update(
+                &supervisor.paths,
+                &request,
+                &mut emit,
+            ))
+        });
         handlers.insert("run_tg_proxy_tuning", |supervisor, payload, progress| {
             let mode = payload
                 .get("mode")
