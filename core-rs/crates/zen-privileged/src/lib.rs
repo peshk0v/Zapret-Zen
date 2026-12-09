@@ -270,6 +270,7 @@ mod tests {
         assert!(split_ports("").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn parses_engine_arguments() {
         let command = vec![
