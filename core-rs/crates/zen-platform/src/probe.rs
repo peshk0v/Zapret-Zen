@@ -469,7 +469,8 @@ mod tests {
             check_target_measured(&runner, &target, None, Some(Path::new("ping")));
         assert_eq!(status, RawStatus::Ok);
         assert_eq!(latency, Some(7.0));
-        assert_eq!(runner.calls()[0][0], "-c");
+        let count_flag = if cfg!(windows) { "-n" } else { "-c" };
+        assert_eq!(runner.calls()[0][0], count_flag);
     }
 
     #[test]
