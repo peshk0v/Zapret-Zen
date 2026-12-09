@@ -46,7 +46,10 @@ i18n, обработка событий, вызовы моста). Любая б
 | `app_update_context` (method/arch/elevation/block_reason) | готово | `592e4c4` |
 | `check_app_update`: GitHub/SourceForge/Codeberg + Atom, кэш, TTL | готово | `30e504e` |
 | `prepare_app_update`/`prepare_local_update`, staging и `update_state` | готово | `d0d5546` |
-| `launch_app_update`, `update_guard`/`update_backups`, UI-callbacks, удаление Python | **осталось** | — |
+| `launch_app_update` + `record_installed_build_stamp` | готово | `e31c90b` |
+| `update_guard` (startup/healthy/manual rollback) в Rust | готово | `e31c90b` |
+| `update_backups` (create/list/prune/estimate/restore) в Rust | готово | `e31c90b` |
+| UI-callbacks и удаление Python-модулей | **осталось** | — |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
@@ -298,13 +301,18 @@ silent_update_mods, shutdown
 | 9 | UI: `context.updates.*` → backend-callbacks | `ui/main_window.py`, `bootstrap.py` | UI-тесты, визуал не меняется |
 | 10 | Удалить Python-модули и обновить guard-allowlist | `services/{updates,install_method,update_guard,update_backups,github_network}.py` | guard |
 
-Текущий статус ветки: шаги 1–6 плана выполнены (контекст, реестр зеркал,
-фоновая загрузка/кэш реестра, `check_app_update`, `prepare_*`, staging и
-`update_state`). Шаги 7–10 (`launch_app_update`, `update_guard`/
-`update_backups`, перевод UI на callbacks, удаление Python-модулей) ещё не
-сделаны; до их завершения Python-путь остаётся рабочим, а новые action'ы
-(`app_update_context`, `check_app_update`, `refresh_update_mirrors`,
-`prepare_*`, `stage/staged/consume/discard_staged_update`) доступны sidecar'у.
+Текущий статус ветки: шаги 1–8 плана выполнены (контекст, реестр зеркал,
+фоновая загрузка/кэш реестра, `check_app_update`, `prepare_*`, staging,
+`update_state`, `launch_app_update`, `update_guard`, `update_backups`,
+`record_installed_build_stamp`). Остались шаги 9–10: перевод UI с
+`context.updates.*` на backend-callbacks и удаление Python-модулей. Пока UI не
+переведён, Python-путь остаётся рабочим; новые action'ы (`app_update_context`,
+`check_app_update`, `refresh_update_mirrors`, `prepare_*`,
+`stage/staged/consume/discard_staged_update`, `launch_app_update`,
+`record_installed_build_stamp`, `evaluate_startup_update_state`,
+`confirm_launch_healthy`, `start_manual_rollback`, `create_update_backup`,
+`list_update_backups`, `get_update_backup`, `prune_update_backups`,
+`estimate_update_backups_size`, `restore_update_backup`) доступны sidecar'у.
 
 Ключевые инварианты:
 
