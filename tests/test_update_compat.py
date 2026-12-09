@@ -130,6 +130,34 @@ class LegacyUpdateStateTests(unittest.TestCase):
         self.assertIn("installed_at", stamp)
 
 
+class LegacySettingsTests(unittest.TestCase):
+    def test_settings_from_3_0_load_with_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "theme": "dark",
+                        "language": "ru",
+                        "auto_update_enabled": True,
+                        "update_branch": "release",
+                        "dismissed_component_updates": {"zapret": "2.9"},
+                        "selected_service_ids": ["discord"],
+                        "routing_rules": [{"id": "r"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            raw = core_bridge.settings_load_json(str(path))
+            self.assertIsNotNone(raw)
+            data = json.loads(raw)
+            self.assertEqual(data["theme"], "dark")
+            self.assertEqual(data["language"], "ru")
+            # New keys get defaults; the removed component-update key survives.
+            self.assertIn("accent_color", data)
+            self.assertEqual(data["dismissed_component_updates"], {"zapret": "2.9"})
+
+
 class ComponentAssetTests(unittest.TestCase):
     def test_tg_asset_names(self) -> None:
         self.assertEqual(
