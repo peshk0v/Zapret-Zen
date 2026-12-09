@@ -161,7 +161,7 @@ i18n, обработка событий, вызовы моста). Любая б
 | `services/update_backups.py` (272) | Резервные копии обновлений | файлы | — | `zen-core::updates` | — | Python |
 | `services/update_guard.py` (337) | Startup health, rollback | файлы, процессы | `test_update_safety` | `zen-core::updates` + `zen-platform` | — | Python |
 | `services/update_auto.py` (86) | Применение staged-обновления | файлы | — | `zen-cli apply-update` | — | Python |
-| `services/linux_install.py` (317) | Пакетная установка, tar, relaunch | `subprocess`, `tarfile` | — | `zen-platform::linux::install` + `zen-cli` | — | Python |
+| `services/linux_install.py` (317) | Пакетная установка, tar, relaunch | `subprocess`, `tarfile` | — | `zen-platform::linux::install` + `zen-cli` | — | удалён |
 | `services/install_method.py` (483) | Определение способа установки, ассеты | `subprocess`, `platform` | — | `zen-core::install` | — | Python (часть в `zen-py`) |
 | `services/github_network.py` (239) | Сетевые проверки GitHub | сеть | — | `zen-platform::net` | — | Python |
 | `services/github_recovery.py` (150) | Восстановление доступа к GitHub | оркестрация | — | `zen-supervisor` | — | Python |
@@ -181,7 +181,7 @@ i18n, обработка событий, вызовы моста). Любая б
 | `services/service_catalog.py` (105) | Каталог сервисов | — | — | `zen-core` (данные) | подписи UI | UI |
 | `services/service_rules.py` (290) | Правила сервисов | — | `check_service_rules` | `zen-core::service_rules` (JSON уже экспортирован) | генератор скрипта | Python |
 | `services/translation.py` (38) | i18n | файлы | — | — | весь файл | UI |
-| `services/win_update_launch.py` (38) | Запуск `.cmd`-обновлений | `subprocess` | — | `zen-platform::windows` | — | Python |
+| `services/win_update_launch.py` (38) | Запуск `.cmd`-обновлений | `subprocess` | — | `zen-platform::process` | — | удалён |
 | `services/rust_sidecar.py` (373) | Транспорт sidecar | `subprocess` | `test_rust_sidecar` | `zen-cli` | тонкий транспорт | Python |
 
 ### 3.3 UI (остаётся интерфейсом)
