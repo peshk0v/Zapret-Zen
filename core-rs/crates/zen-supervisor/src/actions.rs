@@ -44,6 +44,16 @@ fn staging_supported(supervisor: &Supervisor) -> bool {
         .is_some_and(zen_core::jsonio::python_truthy)
 }
 
+#[cfg(target_os = "linux")]
+fn running_as_root() -> bool {
+    zen_platform::linux::privileges::current().is_root()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn running_as_root() -> bool {
+    false
+}
+
 fn snapshot_with_mods(supervisor: &Supervisor) -> Value {
     let mut snapshot = supervisor.snapshot();
     if let Some(mods) = supervisor.mods_payload().as_object() {
@@ -1293,7 +1303,10 @@ impl Registry {
                     "Background update staging is only supported for the Windows portable build.",
                 ));
             }
-            let prepared = payload.get("prepared").cloned().unwrap_or(payload);
+            let prepared = payload
+                .get("prepared")
+                .cloned()
+                .unwrap_or_else(|| payload.clone());
             crate::app_update::stage_prepared_update(&supervisor.paths, &prepared)
                 .map_err(ActionError::new)
         });
@@ -1314,6 +1327,151 @@ impl Registry {
         handlers.insert("discard_staged_update", |supervisor, _, _| {
             crate::app_update::discard_staged_update(&supervisor.paths);
             Ok(json!({}))
+        });
+        handlers.insert("launch_app_update", |supervisor, payload, _| {
+            let prepared = payload
+                .get("prepared")
+                .cloned()
+                .unwrap_or_else(|| payload.clone());
+            let context = supervisor.app_update_context();
+            let requires = context
+                .get("requires_elevation")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let elevated = requires && !running_as_root();
+            let parent_pid = payload
+                .get("parent_pid")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            let launch_exe = payload
+                .get("launch_exe")
+                .map(zen_core::jsonio::python_str)
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    context
+                        .get("executable")
+                        .map(zen_core::jsonio::python_str)
+                        .filter(|value| !value.trim().is_empty())
+                })
+                .unwrap_or_default();
+            crate::app_update::launch_app_update(
+                &supervisor.paths,
+                &prepared,
+                parent_pid,
+                std::path::Path::new(&launch_exe),
+                elevated,
+            )
+            .map_err(ActionError::new)
+        });
+        handlers.insert("record_installed_build_stamp", |supervisor, payload, _| {
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            crate::app_update::record_installed_build_stamp(&supervisor.paths, packaged);
+            Ok(json!({}))
+        });
+        handlers.insert("evaluate_startup_update_state", |supervisor, payload, _| {
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let parent_pid = payload
+                .get("parent_pid")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            Ok(Value::String(
+                crate::app_update::evaluate_startup_update_state(
+                    &supervisor.paths,
+                    packaged,
+                    parent_pid,
+                )
+                .to_string(),
+            ))
+        });
+        handlers.insert("confirm_launch_healthy", |supervisor, _, _| {
+            crate::app_update::confirm_launch_healthy(&supervisor.paths);
+            Ok(json!({}))
+        });
+        handlers.insert("start_manual_rollback", |supervisor, payload, _| {
+            let backup_id = payload
+                .get("backup_id")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let parent_pid = payload
+                .get("parent_pid")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            Ok(json!(crate::app_update::start_manual_rollback(
+                &supervisor.paths,
+                &backup_id,
+                packaged,
+                parent_pid,
+            )))
+        });
+        handlers.insert("create_update_backup", |supervisor, payload, _| {
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let version_from = payload
+                .get("version_from")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            Ok(crate::update_backups::create_update_backup(
+                &supervisor.paths,
+                packaged,
+                &version_from,
+                crate::app_update::now_epoch(),
+            )
+            .unwrap_or(Value::Null))
+        });
+        handlers.insert("list_update_backups", |supervisor, _, _| {
+            Ok(Value::Array(crate::update_backups::list_update_backups(
+                &supervisor.paths,
+            )))
+        });
+        handlers.insert("get_update_backup", |supervisor, payload, _| {
+            let backup_id = payload
+                .get("backup_id")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            Ok(
+                crate::update_backups::get_backup(&supervisor.paths, &backup_id)
+                    .unwrap_or(Value::Null),
+            )
+        });
+        handlers.insert("prune_update_backups", |supervisor, payload, _| {
+            let keep = payload
+                .get("keep_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
+            Ok(json!({
+                "removed": crate::update_backups::prune(&supervisor.paths, keep),
+            }))
+        });
+        handlers.insert("estimate_update_backups_size", |supervisor, payload, _| {
+            let keep = payload
+                .get("keep_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
+            Ok(json!(crate::update_backups::estimate_total_size(
+                &supervisor.paths,
+                keep
+            )))
+        });
+        handlers.insert("restore_update_backup", |supervisor, payload, _| {
+            let backup_id = payload
+                .get("backup_id")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            Ok(json!(crate::update_backups::restore_update_backup(
+                &supervisor.paths,
+                packaged,
+                &backup_id,
+            )))
         });
         handlers.insert("list_components", |supervisor, _, _| {
             Ok(json!({

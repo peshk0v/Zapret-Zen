@@ -851,6 +851,367 @@ fn timestamp() -> String {
     zen_core::updates::format_epoch(seconds as i64, true)
 }
 
+/// Seconds after `launching` during which a second instance must not roll back.
+pub const ROLLBACK_GRACE_SECONDS: i64 = 30;
+/// Automatic rollbacks attempted for a single update.
+pub const MAX_ROLLBACK_ATTEMPTS: i64 = 1;
+
+fn recently_launching(state: &Value) -> bool {
+    let raw = text_field(state, "updated_at");
+    let Some(stamp) = updates::parse_github_datetime(&raw) else {
+        return false;
+    };
+    now_epoch() - stamp < ROLLBACK_GRACE_SECONDS
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn backup_payload(paths: &AppPaths, backup_id: &str) -> Option<PathBuf> {
+    [
+        paths
+            .install_root
+            .join("backups")
+            .join("update")
+            .join(backup_id)
+            .join("payload"),
+        paths
+            .backups_dir
+            .join("update")
+            .join(backup_id)
+            .join("payload"),
+    ]
+    .into_iter()
+    .find(|path| path.is_dir())
+}
+
+#[cfg(windows)]
+fn spawn_rollback(paths: &AppPaths, backup_id: &str, parent_pid: u32) -> Result<u32, String> {
+    let payload =
+        backup_payload(paths, backup_id).ok_or_else(|| "backup payload is missing".to_string())?;
+    super::win_update::spawn_rollback(
+        parent_pid,
+        &payload,
+        &paths.install_root,
+        &update_state_path(paths),
+    )
+}
+
+#[cfg(not(windows))]
+fn spawn_rollback(_paths: &AppPaths, _backup_id: &str, _parent_pid: u32) -> Result<u32, String> {
+    Err("rollback is supported on Windows only".to_string())
+}
+
+/// Record when the running binary was applied (`record_installed_build_stamp`).
+///
+/// Written once per distinct executable build on its first start. The file
+/// lives in the update-safe `cache/` directory, so a later release check can
+/// tell whether a similarly-versioned asset is genuinely newer.
+pub fn record_installed_build_stamp(paths: &AppPaths, packaged: bool) {
+    if !packaged {
+        return;
+    }
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(modified) = std::fs::metadata(executable).and_then(|meta| meta.modified()) else {
+        return;
+    };
+    let Ok(age) = modified.duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    let exe_mtime = updates::format_epoch(age.as_secs() as i64, true);
+    let stamp = paths.cache_dir.join(BUILD_STAMP_FILE);
+    let existing = zen_core::jsonio::read_json_value(&stamp, json!({}));
+    if existing
+        .get("exe_mtime")
+        .map(zen_core::jsonio::python_str)
+        .as_deref()
+        == Some(exe_mtime.as_str())
+        && existing.get("installed_at").is_some()
+    {
+        return;
+    }
+    if !paths.cache_dir.is_dir() {
+        return;
+    }
+    let payload = json!({
+        "installed_at": timestamp(),
+        "exe_mtime": exe_mtime,
+    });
+    let _ = zen_core::jsonio::write_json_pretty(&stamp, &payload);
+}
+
+/// Decide how this start proceeds: `continue` or `rollback`.
+///
+/// `phase == "launching"` means the previous attempt started but never reached
+/// `healthy` (a crash during startup), so the backup is restored. A start
+/// within [`ROLLBACK_GRACE_SECONDS`] is treated as a second instance and left
+/// alone; a rollback that is exhausted or impossible marks the update
+/// `unhealthy` and the staged package is discarded so it is not retried.
+pub fn evaluate_startup_update_state(
+    paths: &AppPaths,
+    packaged: bool,
+    parent_pid: u32,
+) -> &'static str {
+    evaluate_state(paths, packaged, parent_pid, cfg!(windows), spawn_rollback)
+}
+
+/// Testable core of [`evaluate_startup_update_state`].
+fn evaluate_state<F>(
+    paths: &AppPaths,
+    packaged: bool,
+    parent_pid: u32,
+    windows: bool,
+    spawn: F,
+) -> &'static str
+where
+    F: Fn(&AppPaths, &str, u32) -> Result<u32, String>,
+{
+    if !packaged || !windows {
+        return "continue";
+    }
+    let state = read_update_state(paths);
+    let phase = text_field(&state, "phase");
+    if phase == "installed" {
+        let attempts = state.get("attempts").and_then(Value::as_i64).unwrap_or(0) + 1;
+        write_update_state(paths, json!({ "phase": "launching", "attempts": attempts }));
+        return "continue";
+    }
+    if phase == "launching" {
+        let backup_id = text_field(&state, "backup_id");
+        let attempts = state.get("attempts").and_then(Value::as_i64).unwrap_or(0);
+        if attempts <= MAX_ROLLBACK_ATTEMPTS && recently_launching(&state) {
+            return "continue";
+        }
+        if !backup_id.is_empty()
+            && attempts <= MAX_ROLLBACK_ATTEMPTS
+            && spawn(paths, &backup_id, parent_pid).is_ok()
+        {
+            discard_staged_update(paths);
+            write_update_state(paths, json!({ "phase": "rolling_back" }));
+            return "rollback";
+        }
+        discard_staged_update(paths);
+        write_update_state(paths, json!({ "phase": "unhealthy" }));
+    }
+    "continue"
+}
+
+/// `confirm_launch_healthy`: the window is up, so the start succeeded.
+pub fn confirm_launch_healthy(paths: &AppPaths) {
+    let state = read_update_state(paths);
+    if text_field(&state, "phase") == "launching" {
+        write_update_state(paths, json!({ "phase": "healthy" }));
+        return;
+    }
+    if text_field(&state, "phase") == "installed" {
+        write_update_state(paths, json!({ "phase": "healthy" }));
+    }
+}
+
+/// `start_manual_rollback`: restore the chosen backup and relaunch.
+pub fn start_manual_rollback(
+    paths: &AppPaths,
+    backup_id: &str,
+    packaged: bool,
+    parent_pid: u32,
+) -> bool {
+    if !packaged || !cfg!(windows) || backup_id.is_empty() {
+        return false;
+    }
+    if spawn_rollback(paths, backup_id, parent_pid).is_err() {
+        return false;
+    }
+    write_update_state(
+        paths,
+        json!({ "phase": "rolling_back", "backup_id": backup_id, "manual": true }),
+    );
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn launch_linux_package(
+    method: InstallMethod,
+    package_path: &Path,
+    elevated: bool,
+    launch_exe: &Path,
+) -> Result<Value, String> {
+    if !package_path.is_file() {
+        return Err(format!(
+            "Update package not found: {}",
+            package_path.display()
+        ));
+    }
+    if elevated && zen_platform::probe::find_program("pkexec").is_none() {
+        return Err("pkexec is required to install the update package.".to_string());
+    }
+    let candidates = ["apt-get", "apt", "dpkg", "dnf", "zypper", "rpm"];
+    let available: Vec<String> = candidates
+        .iter()
+        .filter(|name| zen_platform::probe::find_program(name).is_some())
+        .map(|name| name.to_string())
+        .collect();
+    let path = package_path.to_string_lossy().into_owned();
+    let commands = zen_core::install::package_install_commands(method, &path, &available, elevated);
+    if commands.is_empty() {
+        return Err(
+            "No supported package manager was found (tried apt-get, apt, dpkg, dnf, zypper, rpm)."
+                .to_string(),
+        );
+    }
+    let log = zen_platform::process::update_temp_dir().join("apply_update_package.log");
+    let mut errors: Vec<String> = Vec::new();
+    for command in &commands {
+        let Some(program) = command.first() else {
+            continue;
+        };
+        let output = std::process::Command::new(program)
+            .args(&command[1..])
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                let relaunch = zen_platform::process::spawn_relaunch_after(launch_exe, &log)
+                    .map_err(|error| format!("Cannot relaunch the application: {error}"))?;
+                return Ok(json!({
+                    "mode": "installed",
+                    "method": method.as_str(),
+                    "command": command,
+                    "returncode": 0,
+                    "relaunch_pid": relaunch,
+                }));
+            }
+            Ok(output) => errors.push(format!(
+                "{program} exited {}: {}",
+                output.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+            Err(error) => errors.push(format!("{program}: {error}")),
+        }
+    }
+    Err(format!(
+        "Package installation failed. {}",
+        errors.join(" | ")
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_tar_helper(
+    archive: &Path,
+    install_root: &Path,
+    launch_exe: &Path,
+    parent_pid: u32,
+    elevated: bool,
+) -> Result<Value, String> {
+    if !archive.is_file() {
+        return Err(format!("Update archive not found: {}", archive.display()));
+    }
+    let sidecar = std::env::current_exe().map_err(|error| error.to_string())?;
+    let log =
+        zen_platform::process::update_temp_dir().join(format!("apply_update_{}.log", now_epoch()));
+    let args = vec![
+        "apply-update".to_string(),
+        "--archive".to_string(),
+        archive.to_string_lossy().into_owned(),
+        "--install-root".to_string(),
+        install_root.to_string_lossy().into_owned(),
+        "--parent-pid".to_string(),
+        parent_pid.to_string(),
+        "--relaunch".to_string(),
+        launch_exe.to_string_lossy().into_owned(),
+        "--log".to_string(),
+        log.to_string_lossy().into_owned(),
+    ];
+    let pid = zen_platform::process::spawn_detached(&sidecar, &args, &log, None, elevated)
+        .map_err(|error| format!("Cannot start the update helper: {error}"))?;
+    Ok(json!({
+        "mode": "detached",
+        "helper": "sidecar",
+        "pid": pid,
+        "log": log.to_string_lossy(),
+    }))
+}
+
+/// Apply a prepared update (`launch_update`).
+///
+/// * Linux `.deb`/`.rpm` — run the package manager synchronously and relaunch.
+/// * Linux `.tar.gz` — hand the archive to a detached sidecar that waits for
+///   the UI (`parent_pid`) to exit, swaps the tree and relaunches.
+/// * Windows — spawn the detached PowerShell updater.
+pub fn launch_app_update(
+    paths: &AppPaths,
+    prepared: &Value,
+    parent_pid: u32,
+    launch_exe: &Path,
+    elevated: bool,
+) -> Result<Value, String> {
+    let kind = text_field(prepared, "kind");
+    let method = InstallMethod::parse(&text_field(prepared, "install_method"))
+        .unwrap_or(InstallMethod::Windows);
+    if let Some(reason) = zen_core::install::update_block_reason(method) {
+        return Err(reason.to_string());
+    }
+    let launch = if launch_exe.as_os_str().is_empty() {
+        paths.install_root.join("zapret-zen")
+    } else {
+        launch_exe.to_path_buf()
+    };
+
+    #[cfg(target_os = "linux")]
+    if kind == "package" && matches!(method, InstallMethod::LinuxDeb | InstallMethod::LinuxRpm) {
+        let package = PathBuf::from(text_field(prepared, "package_path"));
+        return launch_linux_package(method, &package, elevated, &launch);
+    }
+
+    #[cfg(target_os = "linux")]
+    if kind == "tar_gz" {
+        let value = text_field(prepared, "archive_path");
+        let archive = if value.is_empty() {
+            PathBuf::from(text_field(prepared, "package_path"))
+        } else {
+            PathBuf::from(value)
+        };
+        return spawn_tar_helper(&archive, &paths.install_root, &launch, parent_pid, elevated);
+    }
+
+    #[cfg(windows)]
+    {
+        let extract_root = PathBuf::from(text_field(prepared, "extract_root"));
+        let temp_root = PathBuf::from(text_field(prepared, "temp_root"));
+        if !extract_root.is_dir() {
+            return Err("The prepared update payload is missing.".to_string());
+        }
+        let value = text_field(prepared, "launch_exe");
+        let launch = if value.is_empty() {
+            extract_root.join("zapret_zen.exe")
+        } else {
+            PathBuf::from(value)
+        };
+        let pid = super::win_update::spawn_apply(
+            parent_pid,
+            &extract_root,
+            &paths.install_root,
+            &launch,
+            &temp_root,
+        )?;
+        return Ok(json!({
+            "mode": "detached",
+            "helper": "powershell",
+            "pid": pid,
+        }));
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = (kind, method, launch, parent_pid, elevated);
+        Err("Applying updates is not supported on this platform.".to_string())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (kind, launch, parent_pid, elevated);
+        Err("This update package cannot be applied on this system.".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -866,6 +1227,14 @@ mod tests {
         let paths = AppPaths::portable(&root);
         paths.ensure_layout().unwrap();
         paths
+    }
+
+    fn write_raw_state(paths: &AppPaths, state: Value) {
+        std::fs::write(
+            update_state_path(paths),
+            serde_json::to_vec_pretty(&state).unwrap(),
+        )
+        .unwrap();
     }
 
     fn sample_cache() -> MirrorCache {
@@ -969,6 +1338,119 @@ mod tests {
         write_update_state(&paths, json!({"phase": "rolled_back"}));
         clear_failed_update_state(&paths);
         assert_eq!(read_update_state(&paths), json!({}));
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn guard_installed_phase_bumps_attempts() {
+        let paths = temp_paths("guard-installed");
+        write_update_state(&paths, json!({"phase": "installed", "backup_id": "b1"}));
+        let spawn = |_: &AppPaths, _: &str, _: u32| Err("no spawn".to_string());
+        assert_eq!(evaluate_state(&paths, true, 0, true, spawn), "continue");
+        let state = read_update_state(&paths);
+        assert_eq!(state["phase"], "launching");
+        assert_eq!(state["attempts"], 1);
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn guard_recent_launching_is_left_alone() {
+        let paths = temp_paths("guard-recent");
+        write_update_state(
+            &paths,
+            json!({"phase": "launching", "backup_id": "b1", "attempts": 1}),
+        );
+        let spawn = |_: &AppPaths, _: &str, _: u32| -> Result<u32, String> {
+            panic!("must not spawn a rollback during the grace window")
+        };
+        assert_eq!(evaluate_state(&paths, true, 0, true, spawn), "continue");
+        assert_eq!(read_update_state(&paths)["phase"], "launching");
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn guard_stale_launching_rolls_back_and_discards_staging() {
+        let paths = temp_paths("guard-stale");
+        let staging = staging_dir(&paths);
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join(updates::PENDING_UPDATE_FILE), b"{}").unwrap();
+        let stale = updates::format_epoch(now_epoch() - 600, true);
+        write_raw_state(
+            &paths,
+            json!({"phase": "launching", "backup_id": "b1", "attempts": 1, "updated_at": stale}),
+        );
+        let calls = std::cell::Cell::new(0);
+        let spawn = |_: &AppPaths, id: &str, _: u32| {
+            calls.set(calls.get() + 1);
+            assert_eq!(id, "b1");
+            Ok(42)
+        };
+        assert_eq!(evaluate_state(&paths, true, 7, true, spawn), "rollback");
+        assert_eq!(calls.get(), 1);
+        assert_eq!(read_update_state(&paths)["phase"], "rolling_back");
+        assert!(!staging.exists());
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn guard_exhausted_rollback_marks_unhealthy() {
+        let paths = temp_paths("guard-unhealthy");
+        let staging = staging_dir(&paths);
+        std::fs::create_dir_all(&staging).unwrap();
+        let stale = updates::format_epoch(now_epoch() - 600, true);
+        write_raw_state(
+            &paths,
+            json!({"phase": "launching", "backup_id": "b1", "attempts": 2, "updated_at": stale}),
+        );
+        let spawn = |_: &AppPaths, _: &str, _: u32| -> Result<u32, String> {
+            panic!("attempts are exhausted")
+        };
+        assert_eq!(evaluate_state(&paths, true, 0, true, spawn), "continue");
+        assert_eq!(read_update_state(&paths)["phase"], "unhealthy");
+        assert!(!staging.exists());
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn guard_skips_when_not_packaged_or_not_windows() {
+        let paths = temp_paths("guard-skip");
+        write_update_state(&paths, json!({"phase": "installed"}));
+        let spawn = |_: &AppPaths, _: &str, _: u32| Ok(1);
+        assert_eq!(evaluate_state(&paths, false, 0, true, spawn), "continue");
+        assert_eq!(evaluate_state(&paths, true, 0, false, spawn), "continue");
+        assert_eq!(read_update_state(&paths)["phase"], "installed");
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn healthy_confirmation_is_recorded() {
+        let paths = temp_paths("guard-healthy");
+        write_update_state(&paths, json!({"phase": "launching"}));
+        confirm_launch_healthy(&paths);
+        assert_eq!(read_update_state(&paths)["phase"], "healthy");
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn build_stamp_is_written_for_packaged_builds() {
+        let paths = temp_paths("stamp-write");
+        assert!(!paths.cache_dir.join(BUILD_STAMP_FILE).exists());
+        record_installed_build_stamp(&paths, false);
+        assert!(!paths.cache_dir.join(BUILD_STAMP_FILE).exists());
+        record_installed_build_stamp(&paths, true);
+        let stamp = paths.cache_dir.join(BUILD_STAMP_FILE);
+        let text = std::fs::read_to_string(&stamp).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert!(
+            value["installed_at"]
+                .as_str()
+                .is_some_and(|text| text.contains('T'))
+        );
+        assert!(
+            value["exe_mtime"]
+                .as_str()
+                .is_some_and(|text| text.contains('T'))
+        );
         let _ = std::fs::remove_dir_all(paths.install_root);
     }
 
