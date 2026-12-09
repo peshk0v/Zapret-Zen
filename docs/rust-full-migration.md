@@ -274,6 +274,50 @@ silent_update_mods, shutdown
    (`update_guard`/`update_backups`) как отдельный Rust-модуль.
 6. UI: заменить `context.updates.*` на backend-callbacks, визуал не менять.
 
+#### План переноса self-update (рабочий, по коммитам)
+
+Ветка `feat/update-migration-and-mirrors`. Код — после этого плана, каждый
+шаг — атомарный коммит с зелёными `cargo test` и Python-набором.
+
+| Шаг | Что переносится | Куда | Тесты |
+| --- | --- | --- | --- |
+| 1 | Классификация установки и `app_update_context` (method/arch/elevation/block_reason/aur) | `zen-core::install` (уже есть) + supervisor action `app_update_context` | parity с `detect_install_context` |
+| 2 | Реестр зеркал: парсинг/валидация/merge/хэш | `zen-core::mirrors` | unit: unchanged/changed/broken/unknown-kind/offline/cache |
+| 3 | Загрузка `update_mirrors.json`, кэш, фоновый refresh | `zen-platform::http` + supervisor `refresh_update_mirrors` | cache fallback, no notifications |
+| 4 | `check_app_update`: GitHub/SourceForge/Codeberg/Atom, кэш, TTL, `force`, ветка | `zen-core::updates` + supervisor action | compose/cache/fallback, порядок зеркал |
+| 5 | `prepare_app_update`/`prepare_local_update`: download, sha256, zip/tar, payload root | `zen-platform::archive`/`http` + supervisor actions | integrity, unsafe path, payload root |
+| 6 | staging: `stage/staged/consume/discard` | `zen-core::updates` + `zen-platform` fs | манифест, атомарная запись, discard |
+| 7 | `launch_app_update`: Linux package/tar, Windows PS + backup/restore | `zen-platform::{linux,windows}` + `zen-supervisor::app_update` | команды, фазы guard, backup JSON |
+| 8 | `update_guard`/`update_backups` | `zen-supervisor::app_update` (сохранить имена файлов и JSON) | state-machine, backup layout |
+| 9 | UI: `context.updates.*` → backend-callbacks | `ui/main_window.py`, `bootstrap.py` | UI-тесты, визуал не меняется |
+| 10 | Удалить Python-модули и обновить guard-allowlist | `services/{updates,install_method,update_guard,update_backups,github_network}.py` | guard |
+
+Ключевые инварианты:
+
+- Форматы `app_update_check.json`, `pending_update.json`,
+  `update_state.json` и `backup.json` не меняются.
+- Сеть — только `zen-platform::http` (`curl`); парсинг — только в `zen-core`.
+- Фоновые проверки и refresh зеркал не показывают модальных окон и не
+  блокируют старт UI.
+- Список зеркал влияет только на *откуда* скачивать; sha256 и checksum
+  берутся из релиза/`SHA256SUMS.txt` и не могут быть подменены реестром.
+
+#### Динамический реестр зеркал
+
+- `update_mirrors.json` в корне репозитория (schema 1): GitHub, SourceForge,
+  Codeberg.
+- При старте фоновый `refresh_update_mirrors` скачивает
+  `raw.githubusercontent.com/peshk0v/Zapret-Zen/main/update_mirrors.json`
+  (резерв — jsDelivr), сравнивает sha256 с `cache/update_mirrors_cache.json`;
+  изменившийся валидный файл сохраняется атомарно.
+- Валидация: только HTTPS, только `github|sourceforge|codeberg`, лимит
+  размера, запрет localhost/`file://`; неизвестный `kind` пропускается с
+  debug-логом, остальные зеркала продолжают работать.
+- Порядок опроса: включённые зеркала из файла, затем встроенные fallback;
+  ошибка одного зеркала не мешает остальным, таймауты короткие.
+- Недоступный/битый файл — молча работаем с кэшем, затем со встроенным
+  списком; пользователю ничего не показывается.
+
 ---
 
 ## 5. Этапы миграции
