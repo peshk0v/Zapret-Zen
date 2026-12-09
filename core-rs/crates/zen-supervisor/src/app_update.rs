@@ -1136,6 +1136,7 @@ fn spawn_tar_helper(
 /// * Linux `.tar.gz` — hand the archive to a detached sidecar that waits for
 ///   the UI (`parent_pid`) to exit, swaps the tree and relaunches.
 /// * Windows — spawn the detached PowerShell updater.
+#[cfg(target_os = "linux")]
 pub fn launch_app_update(
     paths: &AppPaths,
     prepared: &Value,
@@ -1154,14 +1155,10 @@ pub fn launch_app_update(
     } else {
         launch_exe.to_path_buf()
     };
-
-    #[cfg(target_os = "linux")]
     if kind == "package" && matches!(method, InstallMethod::LinuxDeb | InstallMethod::LinuxRpm) {
         let package = PathBuf::from(text_field(prepared, "package_path"));
         return launch_linux_package(method, &package, elevated, &launch);
     }
-
-    #[cfg(target_os = "linux")]
     if kind == "tar_gz" {
         let value = text_field(prepared, "archive_path");
         let archive = if value.is_empty() {
@@ -1171,45 +1168,60 @@ pub fn launch_app_update(
         };
         return spawn_tar_helper(&archive, &paths.install_root, &launch, parent_pid, elevated);
     }
+    let _ = (kind, parent_pid);
+    Err("This update package is for Windows and cannot be applied on this system.".to_string())
+}
 
-    #[cfg(windows)]
-    {
-        let extract_root = PathBuf::from(text_field(prepared, "extract_root"));
-        let temp_root = PathBuf::from(text_field(prepared, "temp_root"));
-        if !extract_root.is_dir() {
-            return Err("The prepared update payload is missing.".to_string());
-        }
-        let value = text_field(prepared, "launch_exe");
-        let launch = if value.is_empty() {
-            extract_root.join("zapret_zen.exe")
-        } else {
-            PathBuf::from(value)
-        };
-        let pid = super::win_update::spawn_apply(
-            parent_pid,
-            &extract_root,
-            &paths.install_root,
-            &launch,
-            &temp_root,
-        )?;
-        return Ok(json!({
-            "mode": "detached",
-            "helper": "powershell",
-            "pid": pid,
-        }));
+/// Windows: unpacked portable payload applied by a detached PowerShell script.
+#[cfg(windows)]
+pub fn launch_app_update(
+    paths: &AppPaths,
+    prepared: &Value,
+    parent_pid: u32,
+    launch_exe: &Path,
+    _elevated: bool,
+) -> Result<Value, String> {
+    let method = InstallMethod::parse(&text_field(prepared, "install_method"))
+        .unwrap_or(InstallMethod::Windows);
+    if let Some(reason) = zen_core::install::update_block_reason(method) {
+        return Err(reason.to_string());
     }
+    let extract_root = PathBuf::from(text_field(prepared, "extract_root"));
+    let temp_root = PathBuf::from(text_field(prepared, "temp_root"));
+    if !extract_root.is_dir() {
+        return Err("The prepared update payload is missing.".to_string());
+    }
+    let value = text_field(prepared, "launch_exe");
+    let launch = if !value.is_empty() {
+        PathBuf::from(value)
+    } else if !launch_exe.as_os_str().is_empty() {
+        launch_exe.to_path_buf()
+    } else {
+        extract_root.join("zapret_zen.exe")
+    };
+    let pid = super::win_update::spawn_apply(
+        parent_pid,
+        &extract_root,
+        &paths.install_root,
+        &launch,
+        &temp_root,
+    )?;
+    Ok(json!({
+        "mode": "detached",
+        "helper": "powershell",
+        "pid": pid,
+    }))
+}
 
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        let _ = (kind, method, launch, parent_pid, elevated);
-        Err("Applying updates is not supported on this platform.".to_string())
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let _ = (kind, launch, parent_pid, elevated);
-        Err("This update package cannot be applied on this system.".to_string())
-    }
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn launch_app_update(
+    _paths: &AppPaths,
+    _prepared: &Value,
+    _parent_pid: u32,
+    _launch_exe: &Path,
+    _elevated: bool,
+) -> Result<Value, String> {
+    Err("Applying updates is not supported on this platform.".to_string())
 }
 
 #[cfg(test)]

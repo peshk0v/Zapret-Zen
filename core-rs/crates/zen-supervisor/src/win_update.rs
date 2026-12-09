@@ -6,9 +6,6 @@
 
 use std::path::Path;
 
-#[cfg(windows)]
-use std::path::PathBuf;
-
 const APPLY_TEMPLATE: &str = r##"$ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = {{PID}}
 $src = '{{SRC}}'
@@ -347,7 +344,6 @@ fn launch_windows_script(
         script_path.display()
     );
     std::fs::write(&launcher_path, launcher).map_err(|error| error.to_string())?;
-    let _ = log_path;
     zen_platform::process::spawn_detached_cmd(&launcher_path, cwd)
         .map_err(|error| error.to_string())
 }
@@ -376,7 +372,7 @@ pub fn spawn_apply(
         &script_path,
     );
     let name = format!("apply_update_{stamp}");
-    launch_windows_script(&name, &script, &log_path, install_root)
+    launch_windows_script(&name, &script, install_root)
 }
 
 /// Spawn the PowerShell rollback for a backup payload.
@@ -401,7 +397,7 @@ pub fn spawn_rollback(
         &script_path,
     );
     let name = format!("rollback_{stamp}");
-    launch_windows_script(&name, &script, &log_path, install_root)
+    launch_windows_script(&name, &script, install_root)
 }
 
 #[cfg(windows)]
