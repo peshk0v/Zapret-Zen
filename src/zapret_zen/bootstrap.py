@@ -8,6 +8,7 @@ from typing import Any
 
 from zapret_zen.domain import AppPaths
 from zapret_zen.runtime_env import development_install_root, is_packaged_runtime, packaged_install_root, packaged_resource_root
+from zapret_zen.services import core_bridge
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.ui.theme import load_theme_registry
 from zapret_zen.services.autostart import AutostartManager
@@ -161,6 +162,7 @@ class ApplicationContext:
 
 
 def bootstrap_application() -> ApplicationContext:
+    core_bridge.require_native()
     if is_packaged_runtime():
         install_root = packaged_install_root()
         resource_root = packaged_resource_root()

@@ -1,0 +1,17 @@
+[package]
+name = "zen-privileged"
+description = "Root helper for Zapret-Zen: nftables capture, nfqws2 staging, /etc/hosts and the QUIC block."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zapret-zen-privileged"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

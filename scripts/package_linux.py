@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGING = ROOT / "packaging" / "linux"
+HELPER_BINARY = ROOT / "core-rs" / "target" / "release" / "zapret-zen-privileged"
 APP_NAME = "zapret-zen"
 MAINTAINER = os.environ.get(
     "MAINTAINER", "peshk0v <peshk0v@users.noreply.github.com>"
@@ -205,7 +206,7 @@ def stage_payload(bundle: Path, stage: Path, version: str, package_format: str =
 
     helper = stage / "usr" / "libexec" / APP_NAME / f"{APP_NAME}-privileged"
     helper.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(PACKAGING / f"{APP_NAME}-privileged", helper)
+    shutil.copy2(_helper_binary(bundle), helper)
     helper.chmod(0o755)
 
     policy = stage / "usr" / "share" / "polkit-1" / "actions" / "org.zapretzen.policy"
@@ -236,6 +237,20 @@ def stage_payload(bundle: Path, stage: Path, version: str, package_format: str =
     return stage
 
 
+def _helper_binary(bundle: Path) -> Path:
+    """The Rust privileged helper, built by ``build_linux_bundle.sh``."""
+    packaged = bundle / "libexec" / f"{APP_NAME}-privileged"
+    if packaged.is_file():
+        return packaged
+    if HELPER_BINARY.is_file():
+        return HELPER_BINARY
+    raise SystemExit(
+        "zapret-zen-privileged is missing: run "
+        "`cargo build --release -p zen-privileged --manifest-path core-rs/Cargo.toml` "
+        "or build the bundle first"
+    )
+
+
 def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
     ensure_bundle(bundle)
     out.mkdir(parents=True, exist_ok=True)
@@ -246,7 +261,7 @@ def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
         # Портативный архив несёт helper рядом с приложением.
         helper_dir = release_root / "libexec"
         helper_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(PACKAGING / f"{APP_NAME}-privileged", helper_dir / f"{APP_NAME}-privileged")
+        shutil.copy2(_helper_binary(bundle), helper_dir / f"{APP_NAME}-privileged")
         (helper_dir / f"{APP_NAME}-privileged").chmod(0o755)
         shutil.copy2(PACKAGING / f"{APP_NAME}.desktop", release_root / f"{APP_NAME}.desktop")
         shutil.copy2(PACKAGING / "org.zapretzen.policy", release_root / "org.zapretzen.policy")

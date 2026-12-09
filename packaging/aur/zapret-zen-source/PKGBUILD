@@ -82,6 +82,7 @@ build() {
 
   export CARGO_NET_OFFLINE=false
   cargo build --release -p zen-core-cli --manifest-path core-rs/Cargo.toml
+  cargo build --release -p zen-privileged --manifest-path core-rs/Cargo.toml
 
   CARGO_TARGET_DIR="$srcdir/tgrs-target" \
     cargo build --release --locked \
@@ -137,7 +138,7 @@ package() {
   install -d "$pkgdir/usr/share/zapret-zen"
   printf 'pkgname=%s\nversion=%s\n' "$pkgname" "$pkgver" \
     > "$pkgdir/usr/share/zapret-zen/.aur-install"
-  install -Dm755 packaging/linux/zapret-zen-privileged \
+  install -Dm755 core-rs/target/release/zapret-zen-privileged \
     "$pkgdir/usr/libexec/zapret-zen/zapret-zen-privileged"
 
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

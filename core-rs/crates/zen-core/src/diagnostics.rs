@@ -293,6 +293,20 @@ pub struct TargetAggregate {
     pub blocked_targets: Vec<String>,
     pub skipped_targets: Vec<String>,
     pub informational_targets: Vec<InformationalTarget>,
+    /// Per-target verdicts consumed by the smart auto-select matrix.
+    #[serde(default)]
+    pub target_results: Vec<TargetResult>,
+}
+
+/// One meaningful target verdict (`zapret_probes.evaluate_target_results`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetResult {
+    pub name: String,
+    pub host: String,
+    #[serde(rename = "type")]
+    pub target_type: String,
+    pub status: String,
+    pub latency_ms: Option<f64>,
 }
 
 /// One informational entry (`{name, status, informational: true}`).
@@ -307,12 +321,24 @@ pub struct InformationalTarget {
 /// `zapret_probes.evaluate_target_results`: fold `(target, raw_status)` pairs
 /// into the aggregate used by a strategy result. List order is preserved.
 pub fn evaluate_target_results(entries: &[(Value, RawStatus)]) -> TargetAggregate {
+    let measured: Vec<(Value, RawStatus, Option<f64>)> = entries
+        .iter()
+        .map(|(target, status)| (target.clone(), *status, None))
+        .collect();
+    evaluate_target_results_measured(&measured)
+}
+
+/// `evaluate_target_results` with latencies (diagnostics passes triples).
+pub fn evaluate_target_results_measured(
+    entries: &[(Value, RawStatus, Option<f64>)],
+) -> TargetAggregate {
     let mut passed = 0usize;
     let mut failed = Vec::new();
     let mut blocked = Vec::new();
     let mut skipped = Vec::new();
     let mut info = Vec::new();
-    for (target, raw_status) in entries {
+    let mut target_results = Vec::new();
+    for (target, raw_status, latency) in entries {
         let label = target_label(target);
         if target_truthy(target, "informational") {
             info.push(InformationalTarget {
@@ -322,6 +348,16 @@ pub fn evaluate_target_results(entries: &[(Value, RawStatus)]) -> TargetAggregat
             });
             continue;
         }
+        target_results.push(TargetResult {
+            name: label.clone(),
+            host: target
+                .get("host")
+                .map(crate::jsonio::python_str)
+                .unwrap_or_default(),
+            target_type: target_type(target),
+            status: raw_status.as_str().to_string(),
+            latency_ms: *latency,
+        });
         if target_type(target) == "ws-probe" && *raw_status == RawStatus::Skipped {
             skipped.push(label);
             continue;
@@ -338,6 +374,7 @@ pub fn evaluate_target_results(entries: &[(Value, RawStatus)]) -> TargetAggregat
         blocked_targets: blocked,
         skipped_targets: skipped,
         informational_targets: info,
+        target_results,
     }
 }
 
@@ -372,6 +409,7 @@ pub fn build_result(aggregated: &TargetAggregate, all_targets: &[Value], ws_mode
         "blocked_targets": aggregated.blocked_targets,
         "skipped_targets": aggregated.skipped_targets,
         "informational_targets": aggregated.informational_targets,
+        "target_results": aggregated.target_results,
         "youtube_ws_mode": ws_mode,
         "youtube_ws_active": youtube_ws_active(ws_mode),
     })
@@ -586,6 +624,203 @@ impl DiagnosticSettingsSnapshot {
     }
 }
 
+/// `_convert_test_target`: `PING:host` or a URL target.
+pub fn convert_test_target(name: &str, value: &str) -> Value {
+    if value.to_ascii_uppercase().starts_with("PING:") {
+        let host = value
+            .split_once(':')
+            .map(|(_, host)| host.trim())
+            .unwrap_or_default();
+        return json!({"name": name, "type": "ping", "host": host});
+    }
+    let mut host = value.replacen("https://", "", 1);
+    host = host.replacen("http://", "", 1);
+    let host = host
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    json!({"name": name, "type": "url", "url": value, "host": host})
+}
+
+/// `_load_standard_test_targets`: parse `Name = "value"` lines.
+pub fn parse_targets_text(text: &str) -> Vec<Value> {
+    let mut targets = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if !value.starts_with('"') || !value.ends_with('"') || value.len() < 2 {
+            continue;
+        }
+        targets.push(convert_test_target(name, &value[1..value.len() - 1]));
+    }
+    targets
+}
+
+fn target_host(target: &Value) -> String {
+    target
+        .get("host")
+        .map(crate::jsonio::python_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .trim_start_matches('.')
+        .to_string()
+}
+
+fn target_name(target: &Value) -> String {
+    target
+        .get("name")
+        .map(crate::jsonio::python_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn target_marker(target: &Value) -> (String, String) {
+    let kind = target_type(target);
+    for key in ["url", "host", "name"] {
+        if let Some(value) = target.get(key) {
+            let text = crate::jsonio::python_str(value);
+            if !text.is_empty() {
+                return (kind, text);
+            }
+        }
+    }
+    (kind, String::new())
+}
+
+/// `_filter_unselected_service_test_targets`.
+pub fn filter_unselected_service_targets(
+    targets: &[Value],
+    selected: &[String],
+    rules: &[crate::service_rules::ServiceRule],
+) -> Vec<Value> {
+    let selected: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+    let mut service_domains: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for rule in rules {
+        let mut domains = BTreeSet::new();
+        for item in &rule.list_general {
+            if !item.contains('/') && !item.contains('*') {
+                domains.insert(
+                    item.to_ascii_lowercase()
+                        .trim_start_matches('.')
+                        .to_string(),
+                );
+            }
+        }
+        for (_name, value) in &rule.test_targets {
+            let converted = convert_test_target(_name, value);
+            let host = target_host(&converted);
+            if !host.is_empty() {
+                domains.insert(host);
+            }
+        }
+        service_domains.push((rule.id.clone(), domains));
+    }
+    let always: BTreeSet<&str> = crate::service_rules::ALWAYS_APPLY_SERVICE_IDS
+        .iter()
+        .copied()
+        .collect();
+    let mut filtered = Vec::new();
+    for target in targets {
+        let host = target_host(target);
+        let name = target_name(target);
+        let mut matched = String::new();
+        if !host.is_empty() {
+            for (service_id, domains) in &service_domains {
+                if domains
+                    .iter()
+                    .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+                {
+                    matched = service_id.clone();
+                    break;
+                }
+            }
+        }
+        if matched.is_empty() {
+            for (service_id, domains) in &service_domains {
+                let title = service_id.replace("-desktop", "").replace('-', " ");
+                if !title.is_empty() && name.contains(&title) {
+                    matched = service_id.clone();
+                    break;
+                }
+                if domains
+                    .iter()
+                    .any(|domain| name.contains(domain.split('.').next().unwrap_or_default()))
+                {
+                    matched = service_id.clone();
+                    break;
+                }
+            }
+        }
+        if !matched.is_empty()
+            && !selected.contains(matched.as_str())
+            && !always.contains(matched.as_str())
+        {
+            continue;
+        }
+        filtered.push(target.clone());
+    }
+    filtered
+}
+
+/// `_append_selected_service_test_targets`.
+pub fn append_selected_service_targets(
+    targets: &[Value],
+    selected: &[String],
+    rules: &[crate::service_rules::ServiceRule],
+) -> Vec<Value> {
+    let mut result = filter_unselected_service_targets(targets, selected, rules);
+    let mut seen: BTreeSet<(String, String)> = result.iter().map(target_marker).collect();
+    let mut ids: Vec<String> = crate::service_rules::ALWAYS_APPLY_SERVICE_IDS
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    for id in selected {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    for id in ids {
+        let Some(rule) = rules.iter().find(|rule| rule.id == id) else {
+            continue;
+        };
+        for (name, value) in &rule.test_targets {
+            let converted = convert_test_target(name, value);
+            let marker = target_marker(&converted);
+            if seen.insert(marker) {
+                result.push(converted);
+            }
+        }
+    }
+    result
+}
+
+/// `_load_standard_test_targets` without I/O: pass the `targets.txt` body.
+pub fn standard_test_targets(
+    targets_text: Option<&str>,
+    selected: &[String],
+    rules: &[crate::service_rules::ServiceRule],
+) -> Vec<Value> {
+    let parsed = targets_text.map(parse_targets_text).unwrap_or_default();
+    if !parsed.is_empty() {
+        return append_selected_service_targets(&parsed, selected, rules);
+    }
+    let defaults = [
+        ("Google Main", "https://www.google.com"),
+        ("Google DNS 8.8.8.8", "PING:8.8.8.8"),
+    ];
+    let targets: Vec<Value> = defaults
+        .iter()
+        .map(|(name, value)| convert_test_target(name, value))
+        .collect();
+    append_selected_service_targets(&targets, selected, rules)
+}
+
 /// `_check_components`: 0 components is a warning, otherwise ok.
 pub fn components_check(count: usize) -> (String, String) {
     if count == 0 {
@@ -656,7 +891,80 @@ pub fn sorted_unique(values: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::service_rules::load_rules;
+
     use super::*;
+
+    #[test]
+    fn converts_url_and_ping_targets() {
+        assert_eq!(
+            convert_test_target("A", "https://a.example/path?q=1"),
+            json!({"name": "A", "type": "url", "url": "https://a.example/path?q=1", "host": "a.example"})
+        );
+        assert_eq!(
+            convert_test_target("P", "PING:1.1.1.1"),
+            json!({"name": "P", "type": "ping", "host": "1.1.1.1"})
+        );
+        assert_eq!(
+            convert_test_target("H", "http://b.example:8080/x"),
+            json!({"name": "H", "type": "url", "url": "http://b.example:8080/x", "host": "b.example:8080"})
+        );
+    }
+
+    #[test]
+    fn parses_targets_file_lines() {
+        let targets = parse_targets_text(
+            "@echo off\nGoogle = \"https://www.google.com\"\nDNS = \"PING:8.8.8.8\"\nbroken\n",
+        );
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0]["name"], "Google");
+        assert_eq!(targets[1]["type"], "ping");
+    }
+
+    #[test]
+    fn filters_targets_of_unselected_services() {
+        let rules = load_rules();
+        let targets = vec![
+            convert_test_target("Discord", "https://discord.com"),
+            convert_test_target("Google", "https://www.google.com"),
+        ];
+        let filtered = filter_unselected_service_targets(&targets, &[], rules);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0]["name"], "Google");
+
+        let selected = vec!["discord".to_string()];
+        let filtered = filter_unselected_service_targets(&targets, &selected, rules);
+        assert_eq!(filtered.len(), 2);
+    }
+
+    #[test]
+    fn appends_selected_service_targets_once() {
+        let rules = load_rules();
+        let targets = vec![convert_test_target("Google", "https://www.google.com")];
+        let appended = append_selected_service_targets(&targets, &["youtube".to_string()], rules);
+        assert!(
+            appended
+                .iter()
+                .any(|target| target["name"] == "YouTube 204")
+        );
+        let twice = append_selected_service_targets(&appended, &["youtube".to_string()], rules);
+        assert_eq!(twice.len(), appended.len());
+    }
+
+    #[test]
+    fn falls_back_to_the_builtin_targets() {
+        let rules = load_rules();
+        let targets = standard_test_targets(None, &[], rules);
+        // `Google Main` is filtered by the same name heuristic Python uses
+        // ("main" contains the first label of an `ai` domain); the ping target
+        // and the always-applied services survive.
+        assert!(
+            targets
+                .iter()
+                .any(|target| target["name"] == "Google DNS 8.8.8.8")
+        );
+        assert!(targets.iter().any(|target| target["name"] == "Cloudflare"));
+    }
 
     fn target(name: &str, target_type: &str, host: &str) -> Value {
         json!({"name": name, "type": target_type, "host": host, "url": format!("https://{host}/")})
@@ -818,6 +1126,22 @@ mod tests {
     }
 
     #[test]
+    fn measured_results_keep_per_target_latency() {
+        let target = json!({"name": "A", "type": "url", "host": "a.com"});
+        let aggregate = evaluate_target_results_measured(&[
+            (target.clone(), RawStatus::Ok, Some(12.5)),
+            (target, RawStatus::Ok, None),
+        ]);
+        assert_eq!(aggregate.passed_targets, 2);
+        let results = &aggregate.target_results;
+        assert_eq!(results[0].latency_ms, Some(12.5));
+        assert_eq!(results[1].latency_ms, None);
+        assert_eq!(results[0].target_type, "url");
+        let result = build_result(&aggregate, &[], "disabled");
+        assert_eq!(result["target_results"][0]["latency_ms"], 12.5);
+    }
+
+    #[test]
     fn build_result_status_and_error_text() {
         let all = vec![
             target("A", "url", "a.com"),
@@ -830,6 +1154,7 @@ mod tests {
             blocked_targets: vec!["C".into()],
             skipped_targets: vec![],
             informational_targets: vec![],
+            target_results: vec![],
         };
         let result = build_result(&aggregate, &all, "ws-disorder");
         assert_eq!(result["status"], "error");
@@ -849,6 +1174,7 @@ mod tests {
                 blocked_targets: vec![],
                 skipped_targets: vec![],
                 informational_targets: vec![],
+                target_results: vec![],
             },
             &all,
             "disabled",
@@ -867,6 +1193,7 @@ mod tests {
             blocked_targets: vec![],
             skipped_targets: vec![],
             informational_targets: vec![],
+            target_results: vec![],
         };
         let result = build_result(&aggregate, &all, "disabled");
         assert_eq!(result["error"], "failed targets: t0, t1, t2, t3, t4, t5");

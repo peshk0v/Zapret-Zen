@@ -29,7 +29,24 @@ pub fn detect_install_method(
     env_format: &str,
     env_aur: bool,
 ) -> InstallMethod {
-    let shared = Path::new(MARKER_DIR);
+    detect_install_method_in(
+        install_root,
+        executable,
+        env_format,
+        env_aur,
+        Path::new(MARKER_DIR),
+    )
+}
+
+/// [`detect_install_method`] with an explicit shared-marker directory, so tests
+/// do not depend on the host having Zapret-Zen installed from a package.
+pub(crate) fn detect_install_method_in(
+    install_root: &Path,
+    executable: &Path,
+    env_format: &str,
+    env_aur: bool,
+    shared: &Path,
+) -> InstallMethod {
     let aur_marker = env_aur
         || install_root.join(AUR_MARKER_NAME).is_file()
         || shared.join(AUR_MARKER_NAME).is_file();
@@ -429,13 +446,14 @@ mod tests {
     #[test]
     fn detects_markers_and_falls_back_to_tar() {
         let root = temp_dir("markers");
+        let shared = root.join("shared-markers");
         assert_eq!(
-            detect_install_method(&root, &root.join("zapret-zen"), "", false),
+            detect_install_method_in(&root, &root.join("zapret-zen"), "", false, &shared),
             InstallMethod::LinuxTarGz
         );
         fs::write(root.join(AUR_MARKER_NAME), "pkgname=zapret-zen-bin\n").unwrap();
         assert_eq!(
-            detect_install_method(&root, &root.join("zapret-zen"), "", false),
+            detect_install_method_in(&root, &root.join("zapret-zen"), "", false, &shared),
             InstallMethod::LinuxAur
         );
         assert_eq!(aur_package_name(&root).as_deref(), Some("zapret-zen-bin"));

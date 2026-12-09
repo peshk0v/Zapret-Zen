@@ -5,8 +5,15 @@
 //! without touching `main_window.py`.
 
 pub mod actions;
+pub mod diagnostics;
+pub mod files;
+pub mod mod_install;
+pub mod mods;
+#[cfg(target_os = "linux")]
+pub mod privileged;
 pub mod protocol;
 pub mod supervisor;
+pub mod tg_tuning;
 
 #[cfg(test)]
 pub(crate) mod testing;

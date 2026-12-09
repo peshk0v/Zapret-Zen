@@ -85,7 +85,7 @@ from PySide6.QtWidgets import (
 )
 
 from zapret_zen.bootstrap import ApplicationContext
-from zapret_zen.services import platform_compat
+from zapret_zen.services import core_bridge, platform_compat
 from zapret_zen.ui.theme import ACCENT_PALETTE, _get_theme, build_stylesheet, generate_palette, is_light_theme, list_available_themes, load_theme_registry
 from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
@@ -4333,7 +4333,10 @@ class _RoutingSettingsMixin:
         root.setSpacing(0)
         root.addWidget(scroll, 1)
 
-        self._routing_strategy_options = list(self.context.processes.list_zapret_generals())
+        self._routing_strategy_options = [
+            dict(option)
+            for option in (getattr(self, "_general_options_cache", None) or [])
+        ]
         self._routing_sections: dict[str, list[str]] = {}
         self._routing_loading = False
 
@@ -4974,6 +4977,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._file_tag_render_timer.setSingleShot(True)
         self._file_tag_render_timer.timeout.connect(self._render_file_tags_chunk)
         self._backend_tasks: dict[str, str] = {}
+        self._backend_callbacks: dict[
+            str, tuple[Callable[[dict], None], Callable[[str], None] | None]
+        ] = {}
         self._backend_attached = False
         self._tg_proxy_connect_dlg: QDialog | None = None
         self._autostart_watchdog = QTimer(self)
@@ -5086,6 +5092,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.setWindowIcon(self._runtime_window_icon())
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
+        self._load_general_options_native()
         self._build_ui()
         self._restore_window_geometry()
         self._attach_button_animations_recursive(self.centralWidget())
@@ -5531,16 +5538,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return {}
 
     def _ensure_local_runtime_snapshot(self) -> None:
-        try:
-            if not self._component_defs_cache:
-                self._component_defs_cache = {item.id: item for item in self.context.processes.list_components()}
-        except Exception:
-            pass
-        try:
-            if not self._component_states_cache:
-                self._component_states_cache = {item.component_id: item for item in self.context.processes.list_states()}
-        except Exception:
-            pass
+        self._component_defs_cache = dict(self._component_defs_cache)
+        self._component_states_cache = dict(self._component_states_cache)
         if self._component_defs_cache or self._component_states_cache:
             self._startup_snapshot_ready = True
 
@@ -9985,7 +9984,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._resume_restart_pending = bool(running_ids)
         for component_id in running_ids:
             try:
-                self.context.processes.stop_component(component_id)
+                self._submit_backend_task(
+                    "stop_component", {"component_id": component_id}
+                )
             except Exception:
                 continue
         if running_ids:
@@ -10002,7 +10003,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         for component_id in restart_ids:
             try:
-                self.context.processes.start_component(component_id)
+                self._submit_backend_task(
+                    "start_component", {"component_id": component_id}
+                )
             except Exception:
                 continue
         self._mark_dirty("dashboard", "components", "tray")
@@ -10113,10 +10116,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     self.context.backend.stop()
                 else:
                     self.context.backend.request_shutdown_background()
-            elif blocking:
-                self.context.processes.stop_all()
             else:
-                threading.Thread(target=self.context.processes.stop_all, daemon=True).start()
+                self.context.logging.log("warning", "Cannot stop runtime: backend is unavailable")
         except Exception:
             pass
         if hasattr(self, "tray_icon") and self.tray_icon is not None:
@@ -10651,6 +10652,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._tg_tuning_progress_bar = None
         self._tg_tuning_task_id = None
 
+    def _submit_backend_call(
+        self,
+        action: str,
+        payload: dict[str, object] | None,
+        on_done: Callable[[dict], None],
+        on_error: Callable[[str], None] | None = None,
+    ) -> str:
+        """Submit an action and run a callback when its reply arrives."""
+        action_id = f"call:{action}:{uuid.uuid4().hex}"
+        self._backend_callbacks[action_id] = (on_done, on_error)
+        return self._submit_backend_task(action, payload, action_id=action_id)
+
     def _submit_backend_task(self, action: str, payload: dict[str, object] | None = None, *, action_id: str | None = None) -> str:
         if self.context.backend is None:
             raise RuntimeError("Backend worker is not available")
@@ -10666,6 +10679,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._set_zapret_restart_active(False, task_id=task_id)
         task_gen = self._task_generation.pop(task_id, 0)
         payload = message.get("payload", {})
+        backend_call = self._backend_callbacks.pop(action_id, None)
+        if backend_call is not None:
+            try:
+                backend_call[0](payload if isinstance(payload, dict) else {})
+            except Exception as error:  # noqa: BLE001 - UI callback must not kill polling
+                self.context.logging.log("warning", "Backend callback failed", error=str(error))
+            return
         service_response_revision = 0
         settings_response_revision = 0
         if action == "set_selected_services" and isinstance(payload, dict):
@@ -10999,6 +11019,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         action = str(message.get("action", ""))
         action_id = self._backend_tasks.pop(task_id, action)
         self._set_zapret_restart_active(False, task_id=task_id)
+        backend_call = self._backend_callbacks.pop(action_id, None)
+        if backend_call is not None:
+            error_text = str(message.get("error", self._t("Unknown error.")))
+            if backend_call[1] is not None:
+                try:
+                    backend_call[1](error_text)
+                except Exception as error:  # noqa: BLE001
+                    self.context.logging.log("warning", "Backend error callback failed", error=str(error))
+            return
         source = self._backend_error_source(action, str(message.get("source", "") or ""))
         raw_error = str(message.get("error", self._t("Unknown error.")))
         error = self._friendly_backend_error(raw_error, source=source, action=action)
@@ -11911,6 +11940,23 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             favorites = [item for item in favorites if item != general_id]
         self.context.settings.update(favorite_zapret_generals=favorites)
 
+    def _load_general_options_native(self) -> None:
+        """Populate the routing/strategy combos before the first paint."""
+        try:
+            payload = core_bridge.general_options_json(
+                core_bridge.serialize_paths(self.context.paths)
+            )
+            if payload:
+                value = json.loads(payload)
+                if isinstance(value, list):
+                    self._general_options_cache = [
+                        dict(item) for item in value if isinstance(item, dict)
+                    ]
+        except Exception as error:
+            self.context.logging.log(
+                "warning", "Failed to load general options from the core", error=str(error)
+            )
+
     def _invalidate_general_options_cache(self) -> None:
         self._general_options_cache = None
 
@@ -12078,7 +12124,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if mode in {"advanced", "hosts", "generals"}:
             self._cancel_file_tag_render()
             self._current_file_list_filter = "generals" if mode == "generals" else ("hosts" if mode == "hosts" else "all")
-            self._preferred_file_path = str(self.context.files.local_hosts_path()) if mode == "hosts" else ""
+            self._preferred_file_path = str(self._local_hosts_path()) if mode == "hosts" else ""
             self._file_mode_stack.setCurrentIndex(2)
             self._use_file_search_variant("document")
             self._file_search_mode = "document"
@@ -12204,21 +12250,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._file_search_shell is not None:
             self._file_search_shell.raise_()
 
-    def _build_components_payload_sync(self) -> dict[str, object]:
-        try:
-            if self._component_defs_cache or self._component_states_cache:
-                return {
-                    "components": [asdict(item) for item in self._component_defs_cache.values()],
-                    "states": [asdict(item) for item in self._component_states_cache.values()],
-                }
-            return {
-                "components": [asdict(item) for item in self.context.processes.list_components()],
-                "states": [asdict(item) for item in self.context.processes.list_states()],
-            }
-        except Exception as error:
-            self.context.logging.log("error", "Synchronous components payload build failed", error=str(error))
-            return {}
-
     def _build_components_cached_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {"components": [], "states": []}
         if self._component_defs_cache:
@@ -12226,16 +12257,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._component_states_cache:
             payload["states"] = [asdict(item) for item in self._component_states_cache.values()]
         return payload
-
-    def _build_files_payload_sync(self, mode_index: int, collection_id: str) -> dict[str, object]:
-        file_filter = self._current_file_list_filter
-        return {
-            "mode_index": mode_index,
-            "collection_id": collection_id,
-            "file_filter": file_filter,
-            "records": self._file_records_for_filter_sync(file_filter) if mode_index == 2 else None,
-            "collection_values": self.context.files.read_collection(collection_id) if mode_index == 1 else None,
-        }
 
     def _refresh_file_collection_view_with_values(self, values: list[str] | None, *, finish_loading: bool = False) -> None:
         self._apply_file_collection_meta()
@@ -12330,7 +12351,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         label.setStyleSheet("background: transparent; border: none; padding: 0px; margin: 0px;")
         chip_layout.addWidget(label)
-        if not self.context.files.is_managed_collection_value(self._current_file_collection, value):
+        settings = self.context.settings.get()
+        managed = core_bridge.collections_is_managed(
+            core_bridge.serialize_paths(
+                self.context.paths, {"tg_proxy_host": settings.tg_proxy_host}
+            ),
+            self._current_file_collection,
+            value,
+        )
+        if not managed:
             remove_btn = QToolButton()
             remove_btn.setProperty("class", "action")
             remove_btn.setText("×")
@@ -12568,22 +12597,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._ensure_local_runtime_snapshot()
             self._mark_dirty("dashboard", "components", "tray")
 
-    def _toggle_master_runtime_worker(self) -> None:
-        try:
-            states = self._component_states()
-            active_ids = self._master_active_components()
-            if not active_ids:
-                return
-            running_ids = {cid for cid in active_ids if states.get(cid) and states[cid].status == "running"}
-            if running_ids:
-                for cid in list(running_ids):
-                    self.context.processes.stop_component(cid)
-            else:
-                for cid in active_ids:
-                    self.context.processes.start_component(cid)
-        finally:
-            self._ui_signals.toggle_done.emit()
-
     def _on_master_toggle_finished(self) -> None:
         self._loading_timer.stop()
         self._autostart_watchdog.stop()
@@ -12814,31 +12827,45 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._t("Who should be listed as author? Leave empty to use \"unknown\"."),
             self._t("unknown"),
         ) or self._t("unknown")
-        try:
-            entry = self.context.mods.create_empty(name=name, author=author)
+
+        def created(payload: dict) -> None:
+            mod_id = str(payload.get("mod_id", "") or "")
             self._mark_dirty("mods", "components", "files")
             self._request_page_refresh("mods")
-            self._open_mod_editor(entry.id)
-        except Exception as error:
-            self._show_error(self._t("Mods"), str(error))
+            if mod_id:
+                self._open_mod_editor(mod_id, payload)
 
-    def _open_mod_editor(self, mod_id: str) -> None:
-        try:
-            installed = {item.id: item for item in self.context.mods.list_installed()}
-            entry = installed[mod_id]
-            files = self.context.mods.list_files(mod_id)
-        except Exception as error:
-            self._show_error(self._t("Mods"), str(error))
+        self._submit_backend_call(
+            "create_mod",
+            {"name": name, "author": author, "description": ""},
+            created,
+            lambda error: self._show_error(self._t("Mods"), error),
+        )
+
+    def _open_mod_editor(self, mod_id: str, payload: dict | None = None) -> None:
+        if payload is not None:
+            self._show_mod_editor(mod_id, payload)
             return
+        self._submit_backend_call(
+            "load_mod_editor",
+            {"mod_id": mod_id},
+            lambda data: self._show_mod_editor(mod_id, data),
+            lambda error: self._show_error(self._t("Mods"), error),
+        )
 
+    def _show_mod_editor(self, mod_id: str, payload: dict) -> None:
+        entry = payload.get("mod") if isinstance(payload.get("mod"), dict) else {}
+        if not entry:
+            self._show_error(self._t("Mods"), self._t("Modification not found."))
+            return
         dialog = AppDialog(self, self.context, self._t("Modification editor"))
         dialog.setMinimumSize(760, 560)
 
         form = QFormLayout()
-        name_input = QLineEdit(entry.name or entry.id)
-        author_input = QLineEdit(entry.author or self._t("unknown"))
-        version_input = QLineEdit(entry.version or datetime.utcnow().strftime("%Y.%m.%d"))
-        description_input = QTextEdit(entry.description or "")
+        name_input = QLineEdit(str(entry.get("name") or mod_id))
+        author_input = QLineEdit(str(entry.get("author") or self._t("unknown")))
+        version_input = QLineEdit(str(entry.get("version") or datetime.utcnow().strftime("%Y.%m.%d")))
+        description_input = QTextEdit(str(entry.get("description") or ""))
         description_input.setFixedHeight(86)
         form.addRow(self._t("Name"), name_input)
         form.addRow(self._t("Author"), author_input)
@@ -12863,18 +12890,29 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         current_path: dict[str, str] = {"path": ""}
         modified: dict[str, bool] = {"value": False}
 
-        def reload_files() -> None:
+        def apply_files(files: object) -> None:
             files_list.clear()
-            try:
-                fresh = self.context.mods.list_files(mod_id)
-            except Exception:
-                fresh = []
-            for item in fresh:
+            for item in files if isinstance(files, list) else []:
+                if not isinstance(item, dict):
+                    continue
                 rel = str(item.get("path", ""))
                 row = QListWidgetItem(f"{rel}\n{self._t('Size')}: {item.get('size', 0)}")
                 row.setData(Qt.ItemDataRole.UserRole, rel)
                 row.setToolTip(rel)
                 files_list.addItem(row)
+
+        def reload_files(after=None) -> None:
+            def loaded(data: dict) -> None:
+                apply_files(data.get("files"))
+                if after is not None:
+                    after()
+
+            self._submit_backend_call(
+                "load_mod_editor",
+                {"mod_id": mod_id},
+                loaded,
+                lambda error: self._show_error(self._t("Mods"), error),
+            )
 
         def select_file(item: QListWidgetItem | None) -> None:
             rel = str(item.data(Qt.ItemDataRole.UserRole) if item else "")
@@ -12882,13 +12920,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if not rel:
                 editor.clear()
                 return
-            try:
-                editor.setPlainText(self.context.mods.read_file(mod_id, rel))
-            except Exception as error:
-                self._show_error(self._t("Mod file"), str(error))
+
+            def loaded(data: dict) -> None:
+                if current_path["path"] != rel:
+                    return
+                editor.setPlainText(str(data.get("content", "")))
+
+            self._submit_backend_call(
+                "read_mod_file",
+                {"mod_id": mod_id, "path": rel},
+                loaded,
+                lambda error: self._show_error(self._t("Mod file"), error),
+            )
 
         files_list.currentItemChanged.connect(lambda item, _prev=None: select_file(item))
-        reload_files()
+        apply_files(payload.get("files"))
         files_fade = ScrollFadeOverlay(files_list)
         files_fade.set_surface_color(_dialog_surface_color(self.context.settings.get().theme))
         editor_fade = ScrollFadeOverlay(editor)
@@ -12912,18 +12958,22 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         dialog.body_layout.addLayout(buttons)
 
         def save_metadata() -> None:
-            try:
-                self.context.mods.update_metadata(
-                    mod_id,
-                    name=name_input.text(),
-                    description=description_input.toPlainText(),
-                    author=author_input.text(),
-                    version=version_input.text(),
-                )
+            def saved(_data: dict) -> None:
                 self._mark_dirty("mods")
                 modified["value"] = True
-            except Exception as error:
-                self._show_error(self._t("Mods"), str(error))
+
+            self._submit_backend_call(
+                "update_mod_metadata",
+                {
+                    "mod_id": mod_id,
+                    "name": name_input.text(),
+                    "description": description_input.toPlainText(),
+                    "author": author_input.text(),
+                    "version": version_input.text(),
+                },
+                saved,
+                lambda error: self._show_error(self._t("Mods"), error),
+            )
 
         def add_file() -> None:
             rel = self._ask_text_value(
@@ -12933,39 +12983,54 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
             if not rel:
                 return
-            try:
-                self.context.mods.write_file(mod_id, rel, "")
+
+            def written(_data: dict) -> None:
                 reload_files()
                 self._mark_dirty("mods", "components", "files")
                 modified["value"] = True
-            except Exception as error:
-                self._show_error(self._t("Mod file"), str(error))
+
+            self._submit_backend_call(
+                "write_mod_file",
+                {"mod_id": mod_id, "path": rel, "content": ""},
+                written,
+                lambda error: self._show_error(self._t("Mod file"), error),
+            )
 
         def save_file() -> None:
             rel = current_path["path"]
             if not rel:
                 return
-            try:
-                self.context.mods.write_file(mod_id, rel, editor.toPlainText())
+
+            def written(_data: dict) -> None:
                 reload_files()
                 self._mark_dirty("mods", "components", "files")
                 modified["value"] = True
-            except Exception as error:
-                self._show_error(self._t("Mod file"), str(error))
+
+            self._submit_backend_call(
+                "write_mod_file",
+                {"mod_id": mod_id, "path": rel, "content": editor.toPlainText()},
+                written,
+                lambda error: self._show_error(self._t("Mod file"), error),
+            )
 
         def delete_file() -> None:
             rel = current_path["path"]
             if not rel:
                 return
-            try:
-                self.context.mods.delete_file(mod_id, rel)
+
+            def deleted(_data: dict) -> None:
                 current_path["path"] = ""
                 editor.clear()
                 reload_files()
                 self._mark_dirty("mods", "components", "files")
                 modified["value"] = True
-            except Exception as error:
-                self._show_error(self._t("Mod file"), str(error))
+
+            self._submit_backend_call(
+                "delete_mod_file",
+                {"mod_id": mod_id, "path": rel},
+                deleted,
+                lambda error: self._show_error(self._t("Mod file"), error),
+            )
 
         save_meta_btn.clicked.connect(save_metadata)
         add_file_btn.clicked.connect(add_file)
@@ -14287,13 +14352,27 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.context.updates.launch_update(prepared)
 
     def _run_diagnostics_popup(self) -> None:
-        results = self.context.diagnostics.run_all()
-        text = "\n".join(
-            f"{item.name}: {item.status}"
-            + (f" ({item.message})" if getattr(item, "message", "") else "")
-            for item in results
+        def shown(payload: dict) -> None:
+            results = payload.get("results")
+            lines: list[str] = []
+            for item in results if isinstance(results, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name", "") or "")
+                status = str(item.get("status", "") or "")
+                message = str(item.get("message", "") or "")
+                lines.append(f"{name}: {status}" + (f" ({message})" if message else ""))
+            self._show_info(
+                self._t("Diagnostics"),
+                "\n".join(lines) or self._t("No diagnostics data."),
+            )
+
+        self._submit_backend_call(
+            "run_self_check",
+            None,
+            shown,
+            lambda error: self._show_error(self._t("Diagnostics"), error),
         )
-        self._show_info(self._t("Diagnostics"), text or self._t("No diagnostics data."))
 
     def _load_selected_file(self, *_args: object) -> None:
         full_path = self._selected_file_path()
@@ -14303,7 +14382,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         label_text = item.text().split("\n")[0] if item else full_path
         self.file_path_label.setText(label_text)
         if self.rename_file_btn is not None:
-            self.rename_file_btn.setEnabled(Path(full_path) != self.context.files.local_hosts_path())
+            self.rename_file_btn.setEnabled(Path(full_path) != self._local_hosts_path())
         self._request_file_content(full_path)
 
     def _save_current_file(self) -> None:
@@ -14791,12 +14870,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     return
                 except Exception:
                     pass
-            thread = threading.Thread(
-                target=self._collect_files_payload_worker,
-                args=(token, mode_index, collection_id, file_filter),
-                daemon=True,
+            self.context.logging.log(
+                "warning", "Files refresh skipped: backend unavailable", section="files"
             )
-            thread.start()
             return
         if section == "components" and self.context.backend is not None:
             try:
@@ -14817,103 +14893,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if section in self._page_refresh_in_progress:
             return
         self._page_refresh_in_progress.add(section)
-        thread = threading.Thread(target=self._collect_page_payload_worker, args=(section,), daemon=True)
-        thread.start()
-
-    def _collect_files_payload_worker(self, token: int, mode_index: int, collection_id: str, file_filter: str = "all") -> None:
-        try:
-            payload = {
-                "_token": token,
-                "mode_index": mode_index,
-                "collection_id": collection_id,
-                "file_filter": file_filter,
-                "records": self._file_records_for_filter_sync(file_filter) if mode_index == 2 else None,
-                "collection_values": self.context.files.read_collection(collection_id) if mode_index == 1 else None,
-            }
-            self._ui_signals.page_payload_ready.emit("files", payload)
-        except Exception:
-            self._ui_signals.page_payload_ready.emit("files", {"_token": token, "mode_index": mode_index, "collection_id": collection_id, "file_filter": file_filter, "records": None, "collection_values": None})
-
-    def _file_records_for_filter_sync(self, file_filter: str) -> list[FileRecord]:
-        if file_filter == "generals":
-            return self._general_file_records_sync()
-        if file_filter == "hosts":
-            path = self.context.files.ensure_local_hosts_file()
-            try:
-                relative = str(path.relative_to(self.context.paths.install_root))
-            except ValueError:
-                relative = str(path)
-            return [FileRecord(path=str(path), relative_path=relative, size=path.stat().st_size)]
-        return self.context.files.list_files()
-
-    def _general_file_records_sync(self) -> list[FileRecord]:
-        records: list[FileRecord] = []
-        seen: set[str] = set()
-        for option in self.context.processes.list_zapret_generals():
-            path = Path(str(option.get("path", "") or ""))
-            if not path.exists() or not path.is_file():
-                continue
-            resolved = str(path.resolve()).lower()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            try:
-                relative = str(path.relative_to(self.context.paths.install_root))
-            except ValueError:
-                relative = str(path)
-            bundle = str(option.get("bundle", "") or "").strip()
-            label = f"{bundle}/{path.name}" if bundle else path.name
-            records.append(FileRecord(path=str(path), relative_path=label if label else relative, size=path.stat().st_size))
-        return sorted(records, key=lambda item: item.relative_path.lower())
-
-    def _collect_page_payload_worker(self, section: str) -> None:
-        try:
-            payload: object
-            if section == "components":
-                payload = {
-                    "components": self.context.processes.list_components(),
-                    "states": {item.component_id: item for item in self.context.processes.list_states()},
-                    "general_options": list(self.context.processes.list_zapret_generals()),
-                }
-            elif section == "mods":
-                payload = {
-                    "index": self.context.mods.fetch_index(),
-                    "installed": list(self.context.mods.list_installed()),
-                }
-            elif section == "files":
-                mode_index = self._file_mode_stack.currentIndex() if self._file_mode_stack is not None else 0
-                collection_id = self._current_file_collection
-                payload = {
-                    "records": self._file_records_for_filter_sync(self._current_file_list_filter) if mode_index == 2 else None,
-                    "collection_values": self.context.files.read_collection(collection_id) if mode_index == 1 else None,
-                    "collection_id": collection_id,
-                    "mode_index": mode_index,
-                    "file_filter": self._current_file_list_filter,
-                }
-            elif section == "logs":
-                source_id = self._current_log_source
-                lines = list(self.context.logging.read_source_lines(source_id))
-                lines.reverse()
-                payload = {
-                    "source": source_id,
-                    "lines": lines,
-                }
-            else:
-                payload = None
-            self._ui_signals.page_payload_ready.emit(section, payload)
-        except Exception:
-            self._ui_signals.page_payload_ready.emit(section, None)
-
-    def _collect_file_content_worker(self, token: int, full_path: str) -> None:
-        try:
-            payload = {
-                "_token": token,
-                "path": full_path,
-                "content": self.context.files.read_text(full_path),
-            }
-            self._ui_signals.page_payload_ready.emit("file_content", payload)
-        except Exception:
-            self._ui_signals.page_payload_ready.emit("file_content", {"_token": token, "path": full_path, "content": ""})
+        self.context.logging.log(
+            "warning", "Page refresh skipped: backend reply pending", section=section
+        )
 
     def _on_page_payload_ready(self, section: str, payload: object) -> None:
         if section == "file_content" and isinstance(payload, dict):
@@ -15286,16 +15268,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         self._merge_ensure_in_progress = True
 
-        def _worker() -> None:
-            try:
-                self.context.merge.rebuild()
-            except Exception:
-                return
-            finally:
-                self._merge_ensure_in_progress = False
+        def _done(_payload: dict) -> None:
+            self._merge_ensure_in_progress = False
             self._ui_signals.component_action_done.emit("__merge__")
 
-        threading.Thread(target=_worker, daemon=True).start()
+        def _failed(_error: str) -> None:
+            self._merge_ensure_in_progress = False
+
+        self._submit_backend_call("rebuild_merge_runtime", None, _done, _failed)
 
     def _component_badge_state(self, component: object, state: object, any_running: bool) -> tuple[str, str]:
         status = str(getattr(state, "status", "unknown") or "unknown").lower()
@@ -15373,16 +15353,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._component_loading_timer.start()
         self._advance_component_loading()
         self._submit_backend_task("select_general", {"selected": selected}, action_id="__general__")
-
-    def _apply_general_selection_worker(self, selected: str) -> None:
-        self.context.settings.get().selected_zapret_general = selected
-        self.context.settings.save()
-        states = self._component_states()
-        zapret_running = states.get("zapret") and states["zapret"].status == "running"
-        if zapret_running:
-            self.context.processes.stop_component("zapret")
-            self.context.processes.start_component("zapret")
-        self._ui_signals.component_action_done.emit("__general__")
 
     def _sync_general_favorite_button(self, general_id: str, button: QToolButton) -> None:
         favorite = self._is_general_favorite(general_id)
@@ -16281,12 +16251,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 except Exception:
                     pass
 
-    def _restart_zapret_worker(self) -> None:
-        self.context.settings.save()
-        self.context.processes.stop_component("zapret")
-        self.context.processes.start_component("zapret")
-        self._ui_signals.toggle_done.emit()
-
     def _on_component_action_done(self, action_id: str) -> None:
         if action_id == "__settings__":
             self._hide_loading_overlay()
@@ -16378,7 +16342,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._general_test_options = options
         self._general_test_results = []
         self._general_test_next_option_index = 0
-        targets = self.context.processes._load_standard_test_targets()
+        targets = self._standard_test_targets()
         self._general_test_target_budget_seconds = sum(3 if str(item.get("type", "url")) == "url" else 2 for item in targets)
         self._general_test_remaining_budget_seconds = max(1, self._general_test_total * self._general_test_target_budget_seconds)
         self._general_test_found_working_id = ""
@@ -16425,21 +16389,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._update_general_test_eta()
         self._general_test_eta_timer.start()
         self._prepare_general_test_runtime_before_run()
-
-    def _run_general_tests_worker(self) -> None:
-        results = self.context.processes.run_general_diagnostics(
-            progress_callback=lambda current, total, name: self._ui_signals.general_test_progress.emit(
-                {
-                    "target_current": current,
-                    "target_total": total,
-                    "target_name": name,
-                    "config_index": max(1, self._general_test_next_option_index + 1),
-                    "config_total": max(1, self._general_test_total),
-                }
-            ),
-            stop_callback=lambda: self._general_test_cancelled,
-        )
-        self._ui_signals.general_test_done.emit(results)
 
     def _cancel_general_tests(self) -> None:
         if not self._general_test_running and not self._general_test_task_id:
@@ -17287,7 +17236,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             states = self._component_states()
         if any(getattr(component, "id", "") == "dns-manager" for component in components) and not self._dns_presets_cache:
             try:
-                raw = list(self.context.processes.list_dns_presets())
+                native = core_bridge.dns_presets_json(
+                    core_bridge.serialize_paths(self.context.paths)
+                )
+                raw = list(json.loads(native)) if native else []
                 self._dns_presets_cache = [item for item in raw if isinstance(item, dict) and item.get("id")]
             except Exception:
                 pass
@@ -17793,8 +17745,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _prompt_tg_proxy_connect(self) -> None:
         try:
-            self.context.processes.prompt_telegram_proxy_link()
-            self._notify_telegram_proxy_status_from_payload({"telegram_proxy": self.context.processes.consume_telegram_proxy_launch_info() or {}})
+            self._submit_backend_call(
+                "open_telegram_proxy",
+                None,
+                self._notify_telegram_proxy_status_from_payload,
+                lambda error: self.context.logging.log(
+                    "warning", "Failed to open Telegram proxy link", error=error
+                ),
+            )
         except Exception as error:
             self._show_error(
                 self._t("TG Proxy"),
@@ -17938,57 +17896,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.mods_canvas.updateGeometry()
         self.mods_scroll.viewport().update()
 
-    def _refresh_mods_legacy(self) -> None:
-        index = self.context.mods.fetch_index()
-        installed = {item.id: item for item in self.context.mods.list_installed()}
-        combined: list[tuple[str, str, str, str, str, str]] = []
-        seen: set[str] = set()
-        for item in index:
-            seen.add(item.id)
-            state = "not installed"
-            if item.id in installed:
-                state = "enabled" if installed[item.id].enabled else "installed"
-            combined.append(
-                (
-                    item.id,
-                    item.name,
-                    item.description,
-                    f"{self._t('Author')}: {item.author} | {self._t('Version')}: {item.version} | {self._t('Status')}: {state}",
-                    f"{self._t('Category')}: {item.category}",
-                    state,
-                )
-            )
-
-        for mod_id, item in installed.items():
-            if mod_id in seen:
-                continue
-            state = "enabled" if item.enabled else "installed"
-            source_type = "zapret bundle" if item.source_type == "zapret_bundle" else item.source_type
-            combined.append(
-                (
-                    mod_id,
-                    mod_id,
-                    self._t("Local modification without user description."),
-                    f"{self._t('Local import')} | {self._t('Version')}: {item.version} | {self._t('Status')}: {state}",
-                    f"{self._t('Type')}: {source_type}",
-                    state,
-                )
-            )
-
-        selected = self._selected_mod_id()
-        self.mods_list.clear()
-        for mod_id, name, description, subtitle, tags, _state in combined:
-            row_item = QListWidgetItem(f"{name}\n{description}\n{subtitle}\n{tags}")
-            row_item.setData(Qt.ItemDataRole.UserRole, mod_id)
-            row_item.setSizeHint(QSize(200, 88))
-            self.mods_list.addItem(row_item)
-        if selected:
-            for i in range(self.mods_list.count()):
-                it = self.mods_list.item(i)
-                if it.data(Qt.ItemDataRole.UserRole) == selected:
-                    self.mods_list.setCurrentItem(it)
-                    break
-
     def _install_mod_from_catalog(self, mod_id: str) -> None:
         if str(mod_id) in self._pending_mod_add_ids:
             return
@@ -18095,7 +18002,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _isolated_profile_candidate_options(self, mod_id: str) -> list[dict[str, str]]:
         try:
-            options = list(self.context.processes.list_zapret_generals())
+            options = [dict(option) for option in self._sorted_general_options()]
         except Exception:
             options = []
         self._general_options_cache = list(options)
@@ -18142,7 +18049,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     else:
                         name = parts[0].strip()
                         value = parts[1].strip()
-                converted = self.context.processes._convert_test_target(name, value)
+                native = core_bridge.diagnostics_convert_target_json(name, value)
+                converted = dict(json.loads(native)) if native else None
                 if converted:
                     targets.append(converted)
             return targets or None
@@ -18197,7 +18105,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 return
             targets = self._load_mod_test_targets(mod_id)
             if targets is None:
-                targets = self.context.processes._load_standard_test_targets()
+                targets = self._standard_test_targets()
             if not targets:
                 self.context.logging.log(
                     "warning",
@@ -18411,11 +18319,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _export_mod_by_id(self, mod_id: str) -> None:
         self.context.logging.log("info", "Mod export requested", mod_id=mod_id)
-        try:
-            mod_entry = next(item for item in self.context.mods.list_installed() if item.id == mod_id)
-        except Exception:
-            mod_entry = None
-        suggested_name = f"{mod_id}-{getattr(mod_entry, 'version', '') or __version__}.zip"
+        mod_entry = self._mods_installed_cache.get(mod_id)
+        version = str(getattr(mod_entry, "version", "") or "") or __version__
+        suggested_name = f"{mod_id}-{version}.zip"
         desktop_dir = Path.home() / "Desktop"
         default_dir = desktop_dir if desktop_dir.exists() else self.context.paths.install_root
         target_path = self._choose_save_file_dialog(
@@ -18426,12 +18332,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not target_path:
             self.context.logging.log("info", "Mod export cancelled", mod_id=mod_id)
             return
-        try:
-            if not str(target_path).lower().endswith(".zip"):
-                target_path = f"{target_path}.zip"
-            self.context.logging.log("info", "Mod export target selected", mod_id=mod_id, target_path=str(target_path))
-            archive_path = self.context.mods.export_mod(mod_id, target_path)
-            self.context.logging.log("info", "Mod export finished", mod_id=mod_id, archive_path=str(archive_path))
+        if not str(target_path).lower().endswith(".zip"):
+            target_path = f"{target_path}.zip"
+        self.context.logging.log(
+            "info", "Mod export target selected", mod_id=mod_id, target_path=str(target_path)
+        )
+
+        def exported(payload: dict) -> None:
+            archive_path = str(payload.get("archive_path", "") or "")
+            self.context.logging.log(
+                "info", "Mod export finished", mod_id=mod_id, archive_path=archive_path
+            )
             self._show_info(
                 self._t("Mods"),
                 self._t(
@@ -18439,9 +18350,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     f"Modification exported:\n{archive_path}",
                 ),
             )
-        except Exception as error:
-            self.context.logging.log("error", "Mod export failed", mod_id=mod_id, error=str(error))
-            self._show_error(self._t("Mods"), str(error))
+
+        self._submit_backend_call(
+            "export_mod",
+            {"mod_id": mod_id, "target_path": str(target_path)},
+            exported,
+            lambda error: self._show_error(self._t("Mods"), error),
+        )
 
     def _request_mod_export(self, mod_id: str) -> None:
         self.context.logging.log("info", "Mod export click dispatched", mod_id=mod_id)
@@ -19013,16 +18928,57 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         elif not active and self._files_loading_timer.isActive():
             self._files_loading_timer.stop()
 
+    def _standard_test_targets(self) -> list[dict[str, str]]:
+        candidates = [
+            self.context.paths.runtime_dir / platform_compat.RUNTIME_PACK / "utils" / "targets.txt",
+            self.context.paths.merged_runtime_dir / "zapret" / "utils" / "targets.txt",
+        ]
+        text = None
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    text = candidate.read_text(encoding="utf-8", errors="ignore")
+                    break
+            except OSError:
+                continue
+        selected = list(self.context.settings.get().selected_service_ids or [])
+        native = core_bridge.diagnostics_standard_targets_json(
+            text, json.dumps(selected)
+        )
+        if not native:
+            return []
+        value = json.loads(native)
+        return [dict(item) for item in value if isinstance(item, dict)]
+
+    def _local_hosts_path(self) -> Path:
+        return (
+            self.context.paths.runtime_dir
+            / platform_compat.RUNTIME_PACK
+            / ".service"
+            / "hosts"
+        )
+
     def _request_file_content(self, full_path: str) -> None:
         self._file_content_refresh_token += 1
+        token = self._file_content_refresh_token
         self._pending_file_content_path = full_path
         self._set_file_editor_loading(True)
-        thread = threading.Thread(
-            target=self._collect_file_content_worker,
-            args=(self._file_content_refresh_token, full_path),
-            daemon=True,
-        )
-        thread.start()
+
+        def loaded(payload: dict) -> None:
+            if token != self._file_content_refresh_token:
+                return
+            if str(payload.get("path", "") or "") != full_path:
+                return
+            self.file_editor.setPlainText(str(payload.get("content", "") or ""))
+            self._refresh_file_search_matches()
+
+        def failed(_error: str) -> None:
+            if token != self._file_content_refresh_token:
+                return
+            self.file_editor.setPlainText("")
+            self._refresh_file_search_matches()
+
+        self._submit_backend_call("read_file_text", {"path": full_path}, loaded, failed)
 
     def _rebuild_logs_source_combo(self) -> None:
         if self._logs_source_combo is None:

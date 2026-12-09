@@ -4,6 +4,13 @@
 //! never used for launching.
 
 pub const WINWS2_EXE: &str = "winws2.exe";
+/// `nfqws2` launch lines are accepted too: the Python reference lists both
+/// engines in `_ZAPRET_REFERENCE_EXES`, and users copy Linux strategies around.
+pub const NFQWS2_EXE: &str = "nfqws2";
+
+const REFERENCE_EXES: [&str; 2] = [WINWS2_EXE, NFQWS2_EXE];
+/// Bare `.bat` variables without a closing `%` (`_VAR_RE` in Python).
+const BARE_VARIABLES: [&str; 2] = ["%~dp0", "%~n0"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrategyCommand {
@@ -74,22 +81,40 @@ pub fn iter_logical_lines(text: &str) -> Vec<String> {
     logical
 }
 
-/// Index of the `winws2.exe` token inside an expanded command line.
+/// Index of the engine token (`winws2.exe` or `nfqws2`) inside a command line.
 pub fn find_strategy_argv(tokens: &[String]) -> Option<usize> {
     tokens.iter().position(|token| {
         let lowered = token.to_ascii_lowercase();
-        if lowered == WINWS2_EXE {
-            return true;
-        }
-        if !lowered.ends_with(WINWS2_EXE) {
-            return false;
-        }
-        let prefix = &lowered[..lowered.len() - WINWS2_EXE.len()];
-        prefix.ends_with('\\') || prefix.ends_with('/') || lowered.starts_with('%')
+        REFERENCE_EXES.iter().any(|exe| {
+            if lowered == *exe {
+                return true;
+            }
+            let Some(prefix) = lowered.strip_suffix(exe) else {
+                return false;
+            };
+            prefix.ends_with('\\') || prefix.ends_with('/') || lowered.starts_with('%')
+        })
     })
 }
 
-/// Expand `%NAME%`-style variables, case-insensitively, leaving unknown ones intact.
+/// `variables[key]`, falling back to a case-insensitive comparison that
+/// ignores the surrounding `%` (Python `_expand`).
+fn lookup_variable(
+    token: &str,
+    variables: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    if let Some(value) = variables.get(token) {
+        return Some(value.clone());
+    }
+    let key = token.trim_matches('%').to_ascii_uppercase();
+    variables
+        .iter()
+        .find(|(name, _)| name.trim_matches('%').eq_ignore_ascii_case(&key))
+        .map(|(_, value)| value.clone())
+}
+
+/// Expand `%NAME%`-style variables, case-insensitively, leaving unknown ones
+/// intact. `%~dp0` and `%~n0` are bare tokens without a closing `%`.
 pub fn expand_variables(
     text: &str,
     variables: &std::collections::HashMap<String, String>,
@@ -98,35 +123,44 @@ pub fn expand_variables(
     let chars: Vec<char> = text.chars().collect();
     let mut index = 0;
     while index < chars.len() {
+        // Bare `%~dp0` / `%~n0`: no closing `%`.
+        let mut matched_bare = false;
+        for token in BARE_VARIABLES {
+            let token_chars: Vec<char> = token.chars().collect();
+            if chars[index..].starts_with(&token_chars) {
+                match lookup_variable(token, variables) {
+                    Some(value) => out.push_str(&value),
+                    None => out.push_str(token),
+                }
+                index += token_chars.len();
+                matched_bare = true;
+                break;
+            }
+        }
+        if matched_bare {
+            continue;
+        }
         if chars[index] != '%' {
             out.push(chars[index]);
             index += 1;
             continue;
         }
-        // A variable token looks like %NAME%, %~dp0 or %CD%.
+        // `%NAME%` / `%~NAME%`: letters, digits and underscores only.
         let mut end = index + 1;
-        while end < chars.len() && chars[end] != '%' {
-            let ch = chars[end];
-            let allowed = ch.is_ascii_alphanumeric() || matches!(ch, '_' | '~');
-            if !allowed {
-                break;
-            }
+        if end < chars.len() && chars[end] == '~' {
             end += 1;
         }
-        if end >= chars.len() || chars[end] != '%' {
+        let body_start = end;
+        while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+            end += 1;
+        }
+        if end == body_start || end >= chars.len() || chars[end] != '%' {
             out.push(chars[index]);
             index += 1;
             continue;
         }
         let token: String = chars[index..=end].iter().collect();
-        let key = token.trim_matches('%').to_ascii_uppercase();
-        let replacement = variables.get(&token).cloned().or_else(|| {
-            variables
-                .iter()
-                .find(|(name, _)| name.trim_matches('%').eq_ignore_ascii_case(&key))
-                .map(|(_, value)| value.clone())
-        });
-        match replacement {
+        match lookup_variable(&token, variables) {
             Some(value) => out.push_str(&value),
             None => out.push_str(&token),
         }
@@ -141,7 +175,8 @@ pub fn parse_strategy_text(
     variables: &std::collections::HashMap<String, String>,
 ) -> Option<StrategyCommand> {
     for line in iter_logical_lines(text) {
-        if !line.to_ascii_lowercase().contains(WINWS2_EXE) {
+        let lowered = line.to_ascii_lowercase();
+        if !REFERENCE_EXES.iter().any(|exe| lowered.contains(exe)) {
             continue;
         }
         let expanded = expand_variables(&line, variables);
@@ -223,6 +258,27 @@ mod tests {
                 r"--hostlist=C:\zapret\runtime\lists\list-general.txt",
             ]
         );
+    }
+
+    #[test]
+    fn expands_bare_dp0_and_n0_like_python() {
+        let mut vars = vars();
+        vars.insert("%~dp0".into(), r"C:\app\runtime\".into());
+        let expanded =
+            expand_variables(r#""%~dp0bin\winws2.exe" --config="%~dp0config.txt""#, &vars);
+        assert_eq!(
+            expanded,
+            r#""C:\app\runtime\bin\winws2.exe" --config="C:\app\runtime\config.txt""#
+        );
+        // Unknown bare variables stay untouched.
+        assert_eq!(expand_variables(r"%~n0", &vars), r"%~n0");
+    }
+
+    #[test]
+    fn finds_nfqws2_launch_lines_too() {
+        let parsed =
+            parse_strategy_text("nfqws2 --qnum=200 --filter-tcp=443\n", &vars()).expect("strategy");
+        assert_eq!(parsed.argv, vec!["--qnum=200", "--filter-tcp=443"]);
     }
 
     #[test]

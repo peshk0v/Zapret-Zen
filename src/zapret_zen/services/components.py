@@ -21,7 +21,6 @@ from typing import Any, Callable
 
 from zapret_zen.domain import ComponentDefinition, ComponentState
 from zapret_zen.domain.routing import normalize_rules
-from zapret_zen.runtime_env import is_packaged_runtime
 from zapret_zen.services import core_bridge
 from zapret_zen.services import engine_args
 from zapret_zen.services import platform_compat as platform
@@ -129,13 +128,21 @@ _PING_TIME_RE = re.compile(
 )
 
 
+_RUST_UNSET = object()
+
+
 def _parse_ping_latency(output: str) -> float | None:
     """Latency in milliseconds from ping output in common locales.
 
     ``time<1ms`` (and ``время<1мс``) means the reply was faster than the
     timer's resolution, so half a millisecond is reported instead of zero.
+    The parser lives in ``zen-platform::probe``; the Python copy is a fallback.
     """
     text = str(output or "")
+    if core_bridge.enabled():
+        native = core_bridge.parse_ping_latency(text, fallback=lambda: _RUST_UNSET)
+        if native is not _RUST_UNSET:
+            return None if native is None else float(native)
     match = _PING_TIME_RE.search(text)
     if not match:
         return None
@@ -1676,57 +1683,45 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     return state
                 self.logging.log("warning", "Rust TG supervisor returned a non-running state", state=state_data)
                 self._tg_supervisor = None
-        # подчищаем старый процесс, если он остался в трее
-        self._kill_image("TgWsProxy_windows.exe")
-        self._kill_image("tg-ws-proxy-rs")
-        self._clear_tg_worker_error_log()
-        rs_command: tuple[list[str], str] | None = None
+
+        # Only tg-ws-proxy-rs may run the proxy: the Python port was removed
+        # from the active execution path (migration stage 5).
         binary = self._resolve_tg_proxy_rs_binary()
-        if binary is not None:
-            rs_command = self._tg_proxy_rs_command(binary, settings, secret)
-            if rs_command is None:
-                # Rust-модуль недоступен: не теряем функциональность.
-                self.logging.log("warning", "tg-ws-proxy-rs found but Rust argv builder is unavailable")
-        if rs_command is not None:
-            command, secret = rs_command
-            if secret and secret != settings.tg_proxy_secret:
-                settings = self.settings.update(tg_proxy_secret=secret)
-        else:
-            command = self._build_worker_command(
-                "tg-ws-proxy",
-                tg_host=settings.tg_proxy_host,
-                tg_port=int(settings.tg_proxy_port),
-                tg_secret=secret,
-                tg_dc_ip=self._parse_tg_dc_ip_settings(settings.tg_proxy_dc_ip),
-                tg_cfproxy_enabled=bool(settings.tg_proxy_cfproxy_enabled),
-                tg_cfproxy_priority=bool(settings.tg_proxy_cfproxy_priority),
-                tg_cfproxy_domain=settings.tg_proxy_cfproxy_domain,
-                tg_fake_tls_domain=settings.tg_proxy_fake_tls_domain,
-                tg_buf_kb=int(settings.tg_proxy_buf_kb or 256),
-                tg_pool_size=int(settings.tg_proxy_pool_size or 4),
+        if binary is None:
+            error_hint = (
+                "tg-ws-proxy-rs не найден. Положите бинарник рядом с приложением "
+                "или в runtime/ и повторите запуск."
             )
+            self.logging.log("error", "TG WS Proxy binary is missing", error=error_hint)
+            state = ComponentState(component_id=component_id, status="error", last_error=error_hint)
+            self._states[component_id] = state
+            self._invalidate_state_cache()
+            return state
+        rs_command = self._tg_proxy_rs_command(binary, settings, secret)
         if rs_command is None:
-            # Pure-python worker (3.x installs): catch a broken runtime before
-            # the 30 s port wait, so the user sees the real cause instead of
-            # a generic "did not open listening port (exit code: 3)".
-            preflight_ok, preflight_hint = self._preflight_tg_worker_imports()
-            if not preflight_ok:
-                self.logging.log("error", "TG WS Proxy worker preflight failed", error=preflight_hint)
-                state = ComponentState(
-                    component_id=component_id,
-                    status="error",
-                    last_error=preflight_hint,
-                )
-                self._states[component_id] = state
-                self._invalidate_state_cache()
-                return state
+            error_hint = (
+                "Rust-ядро недоступно: без него нельзя собрать argv tg-ws-proxy-rs. "
+                "Соберите zapret_zen_core (maturin develop --release)."
+            )
+            self.logging.log("error", "TG WS Proxy argv builder is unavailable", error=error_hint)
+            state = ComponentState(component_id=component_id, status="error", last_error=error_hint)
+            self._states[component_id] = state
+            self._invalidate_state_cache()
+            return state
+
+        # подчищаем старый процесс, если он остался в трее
+        self._kill_image("tg-ws-proxy-rs")
+        self._close_source_log_stream("tg-ws-proxy")
+        command, secret = rs_command
+        if secret and secret != settings.tg_proxy_secret:
+            settings = self.settings.update(tg_proxy_secret=secret)
         display_command: list[str] = []
         hide_next = False
         for item in command:
             if hide_next:
                 display_command.append("***")
                 hide_next = False
-            elif item in {"--secret", "--tg-secret"}:
+            elif item == "--secret":
                 display_command.append(item)
                 hide_next = True
             else:
@@ -1736,7 +1731,6 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             command,
             cwd=str(self.storage.paths.install_root),
             **self._popen_kwargs,
-            env=self._build_worker_env(),
             stdout=self._open_source_log_stream("tg-ws-proxy"),
             stderr=subprocess.STDOUT,
         )
@@ -1744,8 +1738,6 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         listen_port = int(settings.tg_proxy_port)
         ready = False
         exit_code = None
-        # На Linux первый импорт httpx/h2/cryptography может быть заметно
-        # медленнее, чем на Windows.
         for _ in range(60):
             exit_code = process.poll()
             if exit_code is not None:
@@ -1757,8 +1749,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         if not ready:
             if exit_code is None:
                 exit_code = process.poll()
-            error_hint = "TG WS Proxy worker did not open listening port."
-            worker_error = self._read_tg_worker_error()
+            error_hint = "tg-ws-proxy-rs did not open the listening port."
+            worker_error = self._recent_source_log_error("tg-ws-proxy")
             if not worker_error:
                 try:
                     rs_log = self.storage.paths.logs_dir / "tg-ws-proxy-rs.log"
@@ -1766,19 +1758,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                         worker_error = rs_log.read_text(encoding="utf-8", errors="ignore")[-1000:].strip()
                 except OSError:
                     pass
-            if not worker_error:
-                worker_error = self._recent_source_log_error("tg-ws-proxy")
-            # Map the worker's own exit codes (see zapret_zen.workers) so the
-            # message says what actually failed, not just that no port opened.
-            exit_meanings = {
-                2: "worker runtime directory was not found",
-                3: "worker failed to import tg-ws-proxy runtime (missing Python modules?)",
-                4: "worker crashed during startup",
-            }
             if worker_error:
                 error_hint = worker_error
-            elif exit_code in exit_meanings:
-                error_hint = f"TG WS Proxy worker failed: {exit_meanings[exit_code]}."
             if exit_code is not None:
                 error_hint += f" (exit code: {exit_code})"
             try:
@@ -1796,14 +1777,14 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 last_error=error_hint,
             )
             self._states[component_id] = state
-            self.logging.log("error", "TG WS Proxy worker failed to start", error=error_hint)
+            self.logging.log("error", "TG WS Proxy failed to start", error=error_hint)
             return state
         if self._job:
             self._job.assign_pid(process.pid)
         state = ComponentState(component_id=component_id, status="running", pid=process.pid)
         self._processes[component_id] = process
         self._states[component_id] = state
-        self.logging.log("info", "TG WS Proxy worker started", pid=process.pid)
+        self.logging.log("info", "TG WS Proxy started", pid=process.pid)
         self._after_tg_proxy_ready(settings, secret)
         return state
 
@@ -2059,220 +2040,6 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     "doh": entry.get("doh", ""),
                 })
         return presets
-
-    def _build_worker_command(self, worker: str, **kwargs: Any) -> list[str]:
-        cmd: list[str]
-        executable_name = Path(sys.executable).name.lower()
-        python_host = (
-            executable_name.startswith("python")
-            or executable_name in {"py", "pypy", "pypy3"}
-        )
-        if python_host:
-            # AUR/source install: интерпретатор, а не собранный бинарник.
-            cmd = [self._worker_python_executable(), "-m", "zapret_zen.worker_entry", "--worker", worker]
-        else:
-            cmd = [sys.executable, "--worker", worker]
-
-        for key, value in kwargs.items():
-            option = "--" + key.replace("_", "-")
-            if isinstance(value, (list, tuple)):
-                for item in value:
-                    cmd.extend([option, str(item)])
-                continue
-            cmd.extend([option, str(value)])
-        return cmd
-
-    def _parse_tg_dc_ip_settings(self, value: str) -> list[str]:
-        result: list[str] = []
-        for raw in re.split(r"[\n,;]+", str(value or "")):
-            item = raw.strip()
-            if item:
-                result.append(item)
-        if not result:
-            # Upstream applies hard-coded defaults when --dc-ip is omitted.
-            # A worker-local sentinel asks it to keep the map truly empty.
-            return ["__empty__"]
-        return result
-
-    def _build_worker_env(self) -> dict[str, str]:
-        env = os.environ.copy()
-        env["ZAPRET_ZEN_LOG_DIR"] = str(self.storage.paths.logs_dir)
-        env["PYTHONUNBUFFERED"] = "1"
-        if not is_packaged_runtime():
-            src_root = str(self.storage.paths.install_root / "src")
-            current = str(env.get("PYTHONPATH", "") or "")
-            parts = [item for item in current.split(os.pathsep) if item]
-            if src_root not in parts:
-                parts.insert(0, src_root)
-            env["PYTHONPATH"] = os.pathsep.join(parts)
-        return env
-
-    def _worker_python_executable(self) -> str:
-        if is_packaged_runtime():
-            return sys.executable
-        install_root = self.storage.paths.install_root
-        candidates = [
-            install_root / ".venv" / "Scripts" / "pythonw.exe",
-            install_root / ".venv" / "Scripts" / "python.exe",
-            install_root / ".venv" / "bin" / "python",
-            Path(sys.executable),
-        ]
-        for candidate in candidates:
-            if candidate.exists():
-                return str(candidate)
-        return sys.executable
-
-    def _tg_worker_runtime_dir(self) -> Path:
-        install_root = self.storage.paths.install_root
-        runtime = install_root / "runtime" / "tg-ws-proxy"
-        if runtime.exists():
-            return runtime
-        try:
-            from zapret_zen.runtime_env import packaged_resource_root
-
-            bundled = packaged_resource_root() / "runtime" / "tg-ws-proxy"
-            if bundled.exists():
-                return bundled
-        except Exception:
-            pass
-        return runtime
-
-    def _preflight_tg_worker_imports(self) -> tuple[bool, str]:
-        """Проверить, что рантайм tg-ws-proxy импортируется до запуска.
-
-        Воркер выходит с кодом 3, когда ``from proxy import tg_ws_proxy``
-        падает (обычно не хватает python-модуля h2/httpx/certifi). Без этой
-        проверки пользователь видит только «did not open listening port».
-
-        Проверка должна работать и в frozen/Nuitka-сборке (Windows 3.0), где
-        ``sys.executable`` — это уже не python: там модули проверяются
-        импортом в текущем процессе, а не отдельным интерпретатором.
-        """
-        runtime = self._tg_worker_runtime_dir()
-        if not runtime.exists():
-            return False, (
-                "TG WS Proxy runtime is missing: "
-                f"{runtime}. Переустановите или обновите Zapret-Zen, "
-                "чтобы восстановить runtime/tg-ws-proxy."
-            )
-
-        executable_name = Path(sys.executable).name.lower()
-        python_host = (
-            executable_name.startswith("python")
-            or executable_name in {"py", "pypy", "pypy3"}
-        )
-
-        if not python_host:
-            # Frozen-сборка: воркер запустится тем же встроенным Python,
-            # поэтому проверяем модули и сам пакет proxy прямо здесь.
-            missing: list[str] = []
-            for module in ("h2", "httpx", "certifi", "cryptography"):
-                try:
-                    importlib.import_module(module)
-                except Exception:
-                    missing.append(module)
-            if missing:
-                return False, self._tg_worker_missing_modules_hint(missing)
-            import_error = self._probe_proxy_runtime(runtime)
-            if import_error:
-                return False, self._tg_worker_runtime_broken_hint(import_error)
-            return True, ""
-
-        python = self._worker_python_executable()
-        script = (
-            "import sys\n"
-            f"sys.path.insert(0, {str(runtime)!r})\n"
-            "missing = []\n"
-            "for name in ('h2', 'httpx', 'certifi', 'cryptography'):\n"
-            "    try:\n"
-            "        __import__(name)\n"
-            "    except Exception:\n"
-            "        missing.append(name)\n"
-            "if missing:\n"
-            "    print('missing: ' + ', '.join(missing))\n"
-            "    sys.exit(1)\n"
-            "try:\n"
-            "    from proxy import tg_ws_proxy  # noqa: F401\n"
-            "except Exception:\n"
-            "    import traceback\n"
-            "    traceback.print_exc()\n"
-            "    sys.exit(1)\n"
-        )
-        try:
-            result = subprocess.run(
-                [python, "-c", script],
-                capture_output=True,
-                env=self._build_worker_env(),
-                timeout=25,
-                check=False,
-            )
-        except Exception as error:
-            return False, f"TG WS Proxy preflight check could not run: {error}"
-
-        if result.returncode == 0:
-            return True, ""
-
-        details = (
-            decode_process_output(result.stderr).strip()
-            or decode_process_output(result.stdout).strip()
-        )
-        listed = re.search(r"missing:\s*([a-z0-9_,\s]+)", details, re.IGNORECASE)
-        if listed:
-            modules = [item.strip() for item in listed.group(1).split(",") if item.strip()]
-            if modules:
-                return False, self._tg_worker_missing_modules_hint(modules)
-        missing = re.search(r"No module named '([^']+)'", details)
-        if missing:
-            module = missing.group(1)
-            if module == "proxy" or module.startswith("proxy."):
-                return False, self._tg_worker_runtime_broken_hint(f"ModuleNotFoundError: {module}")
-            return False, self._tg_worker_missing_modules_hint([module])
-        reason = details.splitlines()[-1] if details else "unknown import error"
-        return False, self._tg_worker_runtime_broken_hint(reason)
-
-    @staticmethod
-    def _probe_proxy_runtime(runtime: Path) -> str:
-        """Импортировать proxy из runtime, вернуть описание ошибки или ''."""
-        entry = str(runtime)
-        added = entry not in sys.path
-        if added:
-            sys.path.insert(0, entry)
-        try:
-            importlib.import_module("proxy")
-            return ""
-        except Exception as error:
-            detail = str(error).strip() or type(error).__name__
-            return f"{type(error).__name__}: {detail}"
-        finally:
-            if added:
-                try:
-                    sys.path.remove(entry)
-                except ValueError:
-                    pass
-            for name in [item for item in sys.modules if item == "proxy" or item.startswith("proxy.")]:
-                sys.modules.pop(name, None)
-
-    @staticmethod
-    def _tg_worker_runtime_broken_hint(detail: str) -> str:
-        return (
-            f"TG WS Proxy runtime повреждён ({detail}). "
-            "Переустановите или обновите Zapret-Zen, чтобы восстановить runtime/tg-ws-proxy."
-        )
-
-    @staticmethod
-    def _tg_worker_missing_modules_hint(modules: list[str]) -> str:
-        unique = ", ".join(dict.fromkeys(modules))
-        if platform.IS_WINDOWS:
-            action = (
-                "Сборка не содержит зависимости воркера. Переустановите или "
-                "обновите Zapret-Zen (используйте официальный установщик)."
-            )
-        else:
-            action = (
-                "Установите недостающие зависимости (в Arch: python-h2, "
-                "python-httpx, python-certifi, python-cryptography) и перезапустите компонент."
-            )
-        return f"TG WS Proxy не может загрузить Python-модули: {unique}. {action}"
 
     def _get_zapret_bundles(self, enabled_only: bool, *, include_hidden_generals: bool = False) -> list[dict[str, Any]]:
         return self.runtime_builder.get_zapret_bundles(enabled_only, include_hidden_generals=include_hidden_generals)
@@ -3130,24 +2897,18 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _load_standard_test_targets(self) -> list[dict[str, str]]:
         targets_file = self._resolve_test_targets_file()
-        targets: list[dict[str, str]] = []
+        text = None
         if targets_file is not None and targets_file.exists():
-            pattern = re.compile(r'^\s*(.+?)\s*=\s*"(.+)"\s*$')
-            for raw in targets_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-                match = pattern.match(raw.strip())
-                if not match:
-                    continue
-                name = match.group(1).strip()
-                value = match.group(2).strip()
-                targets.append(self._convert_test_target(name, value))
-        if targets:
-            return self._append_selected_service_test_targets(targets)
-
-        defaults = [
-            ("Google Main", "https://www.google.com"),
-            ("Google DNS 8.8.8.8", "PING:8.8.8.8"),
-        ]
-        return self._append_selected_service_test_targets([self._convert_test_target(name, value) for name, value in defaults])
+            text = targets_file.read_text(encoding="utf-8", errors="ignore")
+        selected = list(self.settings.get().selected_service_ids or [])
+        native = core_bridge.diagnostics_standard_targets_json(
+            text,
+            json.dumps(selected),
+        )
+        if native is None:
+            raise RuntimeError("Rust core does not provide diagnostic targets")
+        value = json.loads(native)
+        return [dict(item) for item in value if isinstance(item, dict)]
 
     def _resolve_test_targets_file(self) -> Path | None:
         """utils/targets.txt актуального runtime (v2), затем база, затем merged.
@@ -3166,73 +2927,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 return candidate
         return None
 
-    def _append_selected_service_test_targets(self, targets: list[dict[str, str]]) -> list[dict[str, str]]:
-        result = self._filter_unselected_service_test_targets(targets)
-        seen: set[tuple[str, str]] = set()
-        for target in result:
-            marker = (
-                str(target.get("type", "")),
-                str(target.get("url") or target.get("host") or target.get("name") or ""),
-            )
-            seen.add(marker)
-        for service_id in list(dict.fromkeys([*ALWAYS_APPLY_SERVICE_IDS, *list(self.settings.get().selected_service_ids or [])])):
-            rule = SERVICE_RULES.get(str(service_id))
-            if rule is None:
-                continue
-            for name, value in rule.test_targets:
-                converted = self._convert_test_target(name, value)
-                marker = (
-                    str(converted.get("type", "")),
-                    str(converted.get("url") or converted.get("host") or converted.get("name") or ""),
-                )
-                if marker in seen:
-                    continue
-                seen.add(marker)
-                result.append(converted)
-        return result
-
-    def _filter_unselected_service_test_targets(self, targets: list[dict[str, str]]) -> list[dict[str, str]]:
-        selected = {str(item) for item in self.settings.get().selected_service_ids or []}
-        service_domains: dict[str, set[str]] = {}
-        for service_id, rule in SERVICE_RULES.items():
-            domains = {item.lower().lstrip(".") for item in rule.list_general if "/" not in item and "*" not in item}
-            for _name, value in rule.test_targets:
-                converted = self._convert_test_target(_name, value)
-                host = str(converted.get("host", "")).lower().lstrip(".")
-                if host:
-                    domains.add(host)
-            service_domains[service_id] = domains
-
-        filtered: list[dict[str, str]] = []
-        for target in targets:
-            host = str(target.get("host", "")).lower().lstrip(".")
-            name = str(target.get("name", "")).lower()
-            matched_service = ""
-            if host:
-                for service_id, domains in service_domains.items():
-                    if any(host == domain or host.endswith(f".{domain}") for domain in domains):
-                        matched_service = service_id
-                        break
-            if not matched_service:
-                for service_id, domains in service_domains.items():
-                    title_token = service_id.replace("-desktop", "").replace("-", " ")
-                    if title_token and title_token in name:
-                        matched_service = service_id
-                        break
-                    if any(domain.split(".", 1)[0] in name for domain in domains):
-                        matched_service = service_id
-                        break
-            if matched_service and matched_service not in selected and str(matched_service) not in ALWAYS_APPLY_SERVICE_IDS:
-                continue
-            filtered.append(target)
-        return filtered
-
     def _convert_test_target(self, name: str, value: str) -> dict[str, str]:
-        if value.upper().startswith("PING:"):
-            host = value.split(":", 1)[1].strip()
-            return {"name": name, "type": "ping", "host": host}
-        host = value.replace("https://", "").replace("http://", "").split("/", 1)[0].strip()
-        return {"name": name, "type": "url", "url": value, "host": host}
+        native = core_bridge.diagnostics_convert_target_json(name, value)
+        if native is None:
+            raise RuntimeError("Rust core does not provide diagnostic target conversion")
+        return dict(json.loads(native))
 
     def _probe_target_entry(
         self,
@@ -3256,6 +2955,16 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _check_target_measured(self, target: dict[str, str]) -> tuple[str, float | None]:
         """Same verdict as ``_check_target`` plus the fastest successful latency."""
+        if core_bridge.enabled():
+            native = core_bridge.probe_target(target, fallback=lambda: _RUST_UNSET)
+            if native is not _RUST_UNSET and isinstance(native, dict):
+                status = str(native.get("status", "failed"))
+                latency = native.get("latency_ms")
+                if isinstance(latency, bool) or not isinstance(latency, (int, float)):
+                    latency = None
+                else:
+                    latency = float(latency)
+                return status, latency
         target_type = target.get("type", "url")
         if target_type == "ping":
             ok, latency = self._ping_target_measured(target.get("host", ""))
@@ -3688,62 +3397,56 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         except OSError:
             return False
 
-    def _tg_worker_error_log_path(self) -> Path:
-        return self.storage.paths.logs_dir / "tg_worker_error.log"
-
-    def _clear_tg_worker_error_log(self) -> None:
-        try:
-            self._tg_worker_error_log_path().unlink(missing_ok=True)
-        except Exception:
-            pass
-
-    def _read_tg_worker_error(self) -> str:
-        for path in (self._tg_worker_error_log_path(), self.storage.paths.logs_dir / "tg_worker_error.log"):
-            try:
-                if path.exists():
-                    return path.read_text(encoding="utf-8", errors="ignore")[-1000:].strip()
-            except Exception:
-                continue
-        return ""
-
     def _find_free_local_port(self) -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_socket:
             probe_socket.bind(("127.0.0.1", 0))
             return int(probe_socket.getsockname()[1])
 
     def probe_tg_ws_proxy_worker(self, runtime_root: Path) -> tuple[bool, str]:
-        """Запустить воркер из runtime_root на временном порту, чтобы проверить обновление до перезапуска компонента."""
-        if not (runtime_root / "proxy" / "tg_ws_proxy.py").exists():
-            return False, f"Worker entry point is missing in {runtime_root}"
+        """Проверить обновлённый runtime, запустив tg-ws-proxy-rs на временном порту.
+
+        Source-раскладка может не содержать бинарник: тогда проверять нечего и
+        активный бинарник резолвится через ``_resolve_tg_proxy_rs_binary``.
+        """
+        binary: Path | None = None
+        for name in ("tg-ws-proxy-rs.exe", "tg-ws-proxy-rs"):
+            candidate = runtime_root / name
+            if candidate.is_file():
+                binary = candidate
+                break
+        if binary is None:
+            return True, ""
         try:
             port = self._find_free_local_port()
         except OSError as error:
-            return False, f"Could not reserve a local port for the worker probe: {error}"
-        self._clear_tg_worker_error_log()
-        command = self._build_worker_command(
-            "tg-ws-proxy",
-            tg_host="127.0.0.1",
-            tg_port=port,
-            tg_secret=secrets.token_hex(16),
-        )
+            return False, f"Could not reserve a local port for the probe: {error}"
+        command = [
+            str(binary),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--secret",
+            secrets.token_hex(16),
+        ]
         try:
             process = subprocess.Popen(
                 command,
                 cwd=str(self.storage.paths.install_root),
                 **self._popen_kwargs,
-                env=self._build_worker_env(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
         except Exception as error:
-            return False, f"Worker probe did not launch: {error}"
+            return False, f"tg-ws-proxy-rs probe did not launch: {error}"
         try:
             for _ in range(24):
                 if process.poll() is not None:
-                    break
+                    return False, f"tg-ws-proxy-rs probe exited with code {process.returncode}."
                 if self._is_port_listening("127.0.0.1", port):
                     return True, ""
-                time.sleep(0.35)
+                time.sleep(0.25)
+            return False, f"tg-ws-proxy-rs probe did not open port {port}."
         finally:
             if process.poll() is None:
                 try:
@@ -3754,13 +3457,6 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     process.wait(timeout=3)
                 except Exception:
                     pass
-        exit_code = process.poll()
-        if exit_code is not None:
-            reason = f"Worker probe exited with code {exit_code}"
-        else:
-            reason = "Worker probe never opened its listening port"
-        details = self._read_tg_worker_error()
-        return False, f"{reason}. {details}".strip() if details else reason
 
     def _open_source_log_stream(self, source: str):
         self._close_source_log_stream(source)

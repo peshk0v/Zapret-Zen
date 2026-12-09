@@ -10,20 +10,25 @@ pub mod command;
 pub mod components;
 pub mod diagnostics;
 pub mod dialect;
+pub mod dns;
 pub mod error;
 pub mod hosts;
 pub mod install;
 pub mod jsonio;
 pub mod lists;
+pub mod merge;
 pub mod mods;
 pub mod paths;
 pub mod ports;
 pub mod qnum;
+pub mod routing;
 pub mod runtime;
 pub mod service_rules;
 pub mod settings;
+pub mod smart_select;
 pub mod strategy;
 pub mod tg_proxy;
+pub mod time;
 pub mod updates;
 
 /// Version of the core contract, exposed to Python (`zapret_zen_core.__version__`).

@@ -1,0 +1,79 @@
+{
+  "presets": [
+    {
+      "id": "xbox-dns",
+      "name": "XBox DNS",
+      "ipv4": [
+        "111.88.96.50",
+        "111.88.96.51"
+      ],
+      "ipv6": [
+        "2a00:ab00:1233:26::50",
+        "2a00:ab00:1233:26::51"
+      ],
+      "doh": "https://xbox-dns.ru/dns-query"
+    },
+    {
+      "id": "comss",
+      "name": "Comss One DNS",
+      "ipv4": [
+        "83.220.169.155",
+        "212.109.195.93"
+      ],
+      "ipv6": [],
+      "doh": "https://dns.comss.one/dns-query"
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "ipv4": [
+        "1.1.1.1",
+        "1.0.0.1"
+      ],
+      "ipv6": [
+        "2606:4700:4700::1111",
+        "2606:4700:4700::1001"
+      ],
+      "doh": "https://cloudflare-dns.com/dns-query"
+    },
+    {
+      "id": "google",
+      "name": "Google Public DNS",
+      "ipv4": [
+        "8.8.8.8",
+        "8.8.4.4"
+      ],
+      "ipv6": [
+        "2001:4860:4860::8888",
+        "2001:4860:4860::8844"
+      ],
+      "doh": "https://dns.google/dns-query"
+    },
+    {
+      "id": "quad9",
+      "name": "Quad9",
+      "ipv4": [
+        "9.9.9.9",
+        "149.112.112.112"
+      ],
+      "ipv6": [
+        "2620:fe::fe",
+        "2620:fe::9"
+      ],
+      "doh": "https://dns.quad9.net/dns-query"
+    },
+    {
+      "id": "yandex",
+      "name": "Yandex DNS",
+      "ipv4": [
+        "77.88.8.8",
+        "77.88.8.1"
+      ],
+      "ipv6": [
+        "2a02:6b8::feed:0ff",
+        "2a02:6b8:0:1::feed:0ff"
+      ],
+      "doh": "https://common.dot.dns.yandex.net/dns-query"
+    }
+  ]
+}

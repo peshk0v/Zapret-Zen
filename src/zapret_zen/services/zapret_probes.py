@@ -5,6 +5,7 @@ import sys
 import subprocess
 from typing import Any, Callable, Iterable
 
+from zapret_zen.services import core_bridge
 from zapret_zen.services.zapret_v2_state import (
     YOUTUBE_REDIRECT_TARGET_NAME,
     is_youtube_redirect_target as _is_redirect_host_or_name,
@@ -41,6 +42,8 @@ YOUTUBE_REDIRECT_TARGET_LABEL = YOUTUBE_REDIRECT_TARGET_NAME
 # Заменяйте только на реальный media-URL, если понадобится более строгая проба.
 YOUTUBE_WS_PROBE_URL = "https://redirector.googlevideo.com/report_mapping"
 YOUTUBE_WS_PROBE_RANGE = "0-65535"
+
+_RUST_UNSET = object()
 
 
 def is_youtube_redirect_target(target: dict[str, Any]) -> bool:
@@ -161,6 +164,10 @@ def youtube_ws_probe_status(
       skipped  — curl недоступен или тест невозможен (не валим стратегию).
     Зависимость здесь только curl — он уже используется в diagnostics.
     """
+    if run_quiet is None and core_bridge.enabled():
+        native = core_bridge.probe_youtube_ws(url, fallback=lambda: _RUST_UNSET)
+        if native is not _RUST_UNSET and isinstance(native, str):
+            return native
     curl = (shutil.which("curl.exe") or shutil.which("curl")) if sys.platform.startswith("win") else shutil.which("curl")
     if not curl:
         return "skipped"

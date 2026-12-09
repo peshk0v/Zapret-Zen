@@ -18,10 +18,13 @@ use zen_core::command as command_compiler;
 use zen_core::install::{self, InstallMethod, TargetArch};
 use zen_core::lists;
 use zen_core::ports;
+use zen_core::routing;
 use zen_core::runtime;
 use zen_core::settings;
+use zen_core::smart_select;
 use zen_core::strategy;
 use zen_core::{autotune, diagnostics, mods, tg_proxy, updates};
+use zen_platform::probe;
 use zen_supervisor::action_error_source;
 
 /// Version of the native core.
@@ -244,23 +247,135 @@ fn tg_proxy_normalize_secret(raw: &str) -> (String, Option<String>) {
     tg_proxy::normalize_secret(raw)
 }
 
+/// Normalize a user domain exactly like `smart_autoselect.normalize_domain`.
+#[pyfunction]
+fn smart_normalize_domain(value: &str) -> String {
+    smart_select::normalize_domain(value)
+}
+
+/// Compose routing profiles into the base argv (`strategy_composer`).
+#[pyfunction]
+fn compose_routing_json(
+    base_json: &str,
+    rules_json: &str,
+    strategies_json: &str,
+) -> PyResult<String> {
+    routing::compose_json(base_json, rules_json, strategies_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Run the smart auto-select algorithm over the JSON scan matrix.
+#[pyfunction]
+fn smart_select_json(scans_json: &str, domains_json: &str, cancelled: bool) -> PyResult<String> {
+    smart_select::select_smart_json(scans_json, domains_json, cancelled)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Run one diagnostic target (`curl`/`ping`) and return `{status, latency_ms}`.
+#[pyfunction]
+fn probe_target_json(target_json: &str) -> PyResult<String> {
+    let target: Value = serde_json::from_str(target_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid target JSON: {error}")))?;
+    let (status, latency) = probe::check_target(&target);
+    serde_json::to_string(&json!({
+        "status": status.as_str(),
+        "latency_ms": latency,
+    }))
+    .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `components._parse_ping_latency` in milliseconds.
+#[pyfunction]
+fn parse_ping_latency(output: &str) -> Option<f64> {
+    probe::parse_ping_latency(output)
+}
+
+/// `zapret_probes.youtube_ws_probe_status` for the default probe URL.
+#[pyfunction]
+fn probe_youtube_ws(url: &str) -> String {
+    probe::youtube_ws_status_system(url).as_str().to_string()
+}
+
 /// Fold `(target, raw_status)` pairs into the diagnostics aggregate JSON.
 #[pyfunction]
 fn diagnostics_aggregate_json(entries_json: &str) -> PyResult<String> {
     let entries: Vec<Value> = serde_json::from_str(entries_json.trim_start_matches('\u{feff}'))
         .map_err(|error| PyValueError::new_err(format!("invalid entries JSON: {error}")))?;
-    let parsed: Vec<(Value, diagnostics::RawStatus)> = entries
+    let parsed: Vec<(Value, diagnostics::RawStatus, Option<f64>)> = entries
         .into_iter()
         .map(|entry| {
             let target = entry.get("target").cloned().unwrap_or(Value::Null);
             let status = entry.get("status").cloned().unwrap_or(Value::Null);
             let status: diagnostics::RawStatus = serde_json::from_value(status)
                 .map_err(|error| PyValueError::new_err(format!("invalid status: {error}")))?;
-            Ok((target, status))
+            let latency = entry
+                .get("latency_ms")
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite() && *value >= 0.0);
+            Ok((target, status, latency))
         })
         .collect::<PyResult<_>>()?;
-    let aggregate = diagnostics::evaluate_target_results(&parsed);
+    let aggregate = diagnostics::evaluate_target_results_measured(&parsed);
     serde_json::to_string(&aggregate).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `components._convert_test_target`: one `targets.txt` row to a target object.
+#[pyfunction]
+fn diagnostics_convert_target_json(name: &str, value: &str) -> String {
+    serde_json::to_string(&diagnostics::convert_test_target(name, value)).unwrap_or_default()
+}
+
+/// `components._load_standard_test_targets` without touching the disk:
+/// the caller passes the contents of `utils/targets.txt` (or `None`).
+#[pyfunction]
+fn diagnostics_standard_targets_json(
+    targets_text: Option<&str>,
+    selected_services_json: &str,
+) -> PyResult<String> {
+    let selected: Vec<String> =
+        serde_json::from_str(selected_services_json.trim_start_matches('\u{feff}'))
+            .map_err(|error| PyValueError::new_err(format!("invalid services JSON: {error}")))?;
+    let targets = diagnostics::standard_test_targets(
+        targets_text,
+        &selected,
+        zen_core::service_rules::load_rules(),
+    );
+    serde_json::to_string(&targets).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `ProcessManager.list_zapret_generals`: selectable `general.bat` files.
+#[pyfunction]
+fn general_options_json(paths_json: &str) -> PyResult<String> {
+    let value: Value = serde_json::from_str(paths_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid paths JSON: {error}")))?;
+    let paths: zen_core::paths::AppPaths = serde_json::from_value(value.clone())
+        .map_err(|error| PyValueError::new_err(format!("invalid paths object: {error}")))?;
+    let runtime_pack = value
+        .get("runtime_pack")
+        .and_then(Value::as_str)
+        .filter(|pack| !pack.is_empty())
+        .unwrap_or(zen_core::paths::WINDOWS_RUNTIME_PACK);
+    let entries = zen_core::runtime::general_options(&paths, runtime_pack, true);
+    serde_json::to_string(&entries).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// `ProcessManager.list_dns_presets`: base + enabled-mod DNS presets.
+#[pyfunction]
+fn dns_presets_json(paths_json: &str) -> PyResult<String> {
+    let value: Value = serde_json::from_str(paths_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid paths JSON: {error}")))?;
+    let paths: zen_core::paths::AppPaths = serde_json::from_value(value)
+        .map_err(|error| PyValueError::new_err(format!("invalid paths object: {error}")))?;
+    serde_json::to_string(&zen_core::dns::presets(&paths))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Is this collection value managed by the app (not user-removable)?
+#[pyfunction]
+fn collections_is_managed(paths_json: &str, kind: &str, value: &str) -> PyResult<bool> {
+    let collections = zen_core::collections::Collections::from_json(paths_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(collections.is_managed_collection_value(kind, value))
 }
 
 /// Build the diagnostics result object for one strategy run.
@@ -568,6 +683,9 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(exclude_udp_ports, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_domain, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_ip, module)?)?;
+    module.add_function(wrap_pyfunction!(smart_normalize_domain, module)?)?;
+    module.add_function(wrap_pyfunction!(smart_select_json, module)?)?;
+    module.add_function(wrap_pyfunction!(compose_routing_json, module)?)?;
     module.add_function(wrap_pyfunction!(known_settings_keys, module)?)?;
     module.add_function(wrap_pyfunction!(default_settings_json, module)?)?;
     module.add_function(wrap_pyfunction!(settings_load_json, module)?)?;
@@ -584,8 +702,16 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(tg_proxy_argv_json, module)?)?;
     module.add_function(wrap_pyfunction!(tg_proxy_connect_links, module)?)?;
     module.add_function(wrap_pyfunction!(tg_proxy_normalize_secret, module)?)?;
+    module.add_function(wrap_pyfunction!(probe_target_json, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_ping_latency, module)?)?;
+    module.add_function(wrap_pyfunction!(probe_youtube_ws, module)?)?;
     module.add_function(wrap_pyfunction!(diagnostics_aggregate_json, module)?)?;
     module.add_function(wrap_pyfunction!(diagnostics_build_result, module)?)?;
+    module.add_function(wrap_pyfunction!(diagnostics_standard_targets_json, module)?)?;
+    module.add_function(wrap_pyfunction!(diagnostics_convert_target_json, module)?)?;
+    module.add_function(wrap_pyfunction!(collections_is_managed, module)?)?;
+    module.add_function(wrap_pyfunction!(general_options_json, module)?)?;
+    module.add_function(wrap_pyfunction!(dns_presets_json, module)?)?;
     module.add_function(wrap_pyfunction!(compare_versions, module)?)?;
     module.add_function(wrap_pyfunction!(autotune_decide_json, module)?)?;
     module.add_function(wrap_pyfunction!(mods_normalize_index_json, module)?)?;
@@ -614,6 +740,33 @@ mod tests {
     #[test]
     fn wrappers_expose_core_behaviour() {
         assert_eq!(core_version(), zen_core::CORE_VERSION);
+        assert_eq!(
+            smart_normalize_domain("HTTPS://A.Example.COM:443/x"),
+            "a.example.com"
+        );
+        let scans = r#"[
+            {"strategy_id":"base","order":0,"covered":["a.example","b.example"],"latencies":{},"status":"ok","error":""},
+            {"strategy_id":"rest","order":1,"covered":["c.example"],"latencies":{},"status":"ok","error":""}
+        ]"#;
+        let selection: Value = serde_json::from_str(
+            &smart_select_json(scans, r#"["a.example","b.example","c.example"]"#, false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(selection["base_strategy_id"], "base");
+        assert_eq!(selection["rules"][0]["strategy_id"], "rest");
+        let routed = compose_routing_json(
+            r#"["--filter-tcp=443","--name=base"]"#,
+            r#"[{"id":"r","hostlist":["a.example"],"strategy_id":"s"}]"#,
+            r#"{"s":["--filter-tcp=443","--name=s"]}"#,
+        )
+        .unwrap();
+        let routed: Value = serde_json::from_str(&routed).unwrap();
+        assert_eq!(routed["applied"], serde_json::json!(["r"]));
+        assert_eq!(parse_ping_latency("time<1ms"), Some(0.5));
+        let target: Value =
+            serde_json::from_str(&probe_target_json(r#"{"type":"url","url":""}"#).unwrap())
+                .unwrap();
+        assert_eq!(target["status"], "failed");
         assert_eq!(
             normalize_domain("HTTPS://WWW.Example.COM/x"),
             "example.com".to_string()
@@ -691,6 +844,15 @@ mod tests {
         let aggregate: serde_json::Value =
             serde_json::from_str(&diagnostics_aggregate_json(entries).unwrap()).unwrap();
         assert_eq!(aggregate["passed_targets"], 1);
+
+        let targets = diagnostics_standard_targets_json(
+            Some("@echo off\nGoogle = \"https://www.google.com\"\n"),
+            r#"["youtube"]"#,
+        )
+        .unwrap();
+        let targets: Vec<serde_json::Value> = serde_json::from_str(&targets).unwrap();
+        assert!(targets.iter().any(|target| target["name"] == "Google"));
+        assert!(targets.iter().any(|target| target["name"] == "YouTube"));
     }
 
     #[test]
@@ -726,7 +888,24 @@ mod tests {
             "deb",
         ))
         .unwrap();
-        assert_eq!(detected["method"], "linux_deb");
+        // The shared package markers take precedence over `env_format`, so a
+        // host with Zapret-Zen installed from a package reports that package
+        // instead of the synthetic `deb`. Keep the deterministic checks below
+        // for the classification itself.
+        let host_markers = ["linux_deb", "linux_rpm", "linux_aur"];
+        let shared = std::path::Path::new(zen_core::install::MARKER_DIR);
+        let host_packaged = shared.join(zen_core::install::AUR_MARKER_NAME).is_file()
+            || shared.join(zen_core::install::DEB_MARKER_NAME).is_file()
+            || shared.join(zen_core::install::RPM_MARKER_NAME).is_file();
+        let detected_method = detected["method"].as_str().unwrap_or_default();
+        if host_packaged {
+            assert!(
+                host_markers.contains(&detected_method),
+                "unexpected packaged method: {detected_method}"
+            );
+        } else {
+            assert_eq!(detected_method, "linux_deb");
+        }
         // The same classification path is used on Windows/macOS hosts, where
         // package-owner probes are unavailable.
         assert_eq!(

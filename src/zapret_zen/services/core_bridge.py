@@ -5,12 +5,9 @@
 возвращают ``None`` либо результат переданного ``fallback``. Благодаря этому
 импорт безопасен и в собранном, и в «чистом» окружении.
 
-Rust-путь разрешается переменной окружения ``ZAPRET_ZEN_CORE``: ``rust``
-включает его (если модуль собран), ``python`` принудительно выключает, а без
-переменной пакетная сборка использует нативное ядро при его наличии. Запуск
-из исходников без переменной остаётся на Python-реализации
-(``docs/rust-core-migration.md``, раздел 5). Сама проверка доступности модуля
-от флага не зависит — его печатает ``version()``.
+Rust-ядро обязательно: ``ZAPRET_ZEN_CORE`` больше не переключает реализацию.
+Если модуль не собран, :func:`require_native` выбрасывает понятную ошибку с
+командой сборки, а не включает молчаливый Python-fallback.
 
 Этап 10 добавляет фасад для доменных функций этапов 8–9 (tg-ws-proxy,
 диагностика, автотюн, моды, обновления). Каждая обёртка сохраняет контракт
@@ -24,7 +21,6 @@ import copy
 import dataclasses
 import importlib
 import json
-import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -62,27 +58,20 @@ def version() -> str | None:
 
 
 def enabled() -> bool:
-    """Разрешён ли Rust-путь: флаг ``ZAPRET_ZEN_CORE`` и собранный модуль.
+    """Собран ли нативный модуль. Флаг ``ZAPRET_ZEN_CORE`` больше не действует."""
+    return available()
 
-    ``ZAPRET_ZEN_CORE=python`` принудительно выключает Rust, ``rust`` включает
-    его (если модуль собран). Без флага пакетная сборка использует нативное
-    ядро, если оно доступно; запуск из исходников остаётся на Python, пока
-    флаг не задан явно. Значения, отличные от ``rust``/``python``, выключают.
-    """
-    value = os.environ.get(ENV_FLAG, "").strip().lower()
-    if value == "python":
-        return False
-    if value == RUST_VALUE:
-        return available()
-    if value:
-        return False
-    # Без флага: packaged-сборка идёт на Rust, если модуль собран.
-    try:
-        from zapret_zen.runtime_env import is_packaged_runtime
 
-        return is_packaged_runtime() and available()
-    except Exception:  # noqa: BLE001 - старт UI не должен падать из-за проверки
-        return False
+def require_native() -> None:
+    """Tребовать нативное ядро с инструкцией по сборке (этап 7)."""
+    if available():
+        return
+    raise RuntimeError(
+        "Нативное ядро zapret_zen_core не найдено. Соберите его командой "
+        "`VIRTUAL_ENV=$PWD/.venv maturin develop --release "
+        "--manifest-path core-rs/crates/zen-py/Cargo.toml`; "
+        "Python-fallback удалён."
+    )
 
 
 def _invoke(
@@ -94,11 +83,13 @@ def _invoke(
     if enabled():
         module = _native_module()
         function = getattr(module, name, None)
-        if function is not None:
-            try:
-                return function(*args)
-            except Exception:  # noqa: BLE001 - паритет важнее падения UI
-                pass
+        if function is None:
+            raise RuntimeError(
+                f"Нативное ядро не экспортирует `{name}`. Пересоберите модуль: "
+                "`VIRTUAL_ENV=$PWD/.venv maturin develop --release "
+                "--manifest-path core-rs/crates/zen-py/Cargo.toml`."
+            )
+        return function(*args)
     if fallback is not None:
         return fallback()
     return None
@@ -146,6 +137,97 @@ def normalize_ip(
 ) -> str | None:
     """Нормализация IP/подсети (``FilesManager._normalize_ip``)."""
     return _invoke("normalize_ip", (value,), fallback)
+
+
+def smart_normalize_domain(
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Домен для smart-маршрутизации (``smart_autoselect.normalize_domain``)."""
+    return _invoke("smart_normalize_domain", (str(value),), fallback)
+
+
+def smart_select_json(
+    scans_json: str,
+    domains_json: str,
+    cancelled: bool = False,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Решение умного автоподбора по матрице сканов как JSON.
+
+    ``None`` означает, что Rust-путь выключен, модуль не собран или вызов
+    упал: вызывающая сторона обязана использовать Python-реализацию.
+    """
+    return _invoke(
+        "smart_select_json",
+        (str(scans_json), str(domains_json), bool(cancelled)),
+        fallback,
+    )
+
+
+def parse_ping_latency(
+    output: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> float | None:
+    """Задержка из вывода ``ping`` в миллисекундах (``components``)."""
+    return _invoke("parse_ping_latency", (str(output),), fallback)
+
+
+def probe_target(
+    target: Mapping[str, Any],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> dict[str, Any] | None:
+    """Выполнить одну диагностическую пробу (``curl``/``ping``) в Rust."""
+    payload = _invoke(
+        "probe_target_json",
+        (json.dumps(dict(target), ensure_ascii=False),),
+        None,
+    )
+    if isinstance(payload, str):
+        try:
+            value = json.loads(payload)
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            return value
+    if fallback is not None:
+        return fallback()
+    return None
+
+
+def probe_youtube_ws(
+    url: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """YouTube WS-сигнал через range GET (``zapret_probes``)."""
+    return _invoke("probe_youtube_ws", (str(url),), fallback)
+
+
+def compose_routing(
+    base_argv: list[str],
+    rules: Any,
+    strategies: Mapping[str, Any],
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Собрать argv с маршрутами (``strategy_composer.compose_with_report``)."""
+    return _invoke(
+        "compose_routing_json",
+        (
+            json.dumps([str(item) for item in base_argv], ensure_ascii=False),
+            json.dumps(rules, ensure_ascii=False),
+            json.dumps(
+                {str(key): [str(item) for item in value] for key, value in dict(strategies).items()},
+                ensure_ascii=False,
+            ),
+        ),
+        fallback,
+    )
 
 
 def subtract_port_ranges(
@@ -256,6 +338,15 @@ def serialize_paths(paths: Any, settings: Mapping[str, Any] | None = None) -> st
     for item in dataclasses.fields(paths):
         value = getattr(paths, item.name)
         payload[item.name] = value if isinstance(value, bool) else str(value)
+    # The collection layer must read the same runtime pack the Python
+    # `FilesManager` uses (`platform.RUNTIME_PACK`). Additive key: older Rust
+    # builds ignore it and fall back to the Windows pack.
+    try:
+        from zapret_zen.services.platform_compat import RUNTIME_PACK
+
+        payload["runtime_pack"] = str(RUNTIME_PACK)
+    except Exception:  # noqa: BLE001 - paths serialization must not depend on it
+        pass
     if settings:
         payload["settings"] = dict(settings)
     return json.dumps(payload, ensure_ascii=False)
@@ -412,6 +503,67 @@ def diagnostics_aggregate_json(
 ) -> str | None:
     """Fold ``(target, status)`` rows into the diagnostics aggregate JSON."""
     return _invoke("diagnostics_aggregate_json", (str(entries_json),), fallback)
+
+
+def dns_presets_json(
+    paths_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """DNS presets (base + enabled mods), built by `zen-core`."""
+    return _invoke("dns_presets_json", (str(paths_json),), fallback)
+
+
+def general_options_json(
+    paths_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Selectable `general.bat` entries, built by `zen-core`."""
+    return _invoke("general_options_json", (str(paths_json),), fallback)
+
+
+def collections_is_managed(
+    paths_json: str,
+    kind: str,
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> bool | None:
+    """True when the collection value is app-managed (`FilesManager`)."""
+    return _invoke(
+        "collections_is_managed",
+        (str(paths_json), str(kind), str(value)),
+        fallback,
+    )
+
+
+def diagnostics_standard_targets_json(
+    targets_text: str | None,
+    selected_services_json: str = "[]",
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """Standard diagnostic targets, parsed/filtered in Rust."""
+    return _invoke(
+        "diagnostics_standard_targets_json",
+        (targets_text, str(selected_services_json)),
+        fallback,
+    )
+
+
+def diagnostics_convert_target_json(
+    name: str,
+    value: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """One `targets.txt` row as a diagnostic target JSON object."""
+    return _invoke(
+        "diagnostics_convert_target_json",
+        (str(name), str(value)),
+        fallback,
+    )
 
 
 def diagnostics_build_result(

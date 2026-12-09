@@ -1,0 +1,1296 @@
+//! Diagnostic orchestration ported from `runtime_diagnostics.py` and the
+//! diagnostic half of `components.py`.
+//!
+//! Probes execute through [`zen_platform::probe`] (curl/ping) on a small thread
+//! pool, while verdicts and the result shape come from
+//! [`zen_core::diagnostics`]. The supervisor owns the runtime lifecycle, so a
+//! diagnostic run starts and stops the engine exactly like the Python path.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use zen_core::components::ZAPRET;
+use zen_core::diagnostics::{self, DiagnosticSettingsSnapshot, RawStatus};
+use zen_core::jsonio::python_truthy;
+use zen_core::routing;
+use zen_core::service_rules;
+use zen_core::smart_select::{self, StrategyScan};
+use zen_platform::probe::{self, ProbeRunner};
+
+use crate::protocol::ActionError;
+use crate::supervisor::{ProbeTools, Supervisor};
+
+/// Upper bound on concurrent probes (`ThreadPoolExecutor(max_workers=8)`).
+const MAX_PROBE_THREADS: usize = 8;
+/// How often a blocked receiver re-checks the cancellation file.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// The `(ipset, game filter)` pair of one diagnostic run.
+#[derive(Debug, Clone, Copy)]
+struct Modes<'a> {
+    ipset: &'a str,
+    game: &'a str,
+}
+
+/// Cancellation check (`stop_callback` in Python).
+pub type StopCheck<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// Progress/result events emitted by a diagnostic run.
+#[derive(Debug, Clone)]
+pub enum DiagnosticEvent {
+    Progress {
+        current: usize,
+        total: usize,
+        name: String,
+    },
+    GeneralResult(Value),
+    ScanResult(Value),
+    StageProgress {
+        stage: String,
+        current: usize,
+        total: usize,
+        name: String,
+    },
+}
+
+fn emit(events: &mut Option<&mut dyn FnMut(DiagnosticEvent)>, event: DiagnosticEvent) {
+    if let Some(callback) = events.as_deref_mut() {
+        callback(event);
+    }
+}
+
+fn cancelled(stop: Option<StopCheck<'_>>) -> bool {
+    stop.is_some_and(|check| check())
+}
+
+fn round1(value: f64) -> f64 {
+    format!("{value:.1}").parse().unwrap_or(value)
+}
+
+fn probe_one(
+    runner: &dyn ProbeRunner,
+    tools: &ProbeTools,
+    target: &Value,
+    measure: bool,
+) -> (RawStatus, Option<f64>) {
+    if diagnostics::target_type(target) == "ws-probe" {
+        let url = target
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .unwrap_or(diagnostics::YOUTUBE_WS_PROBE_URL);
+        return (
+            probe::youtube_ws_status(
+                runner,
+                tools.curl.as_deref(),
+                url,
+                probe::YOUTUBE_WS_PROBE_RANGE,
+            ),
+            None,
+        );
+    }
+    let (status, latency) =
+        probe::check_target_measured(runner, target, tools.curl.as_deref(), tools.ping.as_deref());
+    if measure {
+        (status, latency)
+    } else {
+        (status, None)
+    }
+}
+
+fn cancelled_result(targets: &[Value], ws_mode: &str) -> Value {
+    json!({
+        "status": "cancelled",
+        "error": "cancelled",
+        "passed_targets": 0,
+        "total_targets": targets.len(),
+        "failed_targets": targets
+            .iter()
+            .map(diagnostics::target_label)
+            .collect::<Vec<_>>(),
+        "blocked_targets": [],
+        "skipped_targets": [],
+        "informational_targets": [],
+        "youtube_ws_mode": ws_mode,
+        "youtube_ws_active": diagnostics::youtube_ws_active(ws_mode),
+    })
+}
+
+fn start_error_result(error: &str, ws_mode: &str) -> Value {
+    json!({
+        "status": "error",
+        "error": if error.is_empty() { "failed to start" } else { error },
+        "passed_targets": 0,
+        "total_targets": 0,
+        "failed_targets": [],
+        "blocked_targets": [],
+        "skipped_targets": [],
+        "informational_targets": [],
+        "youtube_ws_mode": ws_mode,
+        "youtube_ws_active": diagnostics::youtube_ws_active(ws_mode),
+    })
+}
+
+fn empty_ok_result(ws_mode: &str) -> Value {
+    json!({
+        "status": "ok",
+        "error": "",
+        "passed_targets": 0,
+        "total_targets": 0,
+        "failed_targets": [],
+        "blocked_targets": [],
+        "skipped_targets": [],
+        "informational_targets": [],
+        "youtube_ws_mode": ws_mode,
+        "youtube_ws_active": diagnostics::youtube_ws_active(ws_mode),
+    })
+}
+
+fn text_field(payload: &Value, key: &str, default: &str) -> String {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default)
+        .to_string()
+}
+
+impl Supervisor {
+    /// `_resolve_test_targets_file` + `_load_standard_test_targets`: the active
+    /// runtime's `utils/targets.txt`, then the pack, then the merged runtime.
+    pub fn diagnostic_targets(&self) -> Vec<Value> {
+        let mut candidates = Vec::new();
+        if let Some(root) = self.current_runtime() {
+            candidates.push(root.join("utils").join("targets.txt"));
+        }
+        let pack = self.platform.capabilities().runtime_pack;
+        candidates.push(
+            self.paths
+                .zapret_runtime(pack)
+                .join("utils")
+                .join("targets.txt"),
+        );
+        candidates.push(
+            self.paths
+                .merged_runtime_dir
+                .join("zapret")
+                .join("utils")
+                .join("targets.txt"),
+        );
+        let text = candidates
+            .iter()
+            .find_map(|path| std::fs::read(path).ok())
+            .map(|bytes| String::from_utf8_lossy(bytes.as_slice()).into_owned());
+        diagnostics::standard_test_targets(
+            text.as_deref(),
+            &self.settings.get().selected_service_ids,
+            service_rules::load_rules(),
+        )
+    }
+
+    fn diagnostic_snapshot(&self) -> DiagnosticSettingsSnapshot {
+        DiagnosticSettingsSnapshot::from_settings(&Value::Object(self.settings.values().clone()))
+    }
+
+    fn restore_snapshot(
+        &mut self,
+        snapshot: &DiagnosticSettingsSnapshot,
+    ) -> Result<(), ActionError> {
+        self.settings.update(|settings| {
+            settings.selected_zapret_general = snapshot.selected_zapret_general.clone();
+            settings.zapret_ipset_mode = snapshot.zapret_ipset_mode.clone();
+            settings.zapret_game_filter_mode = snapshot.zapret_game_filter_mode.clone();
+            settings.zapret_udp_exclude_ports = snapshot.zapret_udp_exclude_ports.clone();
+        })?;
+        Ok(())
+    }
+
+    fn update_modes(
+        &mut self,
+        general_id: Option<&str>,
+        ipset_mode: Option<&str>,
+        game_mode: Option<&str>,
+    ) -> Result<(), ActionError> {
+        self.settings.update(|settings| {
+            if let Some(general_id) = general_id {
+                settings.selected_zapret_general = general_id.to_string();
+            }
+            if let Some(ipset_mode) = ipset_mode {
+                settings.zapret_ipset_mode = ipset_mode.to_string();
+            }
+            if let Some(game_mode) = game_mode {
+                settings.zapret_game_filter_mode = game_mode.to_string();
+            }
+        })?;
+        Ok(())
+    }
+
+    fn prepare_diagnostic_runtime(
+        &mut self,
+        general_id: &str,
+        ipset_mode: &str,
+        game_mode: &str,
+    ) -> Result<bool, ActionError> {
+        let original_running = self.state(ZAPRET).is_running();
+        if original_running {
+            let _ = self.stop(ZAPRET);
+        }
+        self.update_modes(Some(general_id), Some(ipset_mode), Some(game_mode))?;
+        Ok(original_running)
+    }
+
+    fn restart_after_diagnostic(
+        &mut self,
+        original_running: bool,
+        snapshot: &DiagnosticSettingsSnapshot,
+    ) -> Result<(), ActionError> {
+        if original_running && !snapshot.selected_zapret_general.is_empty() {
+            self.start(ZAPRET)?;
+        }
+        Ok(())
+    }
+
+    /// `_evaluate_connectivity_targets`: probe every prepared target, fold the
+    /// verdicts and return `None` when the run was cancelled.
+    fn evaluate_connectivity_targets(
+        &self,
+        targets: &[Value],
+        stop: Option<StopCheck<'_>>,
+        mut progress: Option<&mut dyn FnMut(usize, usize, String)>,
+        measure: bool,
+    ) -> Option<Value> {
+        let ws_mode = self.youtube_ws_mode();
+        let prepared = diagnostics::apply_youtube_ws_signal(targets, &ws_mode);
+        let total = prepared.len();
+        if total == 0 {
+            return Some(empty_ok_result(&ws_mode));
+        }
+
+        let runner = self.probe_runner();
+        let tools = self.probe_tools();
+        let next = Arc::new(AtomicUsize::new(0));
+        let aborted = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel::<(usize, RawStatus, Option<f64>)>();
+        let workers = MAX_PROBE_THREADS.min(total);
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let next = Arc::clone(&next);
+            let aborted = Arc::clone(&aborted);
+            let runner = Arc::clone(&runner);
+            let tools = tools.clone();
+            let prepared = prepared.clone();
+            thread::spawn(move || {
+                loop {
+                    if aborted.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= prepared.len() {
+                        break;
+                    }
+                    let (status, latency) =
+                        probe_one(runner.as_ref(), &tools, &prepared[index], measure);
+                    if sender.send((index, status, latency)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+
+        let mut slots: Vec<Option<(RawStatus, Option<f64>)>> = vec![None; total];
+        let mut completed = 0usize;
+        while completed < total {
+            if cancelled(stop) {
+                aborted.store(true, Ordering::Relaxed);
+                return None;
+            }
+            match receiver.recv_timeout(CANCEL_POLL) {
+                Ok((index, status, latency)) => {
+                    slots[index] = Some((status, latency));
+                    completed += 1;
+                    if let Some(callback) = progress.as_deref_mut() {
+                        callback(
+                            completed,
+                            total,
+                            diagnostics::target_label(&prepared[index]),
+                        );
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+
+        let entries: Vec<(Value, RawStatus, Option<f64>)> = prepared
+            .iter()
+            .enumerate()
+            .map(|(index, target)| {
+                let (status, latency) = slots[index].unwrap_or((RawStatus::Failed, None));
+                (target.clone(), status, latency)
+            })
+            .collect();
+        let aggregate = diagnostics::evaluate_target_results_measured(&entries);
+        Some(diagnostics::build_result(&aggregate, &prepared, &ws_mode))
+    }
+
+    /// `_run_batch_connectivity_check`: apply ipset/game mode, start the engine
+    /// and evaluate the targets.
+    fn run_batch_connectivity_check(
+        &mut self,
+        general_id: &str,
+        modes: Modes<'_>,
+        targets: &[Value],
+        stop: Option<StopCheck<'_>>,
+        progress: Option<&mut dyn FnMut(usize, usize, String)>,
+        measure: bool,
+    ) -> Result<Value, ActionError> {
+        let ws_mode = self.youtube_ws_mode();
+        self.update_modes(Some(general_id), Some(modes.ipset), Some(modes.game))?;
+        let state = self.start(ZAPRET)?;
+        if !state.is_running() {
+            return Ok(start_error_result(&state.last_error, &ws_mode));
+        }
+        if targets.is_empty() {
+            return Ok(empty_ok_result(&ws_mode));
+        }
+        if cancelled(stop) {
+            return Ok(cancelled_result(targets, &ws_mode));
+        }
+        Ok(self
+            .evaluate_connectivity_targets(targets, stop, progress, measure)
+            .unwrap_or_else(|| cancelled_result(targets, &ws_mode)))
+    }
+
+    /// `_run_general_connectivity_check`.
+    fn run_general_connectivity_check(
+        &mut self,
+        general_id: &str,
+        targets: &[Value],
+        stop: Option<StopCheck<'_>>,
+        progress: Option<&mut dyn FnMut(usize, usize, String)>,
+    ) -> Result<Value, ActionError> {
+        let ws_mode = self.youtube_ws_mode();
+        self.update_modes(Some(general_id), None, None)?;
+        let state = self.start(ZAPRET)?;
+        if !state.is_running() {
+            return Ok(start_error_result(&state.last_error, &ws_mode));
+        }
+        if targets.is_empty() {
+            return Ok(empty_ok_result(&ws_mode));
+        }
+        if cancelled(stop) {
+            return Ok(cancelled_result(targets, &ws_mode));
+        }
+        Ok(self
+            .evaluate_connectivity_targets(targets, stop, progress, false)
+            .unwrap_or_else(|| cancelled_result(targets, &ws_mode)))
+    }
+
+    fn option_by_id(&self, general_id: &str) -> Option<Value> {
+        self.general_options_payload()
+            .into_iter()
+            .find(|option| option.get("id").and_then(Value::as_str) == Some(general_id))
+    }
+
+    /// `run_single_general_diagnostic`.
+    pub fn run_general_diagnostic_single(
+        &mut self,
+        general_id: &str,
+        ipset_mode: &str,
+        game_mode: &str,
+        stop: Option<StopCheck<'_>>,
+        mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        let Some(option) = self.option_by_id(general_id) else {
+            return Ok(json!({
+                "status": "error",
+                "error": "general not found",
+                "passed_targets": 0,
+                "total_targets": 0,
+            }));
+        };
+
+        let snapshot = self.diagnostic_snapshot();
+        self.set_diagnostic_override(true);
+        self.begin_youtube_ws_session(None)?;
+        let original_running =
+            self.prepare_diagnostic_runtime(general_id, ipset_mode, game_mode)?;
+        let targets = self.diagnostic_targets();
+        let outcome = {
+            let mut progress = |current: usize, total: usize, name: String| {
+                emit(
+                    &mut events,
+                    DiagnosticEvent::Progress {
+                        current,
+                        total,
+                        name,
+                    },
+                );
+            };
+            self.run_general_connectivity_check(general_id, &targets, stop, Some(&mut progress))
+        };
+        let cleanup = (|| -> Result<(), ActionError> {
+            let _ = self.stop(ZAPRET);
+            self.restore_snapshot(&snapshot)?;
+            self.set_diagnostic_override(false);
+            self.end_youtube_ws_session();
+            self.restart_after_diagnostic(original_running, &snapshot)
+        })();
+        let outcome = outcome?;
+        cleanup?;
+        Ok(diagnostics::general_result(
+            &option,
+            &outcome,
+            ipset_mode,
+            game_mode,
+            &self.youtube_ws_mode(),
+        ))
+    }
+
+    /// `run_general_diagnostic_batch`.
+    pub fn run_general_diagnostic_batch(
+        &mut self,
+        batch: &[Value],
+        targets: Option<&[Value]>,
+        stop: Option<StopCheck<'_>>,
+        mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        let snapshot = self.diagnostic_snapshot();
+        let original_running = self.state(ZAPRET).is_running();
+        let targets = targets
+            .map(<[Value]>::to_vec)
+            .unwrap_or_else(|| self.diagnostic_targets());
+        let total = batch.len().max(1);
+        let mut results: Vec<Value> = Vec::new();
+        let mut failure: Option<ActionError> = None;
+
+        self.begin_youtube_ws_session(None)?;
+        self.set_diagnostic_override(true);
+        if original_running {
+            let _ = self.stop(ZAPRET);
+        }
+        for (offset, entry) in batch.iter().enumerate() {
+            if cancelled(stop) {
+                break;
+            }
+            let index = offset + 1;
+            let general_id = text_field(entry, "general_id", "");
+            let ipset_mode = text_field(entry, "ipset_mode", "loaded");
+            let game_mode = text_field(entry, "game_mode", "tcpudp");
+            let Some(option) = self.option_by_id(&general_id) else {
+                let mut result =
+                    diagnostics::general_not_found(&general_id, &self.youtube_ws_mode());
+                result["ipset_mode"] = json!(ipset_mode);
+                result["game_mode"] = json!(game_mode);
+                emit(
+                    &mut events,
+                    DiagnosticEvent::Progress {
+                        current: index,
+                        total,
+                        name: general_id.clone(),
+                    },
+                );
+                emit(&mut events, DiagnosticEvent::GeneralResult(result.clone()));
+                results.push(result);
+                continue;
+            };
+            emit(
+                &mut events,
+                DiagnosticEvent::Progress {
+                    current: index,
+                    total,
+                    name: option
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&general_id)
+                        .to_string(),
+                },
+            );
+            let outcome = {
+                let mut progress = |current: usize, total: usize, name: String| {
+                    emit(
+                        &mut events,
+                        DiagnosticEvent::Progress {
+                            current,
+                            total,
+                            name,
+                        },
+                    );
+                };
+                self.run_batch_connectivity_check(
+                    &general_id,
+                    Modes {
+                        ipset: &ipset_mode,
+                        game: &game_mode,
+                    },
+                    &targets,
+                    stop,
+                    Some(&mut progress),
+                    false,
+                )
+            };
+            let outcome = match outcome {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            };
+            let result = diagnostics::general_result(
+                &option,
+                &outcome,
+                &ipset_mode,
+                &game_mode,
+                &self.youtube_ws_mode(),
+            );
+            results.push(result.clone());
+            emit(&mut events, DiagnosticEvent::GeneralResult(result));
+            if cancelled(stop) {
+                break;
+            }
+        }
+
+        let _ = self.stop(ZAPRET);
+        self.restore_snapshot(&snapshot)?;
+        self.set_diagnostic_override(false);
+        self.end_youtube_ws_session();
+        self.restart_after_diagnostic(original_running, &snapshot)?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        Ok(json!({"results": results}))
+    }
+
+    /// `run_general_diagnostics`: every general, in list order, with a global
+    /// progress counter (`max(2, targets + 1)` steps per strategy).
+    pub fn run_general_diagnostics(
+        &mut self,
+        stop: Option<StopCheck<'_>>,
+        mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        let options = self.general_options_payload();
+        if options.is_empty() {
+            return Ok(json!({"results": []}));
+        }
+        let snapshot = self.diagnostic_snapshot();
+        let original_running = self.state(ZAPRET).is_running();
+        let targets = self.diagnostic_targets();
+        let per_general_steps = targets.len().saturating_add(1).max(2);
+        let total_steps = options.len() * per_general_steps;
+        let mut results: Vec<Value> = Vec::new();
+
+        self.begin_youtube_ws_session(None)?;
+        self.set_diagnostic_override(true);
+        if original_running {
+            let _ = self.stop(ZAPRET);
+        }
+        let run = (|| -> Result<Vec<Value>, ActionError> {
+            for (offset, option) in options.iter().enumerate() {
+                if cancelled(stop) {
+                    break;
+                }
+                let index = offset + 1;
+                let general_id = option
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let name = option
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&general_id)
+                    .to_string();
+                let ipset_mode = text_field(option, "ipset_mode", "loaded");
+                let game_mode = text_field(option, "game_mode", "tcpudp");
+                self.update_modes(Some(&general_id), Some(&ipset_mode), Some(&game_mode))?;
+                let base_step = (index - 1) * per_general_steps;
+                emit(
+                    &mut events,
+                    DiagnosticEvent::Progress {
+                        current: base_step + 1,
+                        total: total_steps,
+                        name: name.clone(),
+                    },
+                );
+                let outcome = {
+                    let mut progress = |completed: usize, total: usize, target: String| {
+                        emit(
+                            &mut events,
+                            DiagnosticEvent::Progress {
+                                current: (base_step + 1 + completed)
+                                    .min(base_step + per_general_steps),
+                                total: total_steps,
+                                name: format!("{name} - {target} ({completed}/{total})"),
+                            },
+                        );
+                    };
+                    self.run_general_connectivity_check(
+                        &general_id,
+                        &targets,
+                        stop,
+                        Some(&mut progress),
+                    )?
+                };
+                emit(
+                    &mut events,
+                    DiagnosticEvent::Progress {
+                        current: base_step + per_general_steps,
+                        total: total_steps,
+                        name: name.clone(),
+                    },
+                );
+                results.push(json!({
+                "id": general_id,
+                "name": name,
+                "bundle": option.get("bundle").cloned().unwrap_or(Value::Null),
+                "status": outcome.get("status").map(zen_core::jsonio::python_str).unwrap_or_default(),
+                "error": outcome.get("error").map(zen_core::jsonio::python_str).unwrap_or_default(),
+                "passed_targets": outcome.get("passed_targets").map(zen_core::jsonio::python_str).unwrap_or_else(|| "0".into()),
+                "total_targets": outcome.get("total_targets").map(zen_core::jsonio::python_str).unwrap_or_else(|| "0".into()),
+                "failed_targets": outcome.get("failed_targets").cloned().unwrap_or_else(|| json!([])),
+                "skipped_targets": outcome.get("skipped_targets").cloned().unwrap_or_else(|| json!([])),
+                "informational_targets": outcome.get("informational_targets").cloned().unwrap_or_else(|| json!([])),
+                "youtube_ws_mode": outcome.get("youtube_ws_mode").cloned().unwrap_or_else(|| json!(self.youtube_ws_mode())),
+                "youtube_ws_active": outcome.get("youtube_ws_active").cloned().unwrap_or(Value::Bool(diagnostics::youtube_ws_active(&self.youtube_ws_mode()))),
+                "ipset_mode": ipset_mode,
+                "game_mode": game_mode,
+            }));
+                let _ = self.stop(ZAPRET);
+            }
+            Ok(results)
+        })();
+
+        self.set_diagnostic_override(false);
+        self.end_youtube_ws_session();
+        self.restore_snapshot(&snapshot)?;
+        self.restart_after_diagnostic(original_running, &snapshot)?;
+        Ok(json!({"results": run?}))
+    }
+
+    /// `describe_routing_rules`: stored rules and their counters.
+    fn routing_summary(&self) -> Value {
+        let raw = serde_json::to_value(self.settings.get().routing_rules.clone())
+            .unwrap_or_else(|_| json!([]));
+        let rules = routing::normalize_rules(&raw);
+        let enabled: Vec<&routing::RoutingRule> =
+            rules.iter().filter(|rule| rule.enabled).collect();
+        let strategies: HashSet<&str> = enabled
+            .iter()
+            .map(|rule| rule.strategy_id.as_str())
+            .filter(|id| !id.is_empty())
+            .collect();
+        json!({
+            "rules": routing::rules_to_mappings(&rules),
+            "enabled": enabled.len(),
+            "strategies": strategies.len(),
+        })
+    }
+
+    /// `run_settings_diagnostics`: the ipset × game-filter grid for the
+    /// selected general.
+    pub fn run_settings_diagnostics(
+        &mut self,
+        stop: Option<StopCheck<'_>>,
+        mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        let general_id = self
+            .settings
+            .get()
+            .selected_zapret_general
+            .trim()
+            .to_string();
+        if general_id.is_empty() {
+            return Ok(json!({
+                "results": [],
+                "status": "error",
+                "error": "No selected general",
+            }));
+        }
+        let combinations = diagnostics::settings_diagnostic_combinations();
+        let total = combinations.len().max(1);
+        let snapshot = self.diagnostic_snapshot();
+        let original_running = self.state(ZAPRET).is_running();
+        let targets = self.diagnostic_targets();
+        let mut results: Vec<Value> = Vec::new();
+
+        self.begin_youtube_ws_session(None)?;
+        if original_running {
+            let _ = self.stop(ZAPRET);
+        }
+        let run = (|| -> Result<Vec<Value>, ActionError> {
+            for (offset, (ipset_mode, game_mode)) in combinations.iter().enumerate() {
+                if cancelled(stop) {
+                    break;
+                }
+                let index = offset + 1;
+                self.update_modes(Some(&general_id), Some(ipset_mode), Some(game_mode))?;
+                emit(
+                    &mut events,
+                    DiagnosticEvent::Progress {
+                        current: index,
+                        total,
+                        name: format!("{ipset_mode} / {game_mode}"),
+                    },
+                );
+                let outcome = {
+                    let mut progress = |current: usize, total: usize, name: String| {
+                        emit(
+                            &mut events,
+                            DiagnosticEvent::Progress {
+                                current,
+                                total,
+                                name,
+                            },
+                        );
+                    };
+                    self.run_batch_connectivity_check(
+                        &general_id,
+                        Modes {
+                            ipset: ipset_mode,
+                            game: game_mode,
+                        },
+                        &targets,
+                        stop,
+                        Some(&mut progress),
+                        false,
+                    )?
+                };
+                results.push(json!({
+                "ipset_mode": ipset_mode,
+                "game_mode": game_mode,
+                "status": outcome.get("status").map(zen_core::jsonio::python_str).unwrap_or_else(|| "error".into()),
+                "passed_targets": outcome.get("passed_targets").map(zen_core::jsonio::python_str).unwrap_or_else(|| "0".into()),
+                "total_targets": outcome.get("total_targets").map(zen_core::jsonio::python_str).unwrap_or_else(|| "0".into()),
+                "failed_targets": outcome.get("failed_targets").cloned().unwrap_or_else(|| json!([])),
+                "skipped_targets": outcome.get("skipped_targets").cloned().unwrap_or_else(|| json!([])),
+                "informational_targets": outcome.get("informational_targets").cloned().unwrap_or_else(|| json!([])),
+                "youtube_ws_mode": outcome.get("youtube_ws_mode").cloned().unwrap_or_else(|| json!(self.youtube_ws_mode())),
+                "youtube_ws_active": outcome.get("youtube_ws_active").cloned().unwrap_or(Value::Bool(diagnostics::youtube_ws_active(&self.youtube_ws_mode()))),
+            }));
+                let _ = self.stop(ZAPRET);
+            }
+            Ok(results)
+        })();
+
+        let _ = self.stop(ZAPRET);
+        self.end_youtube_ws_session();
+        self.restore_snapshot(&snapshot)?;
+        self.restart_after_diagnostic(original_running, &snapshot)?;
+        let results = run?;
+
+        let best = diagnostics::best_settings_combination(&results);
+        let status = if results.is_empty() { "error" } else { "ok" };
+        let ws_mode = self.youtube_ws_mode();
+        Ok(json!({
+            "results": results,
+            "best": best,
+            "status": status,
+            "youtube_ws_mode": ws_mode,
+            "youtube_ws_active": diagnostics::youtube_ws_active(&ws_mode),
+            "skipped_targets": [],
+            "informational_targets": [],
+            "routing": self.routing_summary(),
+        }))
+    }
+
+    /// `_smart_domain_targets`: one target per routable domain.
+    fn smart_domain_targets(targets: &[Value]) -> (Vec<Value>, Vec<String>) {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut chosen = Vec::new();
+        let mut domains = Vec::new();
+        for target in targets {
+            if target.get("informational").is_some_and(python_truthy) {
+                continue;
+            }
+            let host = target
+                .get("host")
+                .map(zen_core::jsonio::python_str)
+                .or_else(|| target.get("url").map(zen_core::jsonio::python_str))
+                .unwrap_or_default();
+            let domain = smart_select::normalize_domain(&host);
+            if domain.is_empty() || !seen.insert(domain.clone()) {
+                continue;
+            }
+            let mut copy = target.clone();
+            if let Some(object) = copy.as_object_mut() {
+                object.insert("host".into(), json!(domain));
+            }
+            chosen.push(copy);
+            domains.push(domain);
+        }
+        (chosen, domains)
+    }
+
+    /// `_smart_scan_from_outcome`: matrix row + `StrategyScan` for one option.
+    fn smart_scan_from_outcome(
+        option: &Value,
+        outcome: &Value,
+        domains: &[String],
+        order: i64,
+    ) -> (StrategyScan, Value) {
+        let domain_set: HashSet<&String> = domains.iter().collect();
+        let mut covered: HashSet<String> = HashSet::new();
+        let mut latencies: serde_json::Map<String, Value> = serde_json::Map::new();
+        let target_results: Vec<Value> = outcome
+            .get("target_results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for item in &target_results {
+            if item.get("status").and_then(Value::as_str) != Some("ok") {
+                continue;
+            }
+            let domain = smart_select::normalize_domain(
+                &item
+                    .get("host")
+                    .map(zen_core::jsonio::python_str)
+                    .unwrap_or_default(),
+            );
+            if !domain_set.contains(&domain) {
+                continue;
+            }
+            covered.insert(domain.clone());
+            let latency = item.get("latency_ms").and_then(Value::as_f64);
+            if let Some(latency) = latency.filter(|value| value.is_finite() && *value >= 0.0) {
+                latencies.insert(domain, json!(latency));
+            }
+        }
+        let covered_ordered: Vec<String> = domains
+            .iter()
+            .filter(|domain| covered.contains(*domain))
+            .cloned()
+            .collect();
+        let measured: Vec<f64> = covered_ordered
+            .iter()
+            .filter_map(|domain| latencies.get(domain).and_then(Value::as_f64))
+            .collect();
+        let average = if measured.is_empty() {
+            Value::Null
+        } else {
+            json!(round1(measured.iter().sum::<f64>() / measured.len() as f64))
+        };
+        let ordered_latencies: serde_json::Map<String, Value> = covered_ordered
+            .iter()
+            .filter_map(|domain| {
+                latencies
+                    .get(domain)
+                    .map(|value| (domain.clone(), value.clone()))
+            })
+            .collect();
+        let row = json!({
+            "id": option.get("id").cloned().unwrap_or(Value::Null),
+            "name": option.get("name").map(zen_core::jsonio::python_str).unwrap_or_default(),
+            "bundle": option.get("bundle").map(zen_core::jsonio::python_str).unwrap_or_default(),
+            "status": outcome.get("status").map(zen_core::jsonio::python_str).unwrap_or_default(),
+            "error": outcome.get("error").map(zen_core::jsonio::python_str).unwrap_or_default(),
+            "covered": covered_ordered,
+            "covered_count": covered_ordered.len(),
+            "average_latency_ms": average,
+            "latency_ms": ordered_latencies,
+        });
+        let scan = StrategyScan {
+            strategy_id: option
+                .get("id")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default(),
+            order,
+            covered: covered_ordered,
+            latencies,
+            status: if target_results.is_empty() {
+                "error".to_string()
+            } else {
+                "ok".to_string()
+            },
+            error: outcome
+                .get("error")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default(),
+        };
+        (scan, row)
+    }
+
+    /// `run_smart_autoselect`: scan every strategy over the target domains and
+    /// build a route plan. Settings are restored afterwards.
+    pub fn run_smart_autoselect(
+        &mut self,
+        ipset_mode: Option<&str>,
+        game_mode: Option<&str>,
+        stop: Option<StopCheck<'_>>,
+        mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        let options = self.general_options_payload();
+        let settings = self.settings.get();
+        let ipset_mode = ipset_mode
+            .map(str::to_string)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                let value = settings.zapret_ipset_mode.trim().to_string();
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_else(|| "loaded".to_string());
+        let game_mode = game_mode
+            .map(str::to_string)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                let value = settings.zapret_game_filter_mode.trim().to_string();
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_else(|| "tcpudp".to_string());
+        let targets = self.diagnostic_targets();
+        let (domain_targets, domains) = Self::smart_domain_targets(&targets);
+        if options.is_empty() {
+            return Ok(json!({
+                "status": "error",
+                "error": "No strategies available",
+                "matrix": [],
+                "rules": [],
+                "uncovered": [],
+                "domains": domains,
+            }));
+        }
+        if domains.is_empty() {
+            return Ok(json!({
+                "status": "error",
+                "error": "No routable domains in the test targets",
+                "matrix": [],
+                "rules": [],
+                "uncovered": [],
+                "domains": [],
+            }));
+        }
+
+        let snapshot = self.diagnostic_snapshot();
+        let original_running = self.state(ZAPRET).is_running();
+        let mut scans: Vec<StrategyScan> = Vec::new();
+        let mut matrix: Vec<Value> = Vec::new();
+        let mut cancelled_run = false;
+
+        self.begin_youtube_ws_session(None)?;
+        self.set_diagnostic_override(true);
+        if original_running {
+            let _ = self.stop(ZAPRET);
+        }
+        let total = options.len();
+        for (offset, option) in options.iter().enumerate() {
+            if cancelled(stop) {
+                cancelled_run = true;
+                break;
+            }
+            let index = offset + 1;
+            let general_id = option
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let name = option
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&general_id)
+                .to_string();
+            emit(
+                &mut events,
+                DiagnosticEvent::Progress {
+                    current: index,
+                    total,
+                    name: name.clone(),
+                },
+            );
+            let outcome = {
+                let mut progress = |current: usize, total: usize, name: String| {
+                    emit(
+                        &mut events,
+                        DiagnosticEvent::Progress {
+                            current,
+                            total,
+                            name,
+                        },
+                    );
+                };
+                match self.run_batch_connectivity_check(
+                    &general_id,
+                    Modes {
+                        ipset: &ipset_mode,
+                        game: &game_mode,
+                    },
+                    &domain_targets,
+                    stop,
+                    Some(&mut progress),
+                    true,
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(error) => json!({
+                        "status": "error",
+                        "error": error.to_string(),
+                        "target_results": [],
+                    }),
+                }
+            };
+            if outcome.get("status").and_then(Value::as_str) == Some("cancelled") {
+                cancelled_run = true;
+                break;
+            }
+            let (scan, row) =
+                Self::smart_scan_from_outcome(option, &outcome, &domains, index as i64 - 1);
+            scans.push(scan);
+            matrix.push(row.clone());
+            emit(&mut events, DiagnosticEvent::ScanResult(row));
+        }
+
+        let _ = self.stop(ZAPRET);
+        self.set_diagnostic_override(false);
+        self.end_youtube_ws_session();
+        self.restore_snapshot(&snapshot)?;
+        self.restart_after_diagnostic(original_running, &snapshot)?;
+
+        let selection = smart_select::select_smart(&scans, &domains, cancelled_run);
+        let base_option = selection
+            .base_strategy_id
+            .as_deref()
+            .and_then(|id| {
+                options
+                    .iter()
+                    .find(|option| option.get("id").and_then(Value::as_str) == Some(id))
+            })
+            .cloned()
+            .unwrap_or(Value::Null);
+        let average_latency = selection.average_latency.map(round1);
+        Ok(json!({
+            "status": selection.status,
+            "cancelled": selection.cancelled,
+            "applied": false,
+            "base_strategy_id": selection.base_strategy_id,
+            "base_name": base_option.get("name").map(zen_core::jsonio::python_str).unwrap_or_default(),
+            "base_bundle": base_option.get("bundle").map(zen_core::jsonio::python_str).unwrap_or_default(),
+            "base_covered": selection.base_covered,
+            "rules": selection.to_routing_rules(),
+            "uncovered": selection.uncovered,
+            "domains": domains,
+            "scanned": selection.scanned,
+            "strategies_total": total,
+            "covered_count": selection.covered_count(),
+            "domains_count": domains.len(),
+            "average_latency_ms": average_latency,
+            "ipset_mode": ipset_mode,
+            "game_mode": game_mode,
+            "matrix": matrix,
+            "targets_total": domain_targets.len(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use serde_json::json;
+    use zen_core::paths::AppPaths;
+
+    use crate::actions::Registry;
+    use crate::protocol::ActionRequest;
+    use crate::testing::{FakePlatform, FakeProbeRunner};
+
+    use super::*;
+
+    fn supervisor_with_runtime(tag: &str) -> (Supervisor, FakePlatform) {
+        let root = std::env::temp_dir().join(format!("zen-diag-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths::portable(&root);
+        let base = paths.base_zapret_runtime();
+        for folder in ["bin", "lists", "lua", "utils"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        std::fs::write(
+            base.join("general.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80 --new\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("bin").join("winws2.exe"), b"").unwrap();
+        std::fs::write(
+            base.join("utils").join("targets.txt"),
+            "A = \"https://a.example/\"\nB = \"PING:8.8.8.8\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(
+            paths.components_path(),
+            r#"[{"id":"zapret","name":"Zapret","command":[]}]"#,
+        )
+        .unwrap();
+        let fake = FakePlatform::new();
+        let supervisor =
+            Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
+        (supervisor, fake)
+    }
+
+    fn diagnostic_supervisor(tag: &str) -> (Supervisor, FakePlatform) {
+        let (mut supervisor, fake) = supervisor_with_runtime(tag);
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        supervisor.set_probe_runner(Arc::new(FakeProbeRunner::healthy(12.0)));
+        supervisor.set_probe_tools(Some(ProbeTools {
+            curl: Some("curl".into()),
+            ping: Some("ping".into()),
+        }));
+        (supervisor, fake)
+    }
+
+    fn request(action: &str, payload: Value) -> ActionRequest {
+        serde_json::from_value(json!({
+            "id": "t1",
+            "action": action,
+            "payload": payload,
+        }))
+        .unwrap()
+    }
+
+    fn general_id(supervisor: &Supervisor) -> String {
+        supervisor.general_options_payload()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn batch_diagnostic_reports_passed_targets_and_progress() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("batch");
+        let id = general_id(&supervisor);
+        let registry = Registry::new();
+        let mut events: Vec<Value> = Vec::new();
+        let reply = {
+            let mut sink = |value: Value| events.push(value);
+            registry.dispatch(
+                &mut supervisor,
+                &request(
+                    "run_general_diagnostic_batch",
+                    json!({
+                        "batch": [{"general_id": id, "ipset_mode": "loaded", "game_mode": "tcpudp"}],
+                        "targets": [
+                            {"name": "A", "type": "url", "url": "https://a.example/", "host": "a.example"},
+                            {"name": "P", "type": "ping", "host": "8.8.8.8"}
+                        ],
+                    }),
+                ),
+                &mut sink,
+            )
+        };
+        assert!(reply.ok, "{reply:?}");
+        let payload = reply.payload.unwrap();
+        // Two explicit targets plus the YouTube WS probe the active default
+        // WS mode appends.
+        assert_eq!(payload["results"][0]["passed_targets"], 3);
+        assert_eq!(payload["results"][0]["total_targets"], 3);
+        assert_eq!(payload["results"][0]["status"], "ok");
+        assert!(events.iter().any(|event| event["kind"] == "general_result"));
+        assert!(!supervisor.state(ZAPRET).is_running());
+    }
+
+    #[test]
+    fn single_diagnostic_rejects_an_unknown_general() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("single_missing");
+        let registry = Registry::new();
+        let mut sink = |_: Value| {};
+        let reply = registry.dispatch(
+            &mut supervisor,
+            &request(
+                "run_general_diagnostic_single",
+                json!({"general_id": "missing|general.bat"}),
+            ),
+            &mut sink,
+        );
+        let payload = reply.payload.unwrap();
+        assert_eq!(payload["status"], "error");
+        assert_eq!(payload["error"], "general not found");
+    }
+
+    #[test]
+    fn general_diagnostics_covers_every_strategy() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("general");
+        let registry = Registry::new();
+        let mut events: Vec<Value> = Vec::new();
+        let reply = {
+            let mut sink = |value: Value| events.push(value);
+            registry.dispatch(
+                &mut supervisor,
+                &request("run_general_diagnostics", json!({})),
+                &mut sink,
+            )
+        };
+        assert!(reply.ok, "{reply:?}");
+        let payload = reply.payload.unwrap();
+        let results = payload["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["status"], "ok", "{payload}");
+        assert!(
+            results[0]["passed_targets"]
+                .as_str()
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+                > 0
+        );
+        assert!(events.len() >= 3);
+    }
+
+    #[test]
+    fn settings_diagnostics_scans_the_mode_grid() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("settings");
+        let id = general_id(&supervisor);
+        supervisor
+            .settings
+            .update(|settings| settings.selected_zapret_general = id)
+            .unwrap();
+        let registry = Registry::new();
+        let mut sink = |_: Value| {};
+        let reply = registry.dispatch(
+            &mut supervisor,
+            &request("run_settings_diagnostics", json!({})),
+            &mut sink,
+        );
+        assert!(reply.ok, "{reply:?}");
+        let payload = reply.payload.unwrap();
+        let results = payload["results"].as_array().unwrap();
+        assert_eq!(results.len(), 12);
+        assert!(payload["best"].is_object());
+        assert_eq!(payload["status"], "ok");
+        assert!(payload["routing"]["rules"].is_array());
+    }
+
+    #[test]
+    fn smart_autoselect_builds_a_route_plan() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("smart");
+        let id = general_id(&supervisor);
+        let registry = Registry::new();
+        let mut events: Vec<Value> = Vec::new();
+        let reply = {
+            let mut sink = |value: Value| events.push(value);
+            registry.dispatch(
+                &mut supervisor,
+                &request("run_smart_autoselect", json!({})),
+                &mut sink,
+            )
+        };
+        assert!(reply.ok, "{reply:?}");
+        let payload = reply.payload.unwrap();
+        assert_eq!(payload["status"], "ok");
+        assert_eq!(payload["base_strategy_id"], json!(id));
+        assert!(
+            payload["domains"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("a.example"))
+        );
+        assert_eq!(payload["matrix"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            payload["matrix"][0]["covered_count"],
+            payload["domains_count"]
+        );
+        assert!(events.iter().any(|event| event["kind"] == "scan_result"));
+    }
+}

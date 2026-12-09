@@ -8,11 +8,12 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 zen-core.workspace = true
+flate2 = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-flate2 = "1"
 tar = "0.4"
 
 [target.'cfg(windows)'.dependencies]

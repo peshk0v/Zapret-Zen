@@ -13,8 +13,12 @@
 //!   capture stays `Unsupported` because no `zapret2` build targets macOS.
 //! * [`hosts`] and [`net`] — host-independent helpers used by every backend.
 
+pub mod archive;
+pub mod desktop;
 pub mod hosts;
+pub mod http;
 pub mod net;
+pub mod probe;
 pub mod traits;
 
 #[cfg(unix)]

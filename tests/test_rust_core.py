@@ -262,7 +262,7 @@ class RustCoreParityTests(unittest.TestCase):
 
 
 class CoreBridgeDefaultTests(unittest.TestCase):
-    def test_packaged_default_and_python_override(self) -> None:
+    def test_enabled_tracks_available_only(self) -> None:
         from zapret_zen import runtime_env
         from zapret_zen.services import core_bridge
 
@@ -272,10 +272,12 @@ class CoreBridgeDefaultTests(unittest.TestCase):
                 with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=True):
                     self.assertTrue(core_bridge.enabled())
                 with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=False):
-                    self.assertFalse(core_bridge.enabled())
+                    self.assertTrue(core_bridge.enabled())
                 os.environ[core_bridge.ENV_FLAG] = "python"
-                with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=True):
-                    self.assertFalse(core_bridge.enabled())
+                self.assertTrue(core_bridge.enabled())
+            with mock.patch.object(core_bridge, "available", return_value=False):
+                os.environ[core_bridge.ENV_FLAG] = "rust"
+                self.assertFalse(core_bridge.enabled())
 
 
 @unittest.skipIf(zapret_zen_core is None, "zapret_zen_core is not built")
@@ -286,21 +288,19 @@ class CoreBridgeTests(unittest.TestCase):
         self.assertTrue(core_bridge.available())
         self.assertEqual(core_bridge.version(), zapret_zen_core.__version__)
 
-    def test_bridge_uses_rust_only_with_the_flag(self) -> None:
+    def test_bridge_is_always_enabled(self) -> None:
         from zapret_zen.services import core_bridge
 
         with mock.patch.dict(os.environ, clear=False):
             os.environ.pop(core_bridge.ENV_FLAG, None)
-            self.assertFalse(core_bridge.enabled())
-            self.assertIsNone(core_bridge.normalize_domain("Example.COM"))
-            self.assertIsNone(core_bridge.parse_strategy("winws2.exe --new", {}))
-
-            os.environ[core_bridge.ENV_FLAG] = "rust"
             self.assertTrue(core_bridge.enabled())
             self.assertEqual(core_bridge.normalize_domain("Example.COM"), "example.com")
             self.assertEqual(core_bridge.parse_strategy("winws2.exe --new", {}), ["--new"])
 
-    def test_bridge_defaults_to_rust_in_a_packaged_build(self) -> None:
+            os.environ[core_bridge.ENV_FLAG] = "python"
+            self.assertTrue(core_bridge.enabled())
+
+    def test_enabled_ignores_packaging_and_the_old_flag(self) -> None:
         from zapret_zen import runtime_env
         from zapret_zen.services import core_bridge
 
@@ -309,11 +309,9 @@ class CoreBridgeTests(unittest.TestCase):
             with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=True):
                 self.assertTrue(core_bridge.enabled())
             with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=False):
-                self.assertFalse(core_bridge.enabled())
-
+                self.assertTrue(core_bridge.enabled())
             os.environ[core_bridge.ENV_FLAG] = "python"
-            with mock.patch.object(runtime_env, "is_packaged_runtime", return_value=True):
-                self.assertFalse(core_bridge.enabled())
+            self.assertTrue(core_bridge.enabled())
 
     def test_bridge_matches_python_when_enabled(self) -> None:
         from zapret_zen.services import core_bridge
@@ -422,18 +420,11 @@ class CoreBridgeEnabledFlagTests(unittest.TestCase):
 
         self.bridge = core_bridge
 
-    def test_explicit_python_flag_is_off(self) -> None:
-        with mock.patch.dict(os.environ, {self.bridge.ENV_FLAG: "python"}):
-            self.assertFalse(self.bridge.enabled())
-
-    def test_unset_and_blank_and_other_values_are_off(self) -> None:
+    def test_old_values_do_not_switch_the_core_off(self) -> None:
         with mock.patch.dict(os.environ, clear=False):
-            os.environ.pop(self.bridge.ENV_FLAG, None)
-            self.assertFalse(self.bridge.enabled())
-            os.environ[self.bridge.ENV_FLAG] = ""
-            self.assertFalse(self.bridge.enabled())
-            os.environ[self.bridge.ENV_FLAG] = "rust-plus"
-            self.assertFalse(self.bridge.enabled())
+            for value in ("python", "", "rust-plus"):
+                os.environ[self.bridge.ENV_FLAG] = value
+                self.assertEqual(self.bridge.enabled(), self.bridge.available())
 
 
 class CoreBridgeDomainFallbackTests(unittest.TestCase):

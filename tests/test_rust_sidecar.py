@@ -43,6 +43,13 @@ for line in sys.stdin:
         }) + "\n")
         sys.stdout.flush()
         break
+    if action == "list_actions":
+        sys.stdout.write(json.dumps({
+            "id": rid, "action": action, "ok": True,
+            "payload": {"actions": ["ping", "progress", "list_actions"]}
+        }) + "\n")
+        sys.stdout.flush()
+        continue
     if action == "progress":
         sys.stdout.write(json.dumps({
             "id": rid, "action": action, "ok": True,
@@ -118,6 +125,11 @@ class FakeSidecarTests(unittest.TestCase):
             if replies:
                 break
         return replies
+
+    def test_supported_actions_handshake(self) -> None:
+        actions = self.transport.supported_actions(timeout=2.0)
+        self.assertIn("ping", actions)
+        self.assertIn("list_actions", actions)
 
     def _wait_reply(self, task_id: str) -> dict | None:
         for _ in range(200):

@@ -12,25 +12,35 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use zen_core::collections::Collections;
 use zen_core::command::{self, CommandOptions, YOUTUBE_WS_FILENAME};
 use zen_core::components::{
     ComponentDefinition, ComponentState, DNS_MANAGER, STATUS_RUNNING, STATUS_STOPPED, TG_WS_PROXY,
     ZAPRET, load_components,
 };
 use zen_core::dialect::{self, Dialect, DialectOptions};
+use zen_core::jsonio::{python_str, python_truthy, read_json_value};
 use zen_core::paths::AppPaths;
+use zen_core::ports;
 use zen_core::qnum::{self, QnumAllocator};
+use zen_core::routing;
 use zen_core::runtime::{self, PrepareSelection};
-use zen_core::settings::{DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
+use zen_core::service_rules;
+use zen_core::settings::{AppSettings, DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
 use zen_core::tg_proxy::{self, TG_WS_PROXY_BINARY, TgProxyOptions};
+use zen_platform::http::HttpClient;
 use zen_platform::net::is_port_listening;
+use zen_platform::probe::{self, ProbeRunner, SystemRunner};
 use zen_platform::{
     CaptureConfig, ChildHandle, FirewallRule, PlatformError, PlatformSystem, SpawnSpec,
 };
 
+#[cfg(target_os = "linux")]
+use crate::privileged;
 use crate::protocol::ActionError;
 
 pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(4);
@@ -65,6 +75,7 @@ struct GeneralOption {
     id: String,
     name: String,
     bundle_id: String,
+    bundle_title: String,
     path: PathBuf,
 }
 
@@ -86,6 +97,15 @@ impl Default for TgProxyReadiness {
     }
 }
 
+/// `curl`/`ping` paths used by diagnostics. `None` means "resolve from
+/// `PATH` on every probe", the Python behaviour; tests inject fixed paths so
+/// the verdict never depends on the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbeTools {
+    pub curl: Option<PathBuf>,
+    pub ping: Option<PathBuf>,
+}
+
 pub struct Supervisor {
     pub paths: AppPaths,
     pub settings: SettingsStore,
@@ -95,6 +115,11 @@ pub struct Supervisor {
     current_zapret_runtime: Option<PathBuf>,
     app_started_services: HashSet<String>,
     tg_proxy_readiness: TgProxyReadiness,
+    diagnostic_override: bool,
+    probe_runner: Arc<dyn ProbeRunner>,
+    probe_tools: Option<ProbeTools>,
+    ws_session_mode: Option<String>,
+    privileged_pid: Option<u32>,
 }
 
 impl Supervisor {
@@ -120,6 +145,11 @@ impl Supervisor {
             current_zapret_runtime: None,
             app_started_services: HashSet::new(),
             tg_proxy_readiness: TgProxyReadiness::default(),
+            diagnostic_override: false,
+            probe_runner: Arc::new(SystemRunner),
+            probe_tools: None,
+            ws_session_mode: None,
+            privileged_pid: None,
         })
     }
 
@@ -203,6 +233,1270 @@ impl Supervisor {
         })
     }
 
+    /// `backend_worker._handle_apply_settings`: merge the payload into the
+    /// settings store, then stop/restart what the change affects.
+    ///
+    /// The DNS manager is still a Python/Windows component; a DNS change while
+    /// it runs is refused explicitly instead of leaving it stale.
+    pub fn apply_settings(&mut self, payload: &Value) -> Result<Value, ActionError> {
+        let client_revision = payload
+            .get("client_revision")
+            .and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+            })
+            .unwrap_or(0);
+        let before = self.settings.get().clone();
+        let mut values = self.settings.values().clone();
+        if let Some(object) = payload.as_object() {
+            for (key, value) in object {
+                if key != "client_revision" {
+                    values.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let mut next = AppSettings::from_values(&values);
+        next.normalize();
+        let zapret_changed = (
+            &before.zapret_ipset_mode,
+            &before.zapret_game_filter_mode,
+            &before.zapret_udp_exclude_ports,
+            &before.selected_zapret_general,
+            &before.youtube_ws_mode,
+        ) != (
+            &next.zapret_ipset_mode,
+            &next.zapret_game_filter_mode,
+            &next.zapret_udp_exclude_ports,
+            &next.selected_zapret_general,
+            &next.youtube_ws_mode,
+        );
+        let tg_changed = (
+            &before.tg_proxy_host,
+            before.tg_proxy_port,
+            &before.tg_proxy_secret,
+            &before.tg_proxy_dc_ip,
+            before.tg_proxy_cfproxy_enabled,
+            before.tg_proxy_cfproxy_priority,
+            &before.tg_proxy_cfproxy_domain,
+            &before.tg_proxy_fake_tls_domain,
+            before.tg_proxy_buf_kb,
+            before.tg_proxy_pool_size,
+        ) != (
+            &next.tg_proxy_host,
+            next.tg_proxy_port,
+            &next.tg_proxy_secret,
+            &next.tg_proxy_dc_ip,
+            next.tg_proxy_cfproxy_enabled,
+            next.tg_proxy_cfproxy_priority,
+            &next.tg_proxy_cfproxy_domain,
+            &next.tg_proxy_fake_tls_domain,
+            next.tg_proxy_buf_kb,
+            next.tg_proxy_pool_size,
+        );
+        let dns_changed = (
+            &before.selected_dns_preset,
+            before.dns_custom_server,
+            &before.dns_custom_doh,
+        ) != (
+            &next.selected_dns_preset,
+            next.dns_custom_server,
+            &next.dns_custom_doh,
+        );
+        let dns_running = self.state(DNS_MANAGER).is_running();
+        if dns_changed && dns_running {
+            return Err(ActionError::new(
+                "DNS settings changed while dns-manager is running; the Rust supervisor cannot restart the DNS manager yet",
+            ));
+        }
+
+        let zapret_was_running = self.state(ZAPRET).is_running();
+        let tg_was_running = self.state(TG_WS_PROXY).is_running();
+        if zapret_changed && zapret_was_running {
+            self.stop(ZAPRET)?;
+        }
+
+        let theme_changed = before.theme != next.theme;
+        let language_changed = before.language != next.language;
+        let autostart_changed = before.autostart_windows != next.autostart_windows;
+        let quic_changed = before.zapret_block_quic != next.zapret_block_quic;
+        let quic_after = next.zapret_block_quic;
+        self.settings.update(|settings| *settings = next)?;
+
+        if tg_changed && tg_was_running {
+            let _ = self.stop(TG_WS_PROXY);
+            let _ = self.start(TG_WS_PROXY);
+        }
+        let mut zapret_restarted = false;
+        if zapret_changed {
+            self.rebuild_runtime()?;
+            if zapret_was_running {
+                zapret_restarted = self.start(ZAPRET)?.is_running();
+            }
+        }
+        if quic_changed {
+            self.set_quic_blocked(quic_after);
+        }
+        let mut snapshot = self.snapshot();
+        snapshot["theme_changed"] = json!(theme_changed);
+        snapshot["language_changed"] = json!(language_changed);
+        snapshot["autostart_changed"] = json!(autostart_changed);
+        snapshot["client_revision"] = json!(client_revision);
+        snapshot["zapret_restarted"] = json!(zapret_restarted);
+        Ok(snapshot)
+    }
+
+    /// Rebuild the visible runtime without launching the engine
+    /// (`_finish_zapret_reconfiguration` with `restart=false`).
+    pub fn rebuild_runtime(&mut self) -> Result<(), ActionError> {
+        let capabilities = self.platform.capabilities();
+        let runtime_pack = capabilities.runtime_pack;
+        let Some(option) = self.resolve_selected_general() else {
+            return Ok(());
+        };
+        let selection = PrepareSelection {
+            bundle_root: option
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.paths.zapret_runtime(runtime_pack)),
+            bundle_id: option.bundle_id.clone(),
+            script_name: option.name.clone(),
+            service_ids: self.settings.get().selected_service_ids.clone(),
+        };
+        let cache_root = self.platform.runtime_cache_root()?;
+        let plan = runtime::prepare_runtime_with_layout(
+            &self.paths,
+            &selection,
+            runtime_pack,
+            cache_root.as_deref(),
+        )
+        .map_err(|error| ActionError::new(error.to_string()))?;
+        let active_root = plan.active_root;
+        self.platform.prepare_runtime_directory(&active_root)?;
+        self.prepare_runtime_switches(&active_root)?;
+        self.ensure_zapret_user_lists(&active_root.join("lists"))?;
+        self.materialize_visible_runtime(&active_root)?;
+        self.current_zapret_runtime = Some(active_root);
+        Ok(())
+    }
+
+    /// `StorageManager._detect_tgws_version`.
+    pub fn detect_tgws_version(&self) -> String {
+        let root = self.paths.runtime_dir.join("tg-ws-proxy");
+        if let Some(text) = read_text_lossy(&root.join("proxy").join("__init__.py")) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with("__version__") && line.contains('=') {
+                    let value = line
+                        .split_once('=')
+                        .map(|(_, value)| value)
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'');
+                    if !value.is_empty() {
+                        return value.to_string();
+                    }
+                }
+            }
+        }
+        if let Some(text) = read_text_lossy(&root.join("pyproject.toml")) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with("version") && line.contains('=') {
+                    let value = line
+                        .split_once('=')
+                        .map(|(_, value)| value)
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'');
+                    if !value.is_empty() {
+                        return value.to_string();
+                    }
+                }
+            }
+        }
+        "unknown".to_string()
+    }
+
+    /// `StorageManager._detect_zapret_version`.
+    pub fn detect_zapret_version(&self) -> String {
+        let root = self
+            .paths
+            .zapret_runtime(self.platform.capabilities().runtime_pack);
+        if let Some(text) = read_text_lossy(&root.join("service.bat")) {
+            for line in text.lines() {
+                if !line.contains("LOCAL_VERSION") {
+                    continue;
+                }
+                let value = line
+                    .split_once('=')
+                    .map(|(_, value)| value)
+                    .unwrap_or("")
+                    .replace("set", "")
+                    .replace("LOCAL_VERSION", "")
+                    .replace('=', "")
+                    .trim()
+                    .trim_matches('"')
+                    .to_string();
+                if !value.is_empty() {
+                    return value;
+                }
+            }
+        }
+        if let Some(text) = read_text_lossy(&root.join(".service").join("version.txt")) {
+            let value = text.trim().trim_start_matches('v').to_string();
+            if !value.is_empty() {
+                return value;
+            }
+        }
+        "unknown".to_string()
+    }
+
+    fn fetch_latest_release_version(repository: &str) -> Option<String> {
+        let client = HttpClient::system().ok()?;
+        let payload = client
+            .get_json(&format!(
+                "https://api.github.com/repos/{repository}/releases/latest"
+            ))
+            .ok()?;
+        let raw = payload
+            .get("tag_name")
+            .or_else(|| payload.get("name"))
+            .map(python_str)
+            .unwrap_or_default();
+        let version = raw.trim().trim_start_matches('v').to_string();
+        (!version.is_empty()).then_some(version)
+    }
+
+    /// `ProcessManager.check_component_updates` (network failures are skipped,
+    /// exactly like Python).
+    pub fn check_component_updates(&self) -> Value {
+        let mut updates = serde_json::Map::new();
+        if self.platform.name() != "linux" {
+            if let Some(latest) =
+                Self::fetch_latest_release_version("Flowseal/zapret-discord-youtube")
+            {
+                let current = self.detect_zapret_version();
+                if !latest.is_empty()
+                    && current != "unknown"
+                    && !current.is_empty()
+                    && latest != current
+                {
+                    updates.insert(
+                        "zapret".into(),
+                        json!({
+                            "latest_version": latest,
+                            "current_version": current,
+                            "component_name": "Zapret",
+                        }),
+                    );
+                }
+            }
+        }
+        if let Some(latest) = Self::fetch_latest_release_version("Flowseal/tg-ws-proxy") {
+            let current = self.detect_tgws_version();
+            if !latest.is_empty()
+                && current != "unknown"
+                && !current.is_empty()
+                && latest != current
+            {
+                updates.insert(
+                    "tg_ws_proxy".into(),
+                    json!({
+                        "latest_version": latest,
+                        "current_version": current,
+                        "component_name": "TG WS Proxy",
+                    }),
+                );
+            }
+        }
+        Value::Object(updates)
+    }
+
+    /// Latest tg-ws-proxy release: `(tag, zipball_url)`.
+    fn fetch_latest_tgws_release(&self) -> Option<(String, String)> {
+        let client = HttpClient::system().ok()?;
+        let payload = client
+            .get_json("https://api.github.com/repos/Flowseal/tg-ws-proxy/releases/latest")
+            .ok()?;
+        let tag = payload
+            .get("tag_name")
+            .or_else(|| payload.get("name"))
+            .map(python_str)
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('v')
+            .to_string();
+        let source = payload
+            .get("zipball_url")
+            .map(python_str)
+            .filter(|url| !url.trim().is_empty())
+            .unwrap_or_else(|| {
+                "https://codeload.github.com/Flowseal/tg-ws-proxy/zip/refs/heads/main".to_string()
+            });
+        Some((tag, source))
+    }
+
+    fn find_extracted_tgws_root(root: &Path) -> Option<PathBuf> {
+        if root.join("proxy").join("tg_ws_proxy.py").is_file() {
+            return Some(root.to_path_buf());
+        }
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in &dirs {
+                if dir.join("proxy").join("tg_ws_proxy.py").is_file() {
+                    return Some(dir.clone());
+                }
+            }
+            for dir in dirs {
+                if let Some(found) = Self::find_extracted_tgws_root(&dir) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    fn mark_executables(root: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        Self::mark_executables(&path);
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("");
+                    let extension = path
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("");
+                    if name != "nfqws2" && extension != "sh" && extension != "py" {
+                        continue;
+                    }
+                    if let Ok(metadata) = std::fs::metadata(&path) {
+                        let mode = metadata.permissions().mode();
+                        let _ = std::fs::set_permissions(
+                            &path,
+                            std::fs::Permissions::from_mode(mode | 0o111),
+                        );
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = root;
+        }
+    }
+
+    /// `probe_tg_ws_proxy_worker`: start the shipped rs binary on a free port
+    /// and wait for the listener. Source layouts without a binary pass.
+    fn probe_tg_ws_proxy_runtime(root: &Path) -> (bool, String) {
+        let mut binary = None;
+        for name in ["tg-ws-proxy-rs.exe", "tg-ws-proxy-rs"] {
+            let candidate = root.join(name);
+            if candidate.is_file() {
+                binary = Some(candidate);
+                break;
+            }
+        }
+        let Some(binary) = binary else {
+            return (true, String::new());
+        };
+        let listener = match std::net::TcpListener::bind("127.0.0.1:0") {
+            Ok(listener) => listener,
+            Err(error) => {
+                return (
+                    false,
+                    format!("Could not reserve a local port for the probe: {error}"),
+                );
+            }
+        };
+        let port = match listener.local_addr() {
+            Ok(address) => address.port(),
+            Err(error) => return (false, format!("Could not read the probe port: {error}")),
+        };
+        drop(listener);
+        let secret = format!(
+            "{:016x}{:016x}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos() as u64)
+                .unwrap_or(0),
+            std::process::id()
+        );
+        let mut child = match std::process::Command::new(&binary)
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--secret",
+                &secret,
+            ])
+            .current_dir(root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) => {
+                return (
+                    false,
+                    format!("tg-ws-proxy-rs probe did not launch: {error}"),
+                );
+            }
+        };
+        for _ in 0..24 {
+            if let Ok(Some(status)) = child.try_wait() {
+                return (
+                    false,
+                    format!("tg-ws-proxy-rs probe exited with code {:?}.", status.code()),
+                );
+            }
+            if is_port_listening("127.0.0.1", port, Duration::from_millis(200)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (true, String::new());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        (
+            false,
+            format!("tg-ws-proxy-rs probe did not open port {port}."),
+        )
+    }
+
+    fn fetch_latest_zapret_release(&self) -> Option<(String, Vec<Value>, String)> {
+        let client = HttpClient::system().ok()?;
+        let payload = client
+            .get_json(
+                "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest",
+            )
+            .ok()?;
+        let version = payload
+            .get("tag_name")
+            .or_else(|| payload.get("name"))
+            .map(python_str)
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('v')
+            .to_string();
+        let assets = payload
+            .get("assets")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let zipball = payload
+            .get("zipball_url")
+            .map(python_str)
+            .unwrap_or_default();
+        Some((version, assets, zipball))
+    }
+
+    fn zapret_asset_rank(name: &str, version: &str) -> i32 {
+        let lowered = name.to_ascii_lowercase();
+        if !lowered.ends_with(".zip") {
+            return -1;
+        }
+        let expected = if version.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "zapret-discord-youtube-{}.zip",
+                version.to_ascii_lowercase()
+            )
+        };
+        if !expected.is_empty() && lowered == expected {
+            return 0;
+        }
+        if lowered.contains("-latest.zip") {
+            return 1;
+        }
+        2
+    }
+
+    fn find_extracted_zapret_root(&self, root: &Path) -> Option<PathBuf> {
+        let engine = self.platform.capabilities().engine;
+        let looks_like_core = |candidate: &Path| {
+            candidate.join("bin").is_dir()
+                && (candidate.join("bin").join(engine).is_file()
+                    || candidate.join("lua").join("zapret-lib.lua").is_file())
+        };
+        if looks_like_core(root) {
+            return Some(root.to_path_buf());
+        }
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in &dirs {
+                if looks_like_core(dir) {
+                    return Some(dir.clone());
+                }
+            }
+            for dir in dirs {
+                if let Some(found) = self.find_extracted_zapret_root(&dir) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    fn patch_zapret_local_version(runtime_root: &Path, version: &str) {
+        let version_file = runtime_root.join(".service").join("version.txt");
+        if version_file.is_file() {
+            let _ = std::fs::write(&version_file, format!("{version}\n"));
+        }
+        let service_bat = runtime_root.join("service.bat");
+        let Some(content) = read_text_lossy(&service_bat) else {
+            return;
+        };
+        let mut changed = false;
+        let updated: Vec<String> = content
+            .lines()
+            .map(|line| {
+                let lowered = line.to_ascii_lowercase();
+                if !lowered.contains("local_version") || !line.contains('=') {
+                    return line.to_string();
+                }
+                let Some((prefix, _)) = line.split_once('=') else {
+                    return line.to_string();
+                };
+                let quote = line.trim_end().ends_with('"');
+                let value = if quote {
+                    format!("{prefix}=\"{version}\"")
+                } else {
+                    format!("{prefix}={version}")
+                };
+                changed = true;
+                value
+            })
+            .collect();
+        if changed {
+            let _ = std::fs::write(&service_bat, updated.join("\n") + "\n");
+        }
+    }
+
+    /// `RuntimeUpdateManager.update_zapret_runtime` (Linux is package-managed).
+    pub fn update_zapret_runtime(&mut self) -> Result<Value, ActionError> {
+        if self.platform.name() == "linux" {
+            return Ok(json!({
+                "status": "unsupported",
+                "error": "На Linux движок nfqws2 собирается из исходников zapret2. Обновите пакет zapret-zen (AUR/deb/rpm), а не Windows-архив.",
+            }));
+        }
+        let (latest, assets, zipball) = self
+            .fetch_latest_zapret_release()
+            .ok_or_else(|| ActionError::new("No zapret archive URL found"))?;
+        let current = self.detect_zapret_version();
+        if !latest.is_empty() && current == latest {
+            return Ok(json!({"status": "up-to-date", "version": current}));
+        }
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        let mut ranked: Vec<(i32, usize, String, String)> = Vec::new();
+        for (index, asset) in assets.iter().enumerate() {
+            let name = asset.get("name").map(python_str).unwrap_or_default();
+            let url = asset
+                .get("browser_download_url")
+                .map(python_str)
+                .unwrap_or_default();
+            let rank = Self::zapret_asset_rank(&name, &latest);
+            if rank >= 0 && !url.is_empty() {
+                ranked.push((rank, index, url, name));
+            }
+        }
+        ranked.sort_by_key(|(rank, index, _, _)| (*rank, *index));
+        if let Some((_, _, url, name)) = ranked.into_iter().next() {
+            candidates.push((
+                url,
+                if name.is_empty() {
+                    "zapret-release.zip".into()
+                } else {
+                    name
+                },
+            ));
+        }
+        if !zipball.is_empty() {
+            candidates.push((zipball, "zapret-source.zip".to_string()));
+        }
+        if candidates.is_empty() {
+            return Ok(json!({"status": "error", "error": "No zapret archive URL found"}));
+        }
+
+        let temp_root = self
+            .paths
+            .cache_dir
+            .join(format!("zapret-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&temp_root)?;
+        let result = (|| -> Result<Value, ActionError> {
+            let client =
+                HttpClient::system().map_err(|error| ActionError::new(error.to_string()))?;
+            let mut source_root = None;
+            let mut last_error = String::new();
+            for (index, (url, name)) in candidates.iter().enumerate() {
+                let archive = temp_root.join(format!(
+                    "{index}_{}",
+                    Path::new(name)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "zapret.zip".to_string())
+                ));
+                let extract_root = temp_root.join(format!("extract_{index}"));
+                if client.download(url, &archive).is_err() {
+                    last_error = format!("download failed: {url}");
+                    continue;
+                }
+                if zen_platform::archive::extract_zip(&archive, &extract_root).is_err() {
+                    last_error = format!("Invalid zapret archive structure: {name}");
+                    continue;
+                }
+                Self::mark_executables(&extract_root);
+                if let Some(found) = self.find_extracted_zapret_root(&extract_root) {
+                    source_root = Some(found);
+                    break;
+                }
+                last_error = format!("Invalid zapret archive structure: {name}");
+            }
+            let Some(source_root) = source_root else {
+                return Ok(json!({
+                    "status": "error",
+                    "error": if last_error.is_empty() {
+                        "Invalid zapret archive".to_string()
+                    } else {
+                        last_error
+                    },
+                }));
+            };
+
+            let runtime_root = self
+                .paths
+                .zapret_runtime(self.platform.capabilities().runtime_pack);
+            let was_running = self.state(ZAPRET).is_running();
+            if was_running {
+                let _ = self.stop(ZAPRET);
+            }
+
+            let preserved_files: Vec<(String, Vec<u8>)> = [
+                "utils/game_filter.enabled",
+                "utils/youtube_ws.enabled",
+                "utils/check_updates.enabled",
+            ]
+            .iter()
+            .filter_map(|relative| {
+                std::fs::read(runtime_root.join(relative))
+                    .ok()
+                    .map(|data| ((*relative).to_string(), data))
+            })
+            .collect();
+            let mut preserved_lists: Vec<(String, Vec<u8>)> = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(runtime_root.join("lists")) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !name.ends_with("-user.txt") {
+                        continue;
+                    }
+                    if let Ok(data) = std::fs::read(entry.path()) {
+                        preserved_lists.push((name, data));
+                    }
+                }
+            }
+
+            if runtime_root.exists() {
+                self.backup_directory(&runtime_root, "pre-update-zapret")?;
+                std::fs::remove_dir_all(&runtime_root)?;
+            }
+            copy_directory(&source_root, &runtime_root)?;
+            for (relative, data) in &preserved_files {
+                let target = runtime_root.join(relative);
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(target, data);
+            }
+            for (name, data) in &preserved_lists {
+                let _ = std::fs::write(runtime_root.join("lists").join(name), data);
+            }
+            let ws_mode = self.youtube_ws_mode();
+            if !ws_mode.is_empty() {
+                let _ = ensure_youtube_ws_file(
+                    &runtime_root.join("utils").join(YOUTUBE_WS_FILENAME),
+                    &ws_mode,
+                );
+            }
+            if !latest.is_empty() {
+                Self::patch_zapret_local_version(&runtime_root, &latest);
+            }
+            self.rebuild_runtime()?;
+            if was_running {
+                let _ = self.start(ZAPRET);
+            }
+            Ok(json!({
+                "status": "updated",
+                "version": if latest.is_empty() { current } else { latest },
+            }))
+        })();
+        let _ = std::fs::remove_dir_all(&temp_root);
+        result
+    }
+
+    /// `RuntimeUpdateManager.update_tg_ws_proxy_runtime`.
+    pub fn update_tg_ws_proxy_runtime(&mut self) -> Result<Value, ActionError> {
+        let (latest, source_url) = self
+            .fetch_latest_tgws_release()
+            .ok_or_else(|| ActionError::new("No tg-ws-proxy source archive found"))?;
+        let current = self.detect_tgws_version();
+        if !latest.is_empty() && current == latest {
+            return Ok(json!({"status": "up-to-date", "version": current}));
+        }
+        let temp_root = self
+            .paths
+            .cache_dir
+            .join(format!("tgws-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&temp_root)?;
+        let result = (|| -> Result<Value, ActionError> {
+            let client =
+                HttpClient::system().map_err(|error| ActionError::new(error.to_string()))?;
+            let archive = temp_root.join("tg-ws-proxy.zip");
+            client
+                .download(&source_url, &archive)
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            let extract_root = temp_root.join("extract");
+            zen_platform::archive::extract_zip(&archive, &extract_root)
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            let source_root = Self::find_extracted_tgws_root(&extract_root)
+                .ok_or_else(|| ActionError::new("Invalid tg-ws-proxy archive structure"))?;
+            Self::mark_executables(&source_root);
+
+            let runtime_root = self.paths.runtime_dir.join("tg-ws-proxy");
+            let was_running = self.state(TG_WS_PROXY).is_running();
+            if was_running {
+                let _ = self.stop(TG_WS_PROXY);
+            }
+            let backup = if runtime_root.exists() {
+                Some(self.backup_directory(&runtime_root, "pre-update-tgws")?)
+            } else {
+                None
+            };
+            if runtime_root.exists() {
+                std::fs::remove_dir_all(&runtime_root)?;
+            }
+            copy_directory(&source_root, &runtime_root)?;
+            let (probe_ok, probe_error) = Self::probe_tg_ws_proxy_runtime(&runtime_root);
+            if !probe_ok {
+                if let Some(backup) = &backup {
+                    let _ = std::fs::remove_dir_all(&runtime_root);
+                    let source = backup.join("tg-ws-proxy");
+                    if source.is_dir() {
+                        copy_directory(&source, &runtime_root)?;
+                    }
+                    if was_running {
+                        let _ = self.start(TG_WS_PROXY);
+                    }
+                    return Ok(json!({
+                        "status": "rolled-back",
+                        "version": current,
+                        "error": probe_error,
+                    }));
+                }
+            }
+            if !probe_ok {
+                return Ok(json!({
+                    "status": "error",
+                    "version": if latest.is_empty() { current } else { latest },
+                    "error": probe_error,
+                }));
+            }
+            self.rebuild_runtime()?;
+            if was_running {
+                let _ = self.start(TG_WS_PROXY);
+            }
+            Ok(json!({
+                "status": "updated",
+                "version": if latest.is_empty() { current } else { latest },
+            }))
+        })();
+        let _ = std::fs::remove_dir_all(&temp_root);
+        result
+    }
+
+    /// `MergeEngine.rebuild`: merge enabled mod payloads over `base_config.json`
+    /// and write `merged_runtime/config.json` plus `merge_state.json`.
+    pub fn rebuild_merge(&mut self) -> Result<Value, ActionError> {
+        let merged_dir = self.paths.merged_runtime_dir.clone();
+        self.backup_directory(&merged_dir, "pre-rebuild")?;
+        let base = read_json_value(
+            &self.paths.default_packs_dir.join("base_config.json"),
+            Value::Object(serde_json::Map::new()),
+        );
+        let installed =
+            read_json_value(&self.paths.installed_mods_path(), Value::Array(Vec::new()));
+        let mut layers = Vec::new();
+        let mut active_layers = vec!["base".to_string()];
+        if let Some(items) = installed.as_array() {
+            for item in items {
+                let Some(object) = item.as_object() else {
+                    continue;
+                };
+                if !object.get("enabled").is_some_and(python_truthy) {
+                    continue;
+                }
+                let path = object
+                    .get("path")
+                    .map(python_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if path.is_empty() {
+                    continue;
+                }
+                let payload = read_json_value(
+                    &Path::new(&path).join("payload.json"),
+                    Value::Object(serde_json::Map::new()),
+                );
+                if !payload.is_object() {
+                    continue;
+                }
+                let layer = object
+                    .get("id")
+                    .map(python_str)
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| path.clone());
+                active_layers.push(layer);
+                layers.push(payload);
+            }
+        }
+        let merged = zen_core::merge::merge_object(Some(&base), &layers);
+        let merged_path = merged_dir.join("config.json");
+        zen_core::jsonio::write_json_pretty(&merged_path, &merged)
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        let state = json!({
+            "profile_id": self.settings.get().active_profile_id,
+            "merged_path": merged_path.to_string_lossy(),
+            "active_layers": active_layers,
+            "rebuilt_at": zen_core::time::utc_now().isoformat(),
+        });
+        zen_core::jsonio::write_json_pretty(&self.paths.data_dir.join("merge_state.json"), &state)
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        Ok(state)
+    }
+
+    /// `StorageManager.create_backup`: copy the directory under
+    /// `backups/<stamp>-<reason>/` and keep the five newest backups.
+    pub(crate) fn backup_directory(
+        &self,
+        source: &Path,
+        reason: &str,
+    ) -> Result<PathBuf, ActionError> {
+        let stamp = zen_core::time::utc_now().backup_stamp();
+        let backup_dir = self.paths.backups_dir.join(format!("{stamp}-{reason}"));
+        if source.is_dir() {
+            let name = source
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("merged_runtime"));
+            copy_directory(source, &backup_dir.join(name))?;
+        } else if source.exists() {
+            std::fs::create_dir_all(&backup_dir)?;
+            let name = source
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("backup"));
+            std::fs::copy(source, backup_dir.join(name))?;
+        }
+        self.cleanup_backups(5);
+        Ok(backup_dir)
+    }
+
+    fn cleanup_backups(&self, max_keep: usize) {
+        let Ok(entries) = std::fs::read_dir(&self.paths.backups_dir) else {
+            return;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        names.reverse();
+        for name in names.into_iter().skip(max_keep) {
+            let _ = std::fs::remove_dir_all(self.paths.backups_dir.join(name));
+        }
+    }
+
+    /// `ModsManager.list_installed`: register mods found on disk, then return
+    /// the sanitized `installed_mods.json` entries.
+    pub fn installed_mods_payload(&self) -> Vec<Value> {
+        let path = self.paths.installed_mods_path();
+        let mut installed = read_json_value(&path, serde_json::Value::Array(Vec::new()));
+        let mut items: Vec<Value> = installed
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| item.is_object())
+            .collect();
+        let mut registered: HashSet<String> = items
+            .iter()
+            .filter_map(|item| item.get("id").map(python_str))
+            .collect();
+        let mut discovered = false;
+        if let Ok(entries) = std::fs::read_dir(&self.paths.mods_dir) {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .filter(|entry| entry.path().is_dir())
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect();
+            names.sort();
+            for name in names {
+                if registered.contains(&name) {
+                    continue;
+                }
+                let dir = self.paths.mods_dir.join(&name);
+                let meta_path = dir.join("mod.json");
+                let Some(text) = read_text_lossy(&meta_path) else {
+                    continue;
+                };
+                let Ok(meta) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if !meta.is_object() {
+                    continue;
+                }
+                let core = meta
+                    .get("core")
+                    .map(python_str)
+                    .unwrap_or_else(|| "zapret2".to_string())
+                    .trim()
+                    .to_ascii_lowercase();
+                if core != "zapret2" {
+                    continue;
+                }
+                let mut general_scripts: Vec<String> = Vec::new();
+                if let Ok(files) = std::fs::read_dir(&dir) {
+                    for file in files.flatten() {
+                        let path = file.path();
+                        if !path.is_file() {
+                            continue;
+                        }
+                        let Some(file_name) = path.file_name().and_then(|value| value.to_str())
+                        else {
+                            continue;
+                        };
+                        if file_name.to_ascii_lowercase().ends_with(".bat")
+                            && !file_name.to_ascii_lowercase().starts_with("service")
+                        {
+                            general_scripts.push(file_name.to_string());
+                        }
+                    }
+                }
+                general_scripts.sort();
+                let lists_exist = std::fs::read_dir(dir.join("lists"))
+                    .map(|mut entries| entries.next().is_some())
+                    .unwrap_or(false);
+                if general_scripts.is_empty() && !lists_exist {
+                    continue;
+                }
+                let emoji = {
+                    const CHOICES: [&str; 12] = [
+                        "✨", "🪄", "🔥", "⚡", "🧩", "🎮", "🌐", "🛡️", "🚀", "💎", "📦", "🧪",
+                    ];
+                    let index = name
+                        .bytes()
+                        .fold(0usize, |acc, byte| acc.wrapping_add(byte as usize))
+                        % CHOICES.len();
+                    CHOICES[index]
+                };
+                let entry = json!({
+                    "id": name,
+                    "version": meta.get("version").map(python_str).unwrap_or_else(|| "0".to_string()),
+                    "path": dir.to_string_lossy(),
+                    "name": meta.get("name").map(python_str).unwrap_or_else(|| name.clone()),
+                    "author": meta.get("author").map(python_str).unwrap_or_else(|| "неизвестен".to_string()),
+                    "description": meta.get("description").map(python_str).unwrap_or_default(),
+                    "source_url": meta.get("source_url").map(python_str).unwrap_or_default(),
+                    "enabled": false,
+                    "source_type": "zapret_bundle",
+                    "general_scripts": general_scripts,
+                    "emoji": emoji,
+                    "installed_at": "",
+                });
+                items.push(entry);
+                registered.insert(name);
+                discovered = true;
+            }
+        }
+        if discovered {
+            installed = serde_json::Value::Array(items.clone());
+            let text = serde_json::to_string_pretty(&installed).unwrap_or_default() + "\n";
+            let _ = std::fs::write(&path, text);
+        }
+        items
+            .into_iter()
+            .map(|item| sanitize_installed_mod(&item))
+            .collect()
+    }
+
+    /// `ModsManager.fetch_index` over the local cache (no network).
+    pub fn mods_index_payload(&self) -> Vec<Value> {
+        let raw = read_json_value(
+            &self.paths.cache_dir.join("mods_index.json"),
+            serde_json::Value::Array(Vec::new()),
+        );
+        raw.as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| item.is_object())
+            .filter(|item| {
+                item.get("id")
+                    .map(python_str)
+                    .is_none_or(|id| id != "unified-by-peshk0v")
+            })
+            .map(|item| sanitize_index_item(&item))
+            .collect()
+    }
+
+    /// `backend_worker._mods_payload`.
+    pub fn mods_payload(&self) -> Value {
+        json!({
+            "index": self.mods_index_payload(),
+            "installed": self.installed_mods_payload(),
+            "pending_mod_welcome": self.settings.get().pending_mod_welcome,
+        })
+    }
+
+    /// Collection store bound to this install (runtime pack and TG proxy host).
+    pub fn collections(&self) -> Collections {
+        Collections::new(self.paths.clone())
+            .with_runtime_pack(self.platform.capabilities().runtime_pack)
+            .with_tg_proxy_host(self.settings.get().tg_proxy_host.clone())
+    }
+
+    /// `FilesManager.collect_mod_hosts_entries`: enabled mods first, then the
+    /// selected and always-applied service hosts.
+    pub fn collect_mod_hosts_entries(&self) -> Vec<String> {
+        let installed = read_json_value(
+            &self.paths.installed_mods_path(),
+            serde_json::Value::Array(Vec::new()),
+        );
+        let mut entries: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        if let Some(items) = installed.as_array() {
+            for item in items {
+                if !item.get("enabled").is_some_and(python_truthy) {
+                    continue;
+                }
+                let mod_path = PathBuf::from(item.get("path").map(python_str).unwrap_or_default());
+                if !mod_path.exists() {
+                    continue;
+                }
+                for candidate in [
+                    mod_path.join("hosts"),
+                    mod_path.join("lists").join("hosts.txt"),
+                    mod_path.join("lists").join("hosts"),
+                ] {
+                    if !candidate.is_file() {
+                        continue;
+                    }
+                    let Some(text) = read_text_lossy(&candidate) else {
+                        continue;
+                    };
+                    for raw in text.lines() {
+                        let line = raw.trim();
+                        if line.is_empty() || line.starts_with('#') {
+                            continue;
+                        }
+                        let key = line
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_ascii_lowercase();
+                        if seen.insert(key) {
+                            entries.push(line.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let selected = self.settings.get().selected_service_ids.clone();
+        for entry in service_rules::collect_hosts(&selected, service_rules::load_rules()) {
+            let key = entry
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            if seen.insert(key) {
+                entries.push(entry);
+            }
+        }
+        entries
+    }
+
+    /// `ProcessManager.list_zapret_generals`: the payload consumed by the UI.
+    pub fn general_options_payload(&self) -> Vec<Value> {
+        self.general_options()
+            .into_iter()
+            .map(|option| {
+                json!({
+                    "id": option.id,
+                    "name": option.name,
+                    "bundle": option.bundle_title,
+                    "bundle_id": option.bundle_id,
+                    "path": option.path.to_string_lossy(),
+                })
+            })
+            .collect()
+    }
+
+    /// `_sync_telegram_component_from_services`: keep the tg-ws-proxy
+    /// component enabled/autostart in sync with the selected services.
+    pub fn sync_telegram_component(&mut self) -> Result<(), ActionError> {
+        let settings = self.settings.get();
+        let selected: HashSet<String> = settings.selected_service_ids.iter().cloned().collect();
+        let mut enabled: HashSet<String> = settings.enabled_component_ids.iter().cloned().collect();
+        let mut autostart: HashSet<String> =
+            settings.autostart_component_ids.iter().cloned().collect();
+        if selected.contains("telegram-desktop") {
+            enabled.insert(TG_WS_PROXY.to_string());
+            autostart.insert(TG_WS_PROXY.to_string());
+        } else {
+            enabled.remove(TG_WS_PROXY);
+            autostart.remove(TG_WS_PROXY);
+        }
+        if enabled.contains(ZAPRET) {
+            autostart.insert(ZAPRET.to_string());
+        } else {
+            autostart.remove(ZAPRET);
+        }
+        let enabled_changed: Vec<String> = {
+            let mut current = settings.enabled_component_ids.clone();
+            current.sort();
+            let mut next: Vec<String> = enabled.into_iter().collect();
+            next.sort();
+            if current == next { Vec::new() } else { next }
+        };
+        let autostart_changed: Vec<String> = {
+            let mut current = settings.autostart_component_ids.clone();
+            current.sort();
+            let mut next: Vec<String> = autostart.into_iter().collect();
+            next.sort();
+            if current == next { Vec::new() } else { next }
+        };
+        if enabled_changed.is_empty() && autostart_changed.is_empty() {
+            return Ok(());
+        }
+        self.settings.update(|settings| {
+            if !enabled_changed.is_empty() {
+                settings.enabled_component_ids = enabled_changed.clone();
+            }
+            if !autostart_changed.is_empty() {
+                settings.autostart_component_ids = autostart_changed.clone();
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Active runtime directory of the current `winws2`/`nfqws2` process.
+    pub(crate) fn current_runtime(&self) -> Option<&PathBuf> {
+        self.current_zapret_runtime.as_ref()
+    }
+
+    /// `youtube_ws_mode()`: a diagnostic session freezes the mode for the whole
+    /// run so strategies are compared over the same target set.
+    pub fn youtube_ws_mode(&self) -> String {
+        match &self.ws_session_mode {
+            Some(mode) => mode.clone(),
+            None => normalize_youtube_ws_mode(&self.settings.get().youtube_ws_mode),
+        }
+    }
+
+    /// `begin_youtube_ws_session`: optionally apply `mode`, then freeze it.
+    pub fn begin_youtube_ws_session(&mut self, mode: Option<&str>) -> Result<String, ActionError> {
+        let frozen = match mode {
+            Some(requested) => {
+                let normalized = normalize_youtube_ws_mode(requested);
+                if normalized != self.settings.get().youtube_ws_mode {
+                    self.settings
+                        .update(|settings| settings.youtube_ws_mode = normalized.clone())?;
+                }
+                self.apply_youtube_ws_mode();
+                normalized
+            }
+            None => normalize_youtube_ws_mode(&self.settings.get().youtube_ws_mode),
+        };
+        self.ws_session_mode = Some(frozen.clone());
+        Ok(frozen)
+    }
+
+    /// `end_youtube_ws_session`: drop the frozen mode.
+    pub fn end_youtube_ws_session(&mut self) {
+        self.ws_session_mode = None;
+    }
+
+    /// Replace the probe runner. Tests use a fake so no network is touched.
+    pub fn set_probe_runner(&mut self, runner: Arc<dyn ProbeRunner>) {
+        self.probe_runner = runner;
+    }
+
+    /// Pin `curl`/`ping` paths instead of resolving them from `PATH`.
+    pub fn set_probe_tools(&mut self, tools: Option<ProbeTools>) {
+        self.probe_tools = tools;
+    }
+
+    /// The runner diagnostics hand to [`probe::check_target_measured`].
+    pub(crate) fn probe_runner(&self) -> Arc<dyn ProbeRunner> {
+        Arc::clone(&self.probe_runner)
+    }
+
+    /// `shutil.which("curl")` / `shutil.which("ping")` unless pinned.
+    pub(crate) fn probe_tools(&self) -> ProbeTools {
+        self.probe_tools.clone().unwrap_or_else(|| ProbeTools {
+            curl: probe::find_program("curl"),
+            ping: probe::find_program("ping"),
+        })
+    }
+
+    /// `_diagnostic_runtime_override`: diagnostics compare clean strategies and
+    /// never apply the stored routes.
+    pub fn set_diagnostic_override(&mut self, enabled: bool) {
+        self.diagnostic_override = enabled;
+    }
+
+    /// Stop zapret if it runs, then start it again (`_restart_zapret_if_running`).
+    pub fn restart_zapret_if_running(&mut self) -> Result<bool, ActionError> {
+        let was_running = self.state(ZAPRET).is_running();
+        if !was_running {
+            return Ok(false);
+        }
+        self.stop(ZAPRET)?;
+        let state = self.start(ZAPRET)?;
+        Ok(state.is_running())
+    }
+
     /// Enable/disable the zapret component the same way
     /// `_set_zapret_enabled_from_components` does in the Python worker.
     pub fn set_zapret_enabled(&mut self, enabled: bool) -> Result<(), ActionError> {
@@ -227,6 +1521,379 @@ impl Supervisor {
             })?;
         }
         Ok(())
+    }
+
+    /// `_set_zapret_enabled_from_components` + `_handler_set_selected_services`.
+    pub fn set_selected_services(&mut self, requested: &[String]) -> Result<Value, ActionError> {
+        let allowed: HashSet<&str> = service_rules::SERVICE_PRESET_ORDER
+            .iter()
+            .copied()
+            .collect();
+        let selected: HashSet<String> = requested
+            .iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| allowed.contains(id.as_str()))
+            .collect();
+        let ordered: Vec<String> = service_rules::SERVICE_PRESET_ORDER
+            .iter()
+            .filter(|id| selected.contains(**id))
+            .map(|id| (*id).to_string())
+            .collect();
+        let settings = self.settings.get();
+        let before: HashSet<String> = settings.selected_service_ids.iter().cloned().collect();
+        let mut enabled: HashSet<String> = settings.enabled_component_ids.iter().cloned().collect();
+        let mut autostart: HashSet<String> =
+            settings.autostart_component_ids.iter().cloned().collect();
+        let has_zapret_services = selected
+            .iter()
+            .any(|id| id != "telegram-desktop" && id != "ai");
+
+        if has_zapret_services {
+            enabled.insert(ZAPRET.to_string());
+            autostart.insert(ZAPRET.to_string());
+        } else {
+            enabled.remove(ZAPRET);
+            autostart.remove(ZAPRET);
+        }
+        if selected.contains("telegram-desktop") {
+            enabled.insert(TG_WS_PROXY.to_string());
+            autostart.insert(TG_WS_PROXY.to_string());
+        } else {
+            enabled.remove(TG_WS_PROXY);
+            autostart.remove(TG_WS_PROXY);
+        }
+
+        if before.contains("telegram-desktop") && !selected.contains("telegram-desktop") {
+            if self.state(TG_WS_PROXY).is_running() {
+                let _ = self.stop(TG_WS_PROXY);
+            }
+        } else if !before.contains("telegram-desktop")
+            && selected.contains("telegram-desktop")
+            && self.states().iter().any(|state| state.is_running())
+        {
+            let _ = self.start(TG_WS_PROXY);
+        }
+        if !has_zapret_services && self.state(ZAPRET).is_running() {
+            let _ = self.stop(ZAPRET);
+        }
+
+        let was_running = self.state(ZAPRET).is_running();
+        if was_running {
+            let _ = self.stop(ZAPRET);
+        }
+        let mut enabled_list: Vec<String> = enabled.into_iter().collect();
+        enabled_list.sort();
+        let mut autostart_list: Vec<String> = autostart.into_iter().collect();
+        autostart_list.sort();
+        self.settings.update(|settings| {
+            settings.selected_service_ids = ordered.clone();
+            settings.enabled_component_ids = enabled_list.clone();
+            settings.autostart_component_ids = autostart_list.clone();
+        })?;
+        let mut restarted = false;
+        if was_running {
+            self.rebuild_merge()?;
+            self.rebuild_runtime()?;
+            restarted = self.start(ZAPRET)?.is_running();
+        }
+        Ok(json!({
+            "selected_service_ids": ordered,
+            "zapret_restarted": restarted,
+        }))
+    }
+
+    /// `ProcessManager.toggle_component_enabled`.
+    pub fn toggle_component_enabled(&mut self, component_id: &str) -> Result<Value, ActionError> {
+        let current_enabled = self
+            .settings
+            .get()
+            .enabled_component_ids
+            .iter()
+            .any(|id| id == component_id);
+        if component_id == ZAPRET {
+            let target = !current_enabled;
+            self.set_zapret_enabled(target)?;
+            if target && self.states().iter().any(ComponentState::is_running) {
+                let _ = self.start(ZAPRET);
+            }
+        } else {
+            let mut enabled: Vec<String> = self.settings.get().enabled_component_ids.clone();
+            if current_enabled {
+                enabled.retain(|id| id != component_id);
+            } else {
+                enabled.push(component_id.to_string());
+                enabled.sort();
+            }
+            self.settings
+                .update(|settings| settings.enabled_component_ids = enabled)?;
+        }
+        if component_id == TG_WS_PROXY {
+            let enabled = !current_enabled;
+            let selected: HashSet<String> = self
+                .settings
+                .get()
+                .selected_service_ids
+                .iter()
+                .cloned()
+                .collect();
+            let mut services: HashSet<String> = selected.clone();
+            let mut autostart: Vec<String> = self.settings.get().autostart_component_ids.clone();
+            if enabled {
+                services.insert("telegram-desktop".to_string());
+                if !autostart.iter().any(|id| id == TG_WS_PROXY) {
+                    autostart.push(TG_WS_PROXY.to_string());
+                }
+            } else {
+                services.remove("telegram-desktop");
+                autostart.retain(|id| id != TG_WS_PROXY);
+                if self.state(TG_WS_PROXY).is_running() {
+                    let _ = self.stop(TG_WS_PROXY);
+                }
+            }
+            let ordered: Vec<String> = service_rules::SERVICE_PRESET_ORDER
+                .iter()
+                .filter(|id| services.contains(**id))
+                .map(|id| (*id).to_string())
+                .collect();
+            autostart.sort();
+            self.settings.update(|settings| {
+                settings.selected_service_ids = ordered.clone();
+                settings.autostart_component_ids = autostart.clone();
+            })?;
+        }
+        let component = self
+            .components()
+            .into_iter()
+            .find(|component| component.id == component_id);
+        Ok(component
+            .and_then(|component| serde_json::to_value(component).ok())
+            .unwrap_or(Value::Null))
+    }
+
+    /// `prompt_telegram_proxy_link`: ensure a secret, then hand the link to
+    /// Telegram Desktop (or the browser as a fallback).
+    pub fn open_telegram_proxy(&mut self) -> Result<Value, ActionError> {
+        let mut secret = self
+            .settings
+            .get()
+            .tg_proxy_secret
+            .trim()
+            .trim_start_matches("dd")
+            .to_string();
+        if secret.is_empty() {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or_default();
+            secret = format!("{nanos:032x}");
+            let stored = secret.clone();
+            self.settings
+                .update(|settings| settings.tg_proxy_secret = stored)?;
+        }
+        let host = self.settings.get().tg_proxy_host.clone();
+        let port = self.settings.get().tg_proxy_port;
+        let [tg_link, web_link] = zen_core::tg_proxy::connect_links(&host, port, &secret);
+
+        let running_before = ["Telegram", "telegram-desktop", "Telegram.exe"]
+            .iter()
+            .any(|image| self.platform.image_running(image).unwrap_or(false));
+        let candidates = zen_platform::desktop::telegram_desktop_candidates();
+        let candidate_found = !candidates.is_empty();
+        let mut launch_requested = false;
+        let mut link_opened = false;
+        for candidate in &candidates {
+            if zen_platform::desktop::launch_with_url(candidate, &tg_link) {
+                link_opened = true;
+                launch_requested = !running_before;
+                break;
+            }
+        }
+        if !link_opened {
+            link_opened = zen_platform::desktop::open_url(&web_link);
+        }
+        let running_after = ["Telegram", "telegram-desktop", "Telegram.exe"]
+            .iter()
+            .any(|image| self.platform.image_running(image).unwrap_or(false));
+        Ok(json!({
+            "telegram_proxy": {
+                "running_before": running_before,
+                "running_after": running_after,
+                "desktop_candidate_found": candidate_found,
+                "launch_requested": launch_requested,
+                "link_opened": link_opened,
+                "missing": !running_after && !candidate_found && !link_opened,
+            }
+        }))
+    }
+
+    /// `DiagnosticsManager.run_all`: the self-check shown by the UI popup.
+    pub fn run_self_check(&self) -> Vec<Value> {
+        let mut results = Vec::new();
+        let checks: [(&str, &PathBuf); 12] = [
+            ("install_root", &self.paths.install_root),
+            ("core_dir", &self.paths.core_dir),
+            ("runtime_dir", &self.paths.runtime_dir),
+            ("configs_dir", &self.paths.configs_dir),
+            ("default_packs_dir", &self.paths.default_packs_dir),
+            ("mods_dir", &self.paths.mods_dir),
+            ("merged_runtime_dir", &self.paths.merged_runtime_dir),
+            ("backups_dir", &self.paths.backups_dir),
+            ("cache_dir", &self.paths.cache_dir),
+            ("logs_dir", &self.paths.logs_dir),
+            ("data_dir", &self.paths.data_dir),
+            ("ui_assets_dir", &self.paths.ui_assets_dir),
+        ];
+        let missing: Vec<&str> = checks
+            .iter()
+            .filter(|(_, path)| !path.exists())
+            .map(|(name, _)| *name)
+            .collect();
+        if missing.is_empty() {
+            results.push(json!({
+                "name": "Directories",
+                "status": "ok",
+                "message": "All required directories exist",
+                "details": {},
+            }));
+        } else {
+            results.push(json!({
+                "name": "Directories",
+                "status": "error",
+                "message": "Missing required directories",
+                "details": {"missing": missing},
+            }));
+        }
+
+        let components = self.components();
+        results.push(if components.is_empty() {
+            json!({
+                "name": "Components",
+                "status": "warning",
+                "message": "No components configured",
+                "details": {},
+            })
+        } else {
+            json!({
+                "name": "Components",
+                "status": "ok",
+                "message": format!("{} components configured", components.len()),
+                "details": {},
+            })
+        });
+
+        let installed = self.installed_mods_payload();
+        let enabled: Vec<String> = installed
+            .iter()
+            .filter(|item| item.get("enabled").is_some_and(python_truthy))
+            .filter_map(|item| item.get("id").map(python_str))
+            .collect();
+        results.push(json!({
+            "name": "Mods",
+            "status": "ok",
+            "message": format!("Installed: {}, enabled: {}", installed.len(), enabled.len()),
+            "details": {"enabled": enabled},
+        }));
+
+        let engine = self.platform.capabilities().engine;
+        let runtime_check = |root: &Path| {
+            root.join("bin").join(engine).is_file()
+                && root.join("lists").is_dir()
+                && std::fs::read_dir(root)
+                    .map(|entries| {
+                        entries.flatten().any(|entry| {
+                            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                            name.starts_with("general") && name.ends_with(".bat")
+                        })
+                    })
+                    .unwrap_or(false)
+        };
+        let visible = self.paths.merged_runtime_dir.join("zapret");
+        if visible.exists() && runtime_check(&visible) {
+            results.push(json!({
+                "name": "Merged runtime",
+                "status": "ok",
+                "message": "Merged Zapret runtime is available",
+                "details": {"path": visible.to_string_lossy()},
+            }));
+        } else if let Some(active) = std::fs::read_dir(&self.paths.merged_runtime_dir)
+            .ok()
+            .and_then(|entries| {
+                entries.flatten().map(|entry| entry.path()).find(|path| {
+                    path.is_dir()
+                        && path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().starts_with("active_zapret"))
+                            .unwrap_or(false)
+                        && runtime_check(path)
+                })
+            })
+        {
+            results.push(json!({
+                "name": "Merged runtime",
+                "status": "ok",
+                "message": "Active Zapret runtime is available",
+                "details": {"path": active.to_string_lossy()},
+            }));
+        } else {
+            let base = self
+                .paths
+                .zapret_runtime(self.platform.capabilities().runtime_pack);
+            if base.exists() {
+                results.push(json!({
+                    "name": "Merged runtime",
+                    "status": "ok",
+                    "message": "Base Zapret runtime is available; merged runtime will be built on start",
+                    "details": {"path": base.to_string_lossy()},
+                }));
+            } else {
+                results.push(json!({
+                    "name": "Merged runtime",
+                    "status": "warning",
+                    "message": "Merged runtime has not been built yet",
+                    "details": {},
+                }));
+            }
+        }
+        results
+    }
+
+    /// `_prepare_general_autotest_runtime`.
+    pub fn prepare_general_autotest_runtime(&mut self) -> Result<Value, ActionError> {
+        let settings = self.settings.get();
+        let restore = json!({
+            "was_running": self.state(ZAPRET).is_running(),
+            "selected_runtime_mode": settings.selected_runtime_mode,
+            "zapret_running": self.state(ZAPRET).is_running(),
+            "enabled_component_ids": settings.enabled_component_ids,
+        });
+        if self.state(ZAPRET).is_running() {
+            let _ = self.stop(ZAPRET);
+        }
+        Ok(restore)
+    }
+
+    /// `_restore_general_autotest_runtime`.
+    pub fn restore_general_autotest_runtime(
+        &mut self,
+        restore: &Value,
+    ) -> Result<bool, ActionError> {
+        if !restore.get("was_running").is_some_and(python_truthy) {
+            return Ok(false);
+        }
+        let mode = restore
+            .get("selected_runtime_mode")
+            .map(python_str)
+            .unwrap_or_default();
+        if mode.trim().is_empty() {
+            return Ok(false);
+        }
+        if restore.get("zapret_running").is_some_and(python_truthy) || mode == "zapret" {
+            self.rebuild_merge()?;
+            self.rebuild_runtime()?;
+            let _ = self.start(ZAPRET);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn start(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
@@ -277,7 +1944,7 @@ impl Supervisor {
     /// Rewrite `utils/youtube_ws.enabled` in the active and visible runtime
     /// without restarting `winws2`.
     pub fn apply_youtube_ws_mode(&self) -> String {
-        let mode = normalize_youtube_ws_mode(&self.settings.get().youtube_ws_mode);
+        let mode = self.youtube_ws_mode();
         let mut targets: Vec<PathBuf> = Vec::new();
         if let Some(root) = &self.current_zapret_runtime {
             targets.push(root.clone());
@@ -593,11 +2260,11 @@ impl Supervisor {
             bin_dir: Some(bin_dir.clone()),
             lists_dir: Some(lists_dir),
             lua_dir: Some(active_root.join("lua")),
-            youtube_ws_mode: Some(settings.youtube_ws_mode.clone()),
+            youtube_ws_mode: Some(self.youtube_ws_mode()),
             game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
             ..CommandOptions::default()
         };
-        let command_plan =
+        let mut command_plan =
             match command::compile(&self.paths, &settings_json, &option.name, dialect, &options) {
                 Ok(plan) => plan,
                 Err(error) => {
@@ -608,6 +2275,24 @@ impl Supervisor {
                     ));
                 }
             };
+        if !self.diagnostic_override {
+            if let Err(error) = self.compose_routing(
+                &mut command_plan,
+                dialect,
+                &settings_json,
+                &bin_dir,
+                &active_root,
+                options.lists_dir.as_deref(),
+                &active_root.join("lua"),
+                settings,
+            ) {
+                return Ok(self.fail_zapret_start(
+                    component_id,
+                    Some(&active_root),
+                    error.to_string(),
+                ));
+            }
+        }
         let qnum = if dialect == Dialect::Linux {
             let mut used = Vec::new();
             for candidate in qnum::DEFAULT_QNUM..=qnum::LAST_QNUM {
@@ -674,55 +2359,106 @@ impl Supervisor {
                 command_plan.executable.clone()
             }
         };
-        if dialect == Dialect::Linux {
-            if let Err(error) = self.platform.check_capture_privileges() {
+        let use_privileged = dialect == Dialect::Linux && !self.platform.is_elevated();
+        let engine_pid: u32;
+        let mut handle: Option<ChildHandle> = None;
+        if use_privileged {
+            #[cfg(target_os = "linux")]
+            {
+                let mut argv = vec![program.to_string_lossy().into_owned()];
+                argv.extend(command_plan.argv.clone());
+                let capture = &command_plan.capture;
+                let tcp = ports::format_port_ranges(
+                    &capture
+                        .tcp_out
+                        .iter()
+                        .chain(capture.tcp_in.iter())
+                        .copied()
+                        .collect::<Vec<_>>(),
+                );
+                let udp = ports::format_port_ranges(
+                    &capture
+                        .udp_out
+                        .iter()
+                        .chain(capture.udp_in.iter())
+                        .copied()
+                        .collect::<Vec<_>>(),
+                );
+                match privileged::start_engine(&argv, &tcp, &udp, &bin_dir, &log_path) {
+                    Ok(pid) => {
+                        self.privileged_pid = Some(pid);
+                        engine_pid = pid;
+                    }
+                    Err(error) => {
+                        return Ok(self.fail_zapret_start(component_id, Some(&active_root), error));
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
                 return Ok(self.fail_zapret_start(
                     component_id,
                     Some(&active_root),
-                    error.to_string(),
+                    "privileged engine launch is not supported on this platform",
                 ));
             }
-            let capture = CaptureConfig::new(qnum, command_plan.capture.clone());
-            if let Err(error) = self.platform.apply_capture(&capture) {
-                return Ok(self.fail_zapret_start(
-                    component_id,
-                    Some(&active_root),
-                    format!("cannot install NFQUEUE rules: {error}"),
-                ));
+        } else {
+            if dialect == Dialect::Linux {
+                if let Err(error) = self.platform.check_capture_privileges() {
+                    return Ok(self.fail_zapret_start(
+                        component_id,
+                        Some(&active_root),
+                        error.to_string(),
+                    ));
+                }
+                let capture = CaptureConfig::new(qnum, command_plan.capture.clone());
+                if let Err(error) = self.platform.apply_capture(&capture) {
+                    return Ok(self.fail_zapret_start(
+                        component_id,
+                        Some(&active_root),
+                        format!("cannot install NFQUEUE rules: {error}"),
+                    ));
+                }
             }
+
+            let mut env: Vec<(String, String)> = Vec::new();
+            if let Some(lib_dir) = bin_dir.parent().map(|root| root.join("lib")) {
+                if lib_dir.is_dir() {
+                    env.push((
+                        "LD_LIBRARY_PATH".to_string(),
+                        lib_dir.to_string_lossy().into_owned(),
+                    ));
+                }
+            }
+            let spec = SpawnSpec {
+                program,
+                args: command_plan.argv.clone(),
+                cwd: Some(bin_dir.clone()),
+                env,
+                stdout_log: Some(log_path.clone()),
+                new_process_group: true,
+            };
+            let spawned = match self.platform.spawn(&spec) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    let message =
+                        admin_required_message(&error).unwrap_or_else(|| error.to_string());
+                    return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
+                }
+            };
+            if dialect == Dialect::Linux {
+                let _ = self.platform.set_capture_pid(spawned.pid);
+            }
+            engine_pid = spawned.pid;
+            self.children.insert(component_id.to_string(), spawned);
+            handle = Some(spawned);
         }
 
-        let mut env: Vec<(String, String)> = Vec::new();
-        if let Some(lib_dir) = bin_dir.parent().map(|root| root.join("lib")) {
-            if lib_dir.is_dir() {
-                env.push((
-                    "LD_LIBRARY_PATH".to_string(),
-                    lib_dir.to_string_lossy().into_owned(),
-                ));
-            }
-        }
-        let spec = SpawnSpec {
-            program,
-            args: command_plan.argv.clone(),
-            cwd: Some(bin_dir.clone()),
-            env,
-            stdout_log: Some(log_path.clone()),
-            new_process_group: true,
-        };
-        let handle = match self.platform.spawn(&spec) {
-            Ok(handle) => handle,
-            Err(error) => {
-                let message = admin_required_message(&error).unwrap_or_else(|| error.to_string());
-                return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
-            }
-        };
-        if dialect == Dialect::Linux {
-            let _ = self.platform.set_capture_pid(handle.pid);
-        }
-        self.children.insert(component_id.to_string(), handle);
-
-        let ready = if dialect == Dialect::Linux {
-            self.wait_linux_ready(&handle, &log_path, log_offset)
+        let ready = if use_privileged {
+            self.wait_privileged_ready(qnum)
+        } else if dialect == Dialect::Linux {
+            let handle = handle.as_ref().expect("direct engine handle");
+            self.wait_linux_ready(handle, &log_path, log_offset)
         } else {
             let image = command_plan
                 .executable
@@ -767,9 +2503,116 @@ impl Supervisor {
             self.track_active_driver_services();
         }
 
-        let state = ComponentState::running(component_id, handle.pid);
+        let state = ComponentState::running(component_id, engine_pid);
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
+    }
+
+    /// Compose the stored `routing_rules` into the base command and merge every
+    /// route's capture plan (Python `_apply_routing_rules` + `_routing_strategies`).
+    #[allow(clippy::too_many_arguments)]
+    fn compose_routing(
+        &self,
+        command_plan: &mut command::CommandPlan,
+        dialect: Dialect,
+        settings_json: &str,
+        bin_dir: &Path,
+        active_root: &Path,
+        lists_dir: Option<&Path>,
+        lua_dir: &Path,
+        settings: &AppSettings,
+    ) -> Result<(), ActionError> {
+        let rules = settings.routing_rules.clone();
+        if rules.is_empty() {
+            return Ok(());
+        }
+        let normalized = routing::normalize_rules(&serde_json::Value::Array(rules.clone()));
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        let options_by_id: HashMap<String, PathBuf> = self
+            .general_options()
+            .into_iter()
+            .map(|option| (option.id, option.path))
+            .collect();
+        let mut strategies: HashMap<String, Vec<String>> = HashMap::new();
+        let mut route_plans: Vec<command::CommandPlan> = Vec::new();
+        for rule in &normalized {
+            if !rule.enabled || rule.strategy_id.is_empty() {
+                continue;
+            }
+            if strategies.contains_key(&rule.strategy_id) {
+                continue;
+            }
+            let Some(script) = options_by_id.get(&rule.strategy_id) else {
+                continue;
+            };
+            if !script.is_file() {
+                continue;
+            }
+            let route_options = CommandOptions {
+                script_path: Some(script.clone()),
+                bin_dir: Some(bin_dir.to_path_buf()),
+                lists_dir: lists_dir.map(Path::to_path_buf),
+                lua_dir: Some(lua_dir.to_path_buf()),
+                include_service_extensions: Some(false),
+                apply_vpn_priority: Some(false),
+                youtube_ws_mode: Some(settings.youtube_ws_mode.clone()),
+                game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
+                ..CommandOptions::default()
+            };
+            let name = script
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            match command::compile(&self.paths, settings_json, name, dialect, &route_options) {
+                Ok(plan) => {
+                    strategies.insert(rule.strategy_id.clone(), plan.argv.clone());
+                    route_plans.push(plan);
+                }
+                Err(error) => {
+                    self.log_routing(&format!(
+                        "route strategy {} failed to compile: {error}",
+                        rule.strategy_id
+                    ));
+                }
+            }
+        }
+        if strategies.is_empty() {
+            return Ok(());
+        }
+        let base_argv = command_plan.argv.clone();
+        let composed =
+            routing::compose_with_report(&base_argv, &serde_json::Value::Array(rules), &strategies);
+        for issue in composed.warnings.iter().chain(composed.skipped.iter()) {
+            self.log_routing(&format!(
+                "{} [{}] {}: {}",
+                issue.rule_id, issue.code, issue.level, issue.message
+            ));
+        }
+        if composed.applied.is_empty() {
+            return Ok(());
+        }
+        command_plan.argv = composed.argv;
+        for plan in route_plans {
+            merge_capture(&mut command_plan.capture, &plan.capture);
+        }
+        let _ = active_root;
+        Ok(())
+    }
+
+    fn log_routing(&self, message: &str) {
+        let path = self.paths.logs_dir.join("routing.log");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{message}");
+        }
     }
 
     fn fail_zapret_start(
@@ -780,6 +2623,10 @@ impl Supervisor {
     ) -> ComponentState {
         if let Some(child) = self.children.remove(component_id) {
             let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
+        }
+        #[cfg(target_os = "linux")]
+        if self.privileged_pid.take().is_some() {
+            let _ = privileged::stop_engine();
         }
         let _ = self.platform.teardown_capture();
         if self.platform.name() == "windows" {
@@ -800,6 +2647,10 @@ impl Supervisor {
 
     fn stop_zapret(&mut self) -> ComponentState {
         let active_root = self.current_zapret_runtime.take();
+        #[cfg(target_os = "linux")]
+        if self.privileged_pid.take().is_some() {
+            let _ = privileged::stop_engine();
+        }
         if let Some(child) = self.children.remove(ZAPRET) {
             let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
         }
@@ -836,6 +2687,30 @@ impl Supervisor {
         }
         self.states.insert(ZAPRET.to_string(), state.clone());
         state
+    }
+
+    /// Linux readiness for a helper-started engine: the daemon must still own a
+    /// live pid and report the NFQUEUE as bound.
+    #[cfg(target_os = "linux")]
+    fn wait_privileged_ready(&self, qnum: u16) -> bool {
+        for _ in 0..LINUX_READY_ATTEMPTS {
+            let Ok(status) = privileged::status() else {
+                return false;
+            };
+            if status.get("pid").and_then(Value::as_u64).unwrap_or(0) == 0 {
+                return false;
+            }
+            let bound = status
+                .get("queue_bound")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let status_qnum = status.get("qnum").and_then(Value::as_u64).unwrap_or(0);
+            if bound && status_qnum == u64::from(qnum) {
+                return true;
+            }
+            std::thread::sleep(LINUX_READY_INTERVAL);
+        }
+        false
     }
 
     /// Linux readiness: the process must still be alive and the log must show
@@ -881,6 +2756,7 @@ impl Supervisor {
                     id: format!("{}|{}", bundle.id, name),
                     name,
                     bundle_id: bundle.id.clone(),
+                    bundle_title: bundle.title.clone(),
                     path,
                 });
             }
@@ -910,7 +2786,7 @@ impl Supervisor {
         std::fs::create_dir_all(&utils_dir)?;
         std::fs::create_dir_all(&lists_dir)?;
 
-        let youtube_mode = normalize_youtube_ws_mode(&settings.youtube_ws_mode);
+        let youtube_mode = self.youtube_ws_mode();
         ensure_youtube_ws_file(&utils_dir.join(YOUTUBE_WS_FILENAME), &youtube_mode)?;
 
         let mut ipset_mode = settings.zapret_ipset_mode.trim().to_ascii_lowercase();
@@ -1370,6 +3246,102 @@ fn path_mentions_runtime(image_path: &str, runtime_root: &Path) -> bool {
     raw.contains(&runtime.to_string_lossy().to_ascii_lowercase())
 }
 
+fn merge_capture(target: &mut command::CapturePlan, source: &command::CapturePlan) {
+    for (destination, values) in [
+        (&mut target.tcp_out, &source.tcp_out),
+        (&mut target.udp_out, &source.udp_out),
+        (&mut target.tcp_in, &source.tcp_in),
+        (&mut target.udp_in, &source.udp_in),
+    ] {
+        for range in values {
+            if !destination.contains(range) {
+                destination.push(*range);
+            }
+        }
+    }
+    for raw in &source.raw_parts {
+        if !target.raw_parts.contains(raw) {
+            target.raw_parts.push(raw.clone());
+        }
+    }
+}
+
+fn string_field(item: &Value, key: &str) -> String {
+    item.get(key).map(python_str).unwrap_or_default()
+}
+
+fn string_list_field(item: &Value, key: &str) -> Vec<String> {
+    item.get(key)
+        .and_then(Value::as_array)
+        .map(|items| items.iter().map(python_str).collect())
+        .unwrap_or_default()
+}
+
+fn source_type(item: &Value) -> String {
+    let value = string_field(item, "source_type");
+    if value.is_empty() {
+        "generic".to_string()
+    } else {
+        value
+    }
+}
+
+fn index_category(item: &Value) -> String {
+    let value = string_field(item, "category");
+    if value.is_empty() {
+        "general".to_string()
+    } else {
+        value
+    }
+}
+
+pub(crate) fn copy_directory(source: &Path, target: &Path) -> Result<(), ActionError> {
+    std::fs::create_dir_all(target)?;
+    for entry in std::fs::read_dir(source)?.flatten() {
+        let path = entry.path();
+        let destination = target.join(entry.file_name());
+        if path.is_dir() {
+            copy_directory(&path, &destination)?;
+        } else if path.is_file() {
+            std::fs::copy(&path, &destination)?;
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_installed_mod(item: &Value) -> Value {
+    json!({
+        "id": string_field(item, "id"),
+        "version": string_field(item, "version"),
+        "path": string_field(item, "path"),
+        "name": string_field(item, "name"),
+        "author": string_field(item, "author"),
+        "description": string_field(item, "description"),
+        "source_url": string_field(item, "source_url"),
+        "enabled": item.get("enabled").is_some_and(python_truthy),
+        "source_type": source_type(item),
+        "general_scripts": string_list_field(item, "general_scripts"),
+        "emoji": string_field(item, "emoji"),
+        "installed_at": string_field(item, "installed_at"),
+    })
+}
+
+fn sanitize_index_item(item: &Value) -> Value {
+    json!({
+        "id": string_field(item, "id"),
+        "name": string_field(item, "name"),
+        "description": string_field(item, "description"),
+        "author": string_field(item, "author"),
+        "version": string_field(item, "version"),
+        "source_url": string_field(item, "source_url"),
+        "category": index_category(item),
+        "tags": string_list_field(item, "tags"),
+        "dependencies": string_list_field(item, "dependencies"),
+        "conflicts": string_list_field(item, "conflicts"),
+        "changelog": string_field(item, "changelog"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1609,6 +3581,91 @@ mod tests {
         assert_eq!(stopped.status, STATUS_STOPPED);
         assert!(fake.state.captures.lock().unwrap().is_empty());
         assert!(fake.state.capture_teardowns.load(Ordering::SeqCst) >= 2);
+    }
+
+    fn routing_supervisor(tag: &str) -> (Supervisor, FakePlatform) {
+        let (mut supervisor, fake) = supervisor_linux(tag);
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        queue_log_on_spawn(&fake, &supervisor);
+        let runtime = supervisor
+            .paths
+            .zapret_runtime(zen_core::paths::LINUX_RUNTIME_PACK);
+        std::fs::write(
+            runtime.join("general.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80,443 --filter-tcp=443 --name=base\n",
+        )
+        .unwrap();
+        std::fs::write(
+            runtime.join("zapret-zen-youtube.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80,443,8443 --filter-tcp=443 --hostlist=list-google.txt --name=youtube\n",
+        )
+        .unwrap();
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.routing_rules = vec![json!({
+                    "id": "yt",
+                    "enabled": true,
+                    "hostlist": ["googlevideo.com"],
+                    "strategy_id": "base|zapret-zen-youtube.bat",
+                    "sections": [],
+                })];
+            })
+            .unwrap();
+        (supervisor, fake)
+    }
+
+    #[test]
+    fn linux_start_applies_routing_profiles_before_the_base() {
+        let (mut supervisor, fake) = routing_supervisor("linux-routing");
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+
+        let spawned = fake.state.spawned.lock().unwrap();
+        let args = &spawned[0].args;
+        let route = args
+            .iter()
+            .position(|argument| argument == "--name=routing:yt")
+            .expect("route profile");
+        let base = args
+            .iter()
+            .position(|argument| argument.starts_with("--name=") && argument != "--name=routing:yt")
+            .expect("base profile");
+        assert!(route < base, "route must come before the base profile");
+        assert!(
+            args.iter()
+                .any(|argument| argument == "--hostlist-domains=googlevideo.com")
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|argument| argument.starts_with("--hostlist=list-")),
+            "include lists of the route strategy must be replaced: {args:?}"
+        );
+        assert!(args.iter().any(|argument| argument == "--new"));
+        drop(spawned);
+
+        let captures = fake.state.captures.lock().unwrap();
+        assert!(
+            captures[0].plan.tcp_out.contains(&(8443, 8443)),
+            "route capture ports must be queued: {:?}",
+            captures[0].plan.tcp_out
+        );
+    }
+
+    #[test]
+    fn diagnostic_override_skips_routing_profiles() {
+        let (mut supervisor, fake) = routing_supervisor("linux-routing-diagnostic");
+        supervisor.set_diagnostic_override(true);
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert!(
+            !spawned[0]
+                .args
+                .iter()
+                .any(|argument| argument.starts_with("--name=routing:"))
+        );
     }
 
     #[test]
@@ -2026,5 +4083,135 @@ mod tests {
         assert!(!log_has_queue_binding(&path, offset));
         assert!(recent_log_error(&path).is_empty());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn zapret_asset_ranking_prefers_the_versioned_archive() {
+        assert_eq!(
+            Supervisor::zapret_asset_rank("zapret-discord-youtube-1.9.7.zip", "1.9.7"),
+            0
+        );
+        assert_eq!(
+            Supervisor::zapret_asset_rank("zapret-discord-youtube-latest.zip", "1.9.7"),
+            1
+        );
+        assert_eq!(Supervisor::zapret_asset_rank("other.zip", "1.9.7"), 2);
+        assert_eq!(Supervisor::zapret_asset_rank("notes.txt", "1.9.7"), -1);
+    }
+
+    #[test]
+    fn zapret_local_version_is_patched_in_both_places() {
+        let root = std::env::temp_dir().join(format!("zen-zapret-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".service")).unwrap();
+        std::fs::write(root.join(".service").join("version.txt"), "old\n").unwrap();
+        std::fs::write(
+            root.join("service.bat"),
+            "set \"LOCAL_VERSION=old\"\r\nother line\r\n",
+        )
+        .unwrap();
+        Supervisor::patch_zapret_local_version(&root, "1.9.7");
+        assert_eq!(
+            std::fs::read_to_string(root.join(".service").join("version.txt")).unwrap(),
+            "1.9.7\n"
+        );
+        let bat = std::fs::read_to_string(root.join("service.bat")).unwrap();
+        assert!(bat.contains("LOCAL_VERSION=\"1.9.7\""), "{bat}");
+        assert!(bat.contains("other line"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tgws_archive_root_and_probe_are_detected() {
+        let root = std::env::temp_dir().join(format!("zen-tgws-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let extracted = root.join("tg-ws-proxy-main");
+        std::fs::create_dir_all(extracted.join("proxy")).unwrap();
+        std::fs::write(extracted.join("proxy").join("tg_ws_proxy.py"), "").unwrap();
+        let found = Supervisor::find_extracted_tgws_root(&root).unwrap();
+        assert_eq!(found, extracted);
+        assert_eq!(
+            Supervisor::probe_tg_ws_proxy_runtime(&extracted),
+            (true, String::new())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn component_versions_are_detected_from_the_runtime() {
+        let paths = temp_paths("versions");
+        let pack = paths.base_zapret_runtime();
+        std::fs::create_dir_all(pack.join(".service")).unwrap();
+        std::fs::write(pack.join("service.bat"), "set LOCAL_VERSION=1.9.7\r\n").unwrap();
+        let tg = paths.runtime_dir.join("tg-ws-proxy").join("proxy");
+        std::fs::create_dir_all(&tg).unwrap();
+        std::fs::write(tg.join("__init__.py"), "__version__ = \"2.4.0\"\n").unwrap();
+        let supervisor = Supervisor::with_platform(paths, Box::new(FakePlatform::new())).unwrap();
+        assert_eq!(supervisor.detect_zapret_version(), "1.9.7");
+        assert_eq!(supervisor.detect_tgws_version(), "2.4.0");
+    }
+
+    #[test]
+    fn rebuild_merge_applies_enabled_layers_and_keeps_backups() {
+        let paths = temp_paths("merge");
+        std::fs::create_dir_all(
+            paths
+                .default_packs_dir
+                .join("base_config.json")
+                .parent()
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            paths.default_packs_dir.join("base_config.json"),
+            r#"{"name":"base","list":[1],"nested":{"keep":true}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(paths.merged_runtime_dir.join("zapret")).unwrap();
+        std::fs::write(paths.merged_runtime_dir.join("config.json"), "{}").unwrap();
+        let enabled_dir = paths.mods_dir.join("m1");
+        std::fs::create_dir_all(&enabled_dir).unwrap();
+        std::fs::write(
+            enabled_dir.join("payload.json"),
+            r#"{"name":"mod","list":[2],"nested":{"extra":1}}"#,
+        )
+        .unwrap();
+        let disabled_dir = paths.mods_dir.join("m2");
+        std::fs::create_dir_all(&disabled_dir).unwrap();
+        std::fs::write(disabled_dir.join("payload.json"), r#"{"name":"off"}"#).unwrap();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(
+            paths.installed_mods_path(),
+            serde_json::to_string(&json!([
+                {"id":"m1","path":enabled_dir.to_string_lossy(),"enabled":true},
+                {"id":"m2","path":disabled_dir.to_string_lossy(),"enabled":false}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        for index in 0..7 {
+            std::fs::create_dir_all(paths.backups_dir.join(format!("2020010{index}-000000-old")))
+                .unwrap();
+        }
+
+        let mut supervisor =
+            Supervisor::with_platform(paths.clone(), Box::new(FakePlatform::new())).unwrap();
+        let state = supervisor.rebuild_merge().unwrap();
+        assert_eq!(state["active_layers"], json!(["base", "m1"]));
+        let merged: Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.merged_runtime_dir.join("config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(merged["name"], "mod");
+        assert_eq!(merged["list"], json!([1, 2]));
+        assert_eq!(merged["nested"]["keep"], true);
+        assert_eq!(merged["nested"]["extra"], 1);
+        let stored: Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.data_dir.join("merge_state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["merged_path"], state["merged_path"]);
+        let backups = std::fs::read_dir(&paths.backups_dir).unwrap().count();
+        assert_eq!(backups, 5);
     }
 }

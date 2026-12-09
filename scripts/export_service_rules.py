@@ -45,6 +45,9 @@ def build_payload() -> dict[str, Any]:
                     [filename, relative_source]
                     for filename, relative_source in rule.extra_list_files
                 ],
+                "test_targets": [
+                    [name, value] for name, value in rule.test_targets
+                ],
             }
         )
     return {"rules": rules}
