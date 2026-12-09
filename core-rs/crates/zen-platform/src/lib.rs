@@ -14,6 +14,7 @@
 //! * [`hosts`] and [`net`] — host-independent helpers used by every backend.
 
 pub mod archive;
+pub mod desktop;
 pub mod hosts;
 pub mod http;
 pub mod net;

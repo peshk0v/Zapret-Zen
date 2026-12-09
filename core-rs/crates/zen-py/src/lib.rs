@@ -359,6 +359,17 @@ fn general_options_json(paths_json: &str) -> PyResult<String> {
     serde_json::to_string(&entries).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
+/// `ProcessManager.list_dns_presets`: base + enabled-mod DNS presets.
+#[pyfunction]
+fn dns_presets_json(paths_json: &str) -> PyResult<String> {
+    let value: Value = serde_json::from_str(paths_json.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid paths JSON: {error}")))?;
+    let paths: zen_core::paths::AppPaths = serde_json::from_value(value)
+        .map_err(|error| PyValueError::new_err(format!("invalid paths object: {error}")))?;
+    serde_json::to_string(&zen_core::dns::presets(&paths))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
 /// Is this collection value managed by the app (not user-removable)?
 #[pyfunction]
 fn collections_is_managed(paths_json: &str, kind: &str, value: &str) -> PyResult<bool> {
@@ -700,6 +711,7 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(diagnostics_convert_target_json, module)?)?;
     module.add_function(wrap_pyfunction!(collections_is_managed, module)?)?;
     module.add_function(wrap_pyfunction!(general_options_json, module)?)?;
+    module.add_function(wrap_pyfunction!(dns_presets_json, module)?)?;
     module.add_function(wrap_pyfunction!(compare_versions, module)?)?;
     module.add_function(wrap_pyfunction!(autotune_decide_json, module)?)?;
     module.add_function(wrap_pyfunction!(mods_normalize_index_json, module)?)?;

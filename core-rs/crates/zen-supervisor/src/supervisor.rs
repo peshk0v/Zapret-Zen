@@ -1670,6 +1670,193 @@ impl Supervisor {
             .unwrap_or(Value::Null))
     }
 
+    /// `prompt_telegram_proxy_link`: ensure a secret, then hand the link to
+    /// Telegram Desktop (or the browser as a fallback).
+    pub fn open_telegram_proxy(&mut self) -> Result<Value, ActionError> {
+        let mut secret = self
+            .settings
+            .get()
+            .tg_proxy_secret
+            .trim()
+            .trim_start_matches("dd")
+            .to_string();
+        if secret.is_empty() {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or_default();
+            secret = format!("{nanos:032x}");
+            let stored = secret.clone();
+            self.settings
+                .update(|settings| settings.tg_proxy_secret = stored)?;
+        }
+        let host = self.settings.get().tg_proxy_host.clone();
+        let port = self.settings.get().tg_proxy_port;
+        let [tg_link, web_link] = zen_core::tg_proxy::connect_links(&host, port, &secret);
+
+        let running_before = ["Telegram", "telegram-desktop", "Telegram.exe"]
+            .iter()
+            .any(|image| self.platform.image_running(image).unwrap_or(false));
+        let candidates = zen_platform::desktop::telegram_desktop_candidates();
+        let candidate_found = !candidates.is_empty();
+        let mut launch_requested = false;
+        let mut link_opened = false;
+        for candidate in &candidates {
+            if zen_platform::desktop::launch_with_url(candidate, &tg_link) {
+                link_opened = true;
+                launch_requested = !running_before;
+                break;
+            }
+        }
+        if !link_opened {
+            link_opened = zen_platform::desktop::open_url(&web_link);
+        }
+        let running_after = ["Telegram", "telegram-desktop", "Telegram.exe"]
+            .iter()
+            .any(|image| self.platform.image_running(image).unwrap_or(false));
+        Ok(json!({
+            "telegram_proxy": {
+                "running_before": running_before,
+                "running_after": running_after,
+                "desktop_candidate_found": candidate_found,
+                "launch_requested": launch_requested,
+                "link_opened": link_opened,
+                "missing": !running_after && !candidate_found && !link_opened,
+            }
+        }))
+    }
+
+    /// `DiagnosticsManager.run_all`: the self-check shown by the UI popup.
+    pub fn run_self_check(&self) -> Vec<Value> {
+        let mut results = Vec::new();
+        let checks: [(&str, &PathBuf); 12] = [
+            ("install_root", &self.paths.install_root),
+            ("core_dir", &self.paths.core_dir),
+            ("runtime_dir", &self.paths.runtime_dir),
+            ("configs_dir", &self.paths.configs_dir),
+            ("default_packs_dir", &self.paths.default_packs_dir),
+            ("mods_dir", &self.paths.mods_dir),
+            ("merged_runtime_dir", &self.paths.merged_runtime_dir),
+            ("backups_dir", &self.paths.backups_dir),
+            ("cache_dir", &self.paths.cache_dir),
+            ("logs_dir", &self.paths.logs_dir),
+            ("data_dir", &self.paths.data_dir),
+            ("ui_assets_dir", &self.paths.ui_assets_dir),
+        ];
+        let missing: Vec<&str> = checks
+            .iter()
+            .filter(|(_, path)| !path.exists())
+            .map(|(name, _)| *name)
+            .collect();
+        if missing.is_empty() {
+            results.push(json!({
+                "name": "Directories",
+                "status": "ok",
+                "message": "All required directories exist",
+                "details": {},
+            }));
+        } else {
+            results.push(json!({
+                "name": "Directories",
+                "status": "error",
+                "message": "Missing required directories",
+                "details": {"missing": missing},
+            }));
+        }
+
+        let components = self.components();
+        results.push(if components.is_empty() {
+            json!({
+                "name": "Components",
+                "status": "warning",
+                "message": "No components configured",
+                "details": {},
+            })
+        } else {
+            json!({
+                "name": "Components",
+                "status": "ok",
+                "message": format!("{} components configured", components.len()),
+                "details": {},
+            })
+        });
+
+        let installed = self.installed_mods_payload();
+        let enabled: Vec<String> = installed
+            .iter()
+            .filter(|item| item.get("enabled").is_some_and(python_truthy))
+            .filter_map(|item| item.get("id").map(python_str))
+            .collect();
+        results.push(json!({
+            "name": "Mods",
+            "status": "ok",
+            "message": format!("Installed: {}, enabled: {}", installed.len(), enabled.len()),
+            "details": {"enabled": enabled},
+        }));
+
+        let engine = self.platform.capabilities().engine;
+        let runtime_check = |root: &Path| {
+            root.join("bin").join(engine).is_file()
+                && root.join("lists").is_dir()
+                && std::fs::read_dir(root)
+                    .map(|entries| {
+                        entries.flatten().any(|entry| {
+                            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                            name.starts_with("general") && name.ends_with(".bat")
+                        })
+                    })
+                    .unwrap_or(false)
+        };
+        let visible = self.paths.merged_runtime_dir.join("zapret");
+        if visible.exists() && runtime_check(&visible) {
+            results.push(json!({
+                "name": "Merged runtime",
+                "status": "ok",
+                "message": "Merged Zapret runtime is available",
+                "details": {"path": visible.to_string_lossy()},
+            }));
+        } else if let Some(active) = std::fs::read_dir(&self.paths.merged_runtime_dir)
+            .ok()
+            .and_then(|entries| {
+                entries.flatten().map(|entry| entry.path()).find(|path| {
+                    path.is_dir()
+                        && path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().starts_with("active_zapret"))
+                            .unwrap_or(false)
+                        && runtime_check(path)
+                })
+            })
+        {
+            results.push(json!({
+                "name": "Merged runtime",
+                "status": "ok",
+                "message": "Active Zapret runtime is available",
+                "details": {"path": active.to_string_lossy()},
+            }));
+        } else {
+            let base = self
+                .paths
+                .zapret_runtime(self.platform.capabilities().runtime_pack);
+            if base.exists() {
+                results.push(json!({
+                    "name": "Merged runtime",
+                    "status": "ok",
+                    "message": "Base Zapret runtime is available; merged runtime will be built on start",
+                    "details": {"path": base.to_string_lossy()},
+                }));
+            } else {
+                results.push(json!({
+                    "name": "Merged runtime",
+                    "status": "warning",
+                    "message": "Merged runtime has not been built yet",
+                    "details": {},
+                }));
+            }
+        }
+        results
+    }
+
     /// `_prepare_general_autotest_runtime`.
     pub fn prepare_general_autotest_runtime(&mut self) -> Result<Value, ActionError> {
         let settings = self.settings.get();

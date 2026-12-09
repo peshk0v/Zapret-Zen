@@ -10,6 +10,7 @@ pub mod command;
 pub mod components;
 pub mod diagnostics;
 pub mod dialect;
+pub mod dns;
 pub mod error;
 pub mod hosts;
 pub mod install;

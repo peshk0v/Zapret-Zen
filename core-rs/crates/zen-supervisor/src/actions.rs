@@ -271,6 +271,12 @@ impl Registry {
             }
             Ok(snapshot)
         });
+        handlers.insert("open_telegram_proxy", |supervisor, _, _| {
+            supervisor.open_telegram_proxy()
+        });
+        handlers.insert("run_self_check", |supervisor, _, _| {
+            Ok(json!({"results": supervisor.run_self_check()}))
+        });
         handlers.insert("read_file_text", |supervisor, payload, _| {
             let path = payload
                 .get("path")

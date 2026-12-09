@@ -14352,13 +14352,27 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.context.updates.launch_update(prepared)
 
     def _run_diagnostics_popup(self) -> None:
-        results = self.context.diagnostics.run_all()
-        text = "\n".join(
-            f"{item.name}: {item.status}"
-            + (f" ({item.message})" if getattr(item, "message", "") else "")
-            for item in results
+        def shown(payload: dict) -> None:
+            results = payload.get("results")
+            lines: list[str] = []
+            for item in results if isinstance(results, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name", "") or "")
+                status = str(item.get("status", "") or "")
+                message = str(item.get("message", "") or "")
+                lines.append(f"{name}: {status}" + (f" ({message})" if message else ""))
+            self._show_info(
+                self._t("Diagnostics"),
+                "\n".join(lines) or self._t("No diagnostics data."),
+            )
+
+        self._submit_backend_call(
+            "run_self_check",
+            None,
+            shown,
+            lambda error: self._show_error(self._t("Diagnostics"), error),
         )
-        self._show_info(self._t("Diagnostics"), text or self._t("No diagnostics data."))
 
     def _load_selected_file(self, *_args: object) -> None:
         full_path = self._selected_file_path()
@@ -16328,7 +16342,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._general_test_options = options
         self._general_test_results = []
         self._general_test_next_option_index = 0
-        targets = self.context.processes._load_standard_test_targets()
+        targets = self._standard_test_targets()
         self._general_test_target_budget_seconds = sum(3 if str(item.get("type", "url")) == "url" else 2 for item in targets)
         self._general_test_remaining_budget_seconds = max(1, self._general_test_total * self._general_test_target_budget_seconds)
         self._general_test_found_working_id = ""
@@ -17222,7 +17236,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             states = self._component_states()
         if any(getattr(component, "id", "") == "dns-manager" for component in components) and not self._dns_presets_cache:
             try:
-                raw = list(self.context.processes.list_dns_presets())
+                native = core_bridge.dns_presets_json(
+                    core_bridge.serialize_paths(self.context.paths)
+                )
+                raw = list(json.loads(native)) if native else []
                 self._dns_presets_cache = [item for item in raw if isinstance(item, dict) and item.get("id")]
             except Exception:
                 pass
@@ -17728,8 +17745,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _prompt_tg_proxy_connect(self) -> None:
         try:
-            self.context.processes.prompt_telegram_proxy_link()
-            self._notify_telegram_proxy_status_from_payload({"telegram_proxy": self.context.processes.consume_telegram_proxy_launch_info() or {}})
+            self._submit_backend_call(
+                "open_telegram_proxy",
+                None,
+                self._notify_telegram_proxy_status_from_payload,
+                lambda error: self.context.logging.log(
+                    "warning", "Failed to open Telegram proxy link", error=error
+                ),
+            )
         except Exception as error:
             self._show_error(
                 self._t("TG Proxy"),
@@ -18082,7 +18105,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 return
             targets = self._load_mod_test_targets(mod_id)
             if targets is None:
-                targets = self.context.processes._load_standard_test_targets()
+                targets = self._standard_test_targets()
             if not targets:
                 self.context.logging.log(
                     "warning",
@@ -18904,6 +18927,28 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._advance_files_loading_frame()
         elif not active and self._files_loading_timer.isActive():
             self._files_loading_timer.stop()
+
+    def _standard_test_targets(self) -> list[dict[str, str]]:
+        candidates = [
+            self.context.paths.runtime_dir / platform_compat.RUNTIME_PACK / "utils" / "targets.txt",
+            self.context.paths.merged_runtime_dir / "zapret" / "utils" / "targets.txt",
+        ]
+        text = None
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    text = candidate.read_text(encoding="utf-8", errors="ignore")
+                    break
+            except OSError:
+                continue
+        selected = list(self.context.settings.get().selected_service_ids or [])
+        native = core_bridge.diagnostics_standard_targets_json(
+            text, json.dumps(selected)
+        )
+        if not native:
+            return []
+        value = json.loads(native)
+        return [dict(item) for item in value if isinstance(item, dict)]
 
     def _local_hosts_path(self) -> Path:
         return (

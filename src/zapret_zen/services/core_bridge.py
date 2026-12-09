@@ -505,6 +505,15 @@ def diagnostics_aggregate_json(
     return _invoke("diagnostics_aggregate_json", (str(entries_json),), fallback)
 
 
+def dns_presets_json(
+    paths_json: str,
+    *,
+    fallback: Callable[[], Any] | None = None,
+) -> str | None:
+    """DNS presets (base + enabled mods), built by `zen-core`."""
+    return _invoke("dns_presets_json", (str(paths_json),), fallback)
+
+
 def general_options_json(
     paths_json: str,
     *,
