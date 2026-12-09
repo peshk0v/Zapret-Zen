@@ -40,6 +40,7 @@ i18n, обработка событий, вызовы моста). Любая б
 | Install/import модов, `check_mod_updates`, `silent_update_mods`, `run_tg_proxy_tuning`, `set_selected_services`, autotest runtime | готово | этот коммит |
 | Этап 7: sidecar-only транспорт, обязательное нативное ядро, запуск движка через `zen-privileged` | готово | `6cb43c8`/`79a85de` |
 | UI: файлы, моды, компоненты и merge через sidecar/callbacks | готово | `e4f76a3` |
+| DNS-пресеты, Telegram-прокси и self-check в Rust | готово | `fe9aa9a` |
 
 `cargo test --workspace`, полный Python-набор и offscreen UI-тесты зелёные на
 этой ветке. Guard-тест (`tests/test_python_layer_guard.py`) содержит
