@@ -369,6 +369,87 @@ pub fn package_install_commands(
     commands
 }
 
+/// Host facts used to render `app_update_context` for the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateContextInput<'a> {
+    pub method: InstallMethod,
+    pub arch: TargetArch,
+    pub platform: &'a str,
+    pub install_root: &'a str,
+    pub executable: &'a str,
+    pub aur_package: &'a str,
+    /// Absolute path of `pkexec`, empty when not found.
+    pub elevation_tool: &'a str,
+    pub is_elevated: bool,
+    pub install_root_writable: bool,
+    /// Detection reason already known to the caller (AUR, missing polkit).
+    pub reason: &'a str,
+}
+
+impl UpdateContextInput<'_> {
+    /// Package-manager installs and non-writable archives need elevation.
+    pub fn requires_elevation(&self) -> bool {
+        match self.method {
+            InstallMethod::LinuxDeb | InstallMethod::LinuxRpm => true,
+            InstallMethod::LinuxTarGz => !self.install_root_writable && !self.is_elevated,
+            InstallMethod::Windows | InstallMethod::LinuxAur => false,
+        }
+    }
+
+    pub fn self_update_allowed(&self) -> bool {
+        if self.method.managed_by_package_manager() {
+            return false;
+        }
+        if self.requires_elevation() {
+            return !self.elevation_tool.is_empty() || self.is_elevated;
+        }
+        true
+    }
+
+    pub fn supports_silent_staging(&self) -> bool {
+        self.platform.eq_ignore_ascii_case("windows") && !self.method.managed_by_package_manager()
+    }
+
+    pub fn block_reason(&self) -> String {
+        if !self.reason.is_empty() {
+            return self.reason.to_string();
+        }
+        if self.method.managed_by_package_manager() {
+            let package = if self.aur_package.is_empty() {
+                "the AUR package"
+            } else {
+                self.aur_package
+            };
+            return format!(
+                "Zapret-Zen is installed from the AUR ({package}) and is upgraded by the system package manager. Run `yay -Syu` or `paru -Syu`."
+            );
+        }
+        String::new()
+    }
+}
+
+/// Render the `app_update_context` payload the UI consumes.
+pub fn app_update_context(input: &UpdateContextInput<'_>) -> Value {
+    serde_json::json!({
+        "method": input.method.as_str(),
+        "install_root": input.install_root,
+        "executable": input.executable,
+        "target_arch": input.arch.as_str(),
+        "aur_package": input.aur_package,
+        "elevation_tool": input.elevation_tool,
+        "reason": input.reason,
+        "managed_by_package_manager": input.method.managed_by_package_manager(),
+        "requires_elevation": input.requires_elevation(),
+        "self_update_allowed": input.self_update_allowed(),
+        "install_root_writable": input.install_root_writable,
+        "supports_silent_staging": input.supports_silent_staging(),
+        "asset_kind": input.method.asset_kind(),
+        "asset_extension": input.method.asset_extension(),
+        "package_manager_hint": input.method.package_manager_hint(),
+        "block_reason": input.block_reason(),
+    })
+}
+
 /// Reason the in-app updater refuses to run, if any.
 pub fn update_block_reason(method: InstallMethod) -> Option<&'static str> {
     if method.managed_by_package_manager() {
@@ -603,6 +684,88 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    fn context_input<'a>(method: InstallMethod) -> UpdateContextInput<'a> {
+        UpdateContextInput {
+            method,
+            arch: TargetArch::X86_64,
+            platform: "linux",
+            install_root: "/usr/lib/zapret-zen",
+            executable: "/usr/lib/zapret-zen/zapret-zen",
+            aur_package: "",
+            elevation_tool: "/usr/bin/pkexec",
+            is_elevated: false,
+            install_root_writable: false,
+            reason: "",
+        }
+    }
+
+    #[test]
+    fn update_context_windows_allows_silent_staging() {
+        let mut input = context_input(InstallMethod::Windows);
+        input.platform = "windows";
+        let context = app_update_context(&input);
+        assert_eq!(context["method"], "windows");
+        assert_eq!(context["managed_by_package_manager"], false);
+        assert_eq!(context["self_update_allowed"], true);
+        assert_eq!(context["supports_silent_staging"], true);
+        assert_eq!(context["requires_elevation"], false);
+    }
+
+    #[test]
+    fn update_context_aur_is_managed_and_blocked() {
+        let mut input = context_input(InstallMethod::LinuxAur);
+        input.aur_package = "zapret-zen-git";
+        let context = app_update_context(&input);
+        assert_eq!(context["managed_by_package_manager"], true);
+        assert_eq!(context["self_update_allowed"], false);
+        assert_eq!(context["supports_silent_staging"], false);
+        assert!(
+            context["block_reason"]
+                .as_str()
+                .unwrap()
+                .contains("zapret-zen-git")
+        );
+    }
+
+    #[test]
+    fn update_context_requires_polkit_for_packages() {
+        let mut input = context_input(InstallMethod::LinuxDeb);
+        input.elevation_tool = "";
+        let context = app_update_context(&input);
+        assert_eq!(context["requires_elevation"], true);
+        assert_eq!(context["self_update_allowed"], false);
+
+        input.elevation_tool = "/usr/bin/pkexec";
+        assert_eq!(app_update_context(&input)["self_update_allowed"], true);
+        // Root does not need pkexec.
+        input.elevation_tool = "";
+        input.is_elevated = true;
+        assert_eq!(app_update_context(&input)["self_update_allowed"], true);
+    }
+
+    #[test]
+    fn update_context_tar_needs_elevation_only_when_read_only() {
+        let mut input = context_input(InstallMethod::LinuxTarGz);
+        input.install_root_writable = true;
+        let context = app_update_context(&input);
+        assert_eq!(context["requires_elevation"], false);
+        assert_eq!(context["self_update_allowed"], true);
+
+        input.install_root_writable = false;
+        input.elevation_tool = "";
+        let context = app_update_context(&input);
+        assert_eq!(context["requires_elevation"], true);
+        assert_eq!(context["self_update_allowed"], false);
+    }
+
+    #[test]
+    fn update_context_uses_an_explicit_reason() {
+        let mut input = context_input(InstallMethod::LinuxDeb);
+        input.reason = "polkit is missing";
+        let context = app_update_context(&input);
+        assert_eq!(context["block_reason"], "polkit is missing");
     }
 
     #[test]

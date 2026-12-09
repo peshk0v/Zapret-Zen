@@ -1179,6 +1179,9 @@ impl Registry {
         handlers.insert("refresh_update_mirrors", |supervisor, _, _| {
             Ok(crate::app_update::refresh_update_mirrors(&supervisor.paths))
         });
+        handlers.insert("app_update_context", |supervisor, _, _| {
+            Ok(supervisor.app_update_context())
+        });
         handlers.insert("run_tg_proxy_tuning", |supervisor, payload, progress| {
             let mode = payload
                 .get("mode")

@@ -122,6 +122,49 @@ pub struct Supervisor {
     privileged_pid: Option<u32>,
 }
 
+#[cfg(target_os = "linux")]
+fn detect_host_install_method(
+    install_root: &Path,
+    executable: &Path,
+    env_format: &str,
+    env_aur: bool,
+) -> zen_core::install::InstallMethod {
+    zen_platform::linux::install::detect_install_method(
+        install_root,
+        executable,
+        env_format,
+        env_aur,
+    )
+}
+
+/// Non-Linux builds classify a requested Linux root from the environment only;
+/// the running platform is never `linux` there, so this is a test hook.
+#[cfg(not(target_os = "linux"))]
+fn detect_host_install_method(
+    _install_root: &Path,
+    _executable: &Path,
+    env_format: &str,
+    env_aur: bool,
+) -> zen_core::install::InstallMethod {
+    use zen_core::install::InstallMethod;
+    if env_aur {
+        return InstallMethod::LinuxAur;
+    }
+    InstallMethod::parse(env_format)
+        .filter(|method| method.is_linux())
+        .unwrap_or(InstallMethod::LinuxTarGz)
+}
+
+#[cfg(target_os = "linux")]
+fn host_aur_package(install_root: &Path) -> String {
+    zen_platform::linux::install::aur_package_name(install_root).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_aur_package(_install_root: &Path) -> String {
+    std::env::var("ZAPRET_ZEN_AUR_PACKAGE").unwrap_or_default()
+}
+
 impl Supervisor {
     pub fn new(paths: AppPaths) -> Result<Self, ActionError> {
         let command_log = paths.logs_dir.join(CAPTURE_LOG);
@@ -514,6 +557,77 @@ impl Supervisor {
             }
         }
         Value::Object(updates)
+    }
+
+    /// `UpdatesManager` installation context (`app_update_context`).
+    ///
+    /// Mirrors `detect_install_context`: the method comes from the package
+    /// markers/owner databases, elevation from `pkexec` and the current UID,
+    /// and writability from a short create/delete probe.
+    pub fn app_update_context(&self) -> Value {
+        use zen_core::install::{self, InstallMethod, TargetArch};
+
+        let platform = self.platform.name();
+        let install_root = self.paths.install_root.clone();
+        let executable =
+            std::env::current_exe().unwrap_or_else(|_| install_root.join("zapret-zen"));
+        let env_format = std::env::var("ZAPRET_ZEN_PACKAGE_FORMAT").unwrap_or_default();
+        let env_aur = matches!(
+            std::env::var("ZAPRET_ZEN_AUR_INSTALL")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "1" | "true" | "yes" | "on"
+        );
+        let method = if platform == "linux" {
+            detect_host_install_method(&install_root, &executable, &env_format, env_aur)
+        } else {
+            InstallMethod::Windows
+        };
+        let aur_package = if method == InstallMethod::LinuxAur {
+            host_aur_package(&install_root)
+        } else {
+            String::new()
+        };
+        let elevation_tool = zen_platform::probe::find_program("pkexec")
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let is_elevated = self.platform.is_elevated();
+        let install_root_writable = zen_platform::probe::dir_is_writable(&install_root)
+            && install_root
+                .parent()
+                .is_none_or(zen_platform::probe::dir_is_writable);
+        let reason = if method == InstallMethod::LinuxAur {
+            format!(
+                "Zapret-Zen is installed from the AUR ({}) and is upgraded by the system package manager. Run `yay -Syu` or `paru -Syu`.",
+                if aur_package.is_empty() {
+                    "AUR package"
+                } else {
+                    aur_package.as_str()
+                }
+            )
+        } else if matches!(method, InstallMethod::LinuxDeb | InstallMethod::LinuxRpm)
+            && elevation_tool.is_empty()
+            && !is_elevated
+        {
+            "Installing the downloaded package requires polkit (`pkexec`), which was not found. Install polkit or update through the system package manager.".to_string()
+        } else {
+            String::new()
+        };
+        let arch = TargetArch::parse(std::env::consts::ARCH).unwrap_or(TargetArch::X86_64);
+        install::app_update_context(&install::UpdateContextInput {
+            method,
+            arch,
+            platform,
+            install_root: &install_root.to_string_lossy(),
+            executable: &executable.to_string_lossy(),
+            aur_package: &aur_package,
+            elevation_tool: &elevation_tool,
+            is_elevated,
+            install_root_writable,
+            reason: &reason,
+        })
     }
 
     /// Latest tg-ws-proxy release: `(tag, zipball_url)`.
@@ -3414,6 +3528,23 @@ mod tests {
         let supervisor =
             Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
         (supervisor, fake)
+    }
+
+    #[test]
+    fn app_update_context_reports_the_windows_install() {
+        let (supervisor, _) = supervisor("ctx-windows");
+        let context = supervisor.app_update_context();
+        assert_eq!(context["method"], "windows");
+        assert_eq!(context["managed_by_package_manager"], false);
+        assert_eq!(context["self_update_allowed"], true);
+        assert_eq!(context["supports_silent_staging"], true);
+        assert_eq!(context["requires_elevation"], false);
+        let expected_arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        assert_eq!(context["target_arch"], expected_arch);
     }
 
     fn queue_log_on_spawn(fake: &FakePlatform, supervisor: &Supervisor) {

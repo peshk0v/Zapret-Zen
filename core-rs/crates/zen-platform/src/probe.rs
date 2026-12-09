@@ -65,6 +65,30 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Can we create a file in `dir`? Mirrors `os.access(dir, W_OK)` closely
+/// enough for the update context without a Unix-only `libc` dependency.
+pub fn dir_is_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let probe = dir.join(format!(".zen-write-probe-{}-{nanos}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// `_PING_TIME_RE` equivalent: `time=12ms`, `время=15мс`, `time<1ms`,
 /// `tiempo=0,5 ms`, case-insensitive.
 pub fn parse_ping_latency(output: &str) -> Option<f64> {
@@ -353,6 +377,16 @@ mod tests {
     struct FakeRunner {
         outputs: Mutex<VecDeque<Option<CommandOutput>>>,
         calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    #[test]
+    fn writable_probe_accepts_temp_and_rejects_missing_dirs() {
+        let root = std::env::temp_dir().join(format!("zen-writable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(dir_is_writable(&root));
+        assert!(!dir_is_writable(&root.join("missing")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     impl FakeRunner {
