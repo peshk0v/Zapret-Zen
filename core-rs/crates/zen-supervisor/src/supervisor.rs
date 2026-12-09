@@ -25,6 +25,7 @@ use zen_core::components::{
 use zen_core::dialect::{self, Dialect, DialectOptions};
 use zen_core::jsonio::{python_str, python_truthy, read_json_value};
 use zen_core::paths::AppPaths;
+#[cfg(target_os = "linux")]
 use zen_core::ports;
 use zen_core::qnum::{self, QnumAllocator};
 use zen_core::routing;
@@ -2818,6 +2819,12 @@ impl Supervisor {
 
     /// Linux readiness for a helper-started engine: the daemon must still own a
     /// live pid and report the NFQUEUE as bound.
+    /// Non-Linux hosts never start the privileged helper.
+    #[cfg(not(target_os = "linux"))]
+    fn wait_privileged_ready(&self, _qnum: u16) -> bool {
+        false
+    }
+
     #[cfg(target_os = "linux")]
     fn wait_privileged_ready(&self, qnum: u16) -> bool {
         for _ in 0..LINUX_READY_ATTEMPTS {
