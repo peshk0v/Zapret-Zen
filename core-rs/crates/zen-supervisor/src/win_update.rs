@@ -51,15 +51,19 @@ function Get-PythonRuntimeDlls([string]$dir) {
 }
 
 function Test-StandalonePayload([string]$sourceDir) {
-  return (Test-Path (Join-Path $sourceDir 'zapret_zen.exe')) -and
-         (Test-Path (Join-Path $sourceDir 'python3.dll')) -and
-         (@(Get-PythonRuntimeDlls $sourceDir).Count -gt 0)
+  $exe = Test-Path (Join-Path $sourceDir 'zapret_zen.exe')
+  $python = (Test-Path (Join-Path $sourceDir 'python3.dll')) -and
+            (@(Get-PythonRuntimeDlls $sourceDir).Count -gt 0)
+  $rust = Test-Path (Join-Path $sourceDir 'zapret-zen-core.exe')
+  return $exe -and ($python -or $rust)
 }
 
 function Test-InstalledStandalone([string]$targetDir) {
-  return (Test-Path (Join-Path $targetDir 'zapret_zen.exe')) -and
-         (Test-Path (Join-Path $targetDir 'python3.dll')) -and
-         (@(Get-PythonRuntimeDlls $targetDir).Count -gt 0)
+  $exe = Test-Path (Join-Path $targetDir 'zapret_zen.exe')
+  $python = (Test-Path (Join-Path $targetDir 'python3.dll')) -and
+            (@(Get-PythonRuntimeDlls $targetDir).Count -gt 0)
+  $rust = Test-Path (Join-Path $targetDir 'zapret-zen-core.exe')
+  return $exe -and ($python -or $rust)
 }
 
 function Is-Preserved([string]$name) {
@@ -165,7 +169,8 @@ Start-Sleep -Milliseconds 400
 $qpaPlugin = Get-ChildItem -LiteralPath $dst -File -Recurse -ErrorAction SilentlyContinue |
              Where-Object { $_.Name -eq 'qwindows.dll' -and (Split-Path $_.DirectoryName -Leaf) -eq 'platforms' } |
              Select-Object -First 1
-if (-not $qpaPlugin) {
+$needsQt = Test-Path (Join-Path $dst 'python3.dll')
+if ($needsQt -and -not $qpaPlugin) {
   Add-UpdateLog 'ERROR: Qt Windows platform plugin (platforms/qwindows.dll) missing after update'
   Start-Process -FilePath (Join-Path $dst 'zapret_zen.exe') -WorkingDirectory $dst
   Remove-Item $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -207,9 +212,11 @@ function Get-PythonRuntimeDlls([string]$dir) {
   return @(Get-ChildItem -LiteralPath $dir -File -Force -Filter 'python3*.dll' -ErrorAction SilentlyContinue)
 }
 function Test-InstalledStandalone([string]$targetDir) {
-  return (Test-Path (Join-Path $targetDir 'zapret_zen.exe')) -and
-         (Test-Path (Join-Path $targetDir 'python3.dll')) -and
-         (@(Get-PythonRuntimeDlls $targetDir).Count -gt 0)
+  $exe = Test-Path (Join-Path $targetDir 'zapret_zen.exe')
+  $python = (Test-Path (Join-Path $targetDir 'python3.dll')) -and
+            (@(Get-PythonRuntimeDlls $targetDir).Count -gt 0)
+  $rust = Test-Path (Join-Path $targetDir 'zapret-zen-core.exe')
+  return $exe -and ($python -or $rust)
 }
 
 Add-RbLog 'rollback started'

@@ -19,7 +19,8 @@
                    чтобы видеть логи приложения;
       -PythonCore  запустить с Python-ядром вместо Rust;
       -RebuildRust пересобрать нативное Rust-ядро и sidecar;
-      -Check       только проверить окружение и ядро, не запускать приложение.
+      -Check       только проверить окружение и ядро, не запускать приложение;
+      -UpdateComponents обновить runtime-компоненты (zapret/TG) и выйти.
       Любые остальные аргументы передаются приложению как есть.
 #>
 [CmdletBinding()]
@@ -31,6 +32,7 @@ param(
     [switch]$PythonCore,
     [switch]$RebuildRust,
     [switch]$Check,
+    [switch]$UpdateComponents,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$AppArgs
 )
@@ -399,6 +401,8 @@ function Show-Menu {
             Write-Host -NoNewline '    B     ' -ForegroundColor Yellow
             Write-Host '— пересобрать Rust-ядро'
         }
+        Write-Host -NoNewline '    U     ' -ForegroundColor Yellow
+        Write-Host '— обновить runtime-компоненты (dev)
         Write-Host -NoNewline '    Q     ' -ForegroundColor Red
         Write-Host '— выход'
         Write-Host ('    ' + ('─' * 44)) -ForegroundColor DarkGray
@@ -414,6 +418,7 @@ function Show-Menu {
             68 { return 'DEPS' }       # D
             82 { return 'REBUILD' }    # R
             66 { return 'RUST' }       # B
+            85 { return 'COMPONENTS' } # U
             default { }                # любая другая клавиша — показать меню снова
         }
     }
@@ -431,6 +436,12 @@ try {
         Disable-RustCore
     } else {
         Ensure-RustCore -Force:$RebuildRust
+    }
+
+    if ($UpdateComponents) {
+        Write-Step 'Обновление runtime-компонентов (dev)'
+        & $VenvPy -m zapret_zen.dev_components --all
+        exit $LASTEXITCODE
     }
 
     if ($Check) {
@@ -455,6 +466,10 @@ try {
                 }
                 'RUST' {
                     Ensure-RustCore -Force
+                    Remove-AnimatedLogs
+                }
+                'COMPONENTS' {
+                    & $VenvPy -m zapret_zen.dev_components --all
                     Remove-AnimatedLogs
                 }
                 'REBUILD' {
