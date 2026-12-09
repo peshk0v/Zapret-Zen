@@ -270,8 +270,11 @@ class AurUpdateTests(unittest.TestCase):
             )
         launch.assert_called_once()
         args = launch.call_args[0]
-        self.assertEqual(args[2], __import__("os").getpid())
-        self.assertEqual(args[4], True)
+        import os
+
+        self.assertEqual(args[2], os.getpid())
+        expected_elevated = bool(getattr(os, "geteuid", lambda: 0)() != 0)
+        self.assertEqual(args[4], expected_elevated)
         self.assertEqual(result["relaunch_pid"], 123)
 
     def test_tar_launch_delegates_to_the_rust_updater(self) -> None:
