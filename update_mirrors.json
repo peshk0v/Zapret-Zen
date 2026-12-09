@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "updated_at": "2026-12-09T00:00:00Z",
+  "mirrors": [
+    {
+      "id": "github",
+      "kind": "github",
+      "enabled": true,
+      "project": "peshk0v/Zapret-Zen",
+      "api": "https://api.github.com/repos/peshk0v/Zapret-Zen/releases",
+      "project_url": "https://github.com/peshk0v/Zapret-Zen"
+    },
+    {
+      "id": "sourceforge",
+      "kind": "sourceforge",
+      "enabled": true,
+      "project_url": "https://sourceforge.net/projects/zapret-zen"
+    },
+    {
+      "id": "codeberg",
+      "kind": "codeberg",
+      "enabled": true,
+      "api": "https://codeberg.org/api/v1/repos/peshk0v/Zapret-Zen/releases",
+      "project_url": "https://codeberg.org/peshk0v/Zapret-Zen"
+    }
+  ]
+}

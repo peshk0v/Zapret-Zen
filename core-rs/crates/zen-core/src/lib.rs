@@ -17,6 +17,7 @@ pub mod install;
 pub mod jsonio;
 pub mod lists;
 pub mod merge;
+pub mod mirrors;
 pub mod mods;
 pub mod paths;
 pub mod ports;
