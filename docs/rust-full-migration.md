@@ -257,6 +257,23 @@ silent_update_mods, shutdown
 покрывает действие, sidecar не включается (этап 3). `action_source` уже
 реализован в `zen-core`/`zen-py`.
 
+### Остаток: self-update приложения
+
+Перенос выполнять слоями, сохраняя Windows/Linux-поведение:
+
+1. `app_update_context` — метод установки, `target_arch`, `pkexec`,
+   `block_reason`, `aur_package`, `package_manager_hint` на базе
+   `zen-core::install`.
+2. `check_app_update` — GitHub/SourceForge/Codeberg + Atom-fallback, кэш
+   `app_update_check.json`; вся разборка уже есть в `zen-core::updates`.
+3. `prepare_app_update` / `prepare_local_update` — скачивание, sha256,
+   распаковка `zen-platform::archive`, `resolve_payload_root`.
+4. `stage/consume/discard_prepared_update` — staging-каталог и манифест.
+5. `launch_app_update` — Linux: команды пакетного менеджера из
+   `zen-core::install`; Windows: PowerShell-апдейтер и backup/restore
+   (`update_guard`/`update_backups`) как отдельный Rust-модуль.
+6. UI: заменить `context.updates.*` на backend-callbacks, визуал не менять.
+
 ---
 
 ## 5. Этапы миграции
