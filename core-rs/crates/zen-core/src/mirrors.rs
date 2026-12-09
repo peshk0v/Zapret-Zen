@@ -462,6 +462,118 @@ fn mirrors_to_json(mirrors: &[Mirror]) -> Value {
     )
 }
 
+/// Result of one registry refresh attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshStatus {
+    /// A valid, different registry was fetched.
+    Updated,
+    /// The fetched registry is byte-identical to the cache.
+    Unchanged,
+    /// No URL returned a body (offline, timeouts, blocked).
+    Unavailable,
+    /// At least one body arrived but none was a valid registry.
+    Invalid,
+}
+
+impl RefreshStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Updated => "updated",
+            Self::Unchanged => "unchanged",
+            Self::Unavailable => "unavailable",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+/// Outcome of [`refresh_from`]. `error` is diagnostic only and is meant for the
+/// debug log; callers must never show it to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshOutcome {
+    pub status: RefreshStatus,
+    /// URL that produced the accepted document.
+    pub source: Option<String>,
+    /// Cache entry to persist when [`Self::should_write`] is true.
+    pub cache: Option<MirrorCache>,
+    /// Non-fatal parse warnings (unknown kinds, rejected entries).
+    pub warnings: Vec<String>,
+    /// Diagnostic text for offline/invalid cases.
+    pub error: String,
+}
+
+impl RefreshOutcome {
+    pub fn should_write(&self) -> bool {
+        self.status == RefreshStatus::Updated && self.cache.is_some()
+    }
+
+    /// Mirrors to use right now, falling back to the previous cache and then to
+    /// the built-in list. Never fails.
+    pub fn effective_mirrors(&self, previous: Option<&MirrorCache>) -> Vec<Mirror> {
+        match &self.cache {
+            Some(cache) => merge_mirrors(Some(&cache.config), &default_mirrors()),
+            None => effective_mirrors(previous),
+        }
+    }
+}
+
+/// Try each URL in order until one yields a valid registry.
+///
+/// Network errors and invalid bodies are swallowed: an unavailable or broken
+/// registry is a normal, silent condition, and the caller keeps using the
+/// cache or the built-in list.
+pub fn refresh_from<F>(
+    urls: &[String],
+    existing: Option<&MirrorCache>,
+    mut fetch: F,
+) -> RefreshOutcome
+where
+    F: FnMut(&str) -> Result<Vec<u8>, String>,
+{
+    let mut saw_body = false;
+    let mut last_error = String::new();
+    for url in urls {
+        match fetch(url) {
+            Ok(bytes) => {
+                saw_body = true;
+                match parse(&bytes) {
+                    Ok(parsed) => {
+                        let cache = MirrorCache::from_parsed(&parsed, &bytes);
+                        let status = if existing.is_some_and(|existing| existing.matches(&bytes)) {
+                            RefreshStatus::Unchanged
+                        } else {
+                            RefreshStatus::Updated
+                        };
+                        return RefreshOutcome {
+                            status,
+                            source: Some(url.clone()),
+                            cache: Some(cache),
+                            warnings: parsed.warnings,
+                            error: String::new(),
+                        };
+                    }
+                    Err(error) => {
+                        last_error = format!("{url}: {error}");
+                    }
+                }
+            }
+            Err(error) => {
+                last_error = format!("{url}: {error}");
+            }
+        }
+    }
+    RefreshOutcome {
+        status: if saw_body {
+            RefreshStatus::Invalid
+        } else {
+            RefreshStatus::Unavailable
+        },
+        source: None,
+        cache: None,
+        warnings: Vec::new(),
+        error: last_error,
+    }
+}
+
 /// Render the registry back to the exact schema the repository ships.
 pub fn config_to_json(config: &MirrorConfig) -> Value {
     json!({
@@ -662,6 +774,107 @@ mod tests {
     fn missing_cache_falls_back_to_builtins() {
         let merged = effective_mirrors(None);
         assert_eq!(merged, default_mirrors());
+    }
+
+    #[test]
+    fn refresh_marks_an_unchanged_document() {
+        let bytes = sample_file().as_bytes().to_vec();
+        let parsed = parse(&bytes).unwrap();
+        let cache = MirrorCache::from_parsed(&parsed, &bytes);
+        let outcome = refresh_from(&[PRIMARY_URL.to_string()], Some(&cache), |_| {
+            Ok(bytes.clone())
+        });
+        assert_eq!(outcome.status, RefreshStatus::Unchanged);
+        assert!(!outcome.should_write());
+        assert_eq!(outcome.source.as_deref(), Some(PRIMARY_URL));
+    }
+
+    #[test]
+    fn refresh_accepts_a_changed_document() {
+        let changed = sample_file().replace("2026-12-09", "2026-12-10");
+        let outcome = refresh_from(&[PRIMARY_URL.to_string()], None, |_| {
+            Ok(changed.as_bytes().to_vec())
+        });
+        assert_eq!(outcome.status, RefreshStatus::Updated);
+        assert!(outcome.should_write());
+        assert_eq!(
+            outcome.cache.unwrap().config.updated_at,
+            "2026-12-10T00:00:00Z"
+        );
+    }
+
+    #[test]
+    fn refresh_falls_through_to_the_fallback_url() {
+        let mut calls = Vec::new();
+        let outcome = refresh_from(
+            &[PRIMARY_URL.to_string(), FALLBACK_URL.to_string()],
+            None,
+            |url| {
+                calls.push(url.to_string());
+                if url == PRIMARY_URL {
+                    Err("blocked".into())
+                } else {
+                    Ok(sample_file().as_bytes().to_vec())
+                }
+            },
+        );
+        assert_eq!(outcome.status, RefreshStatus::Updated);
+        assert_eq!(outcome.source.as_deref(), Some(FALLBACK_URL));
+        assert_eq!(calls.len(), 2);
+    }
+
+    #[test]
+    fn refresh_reports_invalid_json_without_touching_the_cache() {
+        let outcome = refresh_from(&[PRIMARY_URL.to_string()], None, |_| Ok(b"{oops".to_vec()));
+        assert_eq!(outcome.status, RefreshStatus::Invalid);
+        assert!(!outcome.should_write());
+        assert!(outcome.cache.is_none());
+        assert!(!outcome.error.is_empty());
+    }
+
+    #[test]
+    fn refresh_keeps_known_mirrors_when_kind_is_unknown() {
+        let body = br#"{
+          "schema": 1,
+          "mirrors": [
+            {"id": "weird", "kind": "ftp", "project_url": "https://example.com/x"},
+            {"id": "github", "kind": "github",
+             "api": "https://api.github.com/repos/peshk0v/Zapret-Zen/releases",
+             "project_url": "https://github.com/peshk0v/Zapret-Zen"}
+          ]
+        }"#;
+        let outcome = refresh_from(&[PRIMARY_URL.to_string()], None, |_| Ok(body.to_vec()));
+        assert_eq!(outcome.status, RefreshStatus::Updated);
+        assert!(outcome.warnings.iter().any(|line| line.contains("unknown")));
+        let mirrors = outcome.effective_mirrors(None);
+        assert!(mirrors.iter().any(|mirror| mirror.id == "github"));
+    }
+
+    #[test]
+    fn offline_refresh_stays_silent_and_falls_back() {
+        let outcome = refresh_from(
+            &[PRIMARY_URL.to_string(), FALLBACK_URL.to_string()],
+            None,
+            |_| Err("network unreachable".into()),
+        );
+        assert_eq!(outcome.status, RefreshStatus::Unavailable);
+        assert!(!outcome.should_write());
+        assert!(outcome.cache.is_none());
+        // No user-facing field exists on the outcome; only a debug `error`.
+        let mirrors = outcome.effective_mirrors(None);
+        assert_eq!(mirrors, default_mirrors());
+    }
+
+    #[test]
+    fn offline_refresh_keeps_the_previous_cache() {
+        let parsed = parse(sample_file().as_bytes()).unwrap();
+        let cache = MirrorCache::from_parsed(&parsed, sample_file().as_bytes());
+        let outcome = refresh_from(&[PRIMARY_URL.to_string()], Some(&cache), |_| {
+            Err("offline".into())
+        });
+        assert_eq!(outcome.status, RefreshStatus::Unavailable);
+        let mirrors = outcome.effective_mirrors(Some(&cache));
+        assert_eq!(mirrors, default_mirrors());
     }
 
     #[test]
