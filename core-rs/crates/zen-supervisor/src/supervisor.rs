@@ -247,11 +247,23 @@ impl Supervisor {
             if !state.is_running() {
                 continue;
             }
-            let alive = self
-                .children
-                .get(&state.component_id)
-                .map(|child| self.platform.is_alive(child))
-                .unwrap_or(false);
+            let alive = if state.component_id == ZAPRET {
+                // A helper-started engine is owned by `zapret-zen-privileged`,
+                // so there is no ChildHandle here; trust its recorded pid.
+                match self.privileged_pid {
+                    Some(pid) => pid_alive(pid),
+                    None => self
+                        .children
+                        .get(&state.component_id)
+                        .map(|child| self.platform.is_alive(child))
+                        .unwrap_or(false),
+                }
+            } else {
+                self.children
+                    .get(&state.component_id)
+                    .map(|child| self.platform.is_alive(child))
+                    .unwrap_or(false)
+            };
             if !alive {
                 state.status = STATUS_STOPPED.into();
                 state.pid = None;
@@ -3256,6 +3268,16 @@ fn tg_proxy_log_hint(paths: &[PathBuf]) -> String {
 
 /// Names to probe for the Rust proxy binary, with the platform executable
 /// suffix when needed.
+#[cfg(target_os = "linux")]
+fn pid_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pid_alive(_pid: u32) -> bool {
+    false
+}
+
 fn tg_proxy_binary_names(windows: bool) -> Vec<String> {
     if windows {
         vec![
@@ -3525,6 +3547,22 @@ mod tests {
         )
         .unwrap();
         std::fs::write(base.join("bin").join(WINWS2_IMAGE), b"").unwrap();
+    }
+
+    #[test]
+    fn privileged_engine_state_does_not_need_a_child_handle() {
+        let (mut supervisor, _fake) = supervisor("privileged-state");
+        supervisor.privileged_pid = Some(std::process::id());
+        supervisor.states.insert(
+            ZAPRET.to_string(),
+            ComponentState::running(ZAPRET, std::process::id()),
+        );
+        assert_eq!(supervisor.state(ZAPRET).status, STATUS_RUNNING);
+
+        supervisor.privileged_pid = Some(u32::MAX - 1);
+        let state = supervisor.state(ZAPRET);
+        assert_eq!(state.status, STATUS_STOPPED);
+        assert!(state.pid.is_none());
     }
 
     fn supervisor(tag: &str) -> (Supervisor, FakePlatform) {
