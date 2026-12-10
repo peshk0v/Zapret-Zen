@@ -3549,6 +3549,7 @@ mod tests {
         std::fs::write(base.join("bin").join(WINWS2_IMAGE), b"").unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn privileged_engine_state_does_not_need_a_child_handle() {
         let (mut supervisor, _fake) = supervisor("privileged-state");
