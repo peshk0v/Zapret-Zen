@@ -131,7 +131,7 @@
 | Инструмент | Автор / Проект |
 | --- | --- |
 | **zapret-discord-youtube** 2.0.0 (ядро `winws2`) | [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) |
-| **tg-ws-proxy** | [Flowseal](https://github.com/Flowseal/tg-ws-proxy) |
+| **tg-ws-proxy-rs** (tg-ws-proxy) | [Flowseal](https://github.com/Flowseal/tg-ws-proxy), Rust-порт — [valnesfjord](https://github.com/valnesfjord/tg-ws-proxy-rs) |
 | **zapret ecosystem** | [bol-van](https://github.com/bol-van/zapret-win-bundle) |
 | **NetZapret** 1.8.0 (пресеты стратегий, Lua, списки) | [RixyPow](https://github.com/RixyPow/netzapret) |
 
