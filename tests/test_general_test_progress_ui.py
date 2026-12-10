@@ -89,7 +89,7 @@ class GeneralTestProgressTests(unittest.TestCase):
             }
         )
         self.assertEqual(harness._general_test_status_label.text(), "Universal V11.bat")
-        self.assertEqual(harness._general_test_progress_bar.value(), 40)
+        self.assertEqual(harness._general_test_progress_bar.value(), 20)
         self.assertEqual(harness._general_test_counter_label.text(), "2 конфигурация из 5")
 
     def test_target_progress_is_still_shown_for_a_single_configuration(self) -> None:

@@ -16468,7 +16468,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             config_index = int(payload.get("config_index", 1) or 1)
             config_total = int(payload.get("config_total", 1) or 1)
             name = str(payload.get("config_name", "") or "")
-            current = config_index
+            current = max(0, config_index - 1)
             total = config_total
         elif isinstance(payload, dict):
             current = int(payload.get("target_current", payload.get("current", 0)) or 0)
