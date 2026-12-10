@@ -43,6 +43,7 @@ REBUILD_RUST=0
 UPDATE_COMPONENTS=0
 CHECK_ONLY=0
 ZAPRET2_REF="${ZAPRET2_REF:-master}"
+ZAPRET2_BOOTSTRAP_REF="${ZAPRET2_BOOTSTRAP_REF:-v1.0.8}"
 APP_ARGS=()
 
 if [[ -t 1 ]]; then
@@ -181,6 +182,44 @@ export_runtime_env() {
   export ZEN_INSTALL_ROOT="$ROOT"
 }
 
+copy_strategy_blobs() {
+  local src="$ROOT/runtime/zapret-discord-youtube/bin"
+  local dst="$ROOT/runtime/zapret2-linux/bin"
+  [[ -d "$src" ]] || return 0
+  mkdir -p "$dst"
+  local copied=0 blob
+  for blob in "$src"/*.bin; do
+    [[ -f "$blob" ]] || continue
+    if [[ ! -f "$dst/$(basename "$blob")" ]]; then
+      cp -f "$blob" "$dst/"
+      copied=$((copied + 1))
+    fi
+  done
+  if [[ "$copied" -gt 0 ]]; then
+    chmod 0644 "$dst"/*.bin 2>/dev/null || true
+    say_ok "copied $copied strategy blob(s) into runtime/zapret2-linux/bin"
+  fi
+}
+
+ensure_runtime_assets() {
+  local pack="$ROOT/runtime/zapret2-linux"
+  if [[ ! -x "$pack/bin/nfqws2" ]]; then
+    say_step "Building the zapret2 engine (nfqws2, $ZAPRET2_BOOTSTRAP_REF)"
+    if ! ZAPRET2_REF="$ZAPRET2_BOOTSTRAP_REF" bash "$ROOT/scripts/build_nfqws2.sh"; then
+      say_fail "nfqws2 build failed; install build-essential and retry"
+      return 1
+    fi
+  fi
+  copy_strategy_blobs
+  if [[ ! -x "$ROOT/runtime/tg-ws-proxy-rs" ]]; then
+    say_step "Fetching tg-ws-proxy-rs (developer runtime)"
+    if ! "$VENV_PY" -m zapret_zen.dev_components --tg; then
+      say_warn "tg-ws-proxy-rs is missing; the TG proxy component will not start"
+    fi
+  fi
+  return 0
+}
+
 run_components() {
   say_step "Updating runtime components (developer mode)"
   ensure_venv
@@ -243,6 +282,7 @@ main() {
   fi
   build_rust "$REBUILD_RUST"
   export_runtime_env
+  ensure_runtime_assets || exit 1
   if [[ "$CHECK_ONLY" == 1 ]]; then
     check_all
     exit 0
