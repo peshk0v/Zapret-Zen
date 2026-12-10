@@ -94,9 +94,9 @@ fn probe_one(
             None,
         );
     }
-    // Smart auto-select passes `measure`; it needs coverage and latency, not a
-    // transport diagnosis, and a single request per URL keeps the full
-    // strategy scan short.
+    // Coverage scans (smart auto-select and the configuration batch) pass
+    // `measure`; they need a verdict and latency, not a transport diagnosis,
+    // and a single request per URL keeps the multi-strategy runs short.
     let (status, latency) = if measure {
         probe::check_target_fast(runner, target, tools.curl.as_deref(), tools.ping.as_deref())
     } else {
@@ -519,29 +519,17 @@ impl Supervisor {
                         .to_string(),
                 },
             );
-            let outcome = {
-                let mut progress = |current: usize, total: usize, name: String| {
-                    emit(
-                        &mut events,
-                        DiagnosticEvent::Progress {
-                            current,
-                            total,
-                            name,
-                        },
-                    );
-                };
-                self.run_batch_connectivity_check(
-                    &general_id,
-                    Modes {
-                        ipset: &ipset_mode,
-                        game: &game_mode,
-                    },
-                    &targets,
-                    stop,
-                    Some(&mut progress),
-                    false,
-                )
-            };
+            let outcome = self.run_batch_connectivity_check(
+                &general_id,
+                Modes {
+                    ipset: &ipset_mode,
+                    game: &game_mode,
+                },
+                &targets,
+                stop,
+                None,
+                true,
+            );
             let outcome = match outcome {
                 Ok(outcome) => outcome,
                 Err(error) => {
@@ -1184,6 +1172,14 @@ mod tests {
         assert_eq!(payload["results"][0]["total_targets"], 3);
         assert_eq!(payload["results"][0]["status"], "ok");
         assert!(events.iter().any(|event| event["kind"] == "general_result"));
+        let progress: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["kind"] == "progress")
+            .collect();
+        assert_eq!(progress.len(), 1);
+        let name = progress[0]["name"].as_str().unwrap_or_default();
+        assert!(!name.contains("a.example"));
+        assert!(!name.contains("8.8.8.8"));
         assert!(!supervisor.state(ZAPRET).is_running());
     }
 

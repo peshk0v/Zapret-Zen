@@ -11216,11 +11216,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     )
                 self._ui_signals.general_test_progress.emit(
                     {
-                        "target_current": int(payload.get("current", 0) or 0),
-                        "target_total": int(payload.get("total", 0) or 0),
-                        "target_name": str(payload.get("name", "") or ""),
+                        "config_only": True,
                         "config_index": int(payload.get("current", 0) or 0),
                         "config_total": int(payload.get("total", 0) or 0),
+                        "config_name": str(payload.get("name", "") or ""),
                     }
                 )
         if action == "run_smart_autoselect" and isinstance(payload, dict):
@@ -16464,7 +16463,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
 
     def _on_general_test_progress(self, payload: object) -> None:
-        if isinstance(payload, dict):
+        config_only = isinstance(payload, dict) and bool(payload.get("config_only"))
+        if config_only:
+            config_index = int(payload.get("config_index", 1) or 1)
+            config_total = int(payload.get("config_total", 1) or 1)
+            name = str(payload.get("config_name", "") or "")
+            current = config_index
+            total = config_total
+        elif isinstance(payload, dict):
             current = int(payload.get("target_current", payload.get("current", 0)) or 0)
             total = int(payload.get("target_total", payload.get("total", 0)) or 0)
             name = str(payload.get("target_name", payload.get("name", "")) or "")
@@ -16489,12 +16495,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._general_test_counter_label.show()
         self._set_windows_taskbar_progress(progress_value)
         if self._general_test_status_label is not None:
-            self._general_test_status_label.setText(
-                self._t(
-                    f"Проверяется: {name}" if name else "Проверяется текущая конфигурация...",
-                    f"Checking: {name}" if name else "Checking current configuration...",
+            if config_only:
+                self._general_test_status_label.setText(
+                    name or self._t("Проверяется конфигурация...", "Checking configuration...")
                 )
-            )
+            else:
+                self._general_test_status_label.setText(
+                    self._t(
+                        f"Проверяется: {name}" if name else "Проверяется текущая конфигурация...",
+                        f"Checking: {name}" if name else "Checking current configuration...",
+                    )
+                )
         self._update_general_test_eta()
 
     def _update_general_test_eta(self) -> None:
