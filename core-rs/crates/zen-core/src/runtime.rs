@@ -342,6 +342,19 @@ pub fn get_zapret_bundles_for_pack(
             overlays_runtime: true,
         });
     }
+    // Linux ships the ported NetZapret strategy pack as a built-in bundle, so
+    // its generals are selectable without installing a mod.
+    if runtime_pack == crate::paths::LINUX_RUNTIME_PACK {
+        let builtin = paths.strategies_dir().join("netzapret-linux");
+        if builtin.is_dir() && !bundles.iter().any(|bundle| bundle.id == "netzapret") {
+            bundles.push(BundleLayer {
+                id: "netzapret".into(),
+                title: "NetZapret".into(),
+                path: builtin,
+                overlays_runtime: true,
+            });
+        }
+    }
     if base.exists() {
         bundles.push(BundleLayer {
             id: "base".into(),
@@ -818,6 +831,23 @@ mod tests {
         assert!(is_ignored_name("module.PYO"));
         assert!(!is_ignored_name("general.bat"));
         assert!(!is_ignored_name("list-general.txt"));
+    }
+
+    #[test]
+    fn linux_includes_the_builtin_netzapret_bundle() {
+        let root = std::env::temp_dir().join(format!("zen-netza-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("strategies").join("netzapret-linux")).unwrap();
+        let paths = AppPaths::portable(&root);
+        let linux = get_zapret_bundles_for_pack(&paths, crate::paths::LINUX_RUNTIME_PACK, true);
+        assert!(
+            linux
+                .iter()
+                .any(|bundle| bundle.id == "netzapret" && bundle.overlays_runtime)
+        );
+        let windows = get_zapret_bundles_for_pack(&paths, crate::paths::WINDOWS_RUNTIME_PACK, true);
+        assert!(!windows.iter().any(|bundle| bundle.id == "netzapret"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
