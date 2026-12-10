@@ -244,6 +244,21 @@ class LocateBinaryTests(unittest.TestCase):
                 if original is not None:
                     os.environ["ZAPRET_ZEN_CORE_SIDECAR"] = original
 
+    def test_source_checkout_uses_the_repo_data_root(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src" / "zapret_zen").mkdir(parents=True)
+            with mock.patch(
+                "zapret_zen.runtime_env.is_packaged_runtime", return_value=False
+            ):
+                self.assertTrue(is_portable_install(root))
+            with mock.patch(
+                "zapret_zen.runtime_env.is_packaged_runtime", return_value=True
+            ):
+                self.assertFalse(is_portable_install(root))
+
     def test_portable_flag_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -25,6 +25,7 @@ use zen_core::components::{
 use zen_core::dialect::{self, Dialect, DialectOptions};
 use zen_core::jsonio::{python_str, python_truthy, read_json_value};
 use zen_core::paths::AppPaths;
+#[cfg(target_os = "linux")]
 use zen_core::ports;
 use zen_core::qnum::{self, QnumAllocator};
 use zen_core::routing;
@@ -119,7 +120,56 @@ pub struct Supervisor {
     probe_runner: Arc<dyn ProbeRunner>,
     probe_tools: Option<ProbeTools>,
     ws_session_mode: Option<String>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     privileged_pid: Option<u32>,
+}
+
+#[cfg(target_os = "linux")]
+fn detect_host_install_method(
+    install_root: &Path,
+    executable: &Path,
+    env_format: &str,
+    env_aur: bool,
+) -> zen_core::install::InstallMethod {
+    zen_platform::linux::install::detect_install_method(
+        install_root,
+        executable,
+        env_format,
+        env_aur,
+    )
+}
+
+/// Non-Linux builds classify a requested Linux root from the environment only;
+/// the running platform is never `linux` there, so this is a test hook.
+#[cfg(not(target_os = "linux"))]
+fn detect_host_install_method(
+    _install_root: &Path,
+    _executable: &Path,
+    env_format: &str,
+    env_aur: bool,
+) -> zen_core::install::InstallMethod {
+    use zen_core::install::InstallMethod;
+    if env_aur {
+        return InstallMethod::LinuxAur;
+    }
+    InstallMethod::parse(env_format)
+        .filter(|method| method.is_linux())
+        .unwrap_or(InstallMethod::LinuxTarGz)
+}
+
+fn host_target_arch() -> zen_core::install::TargetArch {
+    zen_core::install::TargetArch::parse(std::env::consts::ARCH)
+        .unwrap_or(zen_core::install::TargetArch::X86_64)
+}
+
+#[cfg(target_os = "linux")]
+fn host_aur_package(install_root: &Path) -> String {
+    zen_platform::linux::install::aur_package_name(install_root).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_aur_package(_install_root: &Path) -> String {
+    std::env::var("ZAPRET_ZEN_AUR_PACKAGE").unwrap_or_default()
 }
 
 impl Supervisor {
@@ -197,11 +247,23 @@ impl Supervisor {
             if !state.is_running() {
                 continue;
             }
-            let alive = self
-                .children
-                .get(&state.component_id)
-                .map(|child| self.platform.is_alive(child))
-                .unwrap_or(false);
+            let alive = if state.component_id == ZAPRET {
+                // A helper-started engine is owned by `zapret-zen-privileged`,
+                // so there is no ChildHandle here; trust its recorded pid.
+                match self.privileged_pid {
+                    Some(pid) => pid_alive(pid),
+                    None => self
+                        .children
+                        .get(&state.component_id)
+                        .map(|child| self.platform.is_alive(child))
+                        .unwrap_or(false),
+                }
+            } else {
+                self.children
+                    .get(&state.component_id)
+                    .map(|child| self.platform.is_alive(child))
+                    .unwrap_or(false)
+            };
             if !alive {
                 state.status = STATUS_STOPPED.into();
                 state.pid = None;
@@ -514,6 +576,85 @@ impl Supervisor {
             }
         }
         Value::Object(updates)
+    }
+
+    /// `UpdatesManager` installation context (`app_update_context`).
+    ///
+    /// Mirrors `detect_install_context`: the method comes from the package
+    /// markers/owner databases, elevation from `pkexec` and the current UID,
+    /// and writability from a short create/delete probe.
+    /// Package classification used by both the update context and the check.
+    pub fn host_install_method(&self) -> zen_core::install::InstallMethod {
+        use zen_core::install::InstallMethod;
+        if self.platform.name() != "linux" {
+            return InstallMethod::Windows;
+        }
+        let install_root = &self.paths.install_root;
+        let executable =
+            std::env::current_exe().unwrap_or_else(|_| install_root.join("zapret-zen"));
+        let env_format = std::env::var("ZAPRET_ZEN_PACKAGE_FORMAT").unwrap_or_default();
+        let env_aur = matches!(
+            std::env::var("ZAPRET_ZEN_AUR_INSTALL")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "1" | "true" | "yes" | "on"
+        );
+        detect_host_install_method(install_root, &executable, &env_format, env_aur)
+    }
+
+    pub fn app_update_context(&self) -> Value {
+        use zen_core::install::{self, InstallMethod};
+
+        let platform = self.platform.name();
+        let install_root = self.paths.install_root.clone();
+        let executable =
+            std::env::current_exe().unwrap_or_else(|_| install_root.join("zapret-zen"));
+        let method = self.host_install_method();
+        let aur_package = if method == InstallMethod::LinuxAur {
+            host_aur_package(&install_root)
+        } else {
+            String::new()
+        };
+        let elevation_tool = zen_platform::probe::find_program("pkexec")
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let is_elevated = self.platform.is_elevated();
+        let install_root_writable = zen_platform::probe::dir_is_writable(&install_root)
+            && install_root
+                .parent()
+                .is_none_or(zen_platform::probe::dir_is_writable);
+        let reason = if method == InstallMethod::LinuxAur {
+            format!(
+                "Zapret-Zen is installed from the AUR ({}) and is upgraded by the system package manager. Run `yay -Syu` or `paru -Syu`.",
+                if aur_package.is_empty() {
+                    "AUR package"
+                } else {
+                    aur_package.as_str()
+                }
+            )
+        } else if matches!(method, InstallMethod::LinuxDeb | InstallMethod::LinuxRpm)
+            && elevation_tool.is_empty()
+            && !is_elevated
+        {
+            "Installing the downloaded package requires polkit (`pkexec`), which was not found. Install polkit or update through the system package manager.".to_string()
+        } else {
+            String::new()
+        };
+        let arch = host_target_arch();
+        install::app_update_context(&install::UpdateContextInput {
+            method,
+            arch,
+            platform,
+            install_root: &install_root.to_string_lossy(),
+            executable: &executable.to_string_lossy(),
+            aur_package: &aur_package,
+            elevation_tool: &elevation_tool,
+            is_elevated,
+            install_root_writable,
+            reason: &reason,
+        })
     }
 
     /// Latest tg-ws-proxy release: `(tag, zipball_url)`.
@@ -1921,6 +2062,14 @@ impl Supervisor {
         if let Some(child) = self.children.remove(component_id) {
             self.platform.terminate(&child, DEFAULT_STOP_GRACE)?;
         }
+        if component_id == TG_WS_PROXY {
+            // A proxy left by a crashed instance still holds the listen port;
+            // Python always killed these images before/after a restart.
+            for name in tg_proxy_binary_names(self.platform.name() == "windows") {
+                let _ = self.platform.kill_image(&name);
+            }
+            let _ = self.platform.kill_image("TgWsProxy_windows.exe");
+        }
         let state = ComponentState::stopped(component_id);
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
@@ -2361,6 +2510,7 @@ impl Supervisor {
         };
         let use_privileged = dialect == Dialect::Linux && !self.platform.is_elevated();
         let engine_pid: u32;
+        #[cfg_attr(not(target_os = "linux"), allow(unused_assignments))]
         let mut handle: Option<ChildHandle> = None;
         if use_privileged {
             #[cfg(target_os = "linux")]
@@ -2691,6 +2841,12 @@ impl Supervisor {
 
     /// Linux readiness for a helper-started engine: the daemon must still own a
     /// live pid and report the NFQUEUE as bound.
+    /// Non-Linux hosts never start the privileged helper.
+    #[cfg(not(target_os = "linux"))]
+    fn wait_privileged_ready(&self, _qnum: u16) -> bool {
+        false
+    }
+
     #[cfg(target_os = "linux")]
     fn wait_privileged_ready(&self, qnum: u16) -> bool {
         for _ in 0..LINUX_READY_ATTEMPTS {
@@ -3112,6 +3268,16 @@ fn tg_proxy_log_hint(paths: &[PathBuf]) -> String {
 
 /// Names to probe for the Rust proxy binary, with the platform executable
 /// suffix when needed.
+#[cfg(target_os = "linux")]
+fn pid_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pid_alive(_pid: u32) -> bool {
+    false
+}
+
 fn tg_proxy_binary_names(windows: bool) -> Vec<String> {
     if windows {
         vec![
@@ -3383,6 +3549,23 @@ mod tests {
         std::fs::write(base.join("bin").join(WINWS2_IMAGE), b"").unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn privileged_engine_state_does_not_need_a_child_handle() {
+        let (mut supervisor, _fake) = supervisor("privileged-state");
+        supervisor.privileged_pid = Some(std::process::id());
+        supervisor.states.insert(
+            ZAPRET.to_string(),
+            ComponentState::running(ZAPRET, std::process::id()),
+        );
+        assert_eq!(supervisor.state(ZAPRET).status, STATUS_RUNNING);
+
+        supervisor.privileged_pid = Some(u32::MAX - 1);
+        let state = supervisor.state(ZAPRET);
+        assert_eq!(state.status, STATUS_STOPPED);
+        assert!(state.pid.is_none());
+    }
+
     fn supervisor(tag: &str) -> (Supervisor, FakePlatform) {
         let paths = temp_paths(tag);
         write_components(&paths);
@@ -3414,6 +3597,23 @@ mod tests {
         let supervisor =
             Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
         (supervisor, fake)
+    }
+
+    #[test]
+    fn app_update_context_reports_the_windows_install() {
+        let (supervisor, _) = supervisor("ctx-windows");
+        let context = supervisor.app_update_context();
+        assert_eq!(context["method"], "windows");
+        assert_eq!(context["managed_by_package_manager"], false);
+        assert_eq!(context["self_update_allowed"], true);
+        assert_eq!(context["supports_silent_staging"], true);
+        assert_eq!(context["requires_elevation"], false);
+        let expected_arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        assert_eq!(context["target_arch"], expected_arch);
     }
 
     fn queue_log_on_spawn(fake: &FakePlatform, supervisor: &Supervisor) {

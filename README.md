@@ -105,6 +105,25 @@
   <img src="https://img.shields.io/badge/Открыть_Wiki-Zapret--Zen-2ea44f?style=for-the-badge&logo=github" alt="GitHub Wiki" />
 </a>
 
+### Запуск из исходников (Linux)
+
+```bash
+./dev_run.sh          # меню: запуск, зависимости, пересборка Rust, компоненты
+./dev_run.sh --auto   # сразу собрать Rust и запустить приложение
+./dev_run.sh --check  # проверить окружение и ядро
+```
+
+Обновления runtime-компонентов (zapret, tg-ws-proxy) намеренно убраны из
+приложения: они часто ломают совместимость и требуют правок. Для разработчика
+они доступны отдельно:
+
+```bash
+./dev_run.sh --update-components
+# или точечно
+.venv/bin/python -m zapret_zen.dev_components --zapret --ref master
+.venv/bin/python -m zapret_zen.dev_components --tg
+```
+
 ---
 
 ## 🧲 Используемые компоненты
@@ -112,7 +131,7 @@
 | Инструмент | Автор / Проект |
 | --- | --- |
 | **zapret-discord-youtube** 2.0.0 (ядро `winws2`) | [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) |
-| **tg-ws-proxy** | [Flowseal](https://github.com/Flowseal/tg-ws-proxy) |
+| **tg-ws-proxy-rs** (tg-ws-proxy) | [Flowseal](https://github.com/Flowseal/tg-ws-proxy), Rust-порт — [valnesfjord](https://github.com/valnesfjord/tg-ws-proxy-rs) |
 | **zapret ecosystem** | [bol-van](https://github.com/bol-van/zapret-win-bundle) |
 | **NetZapret** 1.8.0 (пресеты стратегий, Lua, списки) | [RixyPow](https://github.com/RixyPow/netzapret) |
 

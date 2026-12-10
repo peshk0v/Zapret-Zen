@@ -37,6 +37,23 @@ fn reconfigure<T>(
     Ok(value)
 }
 
+fn staging_supported(supervisor: &Supervisor) -> bool {
+    supervisor
+        .app_update_context()
+        .get("supports_silent_staging")
+        .is_some_and(zen_core::jsonio::python_truthy)
+}
+
+#[cfg(target_os = "linux")]
+fn running_as_root() -> bool {
+    zen_platform::linux::privileges::current().is_root()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn running_as_root() -> bool {
+    false
+}
+
 fn snapshot_with_mods(supervisor: &Supervisor) -> Value {
     let mut snapshot = supervisor.snapshot();
     if let Some(mods) = supervisor.mods_payload().as_object() {
@@ -526,11 +543,10 @@ impl Registry {
         });
         handlers.insert("start_component", |supervisor, payload, progress| {
             let component_id = component_id(&payload)?;
-            if component_id == zen_core::components::ZAPRET {
-                if supervisor.state(&component_id).is_running() {
-                    progress(json!({"zapret_restart": true}));
-                }
-                supervisor.set_zapret_enabled(true)?;
+            if component_id == zen_core::components::ZAPRET
+                && supervisor.state(&component_id).is_running()
+            {
+                progress(json!({"zapret_restart": true}));
             }
             let state = supervisor.start(&component_id)?;
             let mut snapshot = supervisor.snapshot();
@@ -541,9 +557,6 @@ impl Registry {
         handlers.insert("stop_component", |supervisor, payload, _| {
             let component_id = component_id(&payload)?;
             let state = supervisor.stop(&component_id)?;
-            if component_id == zen_core::components::ZAPRET {
-                supervisor.set_zapret_enabled(false)?;
-            }
             let mut snapshot = supervisor.snapshot();
             snapshot["state"] =
                 serde_json::to_value(state).map_err(|error| ActionError::new(error.to_string()))?;
@@ -1150,31 +1163,42 @@ impl Registry {
                 supervisor.files_payload(mode_index, &collection_id, &file_filter)?;
             Ok(json!({"files_payload": files_payload}))
         });
-        handlers.insert("update_zapret_runtime", |supervisor, _, progress| {
-            if supervisor.state(zen_core::components::ZAPRET).is_running() {
-                progress(json!({"zapret_restart": true}));
-            }
-            let mut result = supervisor.update_zapret_runtime()?;
-            let snapshot = supervisor.snapshot();
-            if let (Some(result), Some(snapshot)) = (result.as_object_mut(), snapshot.as_object()) {
-                for (key, value) in snapshot {
-                    result.insert(key.clone(), value.clone());
-                }
-            }
-            Ok(result)
+        handlers.insert("refresh_update_mirrors", |supervisor, _, _| {
+            Ok(crate::app_update::refresh_update_mirrors(&supervisor.paths))
         });
-        handlers.insert("update_tg_ws_proxy_runtime", |supervisor, _, _| {
-            let mut result = supervisor.update_tg_ws_proxy_runtime()?;
-            let snapshot = supervisor.snapshot();
-            if let (Some(result), Some(snapshot)) = (result.as_object_mut(), snapshot.as_object()) {
-                for (key, value) in snapshot {
-                    result.insert(key.clone(), value.clone());
-                }
-            }
-            Ok(result)
+        handlers.insert("app_update_context", |supervisor, _, _| {
+            Ok(supervisor.app_update_context())
         });
-        handlers.insert("check_component_updates", |supervisor, _, _| {
-            Ok(json!({"updates": supervisor.check_component_updates()}))
+        handlers.insert("check_app_update", |supervisor, payload, progress| {
+            let current_version = payload
+                .get("current_version")
+                .map(zen_core::jsonio::python_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| zen_core::CORE_VERSION.to_string());
+            let update_branch = payload
+                .get("update_branch")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            let force = payload
+                .get("force")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let arch = zen_core::install::TargetArch::parse(std::env::consts::ARCH)
+                .unwrap_or(zen_core::install::TargetArch::X86_64);
+            let request = crate::app_update::CheckRequest {
+                current_version: &current_version,
+                update_branch: &update_branch,
+                force,
+                method: supervisor.host_install_method(),
+                arch,
+            };
+            let mut emit = |stage: &str, detail: &str| {
+                progress(json!({"stage": stage, "detail": detail}));
+            };
+            Ok(crate::app_update::check_app_update(
+                &supervisor.paths,
+                &request,
+                &mut emit,
+            ))
         });
         handlers.insert("run_tg_proxy_tuning", |supervisor, payload, progress| {
             let mode = payload
@@ -1216,6 +1240,208 @@ impl Registry {
                 .settings
                 .update(|settings| settings.tg_proxy_tuning_done = done)?;
             Ok(supervisor.snapshot())
+        });
+        handlers.insert("prepare_app_update", |supervisor, payload, progress| {
+            let release = payload.get("release").cloned().unwrap_or(payload);
+            let method = supervisor.host_install_method();
+            let arch = zen_core::install::TargetArch::parse(std::env::consts::ARCH)
+                .unwrap_or(zen_core::install::TargetArch::X86_64);
+            let mut emit = |stage: &str, detail: &str| {
+                progress(json!({"stage": stage, "detail": detail}));
+            };
+            crate::app_update::prepare_app_update(
+                &supervisor.paths,
+                &release,
+                method,
+                arch,
+                &mut emit,
+            )
+            .map_err(ActionError::new)
+        });
+        handlers.insert("prepare_local_update", |supervisor, payload, _| {
+            let path = payload
+                .get("path")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            let method = supervisor.host_install_method();
+            crate::app_update::prepare_local_update(std::path::Path::new(&path), method)
+                .map_err(ActionError::new)
+        });
+        handlers.insert("stage_prepared_update", |supervisor, payload, _| {
+            if !staging_supported(supervisor) {
+                return Err(ActionError::new(
+                    "Background update staging is only supported for the Windows portable build.",
+                ));
+            }
+            let prepared = payload
+                .get("prepared")
+                .cloned()
+                .unwrap_or_else(|| payload.clone());
+            crate::app_update::stage_prepared_update(&supervisor.paths, &prepared)
+                .map_err(ActionError::new)
+        });
+        handlers.insert("staged_update_info", |supervisor, _, _| {
+            if !staging_supported(supervisor) {
+                crate::app_update::discard_staged_update(&supervisor.paths);
+                return Ok(Value::Null);
+            }
+            Ok(crate::app_update::staged_update_info(&supervisor.paths).unwrap_or(Value::Null))
+        });
+        handlers.insert("consume_staged_update", |supervisor, _, _| {
+            if !staging_supported(supervisor) {
+                crate::app_update::discard_staged_update(&supervisor.paths);
+                return Ok(Value::Null);
+            }
+            Ok(crate::app_update::consume_staged_update(&supervisor.paths).unwrap_or(Value::Null))
+        });
+        handlers.insert("discard_staged_update", |supervisor, _, _| {
+            crate::app_update::discard_staged_update(&supervisor.paths);
+            Ok(json!({}))
+        });
+        handlers.insert("launch_app_update", |supervisor, payload, _| {
+            let prepared = payload
+                .get("prepared")
+                .cloned()
+                .unwrap_or_else(|| payload.clone());
+            let context = supervisor.app_update_context();
+            let requires = context
+                .get("requires_elevation")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let elevated = requires && !running_as_root();
+            let parent_pid = payload
+                .get("parent_pid")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            let launch_exe = payload
+                .get("launch_exe")
+                .map(zen_core::jsonio::python_str)
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    context
+                        .get("executable")
+                        .map(zen_core::jsonio::python_str)
+                        .filter(|value| !value.trim().is_empty())
+                })
+                .unwrap_or_default();
+            crate::app_update::launch_app_update(
+                &supervisor.paths,
+                &prepared,
+                parent_pid,
+                std::path::Path::new(&launch_exe),
+                elevated,
+            )
+            .map_err(ActionError::new)
+        });
+        handlers.insert("record_installed_build_stamp", |supervisor, payload, _| {
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            crate::app_update::record_installed_build_stamp(&supervisor.paths, packaged);
+            Ok(json!({}))
+        });
+        handlers.insert("evaluate_startup_update_state", |supervisor, payload, _| {
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let parent_pid = payload
+                .get("parent_pid")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            Ok(Value::String(
+                crate::app_update::evaluate_startup_update_state(
+                    &supervisor.paths,
+                    packaged,
+                    parent_pid,
+                )
+                .to_string(),
+            ))
+        });
+        handlers.insert("confirm_launch_healthy", |supervisor, _, _| {
+            crate::app_update::confirm_launch_healthy(&supervisor.paths);
+            Ok(json!({}))
+        });
+        handlers.insert("start_manual_rollback", |supervisor, payload, _| {
+            let backup_id = payload
+                .get("backup_id")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let parent_pid = payload
+                .get("parent_pid")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            Ok(json!(crate::app_update::start_manual_rollback(
+                &supervisor.paths,
+                &backup_id,
+                packaged,
+                parent_pid,
+            )))
+        });
+        handlers.insert("create_update_backup", |supervisor, payload, _| {
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            let version_from = payload
+                .get("version_from")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            Ok(crate::update_backups::create_update_backup(
+                &supervisor.paths,
+                packaged,
+                &version_from,
+                crate::app_update::now_epoch(),
+            )
+            .unwrap_or(Value::Null))
+        });
+        handlers.insert("list_update_backups", |supervisor, _, _| {
+            Ok(Value::Array(crate::update_backups::list_update_backups(
+                &supervisor.paths,
+            )))
+        });
+        handlers.insert("get_update_backup", |supervisor, payload, _| {
+            let backup_id = payload
+                .get("backup_id")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            Ok(
+                crate::update_backups::get_backup(&supervisor.paths, &backup_id)
+                    .unwrap_or(Value::Null),
+            )
+        });
+        handlers.insert("prune_update_backups", |supervisor, payload, _| {
+            let keep = payload
+                .get("keep_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
+            Ok(json!({
+                "removed": crate::update_backups::prune(&supervisor.paths, keep),
+            }))
+        });
+        handlers.insert("estimate_update_backups_size", |supervisor, payload, _| {
+            let keep = payload
+                .get("keep_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
+            Ok(json!(crate::update_backups::estimate_total_size(
+                &supervisor.paths,
+                keep
+            )))
+        });
+        handlers.insert("restore_update_backup", |supervisor, payload, _| {
+            let backup_id = payload
+                .get("backup_id")
+                .map(zen_core::jsonio::python_str)
+                .unwrap_or_default();
+            let packaged = payload
+                .get("packaged")
+                .is_some_and(zen_core::jsonio::python_truthy);
+            Ok(json!(crate::update_backups::restore_update_backup(
+                &supervisor.paths,
+                packaged,
+                &backup_id,
+            )))
         });
         handlers.insert("list_components", |supervisor, _, _| {
             Ok(json!({

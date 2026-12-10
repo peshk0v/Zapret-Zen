@@ -41,7 +41,7 @@ impl Supervisor {
 
     fn relative_path(&self, path: &Path) -> String {
         path.strip_prefix(&self.paths.install_root)
-            .map(|relative| relative.to_string_lossy().into_owned())
+            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| path.to_string_lossy().into_owned())
     }
 

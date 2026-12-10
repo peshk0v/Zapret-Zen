@@ -5,6 +5,7 @@
 //! without touching `main_window.py`.
 
 pub mod actions;
+pub mod app_update;
 pub mod diagnostics;
 pub mod files;
 pub mod mod_install;
@@ -14,6 +15,8 @@ pub mod privileged;
 pub mod protocol;
 pub mod supervisor;
 pub mod tg_tuning;
+pub mod update_backups;
+pub mod win_update;
 
 #[cfg(test)]
 pub(crate) mod testing;

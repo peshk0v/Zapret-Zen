@@ -36,8 +36,25 @@ impl HttpClient {
     }
 
     fn run(&self, url: &str, output: Option<&Path>) -> Result<String> {
+        self.run_with(url, output, 20, 180, None)
+    }
+
+    fn run_with(
+        &self,
+        url: &str,
+        output: Option<&Path>,
+        connect_secs: u64,
+        max_secs: u64,
+        max_bytes: Option<usize>,
+    ) -> Result<String> {
         let mut command = Command::new(&self.curl);
-        command.args(curl_args(url, output));
+        command.args(curl_args_with(
+            url,
+            output,
+            connect_secs,
+            max_secs,
+            max_bytes,
+        ));
         let output = command.output()?;
         if !output.status.success() {
             return Err(PlatformError::CommandFailed {
@@ -46,12 +63,34 @@ impl HttpClient {
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             });
         }
+        if let Some(limit) = max_bytes {
+            if output.stdout.len() > limit {
+                return Err(PlatformError::Other(format!(
+                    "response from {url} exceeds {limit} bytes"
+                )));
+            }
+        }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// Fetch a UTF-8 body (GitHub JSON, small text files).
     pub fn get_text(&self, url: &str) -> Result<String> {
         self.run(url, None)
+    }
+
+    /// Fetch a small UTF-8 body with explicit timeouts and a size cap.
+    ///
+    /// Used by the background mirror-registry refresh: short timeouts keep a
+    /// blocked mirror from lingering, and the cap rejects a hostile response
+    /// before it is parsed.
+    pub fn get_text_limited(
+        &self,
+        url: &str,
+        connect_secs: u64,
+        max_secs: u64,
+        max_bytes: usize,
+    ) -> Result<String> {
+        self.run_with(url, None, connect_secs, max_secs, Some(max_bytes))
     }
 
     /// Fetch and parse JSON.
@@ -74,12 +113,23 @@ impl HttpClient {
 /// Arguments passed to `curl`: fail on HTTP errors, follow redirects, bound the
 /// request and send the GitHub JSON accept header.
 pub fn curl_args(url: &str, output: Option<&Path>) -> Vec<String> {
+    curl_args_with(url, output, 20, 180, None)
+}
+
+/// [`curl_args`] with configurable timeouts and an optional body size cap.
+pub fn curl_args_with(
+    url: &str,
+    output: Option<&Path>,
+    connect_secs: u64,
+    max_secs: u64,
+    max_bytes: Option<usize>,
+) -> Vec<String> {
     let mut args = vec![
         "-fsSL".to_string(),
         "--connect-timeout".to_string(),
-        "20".to_string(),
+        connect_secs.to_string(),
         "--max-time".to_string(),
-        "180".to_string(),
+        max_secs.to_string(),
         "--retry".to_string(),
         "2".to_string(),
         "--retry-delay".to_string(),
@@ -89,6 +139,10 @@ pub fn curl_args(url: &str, output: Option<&Path>) -> Vec<String> {
         "-H".to_string(),
         "User-Agent: zapret-zen".to_string(),
     ];
+    if let Some(limit) = max_bytes {
+        args.push("--max-filesize".to_string());
+        args.push(limit.to_string());
+    }
     if let Some(output) = output {
         args.push("-o".to_string());
         args.push(output.to_string_lossy().into_owned());
@@ -107,6 +161,30 @@ mod tests {
         assert_eq!(args.last().unwrap(), "https://api.github.com/x?y=1");
         assert!(args.contains(&"-fsSL".to_string()));
         assert!(!args.contains(&"-o".to_string()));
+    }
+
+    #[test]
+    fn limited_requests_carry_timeouts_and_a_size_cap() {
+        let args = curl_args_with(
+            "https://x.example/update_mirrors.json",
+            None,
+            5,
+            9,
+            Some(1024),
+        );
+        let limit = args.iter().position(|arg| arg == "--max-filesize").unwrap();
+        assert_eq!(args[limit + 1], "1024");
+        let connect = args
+            .iter()
+            .position(|arg| arg == "--connect-timeout")
+            .unwrap();
+        assert_eq!(args[connect + 1], "5");
+        let total = args.iter().position(|arg| arg == "--max-time").unwrap();
+        assert_eq!(args[total + 1], "9");
+        assert_eq!(
+            args.last().unwrap(),
+            "https://x.example/update_mirrors.json"
+        );
     }
 
     #[test]

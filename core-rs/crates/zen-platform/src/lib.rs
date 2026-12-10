@@ -19,6 +19,7 @@ pub mod hosts;
 pub mod http;
 pub mod net;
 pub mod probe;
+pub mod process;
 pub mod traits;
 
 #[cfg(unix)]

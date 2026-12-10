@@ -40,6 +40,11 @@ GPL v2 можно получить по ссылке <https://www.gnu.org/licens
   `windivert.filter/`) распространяются под MIT, © 2026 RixyPow.
   Текст лицензии — [`MIT.txt`](MIT.txt); происхождение и список файлов —
   в [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+- **tg-ws-proxy-rs (`tg-ws-proxy`):** MIT, © Flowseal; Rust-порт —
+  <https://github.com/valnesfjord/tg-ws-proxy-rs>, upstream —
+  <https://github.com/Flowseal/tg-ws-proxy>. Текст лицензии —
+  [`MIT.txt`](MIT.txt); упоминание также в
+  [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ## Почему возникает «GPLv3 или GPLv2» для WinDivert
 

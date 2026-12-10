@@ -50,6 +50,7 @@ fn main() -> std::process::ExitCode {
         };
     }
 
+    let mirror_paths = paths.clone();
     let mut supervisor = match Supervisor::new(paths) {
         Ok(supervisor) => supervisor,
         Err(error) => {
@@ -57,6 +58,11 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(1);
         }
     };
+    // Refresh the dynamic mirror registry in the background so startup and the
+    // request loop are never blocked by a slow or blocked mirror host.
+    std::thread::spawn(move || {
+        let _ = zen_supervisor::app_update::refresh_update_mirrors(&mirror_paths);
+    });
     let registry = Registry::new();
 
     let stdin = std::io::stdin();

@@ -76,9 +76,28 @@ def find_binary(install_root: Path | str | None = None) -> Path | None:
 
 
 def is_portable_install(install_root: Path | str | None = None) -> bool:
-    """Portable-раскладка определяется флагом ``portable.flag`` в корне."""
+    """Portable layout: the marker, an explicit env flag, or a source checkout.
+
+    ``bootstrap`` keeps state inside the repository when the app is not frozen,
+    so the sidecar must use the same data root; otherwise the UI reads
+    ``<repo>/data`` while the Rust core reads ``~/.zapret-zen``.
+    """
     root = Path(install_root) if install_root is not None else default_install_root()
-    return (root / "portable.flag").is_file()
+    if (root / "portable.flag").is_file():
+        return True
+    if os.environ.get("ZAPRET_ZEN_PORTABLE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return True
+    try:
+        from zapret_zen.runtime_env import is_packaged_runtime
+
+        return not is_packaged_runtime() and (root / "src" / "zapret_zen").is_dir()
+    except Exception:  # noqa: BLE001 - never break sidecar discovery
+        return False
 
 
 class RustSidecarTransport:

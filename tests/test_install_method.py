@@ -4,7 +4,6 @@ import gzip
 import hashlib
 import io
 import sys
-import tarfile
 import tempfile
 import types
 import unittest
@@ -29,7 +28,7 @@ except Exception:  # PySide6 is optional for the service layer
     theme.ensure_theme_files = lambda *args, **kwargs: None
     sys.modules["zapret_zen.ui.theme"] = theme
 
-from zapret_zen.services import install_method, linux_install, updates
+from zapret_zen.services import core_bridge, install_method, updates
 from zapret_zen.services.install_method import (
     AUR_MARKER_NAME,
     DEB_MARKER_NAME,
@@ -226,36 +225,6 @@ class VersionOrderingTests(unittest.TestCase):
         self.assertLess(key("3.0b2"), key("3.0"))
 
 
-class TarArchiveTests(unittest.TestCase):
-    def _archive(self, root: Path, unsafe: bool = False) -> Path:
-        path = root / "update.tar.gz"
-        with tarfile.open(path, mode="w:gz") as archive:
-            data = b"#!/bin/sh\n"
-            info = tarfile.TarInfo("zapret-zen-3.0-linux-x86_64/zapret-zen")
-            info.size = len(data)
-            info.mode = 0o755
-            archive.addfile(info, io.BytesIO(data))
-            if unsafe:
-                bad = tarfile.TarInfo("../escape")
-                bad.size = 1
-                archive.addfile(bad, io.BytesIO(b"x"))
-        return path
-
-    def test_valid_archive_is_accepted(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            archive = self._archive(Path(tmp))
-            self.assertEqual(
-                linux_install.validate_tar_archive(archive),
-                "zapret-zen-3.0-linux-x86_64",
-            )
-
-    def test_traversal_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            archive = self._archive(Path(tmp), unsafe=True)
-            with self.assertRaises(ValueError):
-                linux_install.validate_tar_archive(archive)
-
-
 class AurUpdateTests(unittest.TestCase):
     def _manager(self, method: InstallMethod) -> updates.UpdatesManager:
         root = Path(tempfile.mkdtemp(prefix="zapret-zen-aur-test-"))
@@ -285,13 +254,13 @@ class AurUpdateTests(unittest.TestCase):
         with self.assertRaises(updates.UpdateManagedByPackageManager):
             manager.prepare_local_update("/tmp/whatever.deb")
 
-    def test_deb_launch_runs_the_package_manager_and_relaunch(self) -> None:
+    def test_deb_launch_delegates_to_the_rust_updater(self) -> None:
         manager = self._manager(InstallMethod.LINUX_DEB)
         with mock.patch.object(
-            linux_install, "run_package_install", return_value={"mode": "installed"}
-        ) as run, mock.patch.object(
-            linux_install, "spawn_relaunch", return_value=123
-        ) as relaunch:
+            core_bridge,
+            "launch_app_update_json",
+            return_value='{"mode": "installed", "relaunch_pid": 123}',
+        ) as launch:
             result = manager.launch_update(
                 {
                     "kind": "package",
@@ -299,15 +268,22 @@ class AurUpdateTests(unittest.TestCase):
                     "package_path": "/tmp/update.deb",
                 }
             )
-        run.assert_called_once()
-        relaunch.assert_called_once()
+        launch.assert_called_once()
+        args = launch.call_args[0]
+        import os
+
+        self.assertEqual(args[2], os.getpid())
+        expected_elevated = bool(getattr(os, "geteuid", lambda: 0)() != 0)
+        self.assertEqual(args[4], expected_elevated)
         self.assertEqual(result["relaunch_pid"], 123)
 
-    def test_tar_launch_starts_the_detached_helper(self) -> None:
+    def test_tar_launch_delegates_to_the_rust_updater(self) -> None:
         manager = self._manager(InstallMethod.LINUX_TAR_GZ)
         with mock.patch.object(
-            linux_install, "spawn_tar_apply", return_value={"mode": "detached"}
-        ) as spawn:
+            core_bridge,
+            "launch_app_update_json",
+            return_value='{"mode": "detached", "helper": "sidecar"}',
+        ) as launch:
             result = manager.launch_update(
                 {
                     "kind": "tar_gz",
@@ -315,31 +291,8 @@ class AurUpdateTests(unittest.TestCase):
                     "archive_path": "/tmp/update.tar.gz",
                 }
             )
-        spawn.assert_called_once()
+        launch.assert_called_once()
         self.assertEqual(result["mode"], "detached")
-
-    def test_deb_release_selects_the_deb_asset(self) -> None:
-        manager = self._manager(InstallMethod.LINUX_DEB)
-        release = {
-            "version": "99.0",
-            "body": "",
-            "html_url": "https://github.com/peshk0v/Zapret-Zen/releases/tag/v99.0",
-            "published_at": "2024-01-01T00:00:00Z",
-            "updated_at": "",
-            "payload": {
-                "assets": [
-                    {"name": "zapret_zen_99.0_portable_win_x64.zip", "browser_download_url": "win"},
-                    {"name": "zapret-zen-v99.0-linux-x86_64.deb", "browser_download_url": "deb"},
-                ]
-            },
-        }
-        result = manager._compose_release_result([release], update_branch="release")
-        self.assertEqual(result["status"], "available")
-        self.assertEqual(result["asset_name"], "zapret-zen-v99.0-linux-x86_64.deb")
-        self.assertEqual(result["asset_url"], "deb")
-        self.assertEqual(result["install_method"], "linux_deb")
-        self.assertFalse(result["managed_by_package_manager"])
-        self.assertTrue(result["self_update_allowed"])
 
 
 if __name__ == "__main__":

@@ -94,8 +94,14 @@ fn probe_one(
             None,
         );
     }
-    let (status, latency) =
-        probe::check_target_measured(runner, target, tools.curl.as_deref(), tools.ping.as_deref());
+    // Coverage scans (smart auto-select and the configuration batch) pass
+    // `measure`; they need a verdict and latency, not a transport diagnosis,
+    // and a single request per URL keeps the multi-strategy runs short.
+    let (status, latency) = if measure {
+        probe::check_target_fast(runner, target, tools.curl.as_deref(), tools.ping.as_deref())
+    } else {
+        probe::check_target_measured(runner, target, tools.curl.as_deref(), tools.ping.as_deref())
+    };
     if measure {
         (status, latency)
     } else {
@@ -513,29 +519,17 @@ impl Supervisor {
                         .to_string(),
                 },
             );
-            let outcome = {
-                let mut progress = |current: usize, total: usize, name: String| {
-                    emit(
-                        &mut events,
-                        DiagnosticEvent::Progress {
-                            current,
-                            total,
-                            name,
-                        },
-                    );
-                };
-                self.run_batch_connectivity_check(
-                    &general_id,
-                    Modes {
-                        ipset: &ipset_mode,
-                        game: &game_mode,
-                    },
-                    &targets,
-                    stop,
-                    Some(&mut progress),
-                    false,
-                )
-            };
+            let outcome = self.run_batch_connectivity_check(
+                &general_id,
+                Modes {
+                    ipset: &ipset_mode,
+                    game: &game_mode,
+                },
+                &targets,
+                stop,
+                None,
+                true,
+            );
             let outcome = match outcome {
                 Ok(outcome) => outcome,
                 Err(error) => {
@@ -1003,16 +997,6 @@ impl Supervisor {
                 },
             );
             let outcome = {
-                let mut progress = |current: usize, total: usize, name: String| {
-                    emit(
-                        &mut events,
-                        DiagnosticEvent::Progress {
-                            current,
-                            total,
-                            name,
-                        },
-                    );
-                };
                 match self.run_batch_connectivity_check(
                     &general_id,
                     Modes {
@@ -1021,7 +1005,7 @@ impl Supervisor {
                     },
                     &domain_targets,
                     stop,
-                    Some(&mut progress),
+                    None,
                     true,
                 ) {
                     Ok(outcome) => outcome,
@@ -1188,6 +1172,14 @@ mod tests {
         assert_eq!(payload["results"][0]["total_targets"], 3);
         assert_eq!(payload["results"][0]["status"], "ok");
         assert!(events.iter().any(|event| event["kind"] == "general_result"));
+        let progress: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["kind"] == "progress")
+            .collect();
+        assert_eq!(progress.len(), 1);
+        let name = progress[0]["name"].as_str().unwrap_or_default();
+        assert!(!name.contains("a.example"));
+        assert!(!name.contains("8.8.8.8"));
         assert!(!supervisor.state(ZAPRET).is_running());
     }
 
@@ -1292,5 +1284,11 @@ mod tests {
             payload["domains_count"]
         );
         assert!(events.iter().any(|event| event["kind"] == "scan_result"));
+        let progress: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["kind"] == "progress")
+            .collect();
+        assert_eq!(progress.len(), 1);
+        assert_eq!(progress[0]["name"], payload["matrix"][0]["name"]);
     }
 }

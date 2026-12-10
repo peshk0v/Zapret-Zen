@@ -65,6 +65,30 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Can we create a file in `dir`? Mirrors `os.access(dir, W_OK)` closely
+/// enough for the update context without a Unix-only `libc` dependency.
+pub fn dir_is_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let probe = dir.join(format!(".zen-write-probe-{}-{nanos}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// `_PING_TIME_RE` equivalent: `time=12ms`, `время=15мс`, `time<1ms`,
 /// `tiempo=0,5 ms`, case-insensitive.
 pub fn parse_ping_latency(output: &str) -> Option<f64> {
@@ -169,6 +193,29 @@ pub fn curl_probe(
     transport: ProbeTransport,
 ) -> (u16, Option<f64>) {
     let args = curl_args(transport.args(), url);
+    let Some(output) = runner.run(curl, &args) else {
+        return (0, None);
+    };
+    parse_curl_output(&output.stdout)
+}
+
+/// One request per URL for coverage scans. The transport ladder is skipped so a
+/// blocked target costs a single timeout instead of three.
+pub fn curl_probe_quick(runner: &dyn ProbeRunner, curl: &Path, url: &str) -> (u16, Option<f64>) {
+    let args = vec![
+        "-I".to_string(),
+        "-s".to_string(),
+        "--connect-timeout".to_string(),
+        "2".to_string(),
+        "-m".to_string(),
+        "2".to_string(),
+        "-o".to_string(),
+        null_device().to_string(),
+        "-w".to_string(),
+        "%{http_code} %{time_total}".to_string(),
+        "--show-error".to_string(),
+        url.to_string(),
+    ];
     let Some(output) = runner.run(curl, &args) else {
         return (0, None);
     };
@@ -286,6 +333,59 @@ pub fn check_target_measured(
     }
 }
 
+/// Fast coverage verdict: one request per URL, no transport ladder. Used by
+/// smart auto-select, which needs a "covered / not covered" answer for every
+/// strategy-domain pair rather than a transport diagnosis.
+pub fn check_target_fast(
+    runner: &dyn ProbeRunner,
+    target: &Value,
+    curl: Option<&Path>,
+    ping: Option<&Path>,
+) -> (RawStatus, Option<f64>) {
+    match TargetKind::parse(
+        target
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    ) {
+        TargetKind::Ping => {
+            let host = target
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let (ok, latency) = match ping {
+                Some(path) => ping_probe(runner, path, host),
+                None => (false, None),
+            };
+            (evaluate_ping_outcome(ok), latency)
+        }
+        TargetKind::WsProbe => (RawStatus::Failed, None),
+        TargetKind::Url => {
+            let url = target
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if url.is_empty() {
+                return (RawStatus::Failed, None);
+            }
+            let Some(curl) = curl else {
+                return (RawStatus::Failed, None);
+            };
+            let (code, latency) = curl_probe_quick(runner, curl, url);
+            let outcome = if code == 0 {
+                ProbeOutcome::connect_failed()
+            } else {
+                ProbeOutcome::connected(latency.unwrap_or(0.0)).with_status(code)
+            };
+            (
+                evaluate_url_outcome(&[(ProbeTransport::Http11, outcome)]),
+                latency,
+            )
+        }
+    }
+}
+
 /// `youtube_ws_probe_status`: range GET on googlevideo.
 ///
 /// `Skipped` when curl is unavailable or the run failed to start, matching the
@@ -353,6 +453,16 @@ mod tests {
     struct FakeRunner {
         outputs: Mutex<VecDeque<Option<CommandOutput>>>,
         calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    #[test]
+    fn writable_probe_accepts_temp_and_rejects_missing_dirs() {
+        let root = std::env::temp_dir().join(format!("zen-writable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(dir_is_writable(&root));
+        assert!(!dir_is_writable(&root.join("missing")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     impl FakeRunner {
@@ -428,6 +538,39 @@ mod tests {
     }
 
     #[test]
+    fn fast_url_probe_uses_one_request_and_maps_statuses() {
+        let target = serde_json::json!({"type": "url", "url": "https://x.example"});
+        let runner = FakeRunner::new(vec![output("200 0.100")]);
+        assert_eq!(
+            check_target_fast(&runner, &target, Some(Path::new("curl")), None),
+            (RawStatus::Ok, Some(100.0))
+        );
+        assert_eq!(runner.calls().len(), 1);
+
+        let runner = FakeRunner::new(vec![output("000")]);
+        assert_eq!(
+            check_target_fast(&runner, &target, Some(Path::new("curl")), None),
+            (RawStatus::Failed, None)
+        );
+
+        let runner = FakeRunner::new(vec![output("451 0.2")]);
+        assert_eq!(
+            check_target_fast(&runner, &target, Some(Path::new("curl")), None),
+            (RawStatus::Blocked, Some(200.0))
+        );
+    }
+
+    #[test]
+    fn fast_ping_probe_reuses_the_ping_path() {
+        let runner = FakeRunner::new(vec![output("Reply from 1.1.1.1: time=7ms")]);
+        let target = serde_json::json!({"type": "ping", "host": "1.1.1.1"});
+        assert_eq!(
+            check_target_fast(&runner, &target, None, Some(Path::new("ping"))),
+            (RawStatus::Ok, Some(7.0))
+        );
+    }
+
+    #[test]
     fn ping_target_uses_the_runner_result() {
         let runner = FakeRunner::new(vec![output("Reply from 1.1.1.1: time=7ms")]);
         let target = serde_json::json!({"type": "ping", "host": "1.1.1.1"});
@@ -435,7 +578,8 @@ mod tests {
             check_target_measured(&runner, &target, None, Some(Path::new("ping")));
         assert_eq!(status, RawStatus::Ok);
         assert_eq!(latency, Some(7.0));
-        assert_eq!(runner.calls()[0][0], "-c");
+        let count_flag = if cfg!(windows) { "-n" } else { "-c" };
+        assert_eq!(runner.calls()[0][0], count_flag);
     }
 
     #[test]
