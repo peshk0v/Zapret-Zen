@@ -144,12 +144,14 @@ jobs:
       - name: Python tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
-      # The routing page test needs a real QApplication; the aggregate run gets
-      # a QCoreApplication from the backend sidecar tests, so it runs here.
+      # Widget tests need a real QApplication; the aggregate run gets a
+      # QCoreApplication from the backend sidecar tests, so they run here.
       - name: Python routing UI tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest tests.test_routing_ui tests.test_smart_autoselect_ui -v
+        run: >-
+          python -m unittest tests.test_routing_ui
+          tests.test_smart_autoselect_ui tests.test_general_test_progress_ui -v
 
   build-windows-x64:
     runs-on: windows-latest
