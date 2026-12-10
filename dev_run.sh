@@ -148,8 +148,12 @@ build_rust() {
     exit 1
   }
   if [[ "$force" != 1 ]] && rust_ready; then
-    say_dim "Rust core already built"
-    return 0
+    if [[ -n "$(find "$CORE_ROOT/crates" -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -newer "$SIDECAR" -print -quit 2>/dev/null)" ]]; then
+      say_step "Rust sources changed — rebuilding the core"
+    else
+      say_dim "Rust core already built"
+      return 0
+    fi
   fi
   local maturin="$VENV_PY"
   local maturin_args=(-m maturin)

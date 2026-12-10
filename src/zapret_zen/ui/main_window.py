@@ -6489,6 +6489,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if state.status != "error" or not state.last_error:
                 continue
             translated_error = self._translate_component_error(state.last_error)
+            try:
+                self.context.logging.log(
+                    "warning",
+                    "Component failed to start",
+                    component=state.component_id,
+                    error=state.last_error,
+                )
+            except Exception:
+                pass
             self._toast_notification(
                 "error",
                 self._t("Component failed to start"),

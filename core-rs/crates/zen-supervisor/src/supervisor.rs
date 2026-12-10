@@ -2050,6 +2050,14 @@ impl Supervisor {
         if let Some(child) = self.children.remove(component_id) {
             self.platform.terminate(&child, DEFAULT_STOP_GRACE)?;
         }
+        if component_id == TG_WS_PROXY {
+            // A proxy left by a crashed instance still holds the listen port;
+            // Python always killed these images before/after a restart.
+            for name in tg_proxy_binary_names(self.platform.name() == "windows") {
+                let _ = self.platform.kill_image(&name);
+            }
+            let _ = self.platform.kill_image("TgWsProxy_windows.exe");
+        }
         let state = ComponentState::stopped(component_id);
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)

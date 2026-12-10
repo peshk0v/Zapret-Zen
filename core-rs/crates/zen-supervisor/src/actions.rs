@@ -543,11 +543,10 @@ impl Registry {
         });
         handlers.insert("start_component", |supervisor, payload, progress| {
             let component_id = component_id(&payload)?;
-            if component_id == zen_core::components::ZAPRET {
-                if supervisor.state(&component_id).is_running() {
-                    progress(json!({"zapret_restart": true}));
-                }
-                supervisor.set_zapret_enabled(true)?;
+            if component_id == zen_core::components::ZAPRET
+                && supervisor.state(&component_id).is_running()
+            {
+                progress(json!({"zapret_restart": true}));
             }
             let state = supervisor.start(&component_id)?;
             let mut snapshot = supervisor.snapshot();
@@ -558,9 +557,6 @@ impl Registry {
         handlers.insert("stop_component", |supervisor, payload, _| {
             let component_id = component_id(&payload)?;
             let state = supervisor.stop(&component_id)?;
-            if component_id == zen_core::components::ZAPRET {
-                supervisor.set_zapret_enabled(false)?;
-            }
             let mut snapshot = supervisor.snapshot();
             snapshot["state"] =
                 serde_json::to_value(state).map_err(|error| ActionError::new(error.to_string()))?;
