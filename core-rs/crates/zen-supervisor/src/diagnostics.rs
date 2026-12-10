@@ -94,8 +94,14 @@ fn probe_one(
             None,
         );
     }
-    let (status, latency) =
-        probe::check_target_measured(runner, target, tools.curl.as_deref(), tools.ping.as_deref());
+    // Smart auto-select passes `measure`; it needs coverage and latency, not a
+    // transport diagnosis, and a single request per URL keeps the full
+    // strategy scan short.
+    let (status, latency) = if measure {
+        probe::check_target_fast(runner, target, tools.curl.as_deref(), tools.ping.as_deref())
+    } else {
+        probe::check_target_measured(runner, target, tools.curl.as_deref(), tools.ping.as_deref())
+    };
     if measure {
         (status, latency)
     } else {
@@ -1003,16 +1009,6 @@ impl Supervisor {
                 },
             );
             let outcome = {
-                let mut progress = |current: usize, total: usize, name: String| {
-                    emit(
-                        &mut events,
-                        DiagnosticEvent::Progress {
-                            current,
-                            total,
-                            name,
-                        },
-                    );
-                };
                 match self.run_batch_connectivity_check(
                     &general_id,
                     Modes {
@@ -1021,7 +1017,7 @@ impl Supervisor {
                     },
                     &domain_targets,
                     stop,
-                    Some(&mut progress),
+                    None,
                     true,
                 ) {
                     Ok(outcome) => outcome,
@@ -1292,5 +1288,11 @@ mod tests {
             payload["domains_count"]
         );
         assert!(events.iter().any(|event| event["kind"] == "scan_result"));
+        let progress: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["kind"] == "progress")
+            .collect();
+        assert_eq!(progress.len(), 1);
+        assert_eq!(progress[0]["name"], payload["matrix"][0]["name"]);
     }
 }
