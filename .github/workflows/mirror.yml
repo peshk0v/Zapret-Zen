@@ -201,6 +201,23 @@ jobs:
           fi
           RELEASE_ID=$(jq -r '.id' release.json)
 
+          # Codeberg allows 1.5 GiB of packages, LFS and release attachments per
+          # account. Keep binaries only for the current release and the most
+          # recent older release that still has assets; the rest stay on
+          # GitHub/SourceForge. Without this the next upload fails with HTTP 413
+          # once the quota is exhausted.
+          RELEASES_JSON=$(curl -sS -H "$AUTH" "$BASE/releases" || echo '[]')
+          KEEP_ID=$(printf '%s' "$RELEASES_JSON" | jq -r --arg tag "$TAG" \
+            '[.[] | select(.tag_name != $tag and ((.assets|length) > 0))] | sort_by(.created_at) | reverse | .[0].id // empty')
+          for OLD_RELEASE in $(printf '%s' "$RELEASES_JSON" | jq -r --arg tag "$TAG" --arg keep "$KEEP_ID" \
+            '.[] | select(.tag_name != $tag and ((.id|tostring) != $keep)) | .id'); do
+            for OLD_ASSET in $(curl -sS -H "$AUTH" "$BASE/releases/$OLD_RELEASE/assets" | jq -r '.[]?.id'); do
+              echo "Pruning old asset id=$OLD_ASSET from release $OLD_RELEASE"
+              curl -sS -f -X DELETE -H "$AUTH" "$BASE/releases/assets/$OLD_ASSET" \
+                || echo "::warning::Failed to prune old asset $OLD_ASSET (quota may block deletes)"
+            done
+          done
+
           # Replace assets so the mirror always matches GitHub
           for OLD in $(curl -sS -H "$AUTH" "$BASE/releases/$RELEASE_ID/assets" | jq -r '.[]?.id'); do
             echo "Removing stale asset id=$OLD"
@@ -210,9 +227,16 @@ jobs:
             [ -e "$FILE" ] || continue
             NAME=$(basename "$FILE")
             echo "Uploading asset: $NAME"
-            curl -sS -f -X POST -H "$AUTH" \
-              -F "attachment=@$FILE" "$BASE/releases/$RELEASE_ID/assets?name=$NAME" \
-              || echo "::warning::Failed to upload $NAME (non-fatal)"
+            if ! curl -sS -f -X POST -H "$AUTH" \
+              -F "attachment=@$FILE" "$BASE/releases/$RELEASE_ID/assets?name=$NAME"; then
+              # Quota or a proxy limit: keep the release usable by linking the
+              # GitHub asset instead of failing the whole mirror run.
+              echo "::warning::Upload failed for $NAME, linking the GitHub asset instead"
+              EXT="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${NAME}"
+              curl -sS -f -X POST -H "$AUTH" \
+                -F "external_url=$EXT" "$BASE/releases/$RELEASE_ID/assets?name=$NAME" \
+                || echo "::warning::Failed to create external asset for $NAME"
+            fi
           done
 
       - name: Summary
