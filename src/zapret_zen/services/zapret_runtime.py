@@ -69,16 +69,6 @@ class ZapretRuntimeBuilder:
             legacy = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
             if legacy.is_dir():
                 bundles.append({"id": "base", "title": "", "path": legacy})
-        if platform.IS_LINUX:
-            windows = strategies_root / "zapret"
-            if windows.is_dir() and windows != native:
-                bundles.append(
-                    {
-                        "id": "windows-strategies",
-                        "title": "Zapret 2 (Windows strategies)",
-                        "path": windows,
-                    }
-                )
         if strategies_root.is_dir():
             for root in sorted(strategies_root.iterdir(), key=lambda item: item.name.lower()):
                 if not root.is_dir() or root in (native, strategies_root / "zapret"):

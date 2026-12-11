@@ -81,7 +81,7 @@ class StrategyBundleTests(unittest.TestCase):
             builder = _builder(root)
             with mock.patch.object(platform, "IS_LINUX", True):
                 ids = _bundle_ids(builder.get_zapret_bundles(enabled_only=True))
-            self.assertEqual(ids, ["base", "windows-strategies", "netzapret"])
+            self.assertEqual(ids, ["base", "netzapret"])
 
     def test_new_folder_is_picked_up_without_code_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

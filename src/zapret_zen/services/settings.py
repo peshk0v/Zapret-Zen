@@ -42,26 +42,17 @@ class SettingsManager:
         self._migrate_linux_windows_strategy()
 
     def _migrate_linux_windows_strategy(self) -> None:
-        """Once per data dir: drop a Windows-pack strategy chosen by autotune.
+        """Drop a Windows-pack strategy from a Linux profile.
 
-        Until the ordering fix, autotune kept the first configuration, which on
-        Linux was a translated Windows ALT* profile that runs under nfqws2 but
-        does not defeat the DPI. Reset the selection and the autotune flag so
-        the next launch picks the native ``general.bat``; a manual choice made
-        after this migration is left alone.
+        Translated Windows ALT* profiles run under nfqws2 but do not defeat the
+        DPI, and auto-tuning could still land on one after the native pack
+        failed a probe. The Windows bundle is no longer listed on Linux, so any
+        selection that points at it is stale: clear it and let the next launch
+        pick a native strategy.
         """
         from zapret_zen.services import platform_compat as platform
 
         if not platform.IS_LINUX:
-            return
-        data_dir = self.storage.paths.data_dir
-        marker = data_dir / self.WINDOWS_STRATEGY_MIGRATION
-        if marker.exists():
-            return
-        try:
-            data_dir.mkdir(parents=True, exist_ok=True)
-            marker.write_text("1\n", encoding="utf-8")
-        except OSError:
             return
         selected = str(getattr(self._settings, "selected_zapret_general", "") or "")
         if not selected.startswith(self.WINDOWS_STRATEGY_PREFIX):

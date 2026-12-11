@@ -49,7 +49,6 @@ class WindowsStrategyMigrationTests(unittest.TestCase):
             update.assert_called_once_with(
                 selected_zapret_general="", general_autotest_done=False
             )
-            self.assertTrue((Path(tmp) / SettingsManager.WINDOWS_STRATEGY_MIGRATION).exists())
 
     def test_keeps_native_strategy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,7 +59,7 @@ class WindowsStrategyMigrationTests(unittest.TestCase):
                 manager._migrate_linux_windows_strategy()
             update.assert_not_called()
 
-    def test_runs_once_and_respects_later_manual_choice(self) -> None:
+    def test_drops_a_windows_strategy_even_when_the_old_marker_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / SettingsManager.WINDOWS_STRATEGY_MIGRATION
             marker.write_text("1\n", encoding="utf-8")
@@ -69,7 +68,9 @@ class WindowsStrategyMigrationTests(unittest.TestCase):
                 SettingsManager, "update"
             ) as update:
                 manager._migrate_linux_windows_strategy()
-            update.assert_not_called()
+            update.assert_called_once_with(
+                selected_zapret_general="", general_autotest_done=False
+            )
 
     def test_windows_is_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
