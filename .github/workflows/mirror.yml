@@ -220,7 +220,7 @@ jobs:
               '.[] | select(.tag_name != $tag and ((.id|tostring) != $keep)) | .id'); do
               for asset in $(curl -sS -H "$AUTH" "$BASE/releases/$release/assets" | jq -r '.[]?.id'); do
                 echo "Pruning old asset id=$asset from release $release"
-                curl -sS -f -X DELETE -H "$AUTH" "$BASE/releases/assets/$asset" \
+                curl -sS -f -X DELETE -H "$AUTH" "$BASE/releases/$release/assets/$asset" \
                   || echo "::warning::Failed to prune old asset $asset (quota may block deletes)"
               done
             done
@@ -242,7 +242,7 @@ jobs:
           # Replace assets so the mirror always matches GitHub
           for OLD in $(curl -sS -H "$AUTH" "$BASE/releases/$RELEASE_ID/assets" | jq -r '.[]?.id'); do
             echo "Removing stale asset id=$OLD"
-            curl -sS -f -X DELETE -H "$AUTH" "$BASE/releases/assets/$OLD" || true
+            curl -sS -f -X DELETE -H "$AUTH" "$BASE/releases/$RELEASE_ID/assets/$OLD" || true
           done
           for FILE in release-assets/*; do
             [ -e "$FILE" ] || continue
