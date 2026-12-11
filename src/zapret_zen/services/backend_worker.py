@@ -139,10 +139,18 @@ class BackendWorkerClient(QObject):
         if self._sidecar is not None:
             self._drain_sidecar()
             if self._sidecar is not None and self._sidecar.at_eof():
-                self._backend_error = (
-                    "Rust sidecar exited. Restart the app after rebuilding "
-                    "`cargo build --release -p zen-core-cli`."
+                detail = (
+                    self._sidecar.stderr_tail()
+                    if hasattr(self._sidecar, "stderr_tail")
+                    else ""
                 )
+                self._backend_error = "Rust sidecar exited."
+                if detail:
+                    self._backend_error = f"{self._backend_error} {detail}"
+                else:
+                    self._backend_error = (
+                        f"{self._backend_error} Check the application logs and restart."
+                    )
 
     def _drain_sidecar(self) -> None:
         for message in self._sidecar.poll():

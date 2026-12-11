@@ -59,10 +59,37 @@ impl AppPaths {
     }
 
     /// Installed layout: state lives in the per-user data directory.
+    ///
+    /// On Linux and macOS the package directory is read-only, so runtime,
+    /// configs, mods and merged state live in the profile (`~/.zapret-zen`),
+    /// matching the Python bootstrap. Windows keeps them next to the
+    /// executable and only stores state in `%APPDATA%`.
     pub fn installed(install_root: impl Into<PathBuf>) -> Self {
         let install_root = install_root.into();
         let data_root = user_data_root(&install_root);
-        Self::new(install_root, data_root)
+        #[cfg(target_os = "windows")]
+        {
+            Self::new(install_root, data_root)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self {
+                core_dir: install_root.join("core"),
+                runtime_dir: data_root.join("runtime"),
+                configs_dir: data_root.join("configs"),
+                default_packs_dir: data_root.join("default_packs"),
+                mods_dir: data_root.join("mods"),
+                merged_runtime_dir: data_root.join("merged_runtime"),
+                ui_assets_dir: install_root.join("ui_assets"),
+                themes_dir: data_root.join("themes"),
+                backups_dir: data_root.join("backups"),
+                cache_dir: data_root.join("cache"),
+                logs_dir: data_root.join("logs"),
+                data_dir: data_root.join("data"),
+                is_portable: false,
+                install_root,
+            }
+        }
     }
 
     /// Root of the repository/bundle `strategies/` directory.
@@ -116,8 +143,14 @@ impl AppPaths {
     /// Create every directory the Python bootstrap creates today.
     pub fn ensure_layout(&self) -> Result<()> {
         for dir in self.directories() {
-            std::fs::create_dir_all(dir)
-                .map_err(|error| crate::error::CoreError::io(dir, error))?;
+            match std::fs::create_dir_all(dir) {
+                Ok(()) => {}
+                // The package directory is read-only in system installs; its
+                // bundled runtime/assets are used as-is, so only the profile
+                // directories under the data root need to be created.
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+                Err(error) => return Err(crate::error::CoreError::io(dir, error)),
+            }
         }
         Ok(())
     }
@@ -196,5 +229,47 @@ mod tests {
             let root = user_data_root(Path::new("/opt/zapret-zen"));
             assert_eq!(root.file_name().unwrap(), ".zapret-zen");
         }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn installed_layout_keeps_writable_state_in_the_profile() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let profile = PathBuf::from(home).join(".zapret-zen");
+        let paths = AppPaths::installed("/opt/zapret-zen");
+        assert_eq!(paths.runtime_dir, profile.join("runtime"));
+        assert_eq!(paths.configs_dir, profile.join("configs"));
+        assert_eq!(paths.mods_dir, profile.join("mods"));
+        assert_eq!(paths.merged_runtime_dir, profile.join("merged_runtime"));
+        assert_eq!(paths.themes_dir, profile.join("themes"));
+        assert_eq!(paths.data_dir, profile.join("data"));
+        assert_eq!(
+            paths.ui_assets_dir,
+            PathBuf::from("/opt/zapret-zen/ui_assets")
+        );
+        assert!(!paths.is_portable);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn ensure_layout_tolerates_a_read_only_install_root() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("zen-ro-{}", std::process::id()));
+        let install = base.join("install");
+        let data = base.join("data");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&install).unwrap();
+        fs::set_permissions(&install, fs::Permissions::from_mode(0o555)).unwrap();
+        let paths = AppPaths::new(&install, &data);
+        let result = paths.ensure_layout();
+        let data_dir_created = data.join("data").is_dir();
+        fs::set_permissions(&install, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&base);
+        result.unwrap();
+        assert!(data_dir_created);
     }
 }

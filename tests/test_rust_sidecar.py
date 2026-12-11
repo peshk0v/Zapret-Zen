@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -71,6 +72,11 @@ for line in sys.stdin:
         continue
     if action == "crash":
         # Close stdout without replying: simulates a dying sidecar.
+        sys.stdout.close()
+        break
+    if action == "crash_stderr":
+        sys.stderr.write("failed to initialise the core: permission denied\n")
+        sys.stderr.flush()
         sys.stdout.close()
         break
     sys.stdout.write(json.dumps({
@@ -266,6 +272,29 @@ class LocateBinaryTests(unittest.TestCase):
             self.assertFalse(is_portable_install(root))
             portable.write_text("1", encoding="utf-8")
             self.assertTrue(is_portable_install(root))
+
+
+class SidecarStderrTests(unittest.TestCase):
+    def test_exit_error_includes_the_stderr_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "fake_sidecar.py"
+            _fake_script(script)
+            transport = _make_transport(script)
+            try:
+                task_id = transport.submit("crash_stderr", {})
+                reply = None
+                for _ in range(300):
+                    for item in transport.poll():
+                        if item.get("id") == task_id:
+                            reply = item
+                    if reply is not None:
+                        break
+                    time.sleep(0.01)
+                self.assertIsNotNone(reply)
+                self.assertFalse(reply.get("ok"))
+                self.assertIn("permission denied", str(reply.get("error", "")))
+            finally:
+                transport.shutdown()
 
 
 if __name__ == "__main__":

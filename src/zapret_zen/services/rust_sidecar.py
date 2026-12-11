@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from queue import Empty, Queue
@@ -120,6 +121,7 @@ class RustSidecarTransport:
         self._binary = binary
         self._results: Queue[dict[str, Any]] = Queue()
         self._pending: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._stderr_tail: deque[str] = deque(maxlen=8)
         self._pending_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._ended = threading.Event()
@@ -130,6 +132,12 @@ class RustSidecarTransport:
             daemon=True,
         )
         self._reader.start()
+        self._stderr_reader = threading.Thread(
+            target=self._stderr_main,
+            name="zen-sidecar-stderr",
+            daemon=True,
+        )
+        self._stderr_reader.start()
 
     # -- интроспекция -----------------------------------------------------
 
@@ -359,6 +367,21 @@ class RustSidecarTransport:
         finally:
             self._end_of_stream()
 
+    def _stderr_main(self) -> None:
+        stderr = self._process.stderr
+        try:
+            if stderr is not None:
+                for line in stderr:
+                    text = line.strip()
+                    if text:
+                        self._stderr_tail.append(text)
+        except (OSError, ValueError):
+            pass
+
+    def stderr_tail(self) -> str:
+        """Last stderr lines, useful when the sidecar exits during startup."""
+        return " | ".join(self._stderr_tail)
+
     def _handle_line(self, line: str) -> None:
         text = line.strip()
         if not text:
@@ -390,13 +413,17 @@ class RustSidecarTransport:
         with self._pending_lock:
             pending = list(self._pending.items())
             self._pending.clear()
+        detail = self.stderr_tail()
+        message = "Rust core sidecar exited before replying"
+        if detail:
+            message = f"{message}: {detail}"
         for task_id, (action, _payload) in pending:
             self._results.put(
                 {
                     "id": task_id,
                     "action": action,
                     "ok": False,
-                    "error": "Rust core sidecar exited before replying",
+                    "error": message,
                     "source": _action_error_source(action),
                 }
             )
