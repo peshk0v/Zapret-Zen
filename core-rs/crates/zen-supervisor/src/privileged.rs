@@ -146,6 +146,17 @@ pub fn ping() -> bool {
     call(&json!({"action": "ping"}), Some(Duration::from_secs(2))).is_ok()
 }
 
+/// Idle lifetime of the worker in seconds (`0` = forever).
+///
+/// The GUI is expected to keep the engine running; an idle worker without an
+/// engine retires after this period so a root process does not linger.
+fn idle_timeout() -> u64 {
+    std::env::var("ZAPRET_ZEN_PRIV_IDLE_TIMEOUT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(7200)
+}
+
 /// `ensure_started`: launch the helper through `pkexec` once and wait for the
 /// socket. Repeated calls do not trigger extra polkit prompts.
 pub fn ensure_started() -> Result<(), String> {
@@ -171,8 +182,12 @@ pub fn ensure_started() -> Result<(), String> {
         .arg(&socket)
         .arg("--uid")
         .arg(uid.to_string())
+        // Keep the worker alive between GUI runs: the next launch reuses the
+        // socket instead of triggering another polkit prompt.
         .arg("--parent-pid")
-        .arg(std::process::id().to_string())
+        .arg("0")
+        .arg("--idle-timeout")
+        .arg(idle_timeout().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

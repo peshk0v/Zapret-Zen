@@ -604,12 +604,10 @@ def _run_inner(argv: list[str] | None = None) -> int:
                             )
                     except Exception:
                         pass
-                    try:
-                        from zapret_zen.services import privileged_daemon
-
-                        privileged_daemon.shutdown()
-                    except Exception:
-                        pass
+                    # The privileged worker deliberately outlives the GUI:
+                    # it stops the engine with the sidecar shutdown above and
+                    # then retires on its idle timeout. Keeping it alive means
+                    # the next launch reuses the socket and asks for no password.
 
                 try:
                     threading.Thread(
@@ -635,18 +633,21 @@ def _run_inner(argv: list[str] | None = None) -> int:
                 window.show()
             _startup_trace("finish_bootstrap: after window visible call")
 
-            def _ensure_privileged_daemon() -> None:
+            def _probe_privileged_daemon() -> None:
+                # Never elevate just because the GUI opened: the worker starts
+                # on the first action that needs it (start engine, hosts, QUIC),
+                # so browsing settings or an autostart launch stays password-free.
                 try:
                     from zapret_zen.services import privileged_daemon
 
-                    started = privileged_daemon.ensure_started()
-                    _startup_trace(f"privileged daemon: started={started}")
+                    running = privileged_daemon.ping()
+                    _startup_trace(f"privileged daemon: running={running}")
                 except Exception as error:
-                    _startup_trace(f"privileged daemon failed: {error!r}")
+                    _startup_trace(f"privileged daemon probe failed: {error!r}")
 
             threading.Thread(
-                target=_ensure_privileged_daemon,
-                name="zapret-zen-privileged-start",
+                target=_probe_privileged_daemon,
+                name="zapret-zen-privileged-probe",
                 daemon=True,
             ).start()
 

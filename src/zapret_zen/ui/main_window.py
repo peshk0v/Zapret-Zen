@@ -10152,6 +10152,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._tray_toggle_action.setText(f"{self._t('Components')}: {state_text}")
 
     def _should_minimize_to_tray(self) -> bool:
+        # Without a tray host (some Wayland/minimal WMs) hiding the window
+        # would leave a running app with no way back; close it instead.
+        tray = getattr(self, "tray_icon", None)
+        if tray is None or not QSystemTrayIcon.isSystemTrayAvailable() or not tray.isVisible():
+            return False
         # В close path используем только последний snapshot, без live runtime вызовов.
         states = self._component_states()
         for component_id in self._master_active_components():

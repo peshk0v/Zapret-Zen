@@ -213,6 +213,12 @@ def stage_payload(bundle: Path, stage: Path, version: str, package_format: str =
     policy.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(PACKAGING / "org.zapretzen.policy", policy)
 
+    # Admin-group users start the helper without a repeated password prompt;
+    # other users still authenticate through the policy above.
+    rules = stage / "usr" / "share" / "polkit-1" / "rules.d" / "49-zapret-zen.rules"
+    rules.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(PACKAGING / "49-zapret-zen.rules", rules)
+
     cache = stage / "var" / "cache" / "zapret-zen"
     cache.mkdir(parents=True, exist_ok=True)
     cache.chmod(0o755)
@@ -265,6 +271,7 @@ def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
         (helper_dir / f"{APP_NAME}-privileged").chmod(0o755)
         shutil.copy2(PACKAGING / f"{APP_NAME}.desktop", release_root / f"{APP_NAME}.desktop")
         shutil.copy2(PACKAGING / "org.zapretzen.policy", release_root / "org.zapretzen.policy")
+        shutil.copy2(PACKAGING / "49-zapret-zen.rules", release_root / "49-zapret-zen.rules")
         # Архив — единственный источник для AUR (-bin) и для ручной установки,
         # поэтому документы лицензии должны ехать внутри.
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):

@@ -50,6 +50,7 @@ package() {
     "$_bundle/zapret-zen" \
     "$_bundle/libexec/zapret-zen-privileged" \
     "$_bundle/org.zapretzen.policy" \
+    "$_bundle/49-zapret-zen.rules" \
     "$_bundle/zapret-zen.desktop" \
     "$_bundle/ui_assets/icons/app.png"; do
     [[ -e "$required" ]] || { error "missing file in the release archive: $required"; return 1; }
@@ -78,6 +79,8 @@ EOF
     "$pkgdir/usr/libexec/zapret-zen/zapret-zen-privileged"
   install -Dm644 "$_bundle/org.zapretzen.policy" \
     "$pkgdir/usr/share/polkit-1/actions/org.zapretzen.policy"
+  install -Dm644 "$_bundle/49-zapret-zen.rules" \
+    "$pkgdir/usr/share/polkit-1/rules.d/49-zapret-zen.rules"
   install -Dm644 "$_bundle/zapret-zen.desktop" \
     "$pkgdir/usr/share/applications/zapret-zen.desktop"
   install -Dm644 "$_bundle/ui_assets/icons/app.png" \

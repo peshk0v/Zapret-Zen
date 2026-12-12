@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import os
+import shlex
+import shutil
 from subprocess import CompletedProcess
 import subprocess
 import sys
@@ -39,7 +41,7 @@ class AutostartManager:
     def is_enabled(self) -> bool:
         if platform.IS_WINDOWS:
             return self._task_exists() or self._run_entry_exists()
-        return platform.autostart_desktop_path().is_file()
+        return self._linux_entry_is_valid()
 
     def set_enabled(self, enabled: bool) -> bool:
         if platform.IS_WINDOWS:
@@ -67,7 +69,9 @@ class AutostartManager:
     # -- Linux: XDG autostart --------------------------------------------
 
     def _linux_command(self) -> str:
-        if os.environ.get("ZAPRET_ZEN_INSTALLED") == "1":
+        if self._linux_is_installed():
+            # Always go through /usr/bin/zapret-zen: the wrapper exports the
+            # install marker that the updater and autostart rely on.
             return "zapret-zen"
         executable = Path(sys.executable)
         if platform.IS_LINUX and not _is_python_executable(executable):
@@ -76,6 +80,40 @@ class AutostartManager:
         python = platform.desktop_exec_quote(str(executable))
         module = platform.desktop_exec_quote(str(main_module))
         return f"{python} {module}"
+
+    @staticmethod
+    def _linux_is_installed() -> bool:
+        if any(
+            os.environ.get(name)
+            for name in ("ZAPRET_ZEN_INSTALLED", "ZAPRET_ZEN_PACKAGE_FORMAT", "ZAPRET_ZEN_AUR_INSTALL")
+        ):
+            return True
+        if not getattr(sys, "frozen", False):
+            return False
+        executable = Path(sys.executable).resolve()
+        return any(root in executable.parents for root in (Path("/usr/lib"), Path("/usr/bin"), Path("/opt")))
+
+    def _linux_entry_is_valid(self) -> bool:
+        """An existing entry counts only while its command still resolves."""
+        target = platform.autostart_desktop_path()
+        if not target.is_file():
+            return False
+        try:
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return True
+        for line in lines:
+            if not line.startswith("Exec="):
+                continue
+            try:
+                argv = shlex.split(line[len("Exec=") :].strip(), posix=True)
+            except ValueError:
+                return True
+            if not argv:
+                return False
+            command = argv[0]
+            return bool(shutil.which(command) or Path(command).is_file())
+        return True
 
     def _set_enabled_linux(self, enabled: bool) -> bool:
         target = platform.autostart_desktop_path()

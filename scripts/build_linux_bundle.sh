@@ -210,6 +210,7 @@ install -m 0755 "$SIDECAR" "$DIST/zapret-zen-core"
 mkdir -p "$DIST/libexec"
 install -m 0755 "$HELPER" "$DIST/libexec/zapret-zen-privileged"
 install -m 0644 packaging/linux/org.zapretzen.policy "$DIST/org.zapretzen.policy"
+install -m 0644 packaging/linux/49-zapret-zen.rules "$DIST/49-zapret-zen.rules"
 install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
 
 # Nuitka's --include-data-dir cannot be trusted for the runtime pack:

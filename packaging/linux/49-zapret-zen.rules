@@ -1,0 +1,27 @@
+/*
+ * Zapret-Zen: passwordless start of the installed privileged helper for
+ * members of the administrative groups.
+ *
+ * The helper is the only program that receives network capabilities through
+ * polkit; a user who is in `wheel` (Arch, Fedora) or `sudo` (Debian, Ubuntu)
+ * can already obtain root, so asking for the same password on every launch
+ * buys no extra security. Remote and background sessions still authenticate
+ * through org.zapretzen.policy.
+ *
+ * Remove (or mask) this file to require a password for every launch again.
+ */
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.policykit.exec") {
+        return null;
+    }
+    if (action.lookup("program") !== "/usr/libexec/zapret-zen/zapret-zen-privileged") {
+        return null;
+    }
+    if (!subject.local || !subject.active) {
+        return null;
+    }
+    if (subject.isInGroup("wheel") || subject.isInGroup("sudo")) {
+        return polkit.Result.YES;
+    }
+    return null;
+});

@@ -474,6 +474,20 @@ mod linux {
             }
         }
 
+        /// `true` while the engine child is alive; reaps an exited child.
+        fn is_running(&mut self) -> bool {
+            let exited = match self.child.as_mut() {
+                Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                None => return false,
+            };
+            if exited {
+                self.child = None;
+                self.pid = 0;
+                return false;
+            }
+            self.pid != 0
+        }
+
         fn stop(&mut self) {
             if let Some(mut child) = self.child.take() {
                 let pid = child.id();
@@ -688,11 +702,33 @@ mod linux {
         }
     }
 
-    fn serve(socket_path: &str, uid: u32, parent_pid: u32) -> Result<(), String> {
+    fn socket_is_live(path: &Path) -> bool {
+        UnixStream::connect(path).is_ok()
+    }
+
+    /// Run the long-lived worker.
+    ///
+    /// `parent_pid` (optional) ties the worker to the GUI process; `0` keeps it
+    /// alive between GUI runs so a second launch reuses the socket instead of
+    /// asking polkit for a password again. `idle_timeout` (seconds, `0` = never)
+    /// retires an idle worker that is not running the engine. The worker also
+    /// exits when its socket disappears, which happens on logout because
+    /// `/run/user/<uid>` is removed by systemd.
+    fn serve(
+        socket_path: &str,
+        uid: u32,
+        parent_pid: u32,
+        idle_timeout: u64,
+    ) -> Result<(), String> {
         let path = PathBuf::from(socket_path);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("cannot prepare socket {}: {error}", path.display()))?;
+        }
+        // Another worker may already serve this socket (GUI restart or two
+        // launchers racing). Reuse it instead of replacing the listener.
+        if socket_is_live(&path) {
+            return Ok(());
         }
         if path.exists() || path.symlink_metadata().is_ok() {
             let _ = fs::remove_file(&path);
@@ -725,11 +761,26 @@ mod linux {
             });
         }
 
+        let timeout = (idle_timeout > 0).then(|| Duration::from_secs(idle_timeout));
+        let mut last_activity = Instant::now();
         let mut state = EngineState::new();
         while !STOP.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((stream, _)) => handle_connection(&mut state, uid, stream),
+                Ok((stream, _)) => {
+                    last_activity = Instant::now();
+                    handle_connection(&mut state, uid, stream);
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    // Logout removes /run/user/<uid> together with this socket;
+                    // a vanished path means there is nothing left to serve.
+                    if !path.exists() {
+                        STOP.store(true, Ordering::SeqCst);
+                    }
+                    if let Some(timeout) = timeout {
+                        if last_activity.elapsed() >= timeout && !state.is_running() {
+                            STOP.store(true, Ordering::SeqCst);
+                        }
+                    }
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 Err(_) => break,
@@ -753,6 +804,7 @@ mod linux {
             socket: String,
             uid: u32,
             parent_pid: u32,
+            idle_timeout: u64,
         },
         WriteHosts {
             source: PathBuf,
@@ -800,6 +852,7 @@ mod linux {
                 let mut socket = String::new();
                 let mut uid = 0u32;
                 let mut parent_pid = 0u32;
+                let mut idle_timeout = 0u64;
                 while let Some(argument) = iter.next() {
                     match argument.as_str() {
                         "--socket" => socket = iter.next().cloned().unwrap_or_default(),
@@ -815,6 +868,12 @@ mod linux {
                                 .and_then(|value| value.parse().ok())
                                 .unwrap_or(0)
                         }
+                        "--idle-timeout" => {
+                            idle_timeout = iter
+                                .next()
+                                .and_then(|value| value.parse().ok())
+                                .unwrap_or(0)
+                        }
                         _ => {}
                     }
                 }
@@ -825,6 +884,7 @@ mod linux {
                     socket,
                     uid,
                     parent_pid,
+                    idle_timeout,
                 })
             }
             "write-hosts" => {
@@ -906,7 +966,8 @@ mod linux {
                 socket,
                 uid,
                 parent_pid,
-            } => match serve(&socket, uid, parent_pid) {
+                idle_timeout,
+            } => match serve(&socket, uid, parent_pid, idle_timeout) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => die(&error, 70),
             },

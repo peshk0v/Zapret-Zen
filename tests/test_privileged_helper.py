@@ -81,3 +81,28 @@ class PackagingContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class WorkerLifetimeContractTests(unittest.TestCase):
+    """The worker outlives the GUI so pkexec is not asked on every launch."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "src"))
+        from zapret_zen.services import privileged_daemon
+
+        self.daemon = privileged_daemon
+
+    def test_launch_keeps_the_worker_between_gui_runs(self) -> None:
+        command = self.daemon._launch_command(Path("/opt/zapret-zen"), 1000, 0)
+        self.assertIn("--parent-pid", command)
+        self.assertEqual(command[command.index("--parent-pid") + 1], "0")
+        self.assertIn("--idle-timeout", command)
+        self.assertGreater(int(command[command.index("--idle-timeout") + 1]), 0)
+
+    def test_idle_timeout_can_be_disabled_from_the_environment(self) -> None:
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"ZAPRET_ZEN_PRIV_IDLE_TIMEOUT": "0"}):
+            command = self.daemon._launch_command(Path("/opt/zapret-zen"), 1000, 0)
+        self.assertEqual(command[command.index("--idle-timeout") + 1], "0")

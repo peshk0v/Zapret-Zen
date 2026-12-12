@@ -28,6 +28,14 @@ SOCKET_NAME = "zapret-zen-priv.sock"
 LOCK_SUFFIX = ".lock"
 _START_TIMEOUT = 90.0
 _CALL_TIMEOUT = 90.0
+# The worker outlives the GUI so the next launch reuses the socket and does
+# not ask polkit for a password again. It retires after this idle period when
+# the engine is not running, and at logout when its socket disappears.
+_IDLE_TIMEOUT_ENV = "ZAPRET_ZEN_PRIV_IDLE_TIMEOUT"
+_DEFAULT_IDLE_TIMEOUT = 7200
+# A live but busy worker (a long "start" call blocks its accept loop) must not
+# be replaced by a second worker with a fresh polkit prompt.
+_BUSY_WAIT_TIMEOUT = 30.0
 _START_ENV_KEYS = (
     "DISPLAY",
     "WAYLAND_DISPLAY",
@@ -121,6 +129,14 @@ def ping() -> bool:
         return False
 
 
+def _idle_timeout() -> int:
+    try:
+        value = int(os.environ.get(_IDLE_TIMEOUT_ENV, "").strip())
+    except ValueError:
+        return _DEFAULT_IDLE_TIMEOUT
+    return max(0, value)
+
+
 def _launch_command(helper: Path, uid: int, parent_pid: int) -> list[str]:
     command = [
         str(helper),
@@ -131,6 +147,8 @@ def _launch_command(helper: Path, uid: int, parent_pid: int) -> list[str]:
         str(uid),
         "--parent-pid",
         str(parent_pid),
+        "--idle-timeout",
+        str(_idle_timeout()),
     ]
     if platform.is_privileged():
         return command
@@ -165,23 +183,45 @@ def ensure_started(*, force: bool = False) -> bool:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
         if ping():
             return True
+        live = _connect(path, timeout=0.5)
+        if live is not None:
+            live.close()
+            # A worker is listening but did not answer in time (busy with a
+            # long request). Wait for it instead of spawning a second polkit
+            # prompt and unlinking a healthy socket.
+            deadline = time.monotonic() + _BUSY_WAIT_TIMEOUT
+            while time.monotonic() < deadline:
+                if ping():
+                    return True
+                time.sleep(0.25)
+            return False
         if path.exists() or path.is_symlink():
             try:
                 path.unlink()
             except OSError:
                 pass
-        command = _launch_command(helper, uid, os.getpid())
+        command = _launch_command(helper, uid, 0)
         env = {key: os.environ[key] for key in _START_ENV_KEYS if key in os.environ}
         env.setdefault("PATH", os.environ.get("PATH", "/usr/bin:/bin"))
         try:
+            # A new process group detaches the worker from the GUI's group
+            # (signals sent to the GUI do not hit it) while keeping it in the
+            # user's logind session: polkit maps pkexec to that session and
+            # honours the cached "keep" authorization. ``setsid`` here would
+            # make polkit treat the request as inactive and prompt every time.
+            popen_extra: dict[str, object] = {}
+            if hasattr(os, "setsid"):
+                popen_extra["process_group"] = 0
+            else:  # pragma: no cover - Python < 3.11
+                popen_extra["start_new_session"] = True
             process = subprocess.Popen(
                 command,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
                 close_fds=True,
+                **popen_extra,
             )
         except OSError:
             return False
