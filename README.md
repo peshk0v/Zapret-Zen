@@ -1,212 +1,396 @@
-<div align="center">
+# Zapret-Zen
 
-<picture>
-  <img alt="Zapret-Zen banner" src="ui_assets/icons/app_large.png" width="200">
-</picture>
+Десктопный менеджер обхода замедлений и блокировок для Windows и Linux.
+Управляет движком zapret2 (`winws2` / `nfqws2`), Telegram WS-прокси и наборами
+стратегий через интерфейс PySide6; вычислительная часть вынесена в Rust-ядро.
 
-# Zapret Zen
+[![Version](https://img.shields.io/github/v/release/peshk0v/Zapret-Zen?label=version&style=flat-square)](https://github.com/peshk0v/Zapret-Zen/releases)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-4c6ef5?style=flat-square)](#поддерживаемые-платформы-и-архитектура)
+[![License](https://img.shields.io/github/license/peshk0v/Zapret-Zen?label=license&style=flat-square)](LICENSE)
+[![CI](https://github.com/peshk0v/Zapret-Zen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/peshk0v/Zapret-Zen/actions/workflows/ci.yml)
 
-**Кроссплатформенная утилита для быстрого обхода замедлений на Windows и Linux**
+**Скачать:** [GitHub Releases](https://github.com/peshk0v/Zapret-Zen/releases) ·
+[SourceForge](https://sourceforge.net/projects/zapret-zen/files/latest/download) ·
+[Codeberg](https://codeberg.org/peshk0v/Zapret-Zen/releases) ·
+[AUR: stable](https://aur.archlinux.org/packages/zapret-zen-bin) /
+[beta](https://aur.archlinux.org/packages/zapret-zen-beta-bin)
 
-<a href="https://peshk0v.github.io/Zapret-Zen/">
-  <img src="https://img.shields.io/badge/Официальный_Сайт-Zapret--Zen-42a5f5?style=for-the-badge&logo=github" alt="Официальный сайт проекта" />
-</a>
+**Сайт:** <https://zapret-zen.neocities.org/>
 
-[![Version](https://img.shields.io/github/v/release/peshk0v/Zapret-Zen?style=for-the-badge&logo=github&color=5865F2&label=Версия)](https://github.com/peshk0v/Zapret-Zen/releases)
-[![Views](https://img.shields.io/endpoint?url=https://hits.dwyl.com/peshk0v/Zapret-Zen.json&style=for-the-badge&color=42a5f5&label=Просмотров)](https://github.com/peshk0v/Zapret-Zen)
-[![Downloads](https://img.shields.io/github/downloads/peshk0v/Zapret-Zen/total?style=for-the-badge&color=2ea44f&label=Скачиваний)](https://github.com/peshk0v/Zapret-Zen/releases)
-[![License](https://img.shields.io/github/license/peshk0v/Zapret-Zen?style=for-the-badge&color=E0A96D&label=Лицензия)](LICENSE)
-
-[![SourceForge](https://img.shields.io/badge/SourceForge-Download-FF6600?style=for-the-badge&logo=sourceforge&logoColor=white)](https://sourceforge.net/projects/zapret-zen/files/latest/download)
-[![Komi Store](https://img.shields.io/badge/Komi_Store-Download-red?style=for-the-badge)](https://github-store.org/app?repo=peshk0v/Zapret-Zen)
-[![Codeberg](https://img.shields.io/badge/Codeberg-Releases-2185D0?style=for-the-badge&logo=codeberg&logoColor=white)](https://codeberg.org/peshk0v/Zapret-Zen/releases)
-[![GitHub](https://img.shields.io/badge/GitHub-Releases-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/peshk0v/Zapret-Zen/releases)
-
-</div>
-
-## 🖼️ Скриншоты
-
-<div align="center">
+<details>
+<summary>Скриншоты</summary>
 
 | Главная | Сервисы | Модификации |
-| :---: | :---: | :---: |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshot_dashboard_dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/screenshot_dashboard_light.png"><img src="assets/screenshot_dashboard_light.png" width="280" alt="Главная"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshot_services_dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/screenshot_services_light.png"><img src="assets/screenshot_services_light.png" width="280" alt="Сервисы"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshot_mods_dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/screenshot_mods_light.png"><img src="assets/screenshot_mods_light.png" width="280" alt="Модификации"></picture> |
-
-</div>
-
----
-
-## ⚙️ Возможности
-
-| Функция | Описание |
-| :--- | :--- |
-| 🛡️ **Обход** | Управление компонентами `zapret` и `tg-ws-proxy`: запуск, остановка, просмотр статуса, фоновый автозапуск |
-| 👤 **Профили настроек** | Быстрое переключение между готовыми конфигурациями и пресетами под разные задачи и сети |
-| 🎛️ **Пресеты сервисов** | Быстрый и удобный выбор сервисов, разбитых по категориям |
-| 🧩 **Система модов** | Установка, обновление и отключение пользовательских модов сообщества для расширения правил |
-| 🎨 **Динамические темы** | Кастомизация интерфейса: Light, Dark, OLED темы и настраиваемые акцентные цвета |
-| 🩺 **Диагностика** | Встроенный модуль проверки системы: тест связности, проверка DNS и целостности компонентов |
-| ⚙️ **Автоконфигурация** | Автоматический подбор оптимальной стратегии на основе выбранных сервисов |
-| 🔔 **Уведомления** | Нативная система информирования о событиях, ошибках и выходе обновлений |
-| 📥 **Системный трей** | Работа в фоновом режиме, сворачивание и тихий запуск при старте ОС |
-| 🔄 **Автообновления** | Автоматическая проверка свежих релизов приложения и модов прямо с GitHub |
-| 🌐 **Локализация** | Полная поддержка русского и английского языков |
-
----
-
-## 🖥️ Платформы
-
-| Платформа | Статус | Движок |
 | --- | --- | --- |
-| **Windows** | полностью поддерживается | `winws2` + WinDivert |
-| **Linux** | поддерживается | `nfqws2` + netfilter (NFQUEUE) |
-| **macOS** | каркас, без движка | — |
+| ![Главная](assets/screenshot_dashboard_light.png) | ![Сервисы](assets/screenshot_services_light.png) | ![Модификации](assets/screenshot_mods_light.png) |
 
-- **Windows** — рабочий движок `winws2` и драйвер WinDivert.
-- **Linux** — движок `nfqws2` поверх netfilter (NFQUEUE).
-- **macOS** — только каркас. В upstream-проекте `zapret2` **нет поддержки macOS**,
-  поэтому приложение на macOS работает как интерфейс + `tg-ws-proxy-rs`, а движок
-  обхода отображается как неподдерживаемый. Поддержка движка на macOS не заявлена.
+</details>
 
----
+## Возможности
 
-## 🧩 Доверенные моды сообщества
+### Обход и сеть
 
-Готовые модификации для Zapret-Zen от сообщества: обход замедлений Fortnite, Minecraft, Roblox, SoundCloud, Canva и других сервисов.
+- Запуск, остановка и мониторинг статуса движка zapret2: `winws2` на Windows,
+  `nfqws2` на Linux.
+- Telegram WS-прокси на `tg-ws-proxy-rs`.
+- Блокировка QUIC через системный firewall на Windows и nftables на Linux.
+- Управление записями системного `hosts`, в том числе записями из модов.
+- Менеджер DNS-пресетов и DoH (Windows).
+- Автозапуск с системой: задача планировщика с повышением прав на Windows,
+  XDG-автозапуск на Linux.
+- Работа в системном трее, скрытый старт и уведомления.
 
-> Подробная инструкция по установке, созданию и публикации собственных модов — в **[документации по модам](https://github.com/peshk0v/Zapret-Zen/wiki/%D0%9C%D0%BE%D0%B4%D0%B8%D1%84%D0%B8%D0%BA%D0%B0%D1%86%D0%B8%D0%B8#13-доверенные-каталоги-модов-от-сообщества)**.
+### Конфигурация и стратегии
 
-<a href="https://github.com/peshk0v/Zapret-Mods/">
-  <img src="https://img.shields.io/badge/Скачать_моды-Zapret--Mods-fc428?style=for-the-badge&logo=github" alt="Скачать моды" />
-</a>
+- Профили настроек и пресеты сервисов по категориям.
+- Автоподбор стратегии по выбранным сервисам; умный автоподбор перебирает
+  полную матрицу по всем целевым доменам, выбирает базовую стратегию и правила
+  `домен → стратегия` для непокрытых доменов.
+- Доменная маршрутизация: отдельные списки доменов уходят в отдельные профили
+  в одном процессе движка, без второго экземпляра `winws2` / `nfqws2`.
+- Прогресс автотеста по конфигурациям.
+- Наборы стратегий NetZapret 1.8.0 для Windows и Linux, включая отдельную
+  YouTube-стратегию.
+- Моды сообщества: установка, обновление, включение и отключение; принимаются
+  конфиги `.bat` и `.conf`.
 
----
+### Диагностика
 
-## 💻 Установка
+- Проверка связности, DNS и целостности runtime-компонентов.
+- Логи приложения и движка, диагностические отчёты.
 
-### 📦 Портативная версия (Рекомендуется)
+### Интерфейс и обновления
 
-1. Скачайте архив `zapret_zen_<version>_portable_win_<architecture>.zip` со страницы [Releases](https://github.com/peshk0v/Zapret-Zen/releases) под вашу архитектуру CPU.
-2. Распакуйте содержимое в удобную папку.
+- Темы Light, Dark и OLED, настраиваемый акцентный цвет.
+- Русский и английский интерфейс.
+- Каналы обновлений Stable и Beta, зеркала GitHub, SourceForge и Codeberg,
+  проверка контрольных сумм.
+- Определение способа установки (portable, `.deb`, `.rpm`, tar.gz, AUR) и
+  запрет несовместимого самообновления; для AUR обновление выполняется
+  пакетным менеджером.
+
+Обновление runtime-компонентов (zapret, tg-ws-proxy) намеренно недоступно из
+интерфейса: оно часто ломает совместимость. Для разработчиков оставлен
+отдельный режим `dev_run.sh --update-components`.
+
+## Поддерживаемые платформы и архитектура
+
+### Матрица платформ
+
+| Платформа | Архитектуры | Статус | Движок |
+| --- | --- | --- | --- |
+| Windows 10/11 | x64, arm64 | поддерживается | `winws2` + WinDivert |
+| Linux | x86_64 | поддерживается | `nfqws2` + nftables (iptables fallback), NFQUEUE |
+| macOS | — | не выпускается | движок не поддерживается; доступны интерфейс и `tg-ws-proxy-rs` |
+
+### Как устроено
+
+```
+PySide6 UI (Python)
+      │  JSON-команды
+      ▼
+zapret-zen-core (Rust sidecar)
+      │
+      ├── zen-core        доменная логика: настройки, стратегии, моды, обновления
+      ├── zen-platform    платформенный слой: nftables, WinDivert, launchd, пути
+      ├── zen-supervisor  управление компонентами и процессами
+      ├── zen-cli         sidecar-интерфейс и apply-update
+      ├── zen-privileged  привилегированный helper для Linux
+      └── zen-py          PyO3-модуль zapret_zen_core для вызовов без IPC
+```
+
+Python-воркер удалён: интерфейс общается с обязательным Rust-sidecar, а
+PyO3-модуль используется для быстрых локальных вызовов. Каталог данных один на
+пользователя: `%APPDATA%\Zapret-Zen` на Windows и `~/.zapret-zen` на Linux;
+установленные в `/usr/lib` файлы доступны только для чтения.
+
+### Права и автозапуск на Linux
+
+Интерфейс никогда не запускается от root. Единственная привилегированная
+точка — `zapret-zen-privileged serve-privileged`, запускаемая через `pkexec`;
+она открывает Unix-сокет с правами `0600` и проверяет `SO_PEERCRED` на каждом
+запросе. Helper переживает закрытие интерфейса, поэтому следующий запуск не
+требует пароля снова; бездействующий процесс завершается по таймауту, а при
+исчезновении процесса-инициатора останавливает движок и снимает правила.
+
+Пакет устанавливает правило polkit `49-zapret-zen.rules`: участники групп
+`wheel` (Arch, Fedora) и `sudo` (Debian, Ubuntu) запускают helper без пароля.
+Остальные пользователи проходят обычную аутентификацию по
+`org.zapretzen.policy`. Пароль нигде не хранится.
+
+<details>
+<summary>Почему не setcap на nfqws2</summary>
+
+`CAP_NET_ADMIN` и `CAP_NET_RAW` закрывают только захват пакетов. Helper также
+пишет `/etc/hosts`, вызывает `sysctl` и `modprobe`, раскладывает runtime в
+`/var/cache/zapret-zen`; для этого нужен root-контекст. Кроме того,
+capabilities сбрасываются при замене бинарника обновлением, поэтому их
+пришлось бы выдавать заново после каждого релиза. Подробнее —
+[`docs/linux-nfqws2.md`](docs/linux-nfqws2.md).
+
+</details>
+
+## Установка и запуск
+
+### Windows
+
+Портативная версия:
+
+1. Скачайте `zapret_zen_<version>_portable_win_x64.zip` или
+   `..._portable_win_arm64.zip` со страницы
+   [Releases](https://github.com/peshk0v/Zapret-Zen/releases).
+2. Распакуйте архив в любую папку.
 3. Запустите `zapret_zen.exe`.
 
-### 💿 Инсталлятор
+Инсталлятор:
 
-1. Скачайте файл `install_zapretzen_<version>_universal.exe` со страницы [Releases](https://github.com/peshk0v/Zapret-Zen/releases).
-2. Запустите мастер установки — он развернёт программу и добавит запись в стандартный список приложений Windows.
+1. Скачайте `install_zapretzen_<version>_universal.exe`.
+2. Запустите мастер установки и подтвердите запрос прав администратора.
 
----
+Первый запуск движка также требует прав администратора: драйвер WinDivert
+устанавливается и настраивается системно. Автозапуск создаёт задачу
+планировщика с повышенными правами.
 
-## 🛠️ Вики для разработчиков
+<details>
+<summary>Антивирус и SmartScreen</summary>
 
-У проекта есть *полноценный* wiki, в котором подробно расписаны детали для разработки проекта.
+Приложение использует WinDivert — драйвер перехвата и фильтрации трафика. Его
+поведение (загрузка драйвера, перехват пакетов) похоже на действия вредоносного ПО,
+поэтому эвристики антивирусов и SmartScreen могут показывать предупреждение.
 
-<a href="https://github.com/peshk0v/Zapret-Zen/wiki">
-  <img src="https://img.shields.io/badge/Открыть_Wiki-Zapret--Zen-2ea44f?style=for-the-badge&logo=github" alt="GitHub Wiki" />
-</a>
+Загружайте сборки только со страницы Releases или из зеркал SourceForge и
+Codeberg. Если антивирус удалил файл, восстановите его из карантина или
+переустановите приложение. Проверить файл можно на
+[VirusTotal](https://www.virustotal.com/).
 
-### Запуск из исходников (Linux)
+</details>
+
+### Linux
+
+Готовые пакеты лежат в [Releases](https://github.com/peshk0v/Zapret-Zen/releases):
 
 ```bash
-./dev_run.sh          # меню: запуск, зависимости, пересборка Rust, компоненты
-./dev_run.sh --auto   # сразу собрать Rust и запустить приложение
+# Debian / Ubuntu
+sudo apt install ./zapret-zen-v<version>-linux-x86_64.deb
+
+# Fedora / RHEL
+sudo dnf install ./zapret-zen-v<version>-linux-x86_64.rpm
+
+# Портативный архив
+tar -xzf zapret-zen-v<version>-linux-x86_64.tar.gz
+./zapret-zen-<version>-linux-x86_64/zapret-zen
+```
+
+Arch Linux, AUR:
+
+```bash
+yay -S zapret-zen-bin        # stable
+yay -S zapret-zen-beta-bin   # beta
+```
+
+PKGBUILD для локальной сборки из исходников лежит в
+`packaging/aur/zapret-zen-source`; в AUR этот пакет не опубликован.
+
+Требования: `nftables` (или iptables как fallback) и `polkit` с `pkexec`.
+Остальные библиотеки подтягиваются зависимостями пакета. При первом запуске
+helper запускается через polkit; для участников групп `wheel` и `sudo` пакет
+устанавливает правило беспарольного запуска, остальные проходят обычную
+аутентификацию. Данные и логи находятся в `~/.zapret-zen`, автозапуск — в
+`~/.config/autostart/zapret-zen.desktop`.
+
+### Каналы обновлений
+
+| Канал | Ветка | Теги | AUR-пакет |
+| --- | --- | --- | --- |
+| Stable | `main` | `X.Y` (например, `3.0`) | `zapret-zen-bin` |
+| Beta | `beta` | `X.YbN` (например, `3.1b5`) | `zapret-zen-beta-bin` |
+
+Канал переключается в настройках приложения (Update branch → Stable / Beta).
+Релизы публикуются на GitHub и зеркалируются в SourceForge и Codeberg.
+Beta-сборки помечены как prerelease и не предлагаются пользователям Stable.
+
+### Переход с 3.0
+
+Настройки профиля переносятся автоматически. Полный список изменений
+поведения, включая обновление runtime-компонентов и привилегии Linux, —
+в [`docs/upgrade-from-3.0.md`](docs/upgrade-from-3.0.md).
+
+## Сборка из исходников
+
+### Требования
+
+| Компонент | Версия / примечание |
+| --- | --- |
+| Python | 3.11 или новее |
+| Rust | 1.85 или новее (edition 2024) |
+| maturin | для сборки PyO3-модуля `zapret_zen_core` |
+| Nuitka | для сборки Windows/Linux-бандлов |
+| Linux | `build-essential`, `pkg-config`, `libnetfilter-queue-dev`, `libnfnetlink-dev`, `libmnl-dev`, `libcap-dev`, `libluajit-5.1-dev`, `zlib1g-dev`, `libpcap-dev`, `python3-dev` |
+| Windows | MSVC, Inno Setup 6 (для установщика) |
+
+Точные пакеты для конкретного дистрибутива и разбор сборки `nfqws2` —
+в [`docs/linux-nfqws2.md`](docs/linux-nfqws2.md).
+
+### Быстрый запуск
+
+Linux:
+
+```bash
+./dev_run.sh          # интерактивное меню
+./dev_run.sh --auto   # собрать Rust и запустить приложение
 ./dev_run.sh --check  # проверить окружение и ядро
 ```
 
-Обновления runtime-компонентов (zapret, tg-ws-proxy) намеренно убраны из
-приложения: они часто ломают совместимость и требуют правок. Для разработчика
-они доступны отдельно:
+Windows:
+
+```bat
+dev_run.bat
+```
+
+или напрямую:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\dev_run.ps1 -Auto
+```
+
+`dev_run` создаёт `.venv`, ставит зависимости (`pip install -e .[dev]`),
+собирает Rust-sidecar и helper, при необходимости собирает `nfqws2` и
+запускает приложение.
+
+<details>
+<summary>Флаги dev_run</summary>
+
+`dev_run.sh`:
+
+| Флаг | Действие |
+| --- | --- |
+| `--auto` | собрать и запустить без меню |
+| `--check` | проверить окружение и ядро |
+| `--reinstall` | переустановить Python-зависимости |
+| `--rebuild` | пересоздать `.venv` с нуля |
+| `--rebuild-rust` | пересобрать Rust-модуль и helper |
+| `--update-components` | обновить runtime-компоненты (для разработчика) |
+| `--ref=REF` | ветка или тег для обновления компонентов |
+| `--console` | принят для совместимости с `dev_run.ps1` |
+| `--help` | справка |
+
+`scripts/dev_run.ps1`: `-Auto`, `-Check`, `-Reinstall`, `-Rebuild`,
+`-RebuildRust`, `-UpdateComponents`, `-Console`, `-PythonCore`.
+
+</details>
+
+### Пакеты Linux
+
+```bash
+PYTHON=python VERSION=3.1 PACKAGE_FORMATS=all bash scripts/build_linux_bundle.sh
+```
+
+Скрипт собирает Nuitka-бандл, PyO3-модуль, `nfqws2` и упаковывает результат в
+`release/zapret-zen-v<version>-linux-x86_64.tar.gz`, `.deb` и `.rpm`.
+Переменные: `PYTHON`, `VERSION`, `ARCH`, `OUTPUT_DIR`, `RELEASE_DIR`,
+`PACKAGE_FORMATS`, `SKIP_NFQWS2`.
+
+### Сборка Windows
+
+```powershell
+.\scripts\build_nuitka.ps1 -Version 3.1
+.\scripts\build_inno_installer.ps1
+```
+
+Результат: `dist_nuitka\main.dist` и
+`install_zapretzen_<version>_universal.exe`.
+
+### Тесты и CI
+
+```bash
+python -m unittest discover -s tests -p "test_*.py"
+QT_QPA_PLATFORM=offscreen python -m unittest tests.test_routing_ui \
+  tests.test_smart_autoselect_ui tests.test_general_test_progress_ui
+
+cd core-rs
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+python3 scripts/check_licenses.py
+```
+
+CI выполняет проверку лицензий, тесты и clippy ядра на Linux, macOS и Windows,
+а также сборку Windows x64 и Linux-пакетов. Конфигурация —
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+### Обновление runtime-компонентов (только для разработчика)
 
 ```bash
 ./dev_run.sh --update-components
-# или точечно
 .venv/bin/python -m zapret_zen.dev_components --zapret --ref master
 .venv/bin/python -m zapret_zen.dev_components --tg
 ```
 
----
+## Документация
 
-## 🧲 Используемые компоненты
-
-| Инструмент | Автор / Проект |
+| Документ | Содержание |
 | --- | --- |
-| **zapret-discord-youtube** 2.0.0 (ядро `winws2`) | [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) |
-| **tg-ws-proxy-rs** (tg-ws-proxy) | [Flowseal](https://github.com/Flowseal/tg-ws-proxy), Rust-порт — [valnesfjord](https://github.com/valnesfjord/tg-ws-proxy-rs) |
-| **zapret ecosystem** | [bol-van](https://github.com/bol-van/zapret-win-bundle) |
-| **NetZapret** 1.8.0 (пресеты стратегий, Lua, списки) | [RixyPow](https://github.com/RixyPow/netzapret) |
+| [`docs/linux-nfqws2.md`](docs/linux-nfqws2.md) | сборка `nfqws2`, nftables, права, polkit, отладка |
+| [`docs/domain-routing.md`](docs/domain-routing.md) | правила `домен → стратегия` |
+| [`docs/smart-autoselect.md`](docs/smart-autoselect.md) | алгоритм умного автоподбора |
+| [`docs/upgrade-from-3.0.md`](docs/upgrade-from-3.0.md) | миграция настроек и изменений поведения |
+| [`docs/rust-core-migration.md`](docs/rust-core-migration.md) | архитектура Rust-ядра |
+| [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | сторонние компоненты и обязательства |
+| [`third-party-licenses/NOTICE.md`](third-party-licenses/NOTICE.md) | соответствие файлов лицензий компонентам |
+| [Wiki: Модификации](https://github.com/peshk0v/Zapret-Zen/wiki/Модификации) | установка и создание модов |
+| [Wiki: Частые проблемы](https://github.com/peshk0v/Zapret-Zen/wiki/Частые-проблемы) | типовые ошибки и решения |
 
-> [!CAUTION]
-> ### Авторство и правовая информация
-> 
-> 
-> **Zapret Zen** является модификацией проекта **[Zapret Hub](https://github.com/goshkow/Zapret-Hub)** от [goshkow](https://github.com/goshkow), ныне поддерживающийся [klondike0x](https://github.com/klondike0x).
-> Приложение не присваивает себе авторство встроенных утилит, оригинального интерфейса и менеджера. Пользователь вправе модифицировать файлы самостоятельно, однако авторские права оригинальных разработчиков сохраняются.
-> В графическом интерфейсе используются иконки Uicons, права на которые принадлежат [Flaticon](https://www.flaticon.com/uicons).
+## Частые проблемы
 
----
+- **Движок не запускается на Linux.** Проверьте, что установлены `nftables` и
+  `polkit`, а в сессии доступен агент аутентификации. Логи — в
+  `~/.zapret-zen/logs`.
+- **YouTube загружается частично.** Запустите диагностику и проверьте
+  выбранную стратегию; для проблемных провайдеров используйте умный автоподбор
+  или отдельную YouTube-стратегию.
+- **Антивирус удаляет файлы (Windows).** См. раздел про WinDivert выше.
+- **Приложение не обновляется из AUR-пакета.** Это ожидаемо: обновляйте пакет
+  через `yay` / `paru`, самообновление для AUR отключено.
 
-> [!WARNING]
-> ### Антивирус сообщает об угрозе
->
-> Приложение использует WinDivert — драйвер для перехвата и фильтрации трафика. Без него локальная обработка трафика невозможна. Это вызывает срабатывание эвристик антивирусов.
->
-> Загружайте приложение **только** из раздела [Releases](https://github.com/peshk0v/Zapret-Zen/releases). Если антивирус удалил файл — восстановите его из карантина или переустановите приложение. Проверьте файл на [VirusTotal](https://www.virustotal.com/) для дополнительного спокойствия.
+## Обратная связь
 
----
+- Ошибки и регрессии: [Issues](https://github.com/peshk0v/Zapret-Zen/issues/new)
+- Вопросы и предложения: [Discussions](https://github.com/peshk0v/Zapret-Zen/discussions)
+- Новости проекта: [Telegram](https://t.me/zapzen)
 
-## 🆘 Частые проблемы
+## Лицензия и компоненты
 
-YouTube грузится частично или зависает, превью не открываются, антивирус блокирует файлы, проверка конфигураций выдаёт ошибки — решения типовых проблем собраны в wiki.
+### Лицензия проекта
 
-<a href="https://github.com/peshk0v/Zapret-Zen/wiki/%D0%A7%D0%B0%D1%81%D1%82%D1%8B%D0%B5-%D0%BF%D1%80%D0%BE%D0%B1%D0%BB%D0%B5%D0%BC%D1%8B">
-  <img src="https://img.shields.io/badge/Решения_проблем-Открыть_Wiki-42a5f5?style=for-the-badge&logo=github" alt="Частые проблемы" />
-</a>
+Zapret-Zen распространяется под лицензией [MIT](LICENSE).
 
----
+### Сторонние компоненты
 
-## 📞 Обратная связь
+Полный перечень, обязательства и ссылки на исходники —
+в [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Канонические тексты
+лицензий лежат в [`third-party-licenses/`](third-party-licenses/), соответствие
+«файл ↔ компонент» — в
+[`third-party-licenses/NOTICE.md`](third-party-licenses/NOTICE.md).
 
-| Назначение | Ссылка |
-| --- | --- |
-| 🐛 **Проблема** | [Сообщить об ошибке](https://github.com/peshk0v/Zapret-Zen/issues/new) |
-| 💬 **Обсуждения** | [Задать вопрос или предложить идею](https://github.com/peshk0v/Zapret-Zen/discussions) |
-| 📢 **Новости** | [Telegram-канал проекта](https://t.me/zapzen) |
+| Компонент | Назначение | Лицензия |
+| --- | --- | --- |
+| zapret2 (`winws2`, `nfqws2`, Lua) | движок обхода DPI | в upstream файл лицензии отсутствует; MIT не заявляется |
+| Flowseal/zapret-discord-youtube | пак стратегий и runtime | MIT |
+| RixyPow/netzapret | пресеты стратегий, Lua, списки | MIT |
+| tg-ws-proxy-rs | Telegram WS-прокси | MIT |
+| WinDivert | драйвер перехвата (Windows) | LGPLv3 или GPLv2 |
+| Cygwin | POSIX-слой (Windows-runtime) | GPLv3 + исключение |
+| PySide6 / Qt | GUI | LGPLv3, динамическая линковка |
+| Uicons / Flaticon | иконки интерфейса | по условиям Flaticon |
 
----
+Тексты лицензий сторонних компонентов сохраняются рядом с их файлами
+(`runtime/tg-ws-proxy/LICENSE`, `runtime/zapret-discord-youtube/LICENSE.txt`,
+`strategies/zapret/LICENSE.txt`, `strategies/netzapret/LICENSE.txt`).
 
-## ©️ Лицензия
+### Происхождение
 
-Распространяется под лицензией [MIT](LICENSE).
-
----
-
-## 📜 Лицензии и сторонние компоненты
-
-Полный перечень сторонних компонентов, их лицензий и выполняемых обязательств — в
-**[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**, канонические тексты лицензий —
-в каталоге **[LICENSES/](LICENSES/)** (с пояснением «файл ↔ компонент» в
-[LICENSES/NOTICE.md](LICENSES/NOTICE.md)).
-
-Кратко:
-
-- **Zapret Zen** — MIT (сохраняется [`LICENSE`](LICENSE));
-- **zapret2** (`winws2`/`nfqws2`) — в upstream **нет файла лицензии**, поэтому он
-  не называется MIT; условия запрашиваются у автора upstream;
-- **Flowseal/zapret-discord-youtube** — MIT (текст пака);
-- **RixyPow/netzapret** — MIT (пресеты стратегий, Lua-модули, блобы и списки
-  в `strategies/netzapret/`, текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt));
-- **WinDivert** — LGPLv3 или GPLv2 (без изменений, ссылка на исходники);
-- **Cygwin** (`cygwin1.dll` 3.4.10) — GPLv3 + исключение;
-- **tg-ws-proxy-rs** — MIT;
-- **PySide6/Qt** — LGPLv3 (динамическая линковка, заменяемость).
-
----
-
-## ℹ️ О проекте
-
-Zapret Zen — десктопная утилита для настройки обхода замедлений через движок
-`zapret2`: удобный запуск/остановка, профили, пресеты сервисов, темы,
-диагностика и система модов комьюнити. Продукт является модификацией проекта
-[Zapret Hub](https://github.com/goshkow/Zapret-Hub) и не присваивает себе авторство
-встроенных утилит — документация и исходники сторонних компонентов остаются у
-их авторов.
+Zapret-Zen — модификация проекта Zapret Hub (автор goshkow; публичное зеркало:
+<https://github.com/Jolids/Zapret-Hub>). Права авторов upstream-компонентов
+сохраняются; приложение не присваивает себе авторство встроенных утилит,
+оригинального интерфейса и менеджера.
