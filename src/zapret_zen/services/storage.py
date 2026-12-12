@@ -60,7 +60,7 @@ class StorageManager:
             {
                 "id": "dns-manager",
                 "name": "DNS Manager",
-                "description": "Управление DNS-серверами Windows.",
+                "description": "Настройка DNS-серверов и выбор DNS-провайдера.",
                 "version": "1.3",
                 "source": "https://github.com/peshk0v/Zapret-Zen",
                 "command": [],

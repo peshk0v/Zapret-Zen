@@ -6,7 +6,7 @@
 
 # Zapret Zen
 
-**Утилита для удобного и быстрого обхода замедлений на Windows**
+**Кроссплатформенная утилита для быстрого обхода замедлений на Windows и Linux**
 
 <a href="https://peshk0v.github.io/Zapret-Zen/">
   <img src="https://img.shields.io/badge/Официальный_Сайт-Zapret--Zen-42a5f5?style=for-the-badge&logo=github" alt="Официальный сайт проекта" />

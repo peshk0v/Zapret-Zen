@@ -305,6 +305,36 @@ def desktop_exec_quote(value: str) -> str:
     return f'"{escaped}"'
 
 
+def autostart_error_hint() -> tuple[str, str]:
+    """``(ru, en)`` reason shown when the autostart entry cannot be written."""
+    if IS_WINDOWS:
+        return (
+            "Не удалось включить автозапуск. Проверьте права и политики безопасности Windows.",
+            "Could not enable autostart. Check Windows permissions or security policies.",
+        )
+    return (
+        "Не удалось включить автозапуск. Проверьте права на запись в ~/.config/autostart.",
+        "Could not enable autostart. Check write access to ~/.config/autostart.",
+    )
+
+
+def mod_file_filter() -> tuple[str, str]:
+    """``(ru, en)`` file-dialog filter for modification bundles."""
+    return (
+        "Совместимые файлы (*.txt *.conf *.bat *.lua);;Все файлы (*.*)",
+        "Compatible files (*.txt *.conf *.bat *.lua);;All files (*.*)",
+    )
+
+
+def telegram_desktop_download_url() -> str:
+    """Platform download page for Telegram Desktop (never a foreign binary)."""
+    if IS_WINDOWS:
+        return "https://desktop.telegram.org/"
+    if IS_MACOS:
+        return "https://macos.telegram.org/"
+    return "https://telegram.org/dl/desktop/linux"
+
+
 def system_cache_layout() -> Path:
     """Системный кэш, если он доступен на запись, иначе пользовательский."""
     if not IS_WINDOWS and is_root():

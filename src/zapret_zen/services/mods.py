@@ -37,8 +37,23 @@ _MODS_CONTENTS_API = f"https://api.github.com/repos/{_MODS_REPO_OWNER}/{_MODS_RE
 _MODS_TREE_API = f"https://data.jsdelivr.com/v1/packages/gh/{_MODS_REPO_OWNER}/{_MODS_REPO}@{_MODS_REPO_BRANCH}"
 _MODS_CATALOG_FILE = "mods_catalog.json"
 _MODS_SKIP_DIRS = {".github", ".git"}
-_MODS_REPO_FILE_SUFFIXES = {".bat", ".txt", ".ps1", ".json", ".enabled", ".lua"}
+_MODS_REPO_FILE_SUFFIXES = {".bat", ".conf", ".txt", ".ps1", ".json", ".enabled", ".lua"}
 _REPO_CATALOG_TTL_SECONDS = 6 * 3600
+
+_GENERAL_SUFFIXES = (".bat", ".conf")
+
+
+def _general_scripts(root: Path) -> list[Path]:
+    """Strategy configs of either platform: Windows ``.bat`` and Linux ``.conf``."""
+    found: list[Path] = []
+    for suffix in _GENERAL_SUFFIXES:
+        found.extend(
+            path
+            for path in root.glob(f"*{suffix}")
+            if path.is_file() and not path.name.lower().startswith("service")
+        )
+    return found
+
 
 # Репозитории, которые нельзя рассматривать как источник авто-обновления модов:
 # общественный каталог Zapret-Mods и встроенный в приложение Flowseal/zapret-discord-youtube.
@@ -137,7 +152,7 @@ def _normalize_mod_setting(key: str, value: object) -> object | None:
 class ModsManager:
     METADATA_FILENAME = "mod.json"
     UNKNOWN_AUTHOR = "неизвестен"
-    ALLOWED_MOD_SUFFIXES = {".txt", ".ps1", ".bat", ".json", ".lua"}
+    ALLOWED_MOD_SUFFIXES = {".txt", ".conf", ".ps1", ".bat", ".json", ".lua"}
     _EMOJI_CHOICES = ["✨", "🪄", "🔥", "⚡", "🧩", "🎮", "🌐", "🛡️", "🚀", "💎", "📦", "🧪"]
     def __init__(
         self,
@@ -434,7 +449,7 @@ class ModsManager:
                 )
                 continue
             general_scripts = sorted(
-                script.name for script in mod_dir.glob("*.bat") if script.is_file() and not script.name.lower().startswith("service")
+                script.name for script in _general_scripts(mod_dir)
             )
             lists_exist = (mod_dir / "lists").is_dir() and any((mod_dir / "lists").iterdir())
             if not general_scripts and not lists_exist:
@@ -622,7 +637,7 @@ class ModsManager:
         if downloaded == 0:
             raise RuntimeError("No mod files could be downloaded")
         general_scripts = sorted(
-            script.name for script in target_dir.glob("*.bat") if script.is_file() and not script.name.lower().startswith("service")
+            script.name for script in _general_scripts(target_dir)
         )
         lists_present = (target_dir / "lists").is_dir() and any((target_dir / "lists").iterdir())
         if not general_scripts and not lists_present:
@@ -878,11 +893,11 @@ class ModsManager:
         if metadata:
             core = str(metadata.get("core", "zapret2") or "").strip().lower()
             if core not in self.SUPPORTED_MOD_CORES:
-                raise ValueError(f"Модификация собрана для ядра {core!r}, а приложение работает на zapret2 (winws2.exe).")
+                raise ValueError(f"Модификация собрана для ядра {core!r}, а приложение работает на zapret2 ({platform.ENGINE_EXE}).")
         general_sources, list_sources, bin_sources, utils_sources, lua_sources = self._collect_import_candidates(staged_root)
         general_scripts = self._dedupe_general_names(sorted(general_sources))
         if not general_scripts and not list_sources:
-            raise ValueError("Не найдено ни одного совместимого general-файла или списка. Добавьте .bat-конфиг или .txt-листы Zapret.")
+            raise ValueError("Не найдено ни одного совместимого general-файла или списка. Добавьте .bat/.conf-конфиг или .txt-листы Zapret.")
 
         target_dir = Path(existing.path)
         self._materialize_mod_bundle(
@@ -1208,7 +1223,7 @@ class ModsManager:
         root = self._editable_mod_root(mod_id).resolve()
         rel = str(relative_path or "").strip().replace("\\", "/")
         if not self._is_supported_mod_path(rel):
-            raise ValueError("Modification files can only be .txt, .ps1, .bat, or .lua.")
+            raise ValueError("Modification files can only be .txt, .conf, .bat, .lua or .json.")
         if not rel or rel.startswith("/") or ".." in Path(rel).parts:
             raise ValueError("Invalid modification file path.")
         target = (root / rel).resolve()
@@ -1223,7 +1238,7 @@ class ModsManager:
         entry = next(item for item in installed if item.id == mod_id)
         root = Path(entry.path)
         entry.general_scripts = sorted(
-            script.name for script in root.glob("*.bat") if script.is_file() and not script.name.lower().startswith("service")
+            script.name for script in _general_scripts(root)
         )
         self.storage.write_json(self._installed_path, [asdict(item) for item in installed])
 
@@ -1310,7 +1325,7 @@ class ModsManager:
             suffix = file_path.suffix.lower()
             parent_lower = file_path.parent.name.lower()
 
-            if suffix == ".bat" and not lowered.startswith("service"):
+            if suffix in {".bat", ".conf"} and not lowered.startswith("service"):
                 if lowered not in general_sources:
                     general_sources[file_path.name] = file_path
                 continue
@@ -1410,15 +1425,16 @@ class ModsManager:
         for child in root.iterdir():
             if child.is_dir() and self._looks_like_zapret_bundle(child):
                 return child
-        raise ValueError("Selected source does not look like a zapret bundle (service.bat/bin/lists not found).")
+        raise ValueError("Selected source does not look like a zapret bundle (bin/lists not found).")
 
     def _looks_like_zapret_bundle(self, path: Path) -> bool:
-        return (path / "service.bat").exists() and (path / "bin").is_dir() and (path / "lists").is_dir()
+        has_service = any((path / name).exists() for name in ("service.bat", "service.conf"))
+        return has_service and (path / "bin").is_dir() and (path / "lists").is_dir()
 
     def _scan_general_scripts(self, bundle_root: Path, skip_base_duplicates: bool = False) -> list[str]:
         scripts: list[str] = []
         base_names = self._base_general_names() if skip_base_duplicates else set()
-        for script in bundle_root.glob("*.bat"):
+        for script in _general_scripts(bundle_root):
             name = script.name.lower()
             if name.startswith("service"):
                 continue
@@ -1432,7 +1448,7 @@ class ModsManager:
         names: set[str] = set()
         if not base_root.exists():
             return names
-        for script in base_root.glob("*.bat"):
+        for script in _general_scripts(base_root):
             lowered = script.name.lower()
             if lowered.startswith("service"):
                 continue
@@ -1463,7 +1479,7 @@ class ModsManager:
             normalized = sorted(
                 {
                     script.name
-                    for script in bundle.glob("*.bat")
+                    for script in _general_scripts(bundle)
                     if script.is_file() and not script.name.lower().startswith("service")
                 }
             )

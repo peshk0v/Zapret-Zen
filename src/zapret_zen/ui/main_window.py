@@ -8428,7 +8428,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         # Блок остальных чекбокс-опций — под заголовком, как Тема/Язык.
         app_section.addWidget(QLabel(self._t("Options")))
-        autostart_cb = QCheckBox(self._t("Run with Windows"))
+        autostart_cb = QCheckBox(self._t("Запускать вместе с системой", "Launch at system startup"))
         autostart_cb.setChecked(settings.autostart_windows)
         ctrl["autostart"] = autostart_cb
         app_section.addWidget(autostart_cb)
@@ -8609,8 +8609,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         name = general_id
         if "|" in name:
             name = name.rsplit("|", 1)[-1]
-        if name.lower().endswith(".bat"):
-            name = name[:-4]
+        for suffix in (".bat", ".conf", ".sh", ".txt"):
+            if name.lower().endswith(suffix):
+                name = name[: -len(suffix)]
+                break
         return name.strip() or general_id
 
     def _refresh_settings_profiles_list(self) -> None:
@@ -10757,11 +10759,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     self.context.settings.update(autostart_windows=actual_autostart)
                     self._toast_notification(
                         "error",
-                        self._t("Windows autostart"),
-                        self._t(
-                            "Не удалось включить автозапуск. Проверьте права Windows или политики безопасности.",
-                            "Could not enable autostart. Check Windows permissions or security policies.",
-                        ),
+                        self._t("Autostart"),
+                        self._t(*platform_compat.autostart_error_hint()),
                     )
             if bool(payload.get("theme_changed")):
                 self._apply_theme()
@@ -12710,10 +12709,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             paths, _ = QFileDialog.getOpenFileNames(
                 self,
                 self._t("Select modification files"),
-                filter=self._t(
-                    "Совместимые файлы (*.txt *.ps1 *.bat);;Все файлы (*.*)",
-                    "Compatible files (*.txt *.ps1 *.bat);;All files (*.*)",
-                ),
+                filter=self._t(*platform_compat.mod_file_filter()),
             )
         elif selected_kind["kind"] == "github":
             repo_url = self._ask_text_value(
@@ -17065,8 +17061,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "A classic DPI-based bypass method for blocked services.",
             ),
             "dns-manager": self._t(
-                "Управление DNS-серверами Windows. Позволяет выбрать DNS-провайдера для стабильного доступа к сайтам.",
-                "Manage Windows DNS servers. Select a DNS provider for stable access to websites.",
+                "Настройка DNS-серверов и выбор DNS-провайдера для стабильного доступа к сайтам.",
+                "Configure DNS servers and pick a provider for stable access to websites.",
             ),
             "tg-ws-proxy": self._t(
                 "Локальный Telegram Proxy. Позволяет подключаться к Telegram в обход блокировок, маскируясь под обычный https-трафик.",
@@ -17538,6 +17534,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return ""
 
     def _telegram_download_url(self) -> str:
+        if not platform_compat.IS_WINDOWS:
+            return platform_compat.telegram_desktop_download_url()
         machine = platform.machine().lower()
         want_arm = "arm" in machine or "aarch64" in machine
         release_page = "https://github.com/telegramdesktop/tdesktop/releases/latest"
