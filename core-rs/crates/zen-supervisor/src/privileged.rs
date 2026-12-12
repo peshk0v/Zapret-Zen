@@ -182,10 +182,10 @@ pub fn ensure_started() -> Result<(), String> {
         .arg(&socket)
         .arg("--uid")
         .arg(uid.to_string())
-        // Keep the worker alive between GUI runs: the next launch reuses the
-        // socket instead of triggering another polkit prompt.
+        // The worker outlives this process so the next launch reuses the
+        // socket, but it stops the engine once this process disappears.
         .arg("--parent-pid")
-        .arg("0")
+        .arg(std::process::id().to_string())
         .arg("--idle-timeout")
         .arg(idle_timeout().to_string())
         .stdin(Stdio::null())

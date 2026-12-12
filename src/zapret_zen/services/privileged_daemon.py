@@ -200,7 +200,9 @@ def ensure_started(*, force: bool = False) -> bool:
                 path.unlink()
             except OSError:
                 pass
-        command = _launch_command(helper, uid, 0)
+        # The worker outlives this GUI, but it stops the engine once this
+        # process disappears (clean exit or crash).
+        command = _launch_command(helper, uid, os.getpid())
         env = {key: os.environ[key] for key in _START_ENV_KEYS if key in os.environ}
         env.setdefault("PATH", os.environ.get("PATH", "/usr/bin:/bin"))
         try:

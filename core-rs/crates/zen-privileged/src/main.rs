@@ -28,6 +28,9 @@ mod linux {
     };
 
     static STOP: AtomicBool = AtomicBool::new(false);
+    /// The launching GUI/core process is gone: stop the engine but keep serving
+    /// so the next launch reuses this worker without a polkit prompt.
+    static PARENT_GONE: AtomicBool = AtomicBool::new(false);
 
     const MAX_REQUEST: u64 = 4 * 1024 * 1024;
 
@@ -753,7 +756,7 @@ mod linux {
                 let path = format!("/proc/{parent_pid}");
                 while !STOP.load(Ordering::SeqCst) {
                     if !Path::new(&path).exists() {
-                        STOP.store(true, Ordering::SeqCst);
+                        PARENT_GONE.store(true, Ordering::SeqCst);
                         return;
                     }
                     std::thread::sleep(Duration::from_secs(1));
@@ -771,6 +774,12 @@ mod linux {
                     handle_connection(&mut state, uid, stream);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    // The GUI/core that started the engine exited or crashed:
+                    // release nfqws2 and the nft rules, but keep the worker for
+                    // the next launch.
+                    if PARENT_GONE.swap(false, Ordering::SeqCst) {
+                        state.stop();
+                    }
                     // Logout removes /run/user/<uid> together with this socket;
                     // a vanished path means there is nothing left to serve.
                     if !path.exists() {
