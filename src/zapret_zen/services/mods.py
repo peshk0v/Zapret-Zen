@@ -1107,7 +1107,8 @@ class ModsManager:
             if core not in self.SUPPORTED_MOD_CORES:
                 raise ValueError(
                     f"Модификация собрана для ядра {core!r}, а приложение работает на zapret2 "
-                    "(winws2.exe). Нужен манифест с \"core\": \"zapret2\" и стратегии без --dpi-desync."
+                    f"({platform.ENGINE_EXE}). Нужен манифест с \"core\": \"zapret2\" "
+                    "и стратегии без --dpi-desync."
                 )
             suggested_name = str(metadata.get("name") or suggested_name)
             display_name = str(metadata.get("name") or display_name or suggested_name)
