@@ -4,10 +4,10 @@
 Управляет движком zapret2 (`winws2` / `nfqws2`), Telegram WS-прокси и наборами
 стратегий через интерфейс PySide6; вычислительная часть вынесена в Rust-ядро.
 
-[![Version](https://img.shields.io/github/v/release/peshk0v/Zapret-Zen?label=version&style=flat-square)](https://github.com/peshk0v/Zapret-Zen/releases)
-[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-4c6ef5?style=flat-square)](#поддерживаемые-платформы-и-архитектура)
-[![License](https://img.shields.io/github/license/peshk0v/Zapret-Zen?label=license&style=flat-square)](LICENSE)
-[![CI](https://github.com/peshk0v/Zapret-Zen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/peshk0v/Zapret-Zen/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/github/v/release/peshk0v/Zapret-Zen?style=for-the-badge&logo=github&color=5865F2&label=Версия)](https://github.com/peshk0v/Zapret-Zen/releases)
+[![Views](https://img.shields.io/endpoint?url=https://hits.dwyl.com/peshk0v/Zapret-Zen.json&style=for-the-badge&color=42a5f5&label=Просмотров)](https://github.com/peshk0v/Zapret-Zen)
+[![Downloads](https://img.shields.io/github/downloads/peshk0v/Zapret-Zen/total?style=for-the-badge&color=2ea44f&label=Скачиваний)](https://github.com/peshk0v/Zapret-Zen/releases)
+[![License](https://img.shields.io/github/license/peshk0v/Zapret-Zen?style=for-the-badge&color=E0A96D&label=Лицензия)](LICENSE)
 
 **Скачать:** [GitHub Releases](https://github.com/peshk0v/Zapret-Zen/releases) ·
 [SourceForge](https://sourceforge.net/projects/zapret-zen/files/latest/download) ·
