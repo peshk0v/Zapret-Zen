@@ -24,7 +24,7 @@
   сохранением JSON-форматов и порядка полей.
 - Платформенный слой разделён на `windows`, `linux`, `unix` и `macos`.
 - CI: фикстуры гарантированно в git, добавлены `core-macos` и `licenses`.
-- Публичные материалы: `THIRD_PARTY_NOTICES.md`, `LICENSES/`, разделы README.
+- Публичные материалы: `THIRD_PARTY_NOTICES.md`, `third-party-licenses/`, разделы README.
 
 ## Мотивация
 
@@ -68,7 +68,7 @@ core-rs/
 | 10 | Выкатка PyO3 | `e1fd551`, `0620d1c` | `core_bridge`, `RustSidecarTransport`, fallback |
 | 11 | POSIX + macOS каркас | `c44af05` | `unix/`, `MacosSystem`, `Dialect::Macos`, macOS CI |
 | 12 | macOS-бэкенд | `ccaedb0` | `pfctl`/`launchd`/кэш/права за engine-гейтом |
-| 13 | Публичные материалы | `2a4ec8b` | notices, `LICENSES/`, README, CI-проверка |
+| 13 | Публичные материалы | `2a4ec8b` | notices, `third-party-licenses/`, README, CI-проверка |
 
 ## Ключевые изменения по областям
 
@@ -130,8 +130,8 @@ core-rs/
   `zapret_zen_core.pyd` и `zapret-zen-core.exe` до Nuitka и кладёт их рядом с
   `zapret_zen.exe`; шаг `Set up Rust` добавлен в `build-windows-x64` и оба
   Windows-джоба release.
-- `THIRD_PARTY_NOTICES.md`, `LICENSES/{MIT,LGPL-3.0,GPL-3.0}.txt`,
-  `LICENSES/NOTICE.md`, `scripts/check_licenses.py`.
+- `THIRD_PARTY_NOTICES.md`, `third-party-licenses/{MIT,LGPL-3.0,GPL-3.0}.txt`,
+  `third-party-licenses/NOTICE.md`, `scripts/check_licenses.py`.
 - `docs/rust-core-migration.md` и `core-rs/BUILD.md` обновлены.
 
 ## Тестирование и проверка

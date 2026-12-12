@@ -244,8 +244,8 @@ foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
         Copy-Item -LiteralPath $source -Destination (Join-Path $distDir.FullName $name) -Force
     }
 }
-$licensesSource = Join-Path $root 'LICENSES'
-$licensesTarget = Join-Path $distDir.FullName 'LICENSES'
+$licensesSource = Join-Path $root 'third-party-licenses'
+$licensesTarget = Join-Path $distDir.FullName 'third-party-licenses'
 if (Test-Path $licensesSource) {
     if (Test-Path $licensesTarget) {
         Remove-Item $licensesTarget -Recurse -Force

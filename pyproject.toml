@@ -5,8 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "zapret-zen"
 version = "0.0.0.dev0"
-description = "Windows desktop hub for managing external network utilities and configuration packs."
+description = "Desktop manager for zapret2/nfqws2 DPI bypass strategies on Windows and Linux."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "PySide6>=6.12.1,<6.13",

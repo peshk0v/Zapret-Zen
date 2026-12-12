@@ -20,7 +20,7 @@
 | 10 | Выкатка PyO3 | `e1fd551` | полный `core_bridge`, `RustSidecarTransport`, fallback `ZAPRET_ZEN_CORE=python` |
 | 11 | POSIX + macOS каркас | `c44af05` | `unix/`, `MacosSystem`, `Dialect::Macos`, macOS CI |
 | 12 | macOS-бэкенд | `ccaedb0` | `pfctl`/`launchd`/кэш/права за engine-гейтом |
-| 13 | Публичные материалы | `2a4ec8b` | `THIRD_PARTY_NOTICES.md`, `LICENSES/`, README, CI-проверка |
+| 13 | Публичные материалы | `2a4ec8b` | `THIRD_PARTY_NOTICES.md`, `third-party-licenses/`, README, CI-проверка |
 
 Что уже работает в Rust: пути и настройки, сборка runtime и списков, сборка argv
 и план перехвата, запуск/остановка zapret на Windows и Linux, firewall-правила
@@ -187,7 +187,7 @@ Python-сервисы получают единый фасад, а `BackendWorke
 | 10 | Выкатка PyO3 | полный `core_bridge`, `RustSidecarTransport`, флаг и rollback | приложение на Rust-ядре, Python-путь как fallback |
 | 11 | POSIX + macOS каркас | `unix/`, `MacosSystem`, `Dialect::Macos`, macOS CI | `cargo check/test` на macOS, Linux не сломан |
 | 12 | macOS-бэкенд | `pfctl`, `launchd`, кэш, права; feasibility-гейт движка | сборка на `macos-latest`, ручной тест правил |
-| 13 | Публичные материалы | README, сайт, About, `THIRD_PARTY_NOTICES.md`, `LICENSES/`, CI-лицензии | лицензии в поставке, нет ложных claims |
+| 13 | Публичные материалы | README, сайт, About, `THIRD_PARTY_NOTICES.md`, `third-party-licenses/`, CI-лицензии | лицензии в поставке, нет ложных claims |
 
 Промпты: этапы 1–6 — архив в `docs/rust-migration-prompts.md`, дальнейшая работа
 идёт единой сессией по промпту из того же файла.

@@ -152,10 +152,10 @@ def copy_tree(source: Path, target: Path) -> None:
 
 def _copy_license_texts(target: Path) -> None:
     """Canonical licence texts travel with every artefact."""
-    licenses = ROOT / "LICENSES"
+    licenses = ROOT / "third-party-licenses"
     if not licenses.is_dir():
         return
-    destination = target / "LICENSES"
+    destination = target / "third-party-licenses"
     if destination.exists():
         shutil.rmtree(destination, ignore_errors=True)
     shutil.copytree(licenses, destination)

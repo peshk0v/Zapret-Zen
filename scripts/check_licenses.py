@@ -4,7 +4,7 @@
 Офлайн, только стандартная библиотека. Завершается с ненулевым кодом, если
 нарушено соответствующее обязательство:
 
-1. отсутствует THIRD_PARTY_NOTICES.md, LICENSES/MIT.txt или LICENSE;
+1. отсутствует THIRD_PARTY_NOTICES.md, third-party-licenses/MIT.txt или LICENSE;
 2. какая-то строка называет zapret2 лицензией MIT (не в отрицательной форме);
 3. README.md не ссылается на THIRD_PARTY_NOTICES.md.
 
@@ -19,11 +19,16 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+#: Каталог с текстами сторонних лицензий. Он НЕ должен называться LICENSES:
+#: GitHub licensee (REUSE-ветка) сканирует top-level `LICENSES/` и при
+#: нескольких лицензиях перестаёт определять основную (NOASSERTION).
+THIRD_PARTY_LICENSES = "third-party-licenses"
+
 REQUIRED_PATHS = [
     "THIRD_PARTY_NOTICES.md",
-    "LICENSES/MIT.txt",
-    "LICENSES/LGPL-3.0.txt",
-    "LICENSES/GPL-3.0.txt",
+    f"{THIRD_PARTY_LICENSES}/MIT.txt",
+    f"{THIRD_PARTY_LICENSES}/LGPL-3.0.txt",
+    f"{THIRD_PARTY_LICENSES}/GPL-3.0.txt",
     "LICENSE",
 ]
 
@@ -74,6 +79,27 @@ def check_zapret2_mit() -> list[str]:
     return problems
 
 
+def check_license_detection_layout() -> list[str]:
+    """Ровно один license-кандидат в корне, без REUSE-каталога LICENSES/."""
+    problems: list[str] = []
+    reuse_dir = REPO_ROOT / "LICENSES"
+    if reuse_dir.exists():
+        problems.append(
+            "каталог LICENSES/ заставляет GitHub licensee видеть несколько "
+            f"лицензий; используйте {THIRD_PARTY_LICENSES}/"
+        )
+    candidates = sorted(
+        path.name
+        for path in REPO_ROOT.iterdir()
+        if path.is_file() and path.name.upper() in {"LICENSE", "LICENCE", "COPYING"}
+    )
+    if candidates != ["LICENSE"]:
+        problems.append(
+            f"в корне должен быть ровно один файл лицензии LICENSE, найдено: {candidates}"
+        )
+    return problems
+
+
 def check_readme_link() -> list[str]:
     problems: list[str] = []
     if not (REPO_ROOT / README).is_file():
@@ -87,6 +113,7 @@ def check_readme_link() -> list[str]:
 def main() -> int:
     problems: list[str] = []
     problems += check_required_paths()
+    problems += check_license_detection_layout()
     problems += check_zapret2_mit()
     problems += check_readme_link()
 

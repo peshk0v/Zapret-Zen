@@ -2,9 +2,9 @@
 
 Этот файл перечисляет сторонние компоненты, которые входят в поставку Zapret Zen
 (и в репозиторий, и в собранный продукт), их лицензии и обязательства, которые мы
-выполняем. Полные тексты лицензий лежат в каталоге [`LICENSES/`](LICENSES/), а
+выполняем. Полные тексты лицензий лежат в каталоге [`third-party-licenses/`](third-party-licenses/), а
 объяснение, какой файл к какому компоненту относится, — в
-[`LICENSES/NOTICE.md`](LICENSES/NOTICE.md).
+[`third-party-licenses/NOTICE.md`](third-party-licenses/NOTICE.md).
 
 > [!IMPORTANT]
 > `zapret2` **не поставляется с файлом лицензии** в upstream-репозитории. Поэтому
@@ -16,7 +16,7 @@
 
 | Компонент | Что поставляем | Лицензия | Обязательства |
 | --- | --- | --- | --- |
-| **Zapret Zen** | `src/`, `core-rs/` — исходники приложения | MIT | Сохранить [`LICENSE`](LICENSE) (текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt)) |
+| **Zapret Zen** | `src/`, `core-rs/` — исходники приложения | MIT | Сохранить [`LICENSE`](LICENSE) (текст — [`third-party-licenses/MIT.txt`](third-party-licenses/MIT.txt)) |
 | **zapret2** (`winws2.exe`, `nfqws2`, Lua) | Исполняемое ядро для Windows/Linux + Lua-скрипты | Файла лицензии в upstream нет | Не называть MIT; атрибуция автору (`bol-van`), условия — запрашивать у upstream |
 | **Flowseal/zapret-discord-youtube** | Пак стратегий: `runtime/zapret-discord-youtube/` (`.bat`, `lists/`, `lua/`, `utils/`) | MIT (текст пака) | Сохранить `LICENSE.txt` пака; пометить происхождение бинарников |
 | **RixyPow/netzapret** | Lua-модуль малого окна приёма `nz-video.lua` (Linux-пак) | MIT | Уведомление об авторстве в этом файле; текст MIT |
@@ -30,7 +30,7 @@
 ### Zapret Zen — MIT
 
 - **Что поставляем:** весь исходный код приложения — каталоги `src/` и `core-rs/`.
-- **Лицензия:** MIT. Полный текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt)
+- **Лицензия:** MIT. Полный текст — [`third-party-licenses/MIT.txt`](third-party-licenses/MIT.txt)
   (совпадает с корневым [`LICENSE`](LICENSE)).
 - **Обязательство:** сохраняем уведомление об авторских правах и разрешение
   (MIT требует включать их во все копии и существенные части ПО).
@@ -64,23 +64,24 @@
   Lua-модулями (`lua/`), payload-блобами (`bin/`), списками доменов/IP
   (`lists/`) и частями WinDivert-фильтров (`windivert.filter/`).
   `nz_first2` также используется стратегией `strategies/zapret2-linux/zapret-zen-youtube.bat`.
-- **Лицензия:** MIT, © 2026 RixyPow. Полный текст — [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
+- **Лицензия:** MIT, © 2026 RixyPow. Полный текст — [`third-party-licenses/MIT.txt`](third-party-licenses/MIT.txt).
 - **Происхождение:** <https://github.com/RixyPow/netzapret> (релиз v1.8.0);
   файлы пресетов, Lua, блобов и списков перенесены без изменения содержимого,
   изменена только форма записи пресетов (обёртка `.bat` и пути `%~dp0`).
   Скрипт импорта — `scripts/import_netzapret_presets.py`.
 - **Замечание:** `zapret-lib.lua` и `zapret-antidpi.lua` в наборе побайтово
   совпадают с файлами zapret2 v1.0.8 (bol-van). Текст их лицензии —
-  [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
+  [`third-party-licenses/MIT.txt`](third-party-licenses/MIT.txt).
 
 ### Flowseal/zapret-discord-youtube — MIT (текст пака)
 
 - **Что поставляем:** `strategies/zapret/` — набор `.bat`-стратегий пака;
   `runtime/zapret-discord-youtube/` — списки доменов/IP (`lists/`), Lua (`lua/`),
   утилиты (`utils/`), а также бинарники в `bin/` (см. ниже про происхождение).
-- **Лицензия:** MIT. Оригинальный `LICENSE.txt` пака сохраняется рядом со своей
-  копией (если он присутствует в каталоге пака). Текст — MIT, copyright
-  `2016-2026 bol-van`, `2024-2026 Flowseal`.
+- **Лицензия:** MIT, copyright `2016-2026 bol-van`, `2024-2026 Flowseal`.
+  Оригинальный `LICENSE.txt` сохранён рядом с файлами пака:
+  `runtime/zapret-discord-youtube/LICENSE.txt` и
+  `strategies/zapret/LICENSE.txt`.
 - **Происхождение бинарников:** по заявлению самого пака, все исполняемые и
   системные файлы в `bin/` и Lua-скрипты взяты из
   [zapret-win-bundle/zapret-winws](https://github.com/bol-van/zapret-win-bundle) и
@@ -93,8 +94,8 @@
 - **Что поставляем:** `WinDivert.dll` и `WinDivert64.sys` из
   `runtime/zapret-discord-youtube/bin/` — **без изменений** (binарные файлы).
 - **Лицензия:** на выбор пользователя — **GNU LGPL v3 или GPL v2** (двойное
-  лицензирование). Тексты: [`LICENSES/LGPL-3.0.txt`](LICENSES/LGPL-3.0.txt) и
-  [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt).
+  лицензирование). Тексты: [`third-party-licenses/LGPL-3.0.txt`](third-party-licenses/LGPL-3.0.txt) и
+  [`third-party-licenses/GPL-3.0.txt`](third-party-licenses/GPL-3.0.txt).
 - **Обязательства:**
   - текст лицензии включён в поставку;
   - предоставляем ссылку на исходники: <https://github.com/basil00/WinDivert>;
@@ -106,7 +107,7 @@
 - **Что поставляем:** `runtime/zapret-discord-youtube/bin/cygwin1.dll`,
   версия **3.4.10** (Copyright © Cygwin Authors 1996-2023, by Red Hat).
 - **Лицензия:** GNU GPL v3 — текст
-  [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt) — плюс стандартное исключение
+  [`third-party-licenses/GPL-3.0.txt`](third-party-licenses/GPL-3.0.txt) — плюс стандартное исключение
   Cygwin (Cygwin special exception), позволяющее циклическим программам,
   использующим DLL, распространяться на своих собственных условиях.
 - **Обязательства:** включаем текст GPLv3; по запросу предоставляем исходный код
@@ -125,7 +126,7 @@
 ### PySide6 / Qt — LGPLv3
 
 - **Что поставляем:** библиотеки PySide6/Qt (DLL) в составе GUI-сборки.
-- **Лицензия:** GNU LGPL v3 — [`LICENSES/LGPL-3.0.txt`](LICENSES/LGPL-3.0.txt).
+- **Лицензия:** GNU LGPL v3 — [`third-party-licenses/LGPL-3.0.txt`](third-party-licenses/LGPL-3.0.txt).
 - **Обязательства:**
   - **динамическая линковка** — Qt подключён как разделяемые библиотеки, а не
     статически, поэтому замена библиотек на совместимые пользователем возможна;
