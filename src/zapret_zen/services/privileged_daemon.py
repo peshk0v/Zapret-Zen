@@ -35,7 +35,7 @@ _IDLE_TIMEOUT_ENV = "ZAPRET_ZEN_PRIV_IDLE_TIMEOUT"
 _DEFAULT_IDLE_TIMEOUT = 7200
 # A live but busy worker (a long "start" call blocks its accept loop) must not
 # be replaced by a second worker with a fresh polkit prompt.
-_BUSY_WAIT_TIMEOUT = 30.0
+_BUSY_WAIT_TIMEOUT = _START_TIMEOUT
 _START_ENV_KEYS = (
     "DISPLAY",
     "WAYLAND_DISPLAY",
