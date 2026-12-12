@@ -111,6 +111,12 @@ def check_readme_link() -> list[str]:
 
 
 def main() -> int:
+    # Windows consoles default to cp1252; the report below is Russian.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
+
     problems: list[str] = []
     problems += check_required_paths()
     problems += check_license_detection_layout()
