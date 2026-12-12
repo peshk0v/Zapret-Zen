@@ -3,16 +3,17 @@
 on:
   push:
     branches:
-      - master
+      - main
+      - beta
+      - "feat/**"
+      - "fix/**"
       - "codex/**"
-      - "feat/rust-core-migration"
-      - "feat/linux-build"
-      - "feat/domain-routing"
-      - "feat/smart-autoselect"
-      - "feat/update-migration-and-mirrors"
-      - "fix/platforms-check"
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   licenses:

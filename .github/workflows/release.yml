@@ -7,15 +7,30 @@ on:
       - '[0-9]*'
   workflow_dispatch:
     inputs:
+      channel:
+        description: "Release channel. auto = beta on the beta branch, stable on main."
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - stable
+          - beta
       version:
-        description: "Base version, e.g. 3.0 or 3.0.0. Stable -> tag v<version>; with prerelease -> next v<version>-b<N>."
-        required: true
+        description: "Base version, e.g. 3.1 or 3.1.0. Optional for beta: defaults to the latest stable tag."
+        required: false
         type: string
+        default: ""
       prerelease:
-        description: "Beta / prerelease (auto-increments v<version>-b<N>)"
+        description: "Legacy alias for channel=beta (auto-increments <version>b<N>)"
         required: false
         type: boolean
         default: false
+      confirm_tag:
+        description: "Stable only: retype the exact version (e.g. 3.2) to confirm a stable release."
+        required: false
+        type: string
+        default: ""
       release_name:
         description: "Release title (default: Zapret-Zen <version>)"
         required: false
@@ -41,13 +56,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}-${{ inputs.version || '' }}-${{ inputs.prerelease || '' }}
+  group: release-${{ github.ref_name }}-${{ inputs.channel || '' }}-${{ inputs.version || '' }}-${{ inputs.prerelease || '' }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: Resolve version
     runs-on: ubuntu-latest
+    # Beta numbers are allocated from git tags, so two releases must not
+    # resolve (and create) the same tag concurrently.
+    concurrency:
+      group: release-tags
+      cancel-in-progress: false
     permissions:
       contents: write
     outputs:
@@ -71,9 +91,14 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_CONFIRM_TAG: ${{ inputs.confirm_tag }}
           INPUT_NAME: ${{ inputs.release_name }}
+          STABLE_BRANCH: main
+          BETA_BRANCH: beta
           GITHUB_SHA: ${{ github.sha }}
         run: python3 .github/scripts/resolve_release.py
 
@@ -104,6 +129,7 @@ jobs:
             echo "|-------|-------|"
             echo "| Tag | \`${{ steps.meta.outputs.tag }}\` |"
             echo "| Version | \`${{ steps.meta.outputs.version }}\` |"
+            echo "| Source ref | \`${{ github.ref_name }}\` |"
             echo "| Channel | ${{ steps.meta.outputs.channel }} |"
             echo "| Prerelease | ${{ steps.meta.outputs.prerelease }} |"
             echo "| AUR package | \`${{ steps.meta.outputs.aur_package }}\` |"
