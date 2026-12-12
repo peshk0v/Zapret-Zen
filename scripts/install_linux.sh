@@ -317,6 +317,19 @@ EOF
     run_root install -m 0755 "$TMP/zapret-zen" /usr/bin/zapret-zen
     run_root install -d -m 0755 /usr/share/zapret-zen
 
+    if [ -f "$root/LICENSE" ]; then
+        run_root install -Dm644 "$root/LICENSE" /usr/share/licenses/zapret-zen/LICENSE
+    fi
+    if [ -f "$root/THIRD_PARTY_NOTICES.md" ]; then
+        run_root install -Dm644 "$root/THIRD_PARTY_NOTICES.md" \
+            /usr/share/licenses/zapret-zen/THIRD_PARTY_NOTICES.md
+    fi
+    if [ -d "$root/third-party-licenses" ]; then
+        run_root mkdir -p /usr/share/licenses/zapret-zen/third-party-licenses
+        run_root cp -a "$root/third-party-licenses/." \
+            /usr/share/licenses/zapret-zen/third-party-licenses/
+    fi
+
     if has update-desktop-database; then
         run_root update-desktop-database -q /usr/share/applications || true
     fi
