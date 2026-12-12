@@ -25,6 +25,11 @@ jobs:
       - name: Verify licence notices
         run: python3 scripts/check_licenses.py
 
+      - name: Lint the Linux installer
+        run: |
+          bash -n scripts/install_linux.sh
+          shellcheck -S warning scripts/install_linux.sh
+
   core-linux:
     runs-on: ubuntu-latest
     steps:

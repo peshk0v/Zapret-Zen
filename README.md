@@ -12,8 +12,7 @@
 **Скачать:** [GitHub Releases](https://github.com/peshk0v/Zapret-Zen/releases) ·
 [SourceForge](https://sourceforge.net/projects/zapret-zen/files/latest/download) ·
 [Codeberg](https://codeberg.org/peshk0v/Zapret-Zen/releases) ·
-[AUR: stable](https://aur.archlinux.org/packages/zapret-zen-bin) /
-[beta](https://aur.archlinux.org/packages/zapret-zen-beta-bin)
+[AUR](https://aur.archlinux.org/packages/zapret-zen-bin)
 
 **Сайт:** <https://zapret-zen.neocities.org/>
 
@@ -63,8 +62,8 @@
 
 - Темы Light, Dark и OLED, настраиваемый акцентный цвет.
 - Русский и английский интерфейс.
-- Каналы обновлений Stable и Beta, зеркала GitHub, SourceForge и Codeberg,
-  проверка контрольных сумм.
+- Обновления приложения через зеркала GitHub, SourceForge и Codeberg с
+  проверкой контрольных сумм.
 - Определение способа установки (portable, `.deb`, `.rpm`, tar.gz, AUR) и
   запрет несовместимого самообновления; для AUR обновление выполняется
   пакетным менеджером.
@@ -167,6 +166,16 @@ Codeberg. Если антивирус удалил файл, восстанов�
 
 ### Linux
 
+Установка одной командой (релизы начиная с 3.1):
+
+```bash
+curl -fsSL https://github.com/peshk0v/Zapret-Zen/releases/latest/download/install.sh | bash
+```
+
+Скрипт определяет дистрибутив и архитектуру, выбирает `.deb`, `.rpm` или
+tar.gz, проверяет `SHA256SUMS.txt`, ставит helper, polkit-политику и desktop-
+файл. Удаление: та же команда с `bash -s -- --uninstall`.
+
 Готовые пакеты лежат в [Releases](https://github.com/peshk0v/Zapret-Zen/releases):
 
 ```bash
@@ -184,8 +193,7 @@ tar -xzf zapret-zen-v<version>-linux-x86_64.tar.gz
 Arch Linux, AUR:
 
 ```bash
-yay -S zapret-zen-bin        # stable
-yay -S zapret-zen-beta-bin   # beta
+yay -S zapret-zen-bin
 ```
 
 PKGBUILD для локальной сборки из исходников лежит в
@@ -200,14 +208,11 @@ helper запускается через polkit; для участников г�
 
 ### Каналы обновлений
 
-| Канал | Ветка | Теги | AUR-пакет |
-| --- | --- | --- | --- |
-| Stable | `main` | `X.Y` (например, `3.0`) | `zapret-zen-bin` |
-| Beta | `beta` | `X.YbN` (например, `3.1b5`) | `zapret-zen-beta-bin` |
-
-Канал переключается в настройках приложения (Update branch → Stable / Beta).
-Релизы публикуются на GitHub и зеркалируются в SourceForge и Codeberg.
-Beta-сборки помечены как prerelease и не предлагаются пользователям Stable.
+Стабильные релизы публикуются из ветки `main`, зеркалируются в SourceForge и
+Codeberg и распространяются через AUR-пакет `zapret-zen-bin`. В настройках
+приложения можно выбрать канал обновлений (Update branch); для обычной работы
+используйте Stable. Тестовый канал и порядок установки тестовых сборок описаны
+в [вики](https://github.com/peshk0v/Zapret-Zen/wiki/%D0%91%D0%B0%D0%B7%D0%B0-%D0%B4%D0%BB%D1%8F-%D1%80%D0%B0%D0%B7%D1%80%D0%B0%D0%B1%D0%BE%D1%82%D0%BA%D0%B8).
 
 ### Переход с 3.0
 

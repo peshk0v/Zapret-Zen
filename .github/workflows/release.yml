@@ -465,6 +465,11 @@ jobs:
           name: zapret-zen-linux-x64
           path: dist
 
+      - name: Stage the Linux installer
+        run: |
+          set -euo pipefail
+          install -m 0755 scripts/install_linux.sh dist/install.sh
+
       - name: Verify every asset is present
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -477,6 +482,7 @@ jobs:
           test -f "dist/zapret_zen_${VERSION}_portable_win_x64.zip"
           test -f "dist/zapret_zen_${VERSION}_portable_win_arm64.zip"
           test -f "dist/install_zapretzen_${VERSION}_universal.exe"
+          test -x "dist/install.sh"
 
       - name: Generate SHA256SUMS.txt
         run: |
@@ -497,6 +503,7 @@ jobs:
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip
             dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
+            dist/install.sh
 
       - name: Prepare base release notes
         env:
@@ -555,6 +562,7 @@ jobs:
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip
             dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
+            dist/install.sh
             dist/README_RELEASE.txt
 
   mirror:
