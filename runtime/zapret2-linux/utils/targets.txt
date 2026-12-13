@@ -1,0 +1,40 @@
+# targets.txt - endpoint list for the built-in diagnostics and autotuning
+#
+# Format:
+#   KeyName = "https://host..."   -> HTTP/TLS check + ping
+#   KeyName = "PING:1.2.3.4"      -> ping only
+#
+# The engine picks profiles by the first matching domain, so the checks below
+# mirror the real breakages: the page (youtube.com), the stream
+# (googlevideo.com), the thumbnails (i.ytimg.com) and Discord's control,
+# gateway, CDN and media hops. A short page request can pass while the video
+# stream stalls, so the video/redirect and CDN rows are the ones that actually
+# gate playback.
+
+### Discord
+DiscordMain           = "https://discord.com"
+DiscordGateway        = "https://gateway.discord.gg"
+DiscordCDN            = "https://cdn.discordapp.com"
+DiscordMedia          = "https://media.discordapp.net"
+DiscordImages         = "https://images-ext-1.discordapp.net"
+DiscordUpdates        = "https://updates.discord.com"
+
+### YouTube
+YouTubeWeb            = "https://www.youtube.com"
+YouTubeShort          = "https://youtu.be"
+YouTubeImage          = "https://i.ytimg.com/generate_204"
+YouTubeVideoRedirect  = "https://redirector.googlevideo.com/generate_204"
+
+### Google
+GoogleMain            = "https://www.google.com"
+GoogleGstatic         = "https://www.gstatic.com"
+
+### Cloudflare
+CloudflareWeb         = "https://www.cloudflare.com"
+CloudflareCDN         = "https://cdnjs.cloudflare.com"
+
+### Public DNS (PING-only)
+CloudflareDNS1111     = "PING:1.1.1.1"
+CloudflareDNS1001     = "PING:1.0.0.1"
+GoogleDNS8888         = "PING:8.8.8.8"
+GoogleDNS8844         = "PING:8.8.4.4"

@@ -14,3 +14,9 @@
 2a0a:2698::/32
 2a01:620::/32
 2a02:28::/32
+# Google video nodes pulled in NetZapret (YT FIX): the stream is served from
+# these ranges as well, and QUIC to them must not fall through to the generic
+# UDP rule.
+173.194.0.0/16
+209.85.128.0/17
+172.217.0.0/16

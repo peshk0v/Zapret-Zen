@@ -24,7 +24,10 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-init=@"%LUA%zapret-multishake.lua" ^
 --lua-init=@"%LUA%fakemultisplit.lua" ^
 --lua-init=@"%LUA%fakemultidisorder.lua" ^
+--lua-init=@"%LUA%nz-video.lua" ^
+--lua-init=@"%LUA%nz-quic-upgrade.lua" ^
 --ctrack-disable=0 ^
+--ctrack-timeouts=60:43200:60:300 ^
 --ipcache-hostname=0 ^
 --wf-tcp-out=80,443,1080,2053,2083,2087,2096,5050,8443,8080,45631 ^
 --wf-udp-out=443-65535 ^
@@ -120,6 +123,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --hostlist="%LISTS%googlevideo.txt" ^
 --out-range=-n8 ^
 --payload=tls_client_hello ^
+--lua-desync=nz_first2:reset:far=35 ^
 --lua-desync=hostfakesplit_multi:hosts=google.com,vimeo.com:tcp_ts=-1000:tcp_md5:repeats=2 ^
 --new ^
 --name="youtube.com (интерфейс)" ^
@@ -127,6 +131,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --hostlist="%LISTS%youtube.txt" ^
 --out-range=-d8 ^
 --payload=tls_client_hello ^
+--lua-desync=nz_first2:reset:far=35 ^
 --lua-desync=multisplit:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1 ^
 --new ^
 --name="youtube.com (QUIC)" ^
@@ -134,7 +139,32 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --ipset="%LISTS%ipset-youtube.txt" ^
 --out-range=-n8 ^
 --payload=all ^
---lua-desync=fake:repeats=6:blob=fake_default_quic ^
+--lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
+--lua-desync=quic_upgrade ^
+--new ^
+--name="youtube.com (QUIC по имени)" ^
+--filter-udp=443 ^
+--filter-l7=quic ^
+--hostlist="%LISTS%googlevideo.txt" ^
+--hostlist="%LISTS%youtube.txt" ^
+--out-range=-n8 ^
+--payload=all ^
+--lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
+--lua-desync=quic_upgrade ^
+--new ^
+--name="Узлы видео Google: малое окно по надобности" ^
+--filter-tcp=443 ^
+--ipset-ip=74.125.0.0/16,173.194.0.0/16 ^
+--out-range=a ^
+--payload=all ^
+--lua-desync=nz_first2:syn:far=35:scale=1 ^
+--new ^
+--name="Узлы видео Google: малое окно, запасные сети" ^
+--filter-tcp=443 ^
+--ipset-ip=209.85.128.0/17,172.217.0.0/16 ^
+--out-range=a ^
+--payload=all ^
+--lua-desync=nz_first2:syn:far=35 ^
 --new ^
 --name="Исключения домены (RU сайты)" ^
 --filter-tcp=80,443-65535 ^
@@ -157,6 +187,21 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --out-range=-n8 ^
 --payload=stun,discord_ip_discovery ^
 --lua-desync=fake:blob=stun_pat:repeats=4 ^
+--new ^
+--name="discord.com (QUIC по имени)" ^
+--filter-udp=443 ^
+--filter-l7=quic ^
+--hostlist="%LISTS%discord.txt" ^
+--out-range=-n8 ^
+--payload=all ^
+--lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
+--new ^
+--name="Discord voice (IP fallback)" ^
+--filter-udp=19294-19344,50000-51000 ^
+--ipset="%LISTS%nz-discord-voice-net.txt" ^
+--out-range=-n12 ^
+--payload=all ^
+--lua-desync=fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all ^
 --new ^
 --name=updates.discord.com ^
 --filter-tcp=443 ^

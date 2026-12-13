@@ -25,6 +25,8 @@ import re
 import shutil
 from pathlib import Path
 
+from apply_netzapret_youtube_fix import should_apply, transform_argv
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "strategies" / "netzapret"
 
@@ -149,12 +151,30 @@ def main() -> int:
         argv = preset_argv(preset)
         if not argv:
             continue
+        # Apply the ported YouTube/Discord fixes (nz_first2, quic_upgrade,
+        # ctrack timeouts, voice fallback) on top of the fresh import. The
+        # function is idempotent, so re-imports never double-apply it.
+        if should_apply(preset.stem):
+            argv = transform_argv(argv)
         for folder, count in copy_assets(source, target, argv).items():
             totals[folder] += count
         name = preset.stem + ".bat"
         (target / name).write_bytes(render(preset, argv, args.version).encode("utf-8"))
         written += 1
         print(f"wrote {name} ({len(argv)} arguments)")
+
+    # Assets the ported overlay references by an already-rewritten name, so the
+    # `@lua/...`/`lists/...` regexes above cannot see them.
+    engine = source / "engines" / "zapret"
+    for lua_name in ("nz-video.lua", "nz-quic-upgrade.lua"):
+        candidate = engine / "lua" / lua_name
+        if candidate.is_file():
+            shutil.copy2(candidate, target / "lua" / lua_name)
+    voice_list = target / "lists" / "nz-discord-voice-net.txt"
+    if not voice_list.exists():
+        from apply_netzapret_youtube_fix import DISCORD_VOICE_NET
+
+        voice_list.write_text(DISCORD_VOICE_NET, encoding="utf-8")
 
     license_source = source / "LICENSE"
     if license_source.is_file():

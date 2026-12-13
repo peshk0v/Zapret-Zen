@@ -11,13 +11,15 @@
 DiscordMain           = "https://discord.com"
 DiscordGateway        = "https://gateway.discord.gg"
 DiscordCDN            = "https://cdn.discordapp.com"
+DiscordMedia          = "https://media.discordapp.net"
+DiscordImages         = "https://images-ext-1.discordapp.net"
 DiscordUpdates        = "https://updates.discord.com"
 
 ### YouTube
 YouTubeWeb            = "https://www.youtube.com"
 YouTubeShort          = "https://youtu.be"
-YouTubeImage          = "https://i.ytimg.com"
-YouTubeVideoRedirect  = "https://redirector.googlevideo.com"
+YouTubeImage          = "https://i.ytimg.com/generate_204"
+YouTubeVideoRedirect  = "https://redirector.googlevideo.com/generate_204"
 
 ### Google
 GoogleMain            = "https://www.google.com"

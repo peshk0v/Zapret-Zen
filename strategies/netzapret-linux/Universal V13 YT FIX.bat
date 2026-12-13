@@ -25,7 +25,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-init=@"%LUA%fakemultisplit.lua" ^
 --lua-init=@"%LUA%fakemultidisorder.lua" ^
 --lua-init=@"%LUA%nz-video.lua" ^
+--lua-init=@"%LUA%nz-quic-upgrade.lua" ^
 --ctrack-disable=0 ^
+--ctrack-timeouts=60:43200:60:300 ^
 --ipcache-lifetime=8400 ^
 --ipcache-hostname=0 ^
 --wf-tcp-out=80,443-65535 ^
@@ -226,6 +228,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
+--lua-desync=quic_upgrade ^
 --new ^
 --name="youtube.com (QUIC по имени)" ^
 --filter-udp=443 ^
@@ -266,6 +269,21 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --out-range=-n8 ^
 --payload=stun,discord_ip_discovery ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:payload=all:repeats=10 ^
+--new ^
+--name="discord.com (QUIC по имени)" ^
+--filter-udp=443 ^
+--filter-l7=quic ^
+--hostlist="%LISTS%discord.txt" ^
+--out-range=-n8 ^
+--payload=all ^
+--lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
+--new ^
+--name="Discord voice (IP fallback)" ^
+--filter-udp=19294-19344,50000-51000 ^
+--ipset="%LISTS%nz-discord-voice-net.txt" ^
+--out-range=-n12 ^
+--payload=all ^
+--lua-desync=fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all ^
 --new ^
 --name="Discord UDP (обычно не нужно)" ^
 --filter-udp=443,19294-19344,50000-50100 ^
