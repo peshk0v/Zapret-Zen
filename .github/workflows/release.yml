@@ -27,7 +27,7 @@ on:
         type: boolean
         default: false
       confirm_tag:
-        description: "Stable only: retype the exact version (e.g. 3.2) to confirm a stable release."
+        description: "Stable only: retype the exact version (e.g. 3.2) to confirm a stable release. Leave empty for beta."
         required: false
         type: string
         default: ""
