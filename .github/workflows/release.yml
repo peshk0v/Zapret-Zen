@@ -402,13 +402,21 @@ jobs:
             Expand-Archive -LiteralPath $zip -DestinationPath $tmp
             $root = Get-ChildItem $tmp -Directory | Select-Object -First 1
             $base = if ($root) { $root.FullName } else { $tmp }
-            foreach ($name in @("zapret_zen.exe", "python3.dll", "platforms\qwindows.dll", "zapret-zen-core.exe")) {
+            foreach ($name in @("zapret_zen.exe", "python3.dll", "zapret-zen-core.exe")) {
               if (-not (Test-Path (Join-Path $base $name))) {
                 throw "missing $name in $zip (the 3.0 updater or the Rust core needs it)"
               }
             }
             if (-not (Get-ChildItem $base -Filter "zapret_zen_core*.pyd" -File)) {
               throw "missing zapret_zen_core*.pyd in $zip"
+            }
+            # Qt plugins live deeper in the Nuitka tree (PySide6/plugins/...),
+            # not at the archive root; the updater also searches recursively.
+            $qpa = Get-ChildItem $base -Recurse -File -Filter "qwindows.dll" -ErrorAction SilentlyContinue |
+                   Where-Object { (Split-Path $_.DirectoryName -Leaf) -eq "platforms" } |
+                   Select-Object -First 1
+            if (-not $qpa) {
+              throw "missing platforms\qwindows.dll in $zip (the 3.0 updater needs it)"
             }
           }
           Get-ChildItem $dir -File | Select-Object Name, Length | Format-Table
