@@ -30,6 +30,13 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
+require_tools() {
+    local tool
+    for tool in curl tar sha256sum awk find; do
+        has "$tool" || die "required tool not found: $tool"
+    done
+}
+
 usage() {
     cat <<'EOF'
 Zapret-Zen Linux installer
@@ -285,6 +292,12 @@ install_tar() {
     run_root rm -rf /opt/zapret-zen
     run_root install -d -m 0755 /opt/zapret-zen
     run_root cp -a "$root/." /opt/zapret-zen/
+    # The archive preserves the builder's uid; a non-root helper in /opt would
+    # be picked up by find_privileged_helper() and pkexec would either refuse
+    # it or trust a user-writable binary.
+    run_root chown -R root:root /opt/zapret-zen
+    run_root chmod -R go-w /opt/zapret-zen
+    run_root rm -rf /opt/zapret-zen/libexec
 
     run_root install -d -m 0755 /usr/libexec/zapret-zen
     [ -f "$root/libexec/zapret-zen-privileged" ] \
@@ -383,7 +396,9 @@ uninstall() {
     fi
     if has rpm && rpm -q zapret-zen >/dev/null 2>&1; then
         if [ "$DRY_RUN" -eq 1 ]; then
-            log "Would run: dnf remove -y zapret-zen"
+            log "Would remove the zapret-zen rpm package"
+        elif has zypper; then
+            run_root zypper --non-interactive remove -y zapret-zen
         else
             run_root dnf remove -y zapret-zen || run_root rpm -e zapret-zen
         fi
@@ -451,6 +466,8 @@ main() {
         return
     fi
 
+    [ "$(uname -s)" = "Linux" ] || die "this installer supports Linux only"
+    require_tools
     detect_arch
     resolve_tag
     choose_method
