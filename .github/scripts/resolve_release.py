@@ -20,12 +20,12 @@ Release channels
 * ``beta`` -> prereleases (``3.1b6``) and the ``zapret-zen-beta-bin`` AUR
   package. Beta numbers continue from the highest existing beta for the base.
 
-A ``workflow_dispatch`` run resolves the channel from the selected branch unless
-``channel`` is set explicitly. Stable releases are refused unless they are
-dispatched from ``main`` and the operator retypes the version in
-``confirm_tag``; beta releases are refused outside ``beta``. Pushed tags are
-checked against the branch they must belong to, so a beta tag cannot be used to
-publish beta code as ``latest``.
+A ``workflow_dispatch`` run takes the channel from the selected branch:
+``beta`` produces a prerelease and ``main`` a stable release. On ``beta`` the
+version input is optional: the base is the highest version found in any tag and
+the next ``bN`` is chosen automatically. On ``main`` the version is required.
+Pushed tags are checked against the branch they must belong to, so a beta tag
+cannot be used to publish beta code as ``latest``.
 
 The tag must equal the version embedded in the application (``__version__``)
 and in the release asset names. The in-app updater derives the version from
@@ -46,7 +46,6 @@ import subprocess
 import sys
 
 STABLE_OR_BETA = re.compile(r"^(?P<base>\d+(?:\.\d+){0,2})(?:-?b(?P<beta>\d+))?$")
-STABLE_ONLY = re.compile(r"^v?(?P<base>\d+(?:\.\d+){0,2})$")
 BASE_VERSION = re.compile(r"^\d+(?:\.\d+){0,2}$")
 
 
@@ -85,8 +84,14 @@ def _version_key(base: str) -> tuple[int, ...]:
     return tuple(parts + [0] * (3 - len(parts)))
 
 
-def latest_stable_base(tags: set[str]) -> str:
-    bases = [match.group("base") for tag in tags if (match := STABLE_ONLY.fullmatch(tag))]
+def latest_base(tags: set[str]) -> str:
+    """Highest base version across stable and beta tags (``3.1b5`` -> ``3.1``)."""
+    bases: list[str] = []
+    for tag in tags:
+        text = tag[1:] if tag[:1] in "vV" else tag
+        match = STABLE_OR_BETA.fullmatch(text)
+        if match:
+            bases.append(match.group("base"))
     return max(bases, key=_version_key, default="")
 
 
@@ -141,15 +146,8 @@ def main() -> None:
     github_sha = os.environ.get("GITHUB_SHA", "")
     ref_name = os.environ.get("REF_NAME", "")
     input_version = os.environ.get("INPUT_VERSION", "").strip()
-    input_prerelease = os.environ.get("INPUT_PRERELEASE", "").strip().lower() in {"1", "true", "yes"}
-    input_channel = (os.environ.get("INPUT_CHANNEL") or "auto").strip().lower()
-    input_confirm = os.environ.get("INPUT_CONFIRM_TAG", "").strip()
-    input_name = os.environ.get("INPUT_NAME", "").strip()
     stable_branch = os.environ.get("STABLE_BRANCH", "main")
     beta_branch = os.environ.get("BETA_BRANCH", "beta")
-
-    if input_channel not in {"auto", "stable", "beta"}:
-        fail(f"channel must be auto, stable or beta, got '{input_channel}'")
 
     create_tag = False
     known_tags = collect_tags()
@@ -166,8 +164,6 @@ def main() -> None:
         beta = match.group("beta")
         is_beta = beta is not None
         version = f"{base}b{beta}" if is_beta else base
-        if input_channel != "auto" and input_channel != ("beta" if is_beta else "stable"):
-            fail(f"Tag '{tag}' is a {'beta' if is_beta else 'stable'} tag, but channel={input_channel}")
         verify_tag_ancestry(
             github_sha,
             beta=is_beta,
@@ -186,41 +182,18 @@ def main() -> None:
                 f"got '{ref_name}'"
             )
 
-        if input_channel == "auto":
-            resolved = "beta" if (from_branch == "beta" or input_prerelease) else "stable"
-        else:
-            resolved = input_channel
-        is_beta = resolved == "beta"
-
-        # Hard guard: a stable release never comes off the beta branch.
-        if not is_beta and from_branch != "stable":
-            fail(
-                f"Refusing a STABLE release from '{ref_name}': "
-                f"stable releases come from '{stable_branch}'"
-            )
-        if is_beta and from_branch != "beta":
-            fail(
-                f"Refusing a BETA release from '{ref_name}': "
-                f"beta releases come from '{beta_branch}'"
-            )
+        is_beta = from_branch == "beta"
 
         raw = input_version[1:] if input_version[:1] in "vV" else input_version
         if not raw:
             if not is_beta:
                 fail("version is required for a stable release")
-            raw = latest_stable_base(known_tags)
+            raw = latest_base(known_tags)
             if not raw:
-                fail("version is empty and no stable tag exists to derive the beta base")
+                fail("version is empty and no release tag exists to derive the beta base")
         if not BASE_VERSION.fullmatch(raw):
             fail(f"version must look like 3.1 or 3.1.0, got '{input_version}'")
         base = raw
-
-        # Retyping the version makes an accidental stable release unlikely.
-        if not is_beta and input_confirm != base:
-            fail(
-                "Refusing an unconfirmed STABLE release: repeat the version in "
-                f"'confirm_tag' (expected '{base}', got '{input_confirm}')"
-            )
 
         if is_beta:
             # Continue from the highest existing beta number for this base.
@@ -238,7 +211,7 @@ def main() -> None:
 
     channel = "beta" if is_beta else "stable"
     aur_package = "zapret-zen-beta-bin" if is_beta else "zapret-zen-bin"
-    name = input_name or f"Zapret-Zen {version}"
+    name = f"Zapret-Zen {version}"
 
     # Previous tag: commit right before the tagged one, as requested. A stable
     # changelog must not start at the previous beta tag.

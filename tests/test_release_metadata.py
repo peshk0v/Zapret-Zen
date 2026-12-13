@@ -74,10 +74,6 @@ class ReleaseChannelTests(unittest.TestCase):
             "STABLE_BRANCH": "main",
             "BETA_BRANCH": "beta",
             "INPUT_VERSION": "",
-            "INPUT_PRERELEASE": "false",
-            "INPUT_CHANNEL": "auto",
-            "INPUT_CONFIRM_TAG": "",
-            "INPUT_NAME": "",
         }
         base_env.update(env)
         result = subprocess.run(
@@ -99,7 +95,6 @@ class ReleaseChannelTests(unittest.TestCase):
             EVENT_NAME="workflow_dispatch",
             REF_NAME="beta",
             GITHUB_SHA=self.beta_sha,
-            INPUT_CHANNEL="beta",
         )
         self.assertEqual(code, 0, log)
         self.assertEqual(values["tag"], "3.1b1")
@@ -107,7 +102,9 @@ class ReleaseChannelTests(unittest.TestCase):
         self.assertEqual(values["prerelease"], "true")
         self.assertEqual(values["aur_package"], "zapret-zen-beta-bin")
 
-    def test_beta_derives_the_base_from_the_latest_stable_tag(self) -> None:
+    def test_beta_derives_the_base_from_the_highest_tag(self) -> None:
+        self._git("tag", "3.2b2", self.beta_sha)
+        self._git("push", "-q", "origin", "3.2b2")
         code, values, log = self._resolve(
             EVENT_NAME="workflow_dispatch",
             REF_NAME="beta",
@@ -115,40 +112,45 @@ class ReleaseChannelTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, log)
         self.assertEqual(values["channel"], "beta")
-        self.assertEqual(values["version"], "3.1b1")
+        self.assertEqual(values["version"], "3.2b3")
 
-    def test_stable_release_is_refused_on_the_beta_branch(self) -> None:
-        code, _values, log = self._resolve(
+    def test_beta_accepts_an_explicit_new_base(self) -> None:
+        code, values, log = self._resolve(
             EVENT_NAME="workflow_dispatch",
             REF_NAME="beta",
             GITHUB_SHA=self.beta_sha,
-            INPUT_VERSION="3.2",
-            INPUT_CHANNEL="stable",
-            INPUT_CONFIRM_TAG="3.2",
+            INPUT_VERSION="4.0",
         )
-        self.assertNotEqual(code, 0)
-        self.assertIn("Refusing a STABLE release", log)
+        self.assertEqual(code, 0, log)
+        self.assertEqual(values["tag"], "4.0b1")
 
-    def test_stable_release_requires_the_confirmation(self) -> None:
+    def test_stable_release_requires_a_version(self) -> None:
         code, _values, log = self._resolve(
             EVENT_NAME="workflow_dispatch",
             REF_NAME="main",
-            INPUT_VERSION="3.2",
         )
         self.assertNotEqual(code, 0)
-        self.assertIn("unconfirmed STABLE release", log)
+        self.assertIn("version is required for a stable release", log)
 
-    def test_confirmed_stable_release_from_main(self) -> None:
+    def test_stable_release_from_main(self) -> None:
         code, values, log = self._resolve(
             EVENT_NAME="workflow_dispatch",
             REF_NAME="main",
             INPUT_VERSION="3.2",
-            INPUT_CONFIRM_TAG="3.2",
         )
         self.assertEqual(code, 0, log)
         self.assertEqual(values["tag"], "3.2")
         self.assertEqual(values["channel"], "stable")
         self.assertEqual(values["aur_package"], "zapret-zen-bin")
+
+    def test_release_from_a_feature_branch_is_rejected(self) -> None:
+        code, _values, log = self._resolve(
+            EVENT_NAME="workflow_dispatch",
+            REF_NAME="feature",
+            GITHUB_SHA=self.beta_sha,
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("Releases are dispatched from", log)
 
     def test_beta_tag_pushed_from_a_main_commit_is_accepted(self) -> None:
         code, values, log = self._resolve(
