@@ -11,6 +11,8 @@ import os
 import platform
 import random
 import re
+import shutil
+import subprocess
 import time
 import sys
 import threading
@@ -38,7 +40,7 @@ from zapret_zen.services.service_catalog import (
     service_ids_in_categories,
 )
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, Signal, QPropertyAnimation, QParallelAnimationGroup, Property, QByteArray, QVariantAnimation
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QTextCharFormat, QTextCursor, QTextDocument
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -5009,6 +5011,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._page_transition_started_at = 0.0
         self._window_opacity_animation: QPropertyAnimation | None = None
         self._window_fade_pending_action: str | None = None
+        self._background_notice_shown = False
         self._nav_highlight_initialized = False
         self._skip_next_show_fade = False
         self._initial_show_completed = False
@@ -5094,6 +5097,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._restore_window_geometry()
         self._attach_button_animations_recursive(self.centralWidget())
         self._setup_tray()
+        self._quit_shortcut = QShortcut(QKeySequence.StandardKey.Quit, self)
+        self._quit_shortcut.activated.connect(self._exit_application)
         self._prepare_onboarding_services_stage()
         QTimer.singleShot(0, self._prepare_onboarding_services_surface)
         self._ensure_local_runtime_snapshot()
@@ -9096,6 +9101,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tools_section.addWidget(_make_tool_btn(self._t("Менеджер обновлений", "Update Manager"), self._show_update_manager))
         tools_section.addWidget(_make_tool_btn(self._t("Rebuild merged"), self._rebuild_runtime))
         tools_section.addWidget(_make_tool_btn(self._t("Refresh all"), self.refresh_all))
+        tools_section.addWidget(_make_tool_btn(self._t("Exit"), self._exit_application))
         tools_section.addWidget(_make_tool_btn(
             self._t("Вернуть стандартный размер окна", "Reset window size"),
             self._reset_window_size,
@@ -9736,9 +9742,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._general_test_running:
             self._cancel_general_tests()
         if not self._force_exit:
-            if self._should_minimize_to_tray():
+            if self._should_background_on_close():
                 event.ignore()
                 self._animate_window_fade(showing=False, action="tray")
+                self._notify_background_if_needed()
                 return
             event.ignore()
             self._begin_fast_exit()
@@ -10151,19 +10158,44 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._tray_toggle_action.setIcon(self._icon(icon_name))
             self._tray_toggle_action.setText(f"{self._t('Components')}: {state_text}")
 
-    def _should_minimize_to_tray(self) -> bool:
-        # Without a tray host (some Wayland/minimal WMs) hiding the window
-        # would leave a running app with no way back; close it instead.
-        tray = getattr(self, "tray_icon", None)
-        if tray is None or not QSystemTrayIcon.isSystemTrayAvailable() or not tray.isVisible():
-            return False
-        # В close path используем только последний snapshot, без live runtime вызовов.
+    def _should_background_on_close(self) -> bool:
+        # Closing the window must never stop the bypass while it is running.
+        # With a tray host the window hides there; on a bare Wayland session
+        # without a StatusNotifier host it hides to the background, and the
+        # single-instance launcher brings the same window back.
         states = self._component_states()
         for component_id in self._master_active_components():
             state = states.get(component_id)
             if state and state.status == "running":
                 return True
         return False
+
+    def _notify_background_if_needed(self) -> None:
+        tray = getattr(self, "tray_icon", None)
+        if (
+            tray is not None
+            and QSystemTrayIcon.isSystemTrayAvailable()
+            and tray.isVisible()
+        ):
+            return
+        if self._background_notice_shown:
+            return
+        self._background_notice_shown = True
+        message = self._t(
+            "Zapret-Zen работает в фоне, обход остаётся включённым. "
+            "Запустите приложение снова, чтобы открыть окно.",
+            "Zapret-Zen keeps running in the background with the bypass on. "
+            "Launch it again to open the window.",
+        )
+        try:
+            if shutil.which("notify-send"):
+                subprocess.Popen(
+                    ["notify-send", "-a", "Zapret-Zen", "Zapret-Zen", message],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except Exception:
+            pass
 
     def _attach_button_animations(self, widget: QWidget) -> None:
         if isinstance(widget, AnimatedNavButton):
