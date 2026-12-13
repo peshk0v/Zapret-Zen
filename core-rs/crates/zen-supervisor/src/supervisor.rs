@@ -1304,6 +1304,33 @@ impl Supervisor {
             .iter()
             .filter_map(|item| item.get("id").map(python_str))
             .collect();
+        // Profiles moved from the 3.0 XDG layout (`~/.local/share/Zapret-Zen`,
+        // `%APPDATA%` on portable installs) to `~/.zapret-zen`/AppData. The
+        // absolute `path` stored by 3.0 then points at a directory that may be
+        // gone. Match the entry by id against the current mods directory and
+        // persist the repaired path, so an upgrade does not lose installed
+        // modifications.
+        let mut repaired = false;
+        for item in items.iter_mut() {
+            let id = item.get("id").map(python_str).unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let current = item.get("path").map(python_str).unwrap_or_default();
+            let current_path = Path::new(&current);
+            let candidate = self.paths.mods_dir.join(&id);
+            let inside_profile =
+                !current.is_empty() && current_path.starts_with(&self.paths.mods_dir);
+            if candidate.is_dir() && (!current_path.is_dir() || !inside_profile) {
+                if let Some(object) = item.as_object_mut() {
+                    object.insert(
+                        "path".to_string(),
+                        Value::String(candidate.to_string_lossy().into_owned()),
+                    );
+                    repaired = true;
+                }
+            }
+        }
         let mut discovered = false;
         if let Ok(entries) = std::fs::read_dir(&self.paths.mods_dir) {
             let mut names: Vec<String> = entries
@@ -1390,7 +1417,7 @@ impl Supervisor {
                 discovered = true;
             }
         }
-        if discovered {
+        if discovered || repaired {
             installed = serde_json::Value::Array(items.clone());
             let text = serde_json::to_string_pretty(&installed).unwrap_or_default() + "\n";
             let _ = std::fs::write(&path, text);
@@ -3597,6 +3624,53 @@ mod tests {
         let supervisor =
             Supervisor::with_platform(paths, Box::new(fake.clone())).expect("supervisor");
         (supervisor, fake)
+    }
+
+    #[test]
+    fn installed_mods_repairs_a_stale_legacy_path() {
+        let (supervisor, _fake) = supervisor("legacy-mods");
+        let mod_root = supervisor.paths.mods_dir.join("legacy-pack");
+        std::fs::create_dir_all(mod_root.join("lists")).unwrap();
+        std::fs::write(
+            mod_root.join("mod.json"),
+            r#"{"name":"Legacy","version":"1","core":"zapret2"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mod_root.join("lists").join("list-general.txt"),
+            "example.com\n",
+        )
+        .unwrap();
+
+        // What a 3.0 profile looked like after updating: the mod was copied to
+        // ~/.zapret-zen/mods, but installed_mods.json still names the old XDG
+        // directory.
+        let stale = PathBuf::from("/nonexistent/old-profile/mods/legacy-pack");
+        let installed = serde_json::json!([{
+            "id": "legacy-pack",
+            "name": "Legacy",
+            "path": stale.to_string_lossy(),
+            "enabled": true,
+            "source_type": "zapret_bundle",
+        }]);
+        std::fs::write(
+            supervisor.paths.installed_mods_path(),
+            serde_json::to_string_pretty(&installed).unwrap() + "\n",
+        )
+        .unwrap();
+
+        let payload = supervisor.installed_mods_payload();
+        let entry = payload
+            .iter()
+            .find(|item| string_field(item, "id") == "legacy-pack")
+            .expect("mod stays installed");
+        assert_eq!(PathBuf::from(string_field(entry, "path")), mod_root);
+
+        let persisted = read_json_value(&supervisor.paths.installed_mods_path(), Value::Null);
+        assert_eq!(
+            PathBuf::from(string_field(&persisted[0], "path")),
+            supervisor.paths.mods_dir.join("legacy-pack")
+        );
     }
 
     #[test]
