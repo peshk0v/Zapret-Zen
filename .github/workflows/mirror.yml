@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - beta
     tags:
       - '**'
   release:
@@ -62,7 +63,15 @@ jobs:
           # aborted the whole run before anything landed.
           GIT_SSH_COMMAND="ssh -i $HOME/.ssh/sf_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
             git push --force --prune sourceforge "refs/heads/main:refs/heads/main" "refs/tags/*:refs/tags/*"
-          echo "Reason: mirroring only main + tags to SourceForge"
+          # The beta branch is mirrored as code too. SourceForge protects some
+          # refs server-side, so a rejected beta push must not abort the run
+          # that already delivered main and the tags.
+          if git show-ref --verify --quiet refs/heads/beta; then
+            GIT_SSH_COMMAND="ssh -i $HOME/.ssh/sf_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+              git push --force sourceforge "refs/heads/beta:refs/heads/beta" \
+              || echo "::warning::SourceForge rejected the beta branch push (code mirror of main/tags is unaffected)"
+          fi
+          echo "Reason: mirroring main, beta + tags to SourceForge"
 
       - name: Push mirror to Codeberg
         run: |
@@ -73,9 +82,14 @@ jobs:
           git config --global credential.helper '!f() { echo "username=$CODERBERG_USER"; echo "password=$CB_TOKEN"; }; f'
           cd mirror.git
           git remote add codeberg "https://codeberg.org/${CODERBERG_REPO}.git"
-          # Mirror only the release branch + tags; the rest are dev branches
+          # Mirror only the release branches + tags; the rest are dev branches
           # that do not belong on a mirror hub.
           git push --force --prune codeberg "refs/heads/main:refs/heads/main" "refs/tags/*:refs/tags/*"
+          if git show-ref --verify --quiet refs/heads/beta; then
+            git push --force codeberg "refs/heads/beta:refs/heads/beta" \
+              || echo "::warning::Codeberg rejected the beta branch push (code mirror of main/tags is unaffected)"
+          fi
+          echo "Reason: mirroring main, beta + tags to Codeberg"
 
   upload-release:
     if: >-
@@ -100,11 +114,23 @@ jobs:
           fi
           # Strip exactly one leading 'v' (used for the SourceForge folder only)
           FOLDER=$(printf '%s' "$TAG" | sed -E 's/^v//')
+          # Beta/prerelease builds stay off the SourceForge download page: a
+          # beta folder would become "newest" and the automatic download button
+          # would hand visitors an unstable build.
+          IS_BETA=false
+          if [ "${{ github.event_name }}" = "release" ] && [ "${{ github.event.release.prerelease }}" = "true" ]; then
+            IS_BETA=true
+          fi
+          if printf '%s' "$TAG" | grep -Eq 'b[0-9]+$'; then
+            IS_BETA=true
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "folder=$FOLDER" >> "$GITHUB_OUTPUT"
-          echo "Resolved tag: $TAG → SourceForge folder: $FOLDER"
+          echo "is_beta=$IS_BETA" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag: $TAG → SourceForge folder: $FOLDER (beta=$IS_BETA)"
 
       - name: Set up SSH key for SourceForge
+        if: steps.tag.outputs.is_beta != 'true'
         run: |
           if [ -z "$SF_KEY" ]; then
             echo "::warning::SF_SSH_KEY secret is not set, skipping SourceForge upload"
@@ -129,6 +155,7 @@ jobs:
           ls -lh release-assets/ || { echo "No assets found for this release"; exit 1; }
 
       - name: Upload assets to SourceForge
+        if: steps.tag.outputs.is_beta != 'true'
         run: |
           if [ -z "$SF_KEY" ]; then
             echo "::notice::SF_SSH_KEY secret is not set, skipping SourceForge upload"
@@ -139,21 +166,66 @@ jobs:
             ./release-assets/ \
             "$SF_USERNAME@frs.sourceforge.net:/home/frs/project/$SF_PROJECT/${{ steps.tag.outputs.folder }}/"
 
-      - name: Set default downloads on SourceForge
+      - name: Publish changelog to SourceForge
+        if: steps.tag.outputs.is_beta != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$SF_KEY" ]; then
+            echo "::notice::SF_SSH_KEY secret is not set, skipping SourceForge changelog"
+            exit 0
+          fi
+          TAG="${{ steps.tag.outputs.tag }}"
+          FOLDER="${{ steps.tag.outputs.folder }}"
+          FILE="CHANGELOG-${FOLDER}.md"
+          # The SourceForge release folder has no changelog field, so ship the
+          # same notes that the GitHub release shows as a file next to the
+          # downloads.
+          gh release view "$TAG" --repo "${{ github.repository }}" --json body -q .body > "$FILE" || true
+          if [ ! -s "$FILE" ]; then
+            printf '# Zapret-Zen %s\n\nRelease notes: https://github.com/%s/releases/tag/%s\n' \
+              "$FOLDER" "${{ github.repository }}" "$TAG" > "$FILE"
+          fi
+          rsync -avP \
+            -e "ssh -i ~/.ssh/sf_key -o StrictHostKeyChecking=yes" \
+            "$FILE" \
+            "$SF_USERNAME@frs.sourceforge.net:/home/frs/project/$SF_PROJECT/$FOLDER/"
+
+      - name: Set per-file defaults on SourceForge
+        if: steps.tag.outputs.is_beta != 'true'
         run: |
           if [ -z "$SF_API_KEY" ]; then
             echo "::notice::SF_API_KEY secret is not set, skipping default downloads"
             exit 0
           fi
           FOLDER="${{ steps.tag.outputs.folder }}"
-          curl -sS -f \
-            -H "Accept: application/json" \
-            -X PUT \
-            -d "default=windows&default=linux&default=mac" \
-            -d "api_key=${SF_API_KEY}" \
-            "https://sourceforge.net/projects/${SF_PROJECT}/files/${FOLDER}/" || {
-              echo "::warning::Failed to set default downloads via SourceForge API (non-fatal)"
-            }
+          set_default() {
+            local file="$1" os="$2" path response
+            path="${FOLDER}/$(basename "$file")"
+            response=$(curl -sS -H "Accept: application/json" -X PUT \
+              -d "default=${os}" \
+              -d "api_key=${SF_API_KEY}" \
+              "https://sourceforge.net/projects/${SF_PROJECT}/files/${path}" || true)
+            if printf '%s' "$response" | jq -e '.error' >/dev/null 2>&1; then
+              echo "::warning::SourceForge refused the ${os} default for $(basename "$file"): $(printf '%s' "$response" | jq -r '.error')"
+            else
+              echo "Default download for ${os}: $(basename "$file")"
+            fi
+          }
+          # The Release API tags one file per PUT; every binary gets the OS it
+          # belongs to. Checksums, install.sh and the changelog stay unchecked.
+          for FILE in release-assets/*; do
+            [ -f "$FILE" ] || continue
+            NAME=$(basename "$FILE")
+            case "$NAME" in
+              *install_zapretzen_*_universal.exe|*portable_win*.zip)
+                set_default "$FILE" windows ;;
+              *-linux-*.tar.gz|*.deb|*.rpm)
+                set_default "$FILE" linux ;;
+              *.dmg|*macos*|*darwin*)
+                set_default "$FILE" mac ;;
+            esac
+          done
 
       - name: Sync release to Codeberg
         env:
@@ -269,8 +341,13 @@ jobs:
           echo "| Field | Value |" >> "$GITHUB_STEP_SUMMARY"
           echo "|-------|-------|" >> "$GITHUB_STEP_SUMMARY"
           echo "| Tag | \`${{ steps.tag.outputs.tag }}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| SourceForge folder | \`${{ steps.tag.outputs.folder }}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Files uploaded | $(ls release-assets/ 2>/dev/null \| wc -l) |" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.tag.outputs.is_beta }}" = "true" ]; then
+            echo "| SourceForge files | skipped (beta is not published) |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "| SourceForge folder | \`${{ steps.tag.outputs.folder }}\` |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| SourceForge changelog | \`CHANGELOG-${{ steps.tag.outputs.folder }}.md\` |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| Files uploaded | $(ls release-assets/ 2>/dev/null \| wc -l) |" >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ -n "$CB_TOKEN" ]; then
             echo "| Codeberg release | https://codeberg.org/${CODERBERG_REPO}/releases/tag/${{ steps.tag.outputs.tag }} |" >> "$GITHUB_STEP_SUMMARY"
           fi
