@@ -8,10 +8,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "main: version to release (e.g. 3.2). beta: leave empty, the next bN is chosen automatically."
+        description: "Version to release (e.g. 3.2). Empty on beta derives the base from the highest tag; with Beta ticked the next bN is chosen automatically."
         required: false
         type: string
         default: ""
+      beta:
+        description: "Publish as a beta (prerelease) even when dispatching from main."
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,6 +59,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BETA: ${{ inputs.beta }}
           STABLE_BRANCH: main
           BETA_BRANCH: beta
           GITHUB_SHA: ${{ github.sha }}

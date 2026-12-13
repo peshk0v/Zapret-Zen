@@ -23,9 +23,11 @@ Release channels
 A ``workflow_dispatch`` run takes the channel from the selected branch:
 ``beta`` produces a prerelease and ``main`` a stable release. On ``beta`` the
 version input is optional: the base is the highest version found in any tag and
-the next ``bN`` is chosen automatically. On ``main`` the version is required.
-Pushed tags are checked against the branch they must belong to, so a beta tag
-cannot be used to publish beta code as ``latest``.
+the next ``bN`` is chosen automatically. On ``main`` the version is required
+unless the ``beta`` checkbox is ticked, which publishes a prerelease from
+``main`` (useful right after merging ``beta`` into ``main``). Pushed tags are
+checked against the branch they must belong to, so a beta tag cannot be used to
+publish beta code as ``latest``.
 
 The tag must equal the version embedded in the application (``__version__``)
 and in the release asset names. The in-app updater derives the version from
@@ -146,6 +148,12 @@ def main() -> None:
     github_sha = os.environ.get("GITHUB_SHA", "")
     ref_name = os.environ.get("REF_NAME", "")
     input_version = os.environ.get("INPUT_VERSION", "").strip()
+    input_beta = os.environ.get("INPUT_BETA", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     stable_branch = os.environ.get("STABLE_BRANCH", "main")
     beta_branch = os.environ.get("BETA_BRANCH", "beta")
 
@@ -182,7 +190,7 @@ def main() -> None:
                 f"got '{ref_name}'"
             )
 
-        is_beta = from_branch == "beta"
+        is_beta = from_branch == "beta" or input_beta
 
         raw = input_version[1:] if input_version[:1] in "vV" else input_version
         if not raw:

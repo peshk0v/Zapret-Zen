@@ -74,6 +74,7 @@ class ReleaseChannelTests(unittest.TestCase):
             "STABLE_BRANCH": "main",
             "BETA_BRANCH": "beta",
             "INPUT_VERSION": "",
+            "INPUT_BETA": "false",
         }
         base_env.update(env)
         result = subprocess.run(
@@ -142,6 +143,57 @@ class ReleaseChannelTests(unittest.TestCase):
         self.assertEqual(values["tag"], "3.2")
         self.assertEqual(values["channel"], "stable")
         self.assertEqual(values["aur_package"], "zapret-zen-bin")
+
+    def test_beta_checkbox_on_main_publishes_a_prerelease(self) -> None:
+        code, values, log = self._resolve(
+            EVENT_NAME="workflow_dispatch",
+            REF_NAME="main",
+            GITHUB_SHA=self.main_sha,
+            INPUT_VERSION="3.2",
+            INPUT_BETA="true",
+        )
+        self.assertEqual(code, 0, log)
+        self.assertEqual(values["tag"], "3.2b1")
+        self.assertEqual(values["version"], "3.2b1")
+        self.assertEqual(values["channel"], "beta")
+        self.assertEqual(values["prerelease"], "true")
+        self.assertEqual(values["aur_package"], "zapret-zen-beta-bin")
+        self.assertEqual(values["create_tag"], "true")
+
+    def test_beta_checkbox_on_main_derives_the_next_number_without_a_version(self) -> None:
+        code, values, log = self._resolve(
+            EVENT_NAME="workflow_dispatch",
+            REF_NAME="main",
+            GITHUB_SHA=self.main_sha,
+            INPUT_BETA="true",
+        )
+        self.assertEqual(code, 0, log)
+        self.assertEqual(values["tag"], "3.1b1")
+        self.assertEqual(values["channel"], "beta")
+
+    def test_beta_checkbox_on_main_continues_the_beta_number(self) -> None:
+        self._git("tag", "3.2b2")
+        self._git("push", "-q", "origin", "3.2b2")
+        code, values, log = self._resolve(
+            EVENT_NAME="workflow_dispatch",
+            REF_NAME="main",
+            GITHUB_SHA=self.main_sha,
+            INPUT_VERSION="3.2",
+            INPUT_BETA="true",
+        )
+        self.assertEqual(code, 0, log)
+        self.assertEqual(values["tag"], "3.2b3")
+
+    def test_beta_checkbox_false_on_main_stays_stable(self) -> None:
+        code, values, log = self._resolve(
+            EVENT_NAME="workflow_dispatch",
+            REF_NAME="main",
+            INPUT_VERSION="3.2",
+            INPUT_BETA="false",
+        )
+        self.assertEqual(code, 0, log)
+        self.assertEqual(values["channel"], "stable")
+        self.assertEqual(values["prerelease"], "false")
 
     def test_release_from_a_feature_branch_is_rejected(self) -> None:
         code, _values, log = self._resolve(
