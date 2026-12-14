@@ -101,6 +101,33 @@ def is_portable_install(install_root: Path | str | None = None) -> bool:
         return False
 
 
+def _no_window_flags() -> dict[str, int]:
+    """Windows: запускаем sidecar без консольного окна.
+
+    ``zapret-zen-core.exe`` — консольный под-процесс; без этого флага рядом с
+    окном приложения открывается терминал, и его закрытие убивает ядро
+    (CTRL_CLOSE_EVENT), после чего все запросы падают с «sidecar exited».
+    На остальных платформах флага нет.
+    """
+    if os.name != "nt":
+        return {}
+    flag = getattr(subprocess, "CREATE_NO_WINDOW", 0x0800_0000)
+    # ``startupinfo`` со скрытым окном защищает и от тех случаев, когда флаг
+    # не подхватывается (например, очень старые сборки): окно всё равно не
+    # появится.
+    startupinfo = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo is not None and getattr(subprocess, "STARTF_USESHOWWINDOW", None):
+        info = startupinfo()
+        try:
+            info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            info.wShowWindow = 0  # SW_HIDE
+        except (AttributeError, OSError):  # pragma: no cover - runtime-dependent
+            info = None
+        if info is not None:
+            return {"creationflags": flag, "startupinfo": info}
+    return {"creationflags": flag}
+
+
 class RustSidecarTransport:
     """Построчный JSON-транспорт к ``zapret-zen-core``.
 
@@ -148,6 +175,11 @@ class RustSidecarTransport:
     @property
     def pid(self) -> int | None:
         return self._process.pid
+
+    @property
+    def returncode(self) -> int | None:
+        """Код возврата процесса (``None``, пока он ещё не завершился)."""
+        return self._process.poll()
 
     @property
     def available(self) -> bool:
@@ -198,6 +230,7 @@ class RustSidecarTransport:
                 errors="replace",
                 bufsize=1,
                 env=env,
+                **_no_window_flags(),
             )
         except OSError:
             return None
@@ -413,10 +446,29 @@ class RustSidecarTransport:
         with self._pending_lock:
             pending = list(self._pending.items())
             self._pending.clear()
+        code = self.returncode
+        if code is None:
+            # stdout can hit EOF a moment before Windows reaps the process; poll
+            # briefly so the error carries the real exit code (a crash code is
+            # the main clue on Windows).
+            deadline = time.monotonic() + 0.3
+            while code is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+                code = self._process.poll()
+        if code is not None:
+            # Let the stderr reader drain the pipe: a panic/error message is
+            # written just before the process exits, and reading it too early
+            # hides the actual cause from the pending request errors.
+            self._stderr_reader.join(timeout=0.2)
         detail = self.stderr_tail()
         message = "Rust core sidecar exited before replying"
+        parts: list[str] = []
+        if code is not None:
+            parts.append(f"exit code {code}")
         if detail:
-            message = f"{message}: {detail}"
+            parts.append(detail)
+        if parts:
+            message = f"{message}: {'; '.join(parts)}"
         for task_id, (action, _payload) in pending:
             self._results.put(
                 {

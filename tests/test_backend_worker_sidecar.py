@@ -141,7 +141,7 @@ class BackendSelectionTests(unittest.TestCase):
             finally:
                 client.stop()
 
-    def test_dead_sidecar_reports_an_error(self) -> None:
+    def test_dead_sidecar_reports_an_error_when_restart_fails(self) -> None:
         with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)):
             client = self._client()
             failed: list[dict] = []
@@ -150,10 +150,48 @@ class BackendSelectionTests(unittest.TestCase):
                 self.assertIsNotNone(client._sidecar)
                 client._sidecar.shutdown()
                 self.assertFalse(client._sidecar.available)
-                client.submit("start_component", {"component_id": "zapret"})
+                with mock.patch.object(client, "_restart_sidecar", return_value=False):
+                    client.submit("start_component", {"component_id": "zapret"})
                 self.assertTrue(failed)
             finally:
                 client._poll_timer.stop()
+
+    def test_dead_sidecar_auto_restarts_on_submit(self) -> None:
+        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)):
+            client = self._client()
+            finished: list[dict] = []
+            failed: list[dict] = []
+            client.task_finished.connect(finished.append)
+            client.task_failed.connect(failed.append)
+            old_pid = client._sidecar.pid
+            try:
+                client._sidecar.shutdown()
+                self.assertFalse(client._sidecar.available)
+                client.submit("start_component", {"component_id": "zapret"})
+                for _ in range(200):
+                    client._poll_results()
+                    QCoreApplication.processEvents()
+                    if finished:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(finished, "dead sidecar was not restarted")
+                self.assertEqual(finished[0]["payload"]["action"], "start_component")
+                self.assertFalse(failed)
+                self.assertIsNotNone(client._sidecar)
+                self.assertNotEqual(client._sidecar.pid, old_pid)
+            finally:
+                client._poll_timer.stop()
+
+    def test_restart_is_throttled_to_avoid_loops(self) -> None:
+        with self._env(ZAPRET_ZEN_CORE_SIDECAR=str(self.script)):
+            client = self._client()
+            try:
+                for _ in range(client._max_restarts):
+                    self.assertTrue(client._restart_sidecar())
+                # Exhausted the throttle budget: further restarts are refused.
+                self.assertFalse(client._restart_sidecar())
+            finally:
+                client.stop()
 
 
 if __name__ == "__main__":

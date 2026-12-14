@@ -164,17 +164,34 @@ impl Supervisor {
         false
     }
 
-    fn walk_files(&self, root: &Path, records: &mut Vec<Value>) {
+    fn walk_files(&self, root: &Path, records: &mut Vec<Value>, depth: usize) {
+        if depth > 32 {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(root) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
+            // Never follow symlinks/junctions: a link cycle inside mods or
+            // merged_runtime would otherwise recurse until the sidecar aborts.
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
+            let file_type = metadata.file_type();
+            if file_type.is_symlink() {
+                continue;
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    continue;
+                }
+            }
             if file_type.is_dir() {
-                self.walk_files(&path, records);
+                self.walk_files(&path, records, depth + 1);
             } else if file_type.is_file() && self.is_editable_file(&path) {
                 records.push(self.file_record(&path, None));
             }
@@ -194,7 +211,7 @@ impl Supervisor {
         let mut records = Vec::new();
         for root in roots {
             if root.exists() {
-                self.walk_files(root, &mut records);
+                self.walk_files(root, &mut records, 0);
             }
         }
         records.sort_by_key(|record| {
@@ -314,6 +331,22 @@ mod tests {
         let payload = supervisor.files_payload(0, "", "all").unwrap();
         assert!(payload["records"].is_null());
         assert!(payload["collection_values"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editable_records_do_not_follow_symlink_cycles() {
+        let supervisor = supervisor("cycles");
+        let paths = &supervisor.paths;
+        write(&paths.configs_dir.join("a.txt"), "a");
+        std::os::unix::fs::symlink(&paths.configs_dir, paths.configs_dir.join("loop")).unwrap();
+        let records = supervisor.editable_file_records();
+        let relative: Vec<&str> = records
+            .iter()
+            .filter_map(|record| record["relative_path"].as_str())
+            .collect();
+        assert!(relative.contains(&"configs/a.txt"));
+        assert!(!relative.iter().any(|path| path.contains("loop")));
     }
 
     #[test]

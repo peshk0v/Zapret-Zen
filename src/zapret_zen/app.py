@@ -668,7 +668,11 @@ def _run_inner(argv: list[str] | None = None) -> int:
                 bootstrap_tasks = (
                     [("start_enabled_components", {"autostart_only": True})] if bootstrap_autostart else None
                 )
-                backend = BackendWorkerClient(app, bootstrap_tasks=bootstrap_tasks)
+                backend = BackendWorkerClient(
+                    app,
+                    bootstrap_tasks=bootstrap_tasks,
+                    logger=context.logging,
+                )
                 _startup_trace("attach_backend: client created")
                 context.backend = backend
                 window.attach_backend_client(backend)

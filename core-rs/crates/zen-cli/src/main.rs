@@ -5,11 +5,38 @@
 //! `BackendWorkerClient` provides: the UI can restart or crash without leaving
 //! `winws2` orphans, and the core can outlive a single window.
 
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use zen_core::paths::AppPaths;
 use zen_supervisor::{ActionRequest, Registry, Supervisor};
+
+fn sidecar_log_path(paths: &AppPaths) -> PathBuf {
+    paths.logs_dir.join("sidecar.log")
+}
+
+fn append_sidecar_log(path: &Path, message: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "[{stamp}] pid={} {message}", std::process::id());
+    }
+}
+
+fn install_panic_hook(log_path: PathBuf) {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        append_sidecar_log(&log_path, &format!("PANIC: {info}"));
+        default_hook(info);
+    }));
+}
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,7 +44,7 @@ fn main() -> std::process::ExitCode {
         return run_apply_update(&args[1..]);
     }
 
-    let options = match Options::parse(args.into_iter()) {
+    let options = match Options::parse(args.iter().cloned()) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("{message}");
@@ -27,6 +54,8 @@ fn main() -> std::process::ExitCode {
     };
 
     let paths = options.paths();
+    let log_path = sidecar_log_path(&paths);
+    install_panic_hook(log_path.clone());
 
     if options.service {
         return run_service(paths);
@@ -51,13 +80,23 @@ fn main() -> std::process::ExitCode {
     }
 
     let mirror_paths = paths.clone();
-    let mut supervisor = match Supervisor::new(paths) {
+    let mut supervisor = match Supervisor::new(paths.clone()) {
         Ok(supervisor) => supervisor,
         Err(error) => {
+            append_sidecar_log(&log_path, &format!("init failed: {error}"));
             eprintln!("failed to initialise the core: {error}");
             return std::process::ExitCode::from(1);
         }
     };
+    append_sidecar_log(
+        &log_path,
+        &format!(
+            "start platform={} install_root={} data_root={} args={args:?}",
+            supervisor.platform.name(),
+            paths.install_root.display(),
+            paths.data_dir.parent().unwrap_or(&paths.data_dir).display(),
+        ),
+    );
     // Refresh the dynamic mirror registry in the background so startup and the
     // request loop are never blocked by a slow or blocked mirror host.
     std::thread::spawn(move || {
@@ -71,6 +110,7 @@ fn main() -> std::process::ExitCode {
 
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
+            append_sidecar_log(&log_path, "stdin read error");
             break;
         };
         let trimmed = line.trim();
@@ -81,11 +121,17 @@ fn main() -> std::process::ExitCode {
             Ok(request) => request,
             Err(error) => {
                 eprintln!("invalid request: {error}");
+                append_sidecar_log(&log_path, &format!("invalid request: {error}"));
                 continue;
             }
         };
+        append_sidecar_log(
+            &log_path,
+            &format!("request id={} action={}", request.id, request.action),
+        );
 
         if request.action == "shutdown" {
+            append_sidecar_log(&log_path, "shutdown requested");
             supervisor.stop_all();
             let reply =
                 zen_supervisor::ActionReply::ok(request.id, request.action, serde_json::json!({}));
@@ -118,9 +164,25 @@ fn main() -> std::process::ExitCode {
             serde_json::to_string(&reply).unwrap_or_default()
         );
         let _ = writer.flush();
+        append_sidecar_log(
+            &log_path,
+            &format!(
+                "reply id={} action={} ok={}{}",
+                reply.id,
+                reply.action,
+                reply.ok,
+                reply
+                    .error
+                    .as_deref()
+                    .map(|error| format!(" error={error}"))
+                    .unwrap_or_default()
+            ),
+        );
     }
 
+    append_sidecar_log(&log_path, "input closed, stopping components");
     supervisor.stop_all();
+    append_sidecar_log(&log_path, "exit");
     std::process::ExitCode::SUCCESS
 }
 

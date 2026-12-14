@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import uuid
+from collections import deque
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -41,37 +43,91 @@ class BackendWorkerClient(QObject):
         self,
         parent: QObject | None = None,
         bootstrap_tasks: list[tuple[str, dict[str, Any] | None]] | None = None,
+        logger: Any = None,
     ) -> None:
         super().__init__(parent)
         self._bootstrap_tasks = list(bootstrap_tasks or [])
         self._cancel_paths: dict[str, str] = {}
-        self._sidecar_actions: set[str] | None = None
-        self._sidecar = None
-        self._backend_error = ""
+        self._logger = logger
+        self._restart_times: deque[float] = deque(maxlen=4)
+        self._restart_window = 30.0
+        self._max_restarts = 3
+        self._eof_reported = False
 
-        self._sidecar = _create_sidecar(on_progress=self._on_sidecar_progress)
+        self._sidecar, self._sidecar_actions, self._backend_error = self._build_sidecar()
         if self._sidecar is not None:
-            supported = self._sidecar.supported_actions()
-            if supported:
-                self._sidecar_actions = supported
-                bootstrap, self._bootstrap_tasks = self._bootstrap_tasks, []
-                for action, payload in bootstrap:
-                    self.submit(action, payload)
-            else:
-                self._backend_error = (
-                    "Rust sidecar did not answer `list_actions`. Rebuild it with "
-                    "`cargo build --release -p zen-core-cli`."
-                )
-        else:
-            self._backend_error = (
-                "Rust sidecar `zapret-zen-core` was not found. Build it with "
-                "`cargo build --release -p zen-core-cli` or reinstall the app."
-            )
+            bootstrap, self._bootstrap_tasks = self._bootstrap_tasks, []
+            for action, payload in bootstrap:
+                self.submit(action, payload)
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(40)
         self._poll_timer.timeout.connect(self._poll_results)
         self._poll_timer.start()
+
+    def _build_sidecar(self) -> tuple[Any, set[str] | None, str]:
+        """Spawn the sidecar and run the ``list_actions`` handshake."""
+        sidecar = _create_sidecar(on_progress=self._on_sidecar_progress)
+        if sidecar is None:
+            return (
+                None,
+                None,
+                "Rust sidecar `zapret-zen-core` was not found. Build it with "
+                "`cargo build --release -p zen-core-cli` or reinstall the app.",
+            )
+        supported = sidecar.supported_actions()
+        if supported:
+            self._eof_reported = False
+            return sidecar, supported, ""
+        detail = sidecar.stderr_tail() if hasattr(sidecar, "stderr_tail") else ""
+        try:
+            sidecar.shutdown()
+        except Exception:
+            pass
+        message = (
+            "Rust sidecar did not answer `list_actions`. Rebuild it with "
+            "`cargo build --release -p zen-core-cli`."
+        )
+        if detail:
+            message = f"{message} {detail}"
+        return None, None, message
+
+    def _log_sidecar_event(self, level: str, message: str, **context: Any) -> None:
+        logger = self._logger
+        if logger is None:
+            return
+        try:
+            logger.log(level, message, **context)
+        except Exception:
+            pass
+
+    def _restart_sidecar(self) -> bool:
+        """Bring a dead/crashed sidecar back, throttled to avoid restart loops."""
+        now = time.monotonic()
+        while self._restart_times and now - self._restart_times[0] > self._restart_window:
+            self._restart_times.popleft()
+        if len(self._restart_times) >= self._max_restarts:
+            return False
+        self._restart_times.append(now)
+        old = self._sidecar
+        self._sidecar = None
+        self._sidecar_actions = None
+        if old is not None:
+            try:
+                old.shutdown()
+            except Exception:
+                pass
+        sidecar, supported, error = self._build_sidecar()
+        self._sidecar = sidecar
+        self._sidecar_actions = supported
+        if sidecar is None:
+            self._backend_error = error
+            self._log_sidecar_event("error", "sidecar_restart_failed", error=error)
+            return False
+        self._backend_error = ""
+        self._eof_reported = False
+        self._log_sidecar_event("info", "sidecar_restarted")
+        return True
 
     def _on_sidecar_progress(self, message: dict[str, Any]) -> None:
         self.task_progress.emit(message)
@@ -98,9 +154,14 @@ class BackendWorkerClient(QObject):
             self._cancel_paths[task_id] = cancel_path
             task_payload["cancel_path"] = cancel_path
         supported = self._sidecar_actions
+        sidecar = self._sidecar
+        if sidecar is None or not sidecar.available:
+            if self._restart_sidecar():
+                supported = self._sidecar_actions
+                sidecar = self._sidecar
         if (
-            self._sidecar is not None
-            and self._sidecar.available
+            sidecar is not None
+            and sidecar.available
             and (supported is None or action in supported)
         ):
             try:
@@ -139,17 +200,32 @@ class BackendWorkerClient(QObject):
         if self._sidecar is not None:
             self._drain_sidecar()
             if self._sidecar is not None and self._sidecar.at_eof():
+                sidecar = self._sidecar
                 detail = (
-                    self._sidecar.stderr_tail()
-                    if hasattr(self._sidecar, "stderr_tail")
-                    else ""
+                    sidecar.stderr_tail() if hasattr(sidecar, "stderr_tail") else ""
                 )
-                self._backend_error = "Rust sidecar exited."
+                code = sidecar.returncode if hasattr(sidecar, "returncode") else None
+                parts: list[str] = []
+                if code is not None:
+                    parts.append(f"exit code {code}")
                 if detail:
-                    self._backend_error = f"{self._backend_error} {detail}"
+                    parts.append(detail)
+                self._backend_error = "Rust sidecar exited."
+                if parts:
+                    self._backend_error = (
+                        f"{self._backend_error} ({'; '.join(parts)})"
+                    )
                 else:
                     self._backend_error = (
                         f"{self._backend_error} Check the application logs and restart."
+                    )
+                if not self._eof_reported:
+                    self._eof_reported = True
+                    self._log_sidecar_event(
+                        "error",
+                        "sidecar_exited",
+                        returncode=code,
+                        stderr=detail,
                     )
 
     def _drain_sidecar(self) -> None:
