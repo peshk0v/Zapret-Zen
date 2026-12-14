@@ -205,6 +205,55 @@ class NetZapretStrategyTests(unittest.TestCase):
                 any(arg.startswith("--wf-tcp-out=") for arg in argv), strategy.name
             )
 
+    def _section(self, argv: list[str], name: str) -> list[str]:
+        start = next(
+            index
+            for index, arg in enumerate(argv)
+            if arg.startswith("--name=") and name in arg
+        )
+        end = next(
+            (index for index in range(start + 1, len(argv)) if argv[index] == "--new"),
+            len(argv),
+        )
+        return argv[start:end]
+
+    def test_safe_exclusions_and_user_lists_are_checked_first(self) -> None:
+        argv = self._argv(NETZAPRET / "Default v2 (game filter).bat")
+        names = [arg for arg in argv if arg.startswith("--name=")]
+        self.assertTrue(names)
+        self.assertIn("Защита: безопасные исключения", names[0])
+        self.assertTrue(any("nz-safe-exclude.txt" in arg for arg in argv))
+        self.assertTrue(any("list-exclude-user.txt" in arg for arg in argv))
+        self.assertTrue(any("ipset-exclude-user.txt" in arg for arg in argv))
+
+    def test_safe_exclusions_cover_roblox_download_hosts(self) -> None:
+        text = (NETZAPRET / "lists" / "nz-safe-exclude.txt").read_text(encoding="utf-8")
+        for domain in (
+            "setup.rbxcdn.com",
+            "setup.roblox.com",
+            "contentdelivery.roblox.com",
+            "assetdelivery.roblox.com",
+            "tr.rbxcdn.com",
+        ):
+            self.assertIn(domain, text)
+        linux = ROOT / "strategies" / "netzapret-linux" / "lists" / "nz-safe-exclude.txt"
+        self.assertEqual(linux.read_text(encoding="utf-8"), text)
+
+    def test_discord_streams_are_not_hit_by_voice_or_wide_udp_fakes(self) -> None:
+        argv = self._argv(NETZAPRET / "Default v2 (game filter).bat")
+        voice = self._section(argv, "Discord voice (IP fallback)")
+        self.assertIn("--payload=stun,discord_ip_discovery", voice)
+        self.assertNotIn("--payload=all", voice)
+
+        discord_wide = self._section(argv, "Discord UDP (обычно не нужно)")
+        self.assertIn("--filter-udp=443", discord_wide)
+        self.assertNotIn("--filter-udp=443-65535", discord_wide)
+
+        for name in ("Cloudflare UDP", "Amazon UDP"):
+            section = self._section(argv, name)
+            self.assertIn("--filter-udp=443", section)
+            self.assertNotIn("--filter-udp=443-65535", section)
+
 
 if __name__ == "__main__":
     unittest.main()

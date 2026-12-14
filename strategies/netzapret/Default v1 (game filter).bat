@@ -94,6 +94,26 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --blob=hex_0f0e0e0f:0x0F0E0E0F ^
 --blob=hex_0f0f0f0f:0x0F0F0F0F ^
 --blob=hex_00:0x00 ^
+--name="Защита: безопасные исключения" ^
+--filter-tcp=80,443-65535 ^
+--hostlist="%LISTS%nz-safe-exclude.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: исключения пользователя" ^
+--filter-tcp=80,443-65535 ^
+--hostlist="%LISTS%list-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: IP-исключения пользователя (TCP)" ^
+--filter-tcp=80,443-65535 ^
+--ipset="%LISTS%ipset-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: IP-исключения пользователя (UDP)" ^
+--filter-udp=443-65535 ^
+--ipset="%LISTS%ipset-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
 --name=git.zapret.moe ^
 --filter-tcp=443 ^
 --hostlist="%LISTS%git-zapret-moe.txt" ^
@@ -200,7 +220,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --filter-udp=19294-19344,50000-51000 ^
 --ipset="%LISTS%nz-discord-voice-net.txt" ^
 --out-range=-n12 ^
---payload=all ^
+--payload=stun,discord_ip_discovery ^
 --lua-desync=fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all ^
 --new ^
 --name=updates.discord.com ^
@@ -521,108 +541,108 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=fakedsplit:pattern=0x00:repeats=6:tcp_ts=-600000 ^
 --new ^
 --name="Discord UDP (обычно не нужно)" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-discord.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=stun_pat:repeats=4 ^
 --new ^
 --name="DigitalOcean UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-digitalocean.txt" ^
 --out-range=-d8 ^
 --lua-desync=fake:blob=stun_pat:repeats=6 ^
 --new ^
 --name="Datacamp UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-datacamp.txt" ^
 --out-range=-d8 ^
 --lua-desync=fake:blob=stun_pat:repeats=6 ^
 --new ^
 --name="NovoServe UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-novoserve.txt" ^
 --out-range=-d8 ^
 --lua-desync=fake:blob=stun_pat:repeats=6 ^
 --new ^
 --name="FranTech Solutions UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-frantech.txt" ^
 --out-range=-d8 ^
 --lua-desync=fake:blob=stun_pat:repeats=6 ^
 --new ^
 --name="Fastly UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-fastly.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:repeats=6:blob=fake_default_quic ^
 --new ^
 --name="Akamai UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-akamai.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:repeats=6:blob=fake_default_quic ^
 --new ^
 --name="Railway UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-railway.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:repeats=6:blob=fake_default_quic ^
 --new ^
 --name="Google Cloud UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-usa-google.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:repeats=6:blob=fake_default_quic ^
 --new ^
 --name="Hetzner UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-hetzner.txt" ^
 --out-range=-d8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Cloudflare UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-cloudflare.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Cloudflare legacy UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%cloudflare-ipset.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Cloudflare IPv6 legacy UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%cloudflare-ipset_v6.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Cloudflare alt UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-cloudflare1.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Amazon UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-amazon.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Все сайты UDP (айпи)" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset-exclude="%LISTS%ipset-ru.txt" ^
 --ipset-exclude="%LISTS%ipset-dns.txt" ^
 --ipset-exclude="%LISTS%ipset-exclude.txt" ^

@@ -101,6 +101,51 @@ fn default_v2_carries_every_ported_youtube_fix() {
         has("nz-discord-voice-net.txt"),
         "voice fallback list must be referenced"
     );
+
+    // Safe exclusions are matched before the service profiles, so Roblox
+    // downloads and the user's exclude lists are not desynced.
+    assert!(
+        has("nz-safe-exclude.txt"),
+        "built-in safe exclusions list must be referenced"
+    );
+    assert!(
+        has("list-exclude-user.txt") && has("ipset-exclude-user.txt"),
+        "user exclude lists must be referenced from NetZapret strategies"
+    );
+    assert!(
+        plan.argv
+            .iter()
+            .any(|arg| arg == "--payload=stun,discord_ip_discovery"),
+        "Discord voice fallback must not fake arbitrary media payloads"
+    );
+    let section = |name: &str| -> Vec<String> {
+        let start = plan
+            .argv
+            .iter()
+            .position(|arg| arg.starts_with("--name=") && arg.contains(name))
+            .unwrap_or_else(|| panic!("profile not found: {name}"));
+        let end = plan.argv[start + 1..]
+            .iter()
+            .position(|arg| arg == "--new")
+            .map(|offset| start + 1 + offset)
+            .unwrap_or(plan.argv.len());
+        plan.argv[start..end].to_vec()
+    };
+    for name in [
+        "Discord UDP (обычно не нужно)",
+        "Cloudflare UDP",
+        "Amazon UDP",
+    ] {
+        let profile = section(name);
+        assert!(
+            profile.iter().any(|arg| arg == "--filter-udp=443"),
+            "{name} must be limited to QUIC"
+        );
+        assert!(
+            !profile.iter().any(|arg| arg == "--filter-udp=443-65535"),
+            "{name} must not touch every UDP port"
+        );
+    }
 }
 
 #[test]

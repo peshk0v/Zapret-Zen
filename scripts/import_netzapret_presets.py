@@ -175,6 +175,11 @@ def main() -> int:
         from apply_netzapret_youtube_fix import DISCORD_VOICE_NET
 
         voice_list.write_text(DISCORD_VOICE_NET, encoding="utf-8")
+    safe_list = target / "lists" / "nz-safe-exclude.txt"
+    if not safe_list.exists():
+        from apply_netzapret_youtube_fix import SAFE_EXCLUDE_NET
+
+        safe_list.write_text(SAFE_EXCLUDE_NET, encoding="utf-8")
 
     license_source = source / "LICENSE"
     if license_source.is_file():

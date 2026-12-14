@@ -95,6 +95,26 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --blob=hex_0f0e0e0f:0x0F0E0E0F ^
 --blob=hex_0f0f0f0f:0x0F0F0F0F ^
 --blob=hex_00:0x00 ^
+--name="Защита: безопасные исключения" ^
+--filter-tcp=80,443-65535 ^
+--hostlist="%LISTS%nz-safe-exclude.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: исключения пользователя" ^
+--filter-tcp=80,443-65535 ^
+--hostlist="%LISTS%list-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: IP-исключения пользователя (TCP)" ^
+--filter-tcp=80,443-65535 ^
+--ipset="%LISTS%ipset-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: IP-исключения пользователя (UDP)" ^
+--filter-udp=443-65535 ^
+--ipset="%LISTS%ipset-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
 --name=git.zapret.moe ^
 --filter-tcp=443 ^
 --hostlist="%LISTS%git-zapret-moe.txt" ^
@@ -221,7 +241,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --filter-udp=19294-19344,50000-51000 ^
 --ipset="%LISTS%nz-discord-voice-net.txt" ^
 --out-range=-n12 ^
---payload=all ^
+--payload=stun,discord_ip_discovery ^
 --lua-desync=fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all ^
 --new ^
 --name=ntc.party ^
@@ -260,7 +280,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multidisorder:pos=1,host+2,sld+2,sld+5,sniext+1,sniext+2,endhost-2:seqovl=1 ^
 --new ^
 --name="ZapretKVN UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-zapretkvn.txt" ^
 --out-range=-n8 ^
 --lua-desync=send:repeats=2 ^
@@ -268,7 +288,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=hostfakesplit_multi:hosts=google.com,vimeo.com:tcp_ts=-1000:tcp_md5:repeats=2 ^
 --new ^
 --name="Timeweb UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-timeweb.txt" ^
 --out-range=-n8 ^
 --lua-desync=send:repeats=2 ^
@@ -372,42 +392,42 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=700:seqovl_pattern=tls_google:tcp_flags_unset=ack ^
 --new ^
 --name="Discord UDP (обычно не нужно)" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-discord.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Cloudflare UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-cloudflare.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Cloudflare legacy UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%cloudflare-ipset.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Cloudflare IPv6 legacy UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%cloudflare-ipset_v6.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Cloudflare alt UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-cloudflare1.txt" ^
 --out-range=-n8 ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Amazon UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-amazon.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -428,7 +448,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="OVH UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-ovh.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -442,7 +462,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="WARP UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-warp.txt" ^
 --out-range=-n8 ^
 --payload=all ^

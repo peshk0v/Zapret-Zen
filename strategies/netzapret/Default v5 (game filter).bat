@@ -95,6 +95,26 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --blob=hex_0f0e0e0f:0x0F0E0E0F ^
 --blob=hex_0f0f0f0f:0x0F0F0F0F ^
 --blob=hex_00:0x00 ^
+--name="Защита: безопасные исключения" ^
+--filter-tcp=80,443-65535 ^
+--hostlist="%LISTS%nz-safe-exclude.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: исключения пользователя" ^
+--filter-tcp=80,443-65535 ^
+--hostlist="%LISTS%list-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: IP-исключения пользователя (TCP)" ^
+--filter-tcp=80,443-65535 ^
+--ipset="%LISTS%ipset-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
+--name="Защита: IP-исключения пользователя (UDP)" ^
+--filter-udp=443-65535 ^
+--ipset="%LISTS%ipset-exclude-user.txt" ^
+--lua-desync=pass ^
+--new ^
 --name=git.zapret.moe ^
 --filter-tcp=443 ^
 --hostlist="%LISTS%git-zapret-moe.txt" ^
@@ -209,11 +229,11 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --filter-udp=19294-19344,50000-51000 ^
 --ipset="%LISTS%nz-discord-voice-net.txt" ^
 --out-range=-n12 ^
---payload=all ^
+--payload=stun,discord_ip_discovery ^
 --lua-desync=fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all ^
 --new ^
 --name="Discord UDP (обычно не нужно)" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-discord.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -349,7 +369,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="Cloudflare UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-cloudflare.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -357,7 +377,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Cloudflare legacy UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%cloudflare-ipset.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -365,7 +385,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Cloudflare IPv6 legacy UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%cloudflare-ipset_v6.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -373,7 +393,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Cloudflare alt UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-cloudflare1.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -381,7 +401,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Amazon UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-amazon.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -413,7 +433,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="OVH UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-ovh.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -421,7 +441,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="WARP UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-warp.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -429,7 +449,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="ZapretKVN UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-zapretkvn.txt" ^
 --out-range=-n8 ^
 --payload=all ^
@@ -437,7 +457,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Timeweb UDP" ^
---filter-udp=443-65535 ^
+--filter-udp=443 ^
 --ipset="%LISTS%ipset-timeweb.txt" ^
 --out-range=-n8 ^
 --payload=all ^

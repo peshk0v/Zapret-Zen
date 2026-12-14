@@ -21,7 +21,10 @@ Ported from RixyPow/netzapret:
   * a QUIC-by-name profile so QUIC that cannot be matched by IP is covered;
   * ``--ctrack-timeouts=60:43200:60:300`` (1.11.0 optimizer);
   * Discord: QUIC-by-name profile, a dedicated voice address fallback and the
-    ``35.214.224.0/20`` voice subnet.
+    ``35.214.224.0/20`` voice subnet;
+  * safe exclusions: early ``pass`` profiles for Roblox downloads and for the
+    user's exclude lists, plus narrower UDP capture so media streams and QUIC
+    are not corrupted by broad ``payload=all`` fallbacks.
 """
 
 from __future__ import annotations
@@ -66,6 +69,87 @@ DISCORD_VOICE_NET = """# Discord: голосовые подсети (IP fallback
 35.217.32.0/20
 35.217.48.0/20
 """
+
+SAFE_EXCLUDE_FILE = "nz-safe-exclude.txt"
+SAFE_EXCLUDE_NET = """# Защита загрузок и медиа от DPI-десинка.
+#
+# Домены, которые работают напрямую и ломаются при подмене/разбиении TLS:
+# загрузка установщика и контента Roblox. Профиль с pass стоит первым, чтобы
+# эти запросы не попали в общие правила Roblox и не обрывались на больших
+# файлах.
+setup.rbxcdn.com
+setup.roblox.com
+contentdelivery.roblox.com
+assetdelivery.roblox.com
+tr.rbxcdn.com
+"""
+
+# Профили по широким диапазонам адресов, которым не нужен весь UDP-поток:
+# они ловят только QUIC (443), иначе fake с payload=all попадает в медиа-
+# потоки и QUIC чужих сервисов (YouTube, Discord-демонстрации и т.п.).
+WIDE_UDP_PROFILES = frozenset(
+    {
+        "Discord UDP (обычно не нужно)",
+        "Cloudflare UDP",
+        "Cloudflare legacy UDP",
+        "Cloudflare IPv6 legacy UDP",
+        "Cloudflare alt UDP",
+        "Amazon UDP",
+        "OVH UDP",
+        "WARP UDP",
+        "ZapretKVN UDP",
+        "Timeweb UDP",
+        "Akamai UDP",
+        "Fastly UDP",
+        "Google Cloud UDP",
+        "DigitalOcean UDP",
+        "Hetzner UDP",
+        "NovoServe UDP",
+        "Datacamp UDP",
+        "Railway UDP",
+        "FranTech Solutions UDP",
+        "Все сайты UDP (айпи)",
+    }
+)
+
+PROTECTED_PROFILES: tuple[tuple[str, list[str]], ...] = (
+    (
+        "Защита: безопасные исключения",
+        [
+            '--name="Защита: безопасные исключения"',
+            "--filter-tcp=80,443-65535",
+            '--hostlist="%LISTS%nz-safe-exclude.txt"',
+            "--lua-desync=pass",
+        ],
+    ),
+    (
+        "Защита: исключения пользователя",
+        [
+            '--name="Защита: исключения пользователя"',
+            "--filter-tcp=80,443-65535",
+            '--hostlist="%LISTS%list-exclude-user.txt"',
+            "--lua-desync=pass",
+        ],
+    ),
+    (
+        "Защита: IP-исключения пользователя (TCP)",
+        [
+            '--name="Защита: IP-исключения пользователя (TCP)"',
+            "--filter-tcp=80,443-65535",
+            '--ipset="%LISTS%ipset-exclude-user.txt"',
+            "--lua-desync=pass",
+        ],
+    ),
+    (
+        "Защита: IP-исключения пользователя (UDP)",
+        [
+            '--name="Защита: IP-исключения пользователя (UDP)"',
+            "--filter-udp=443-65535",
+            '--ipset="%LISTS%ipset-exclude-user.txt"',
+            "--lua-desync=pass",
+        ],
+    ),
+)
 
 # Upstream carries the YT FIX in the current presets (V13/V14) and in the
 # Default family. Legacy Universal V8-V12 are left on their original recipe,
@@ -302,7 +386,7 @@ def transform_argv(argv: list[str]) -> list[str]:
                     "--filter-udp=19294-19344,50000-51000",
                     '--ipset="%LISTS%nz-discord-voice-net.txt"',
                     "--out-range=-n12",
-                    "--payload=all",
+                    "--payload=stun,discord_ip_discovery",
                     "--lua-desync=fake:blob=stun_pat:"
                     "ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all",
                 ],
@@ -310,7 +394,46 @@ def transform_argv(argv: list[str]) -> list[str]:
         ],
     )
 
-    return _join_sections(sections)
+    _harden_sections(sections)
+    return _add_protection_profiles(_join_sections(sections))
+
+
+def _harden_sections(sections: list[list[str]]) -> None:
+    """Keep broad UDP fallbacks away from media streams and unrelated QUIC."""
+    for section in sections:
+        name = _section_name(section)
+        if name == DISCORD_VOICE_IPS:
+            for index, arg in enumerate(section):
+                if arg == "--payload=all":
+                    section[index] = "--payload=stun,discord_ip_discovery"
+                    break
+        if name in WIDE_UDP_PROFILES:
+            for index, arg in enumerate(section):
+                if arg == "--filter-udp=443-65535":
+                    section[index] = "--filter-udp=443"
+                    break
+
+
+def _add_protection_profiles(argv: list[str]) -> list[str]:
+    """Prepend pass profiles for built-in and user exclusions."""
+    existing = {
+        name
+        for section in _split_sections(argv)
+        if (name := _section_name(section))
+    }
+    additions: list[str] = []
+    for name, profile in PROTECTED_PROFILES:
+        if name in existing:
+            continue
+        additions.extend(profile)
+        additions.append("--new")
+    if not additions:
+        return argv
+    first = next(
+        (index for index, arg in enumerate(argv) if arg.startswith("--name=")),
+        len(argv),
+    )
+    return argv[:first] + additions + argv[first:]
 
 
 def _parse_bat(text: str) -> tuple[str, str, list[str]] | None:
@@ -367,6 +490,9 @@ def _write_voice_list(target: Path) -> None:
     path = lists / "nz-discord-voice-net.txt"
     if not path.exists():
         path.write_text(DISCORD_VOICE_NET, encoding="utf-8")
+    safe = lists / SAFE_EXCLUDE_FILE
+    if not safe.exists():
+        safe.write_text(SAFE_EXCLUDE_NET, encoding="utf-8")
 
 
 def patch_file(path: Path) -> bool:
