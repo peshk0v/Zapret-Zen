@@ -125,7 +125,7 @@ PyO3-модуль используется для быстрых локальн�
 `/var/cache/zapret-zen`; для этого нужен root-контекст. Кроме того,
 capabilities сбрасываются при замене бинарника обновлением, поэтому их
 пришлось бы выдавать заново после каждого релиза. Подробнее —
-[`docs/linux-nfqws2.md`](docs/linux-nfqws2.md).
+[Wiki: Linux-движок nfqws2](https://github.com/peshk0v/Zapret-Zen/wiki/Linux-движок-nfqws2).
 
 </details>
 
@@ -218,7 +218,7 @@ Codeberg и распространяются через AUR-пакет `zapret-z
 
 Настройки профиля переносятся автоматически. Полный список изменений
 поведения, включая обновление runtime-компонентов и привилегии Linux, —
-в [`docs/upgrade-from-3.0.md`](docs/upgrade-from-3.0.md).
+в [Wiki: Обновление с 3.0](https://github.com/peshk0v/Zapret-Zen/wiki/Обновление-с-3.0).
 
 ## Сборка из исходников
 
@@ -234,7 +234,7 @@ Codeberg и распространяются через AUR-пакет `zapret-z
 | Windows | MSVC, Inno Setup 6 (для установщика) |
 
 Точные пакеты для конкретного дистрибутива и разбор сборки `nfqws2` —
-в [`docs/linux-nfqws2.md`](docs/linux-nfqws2.md).
+в [Wiki: Linux-движок nfqws2](https://github.com/peshk0v/Zapret-Zen/wiki/Linux-движок-nfqws2).
 
 ### Быстрый запуск
 
@@ -336,11 +336,11 @@ CI выполняет проверку лицензий, тесты и clippy я
 
 | Документ | Содержание |
 | --- | --- |
-| [`docs/linux-nfqws2.md`](docs/linux-nfqws2.md) | сборка `nfqws2`, nftables, права, polkit, отладка |
-| [`docs/domain-routing.md`](docs/domain-routing.md) | правила `домен → стратегия` |
-| [`docs/smart-autoselect.md`](docs/smart-autoselect.md) | алгоритм умного автоподбора |
-| [`docs/upgrade-from-3.0.md`](docs/upgrade-from-3.0.md) | миграция настроек и изменений поведения |
-| [`docs/rust-core-migration.md`](docs/rust-core-migration.md) | архитектура Rust-ядра |
+| [Wiki: Linux-движок nfqws2](https://github.com/peshk0v/Zapret-Zen/wiki/Linux-движок-nfqws2) | сборка `nfqws2`, nftables, права, polkit, отладка |
+| [Wiki: Доменная маршрутизация](https://github.com/peshk0v/Zapret-Zen/wiki/Доменная-маршрутизация) | правила `домен → стратегия` |
+| [Wiki: Умный автоподбор](https://github.com/peshk0v/Zapret-Zen/wiki/Умный-автоподбор) | алгоритм умного автоподбора |
+| [Wiki: Обновление с 3.0](https://github.com/peshk0v/Zapret-Zen/wiki/Обновление-с-3.0) | миграция настроек и изменений поведения |
+| [Wiki: Сборка Rust-ядра](https://github.com/peshk0v/Zapret-Zen/wiki/Сборка-Rust-ядра) | крейты, сборка и тесты Rust-ядра |
 | [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | сторонние компоненты и обязательства |
 | [`third-party-licenses/NOTICE.md`](third-party-licenses/NOTICE.md) | соответствие файлов лицензий компонентам |
 | [Wiki: Модификации](https://github.com/peshk0v/Zapret-Zen/wiki/Модификации) | установка и создание модов |

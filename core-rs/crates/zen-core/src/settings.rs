@@ -14,8 +14,7 @@
 //!
 //! The two OS-dependent migrations stay out of the core: when `language` or
 //! `theme` are missing the file is left untouched here and the Python UI decides
-//! the value (UI language and Windows app theme). See
-//! `docs/rust-core-migration.md`, section 5.
+//! the value (UI language and Windows app theme).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
