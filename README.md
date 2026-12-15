@@ -42,11 +42,21 @@
 ### Конфигурация и стратегии
 
 - Профили настроек и пресеты сервисов по категориям.
-- Автоподбор стратегии по выбранным сервисам; умный автоподбор перебирает
-  полную матрицу по всем целевым доменам, выбирает базовую стратегию и правила
-  `домен → стратегия` для непокрытых доменов.
-- Доменная маршрутизация: отдельные списки доменов уходят в отдельные профили
-  в одном процессе движка, без второго экземпляра `winws2` / `nfqws2`.
+- Автоподбор стратегии по выбранным сервисам и умный автоподбор по полной
+  матрице стратегий.
+- Доменная маршрутизация внутри одного процесса движка, без второго экземпляра
+  `winws2` / `nfqws2`: правила для доменов, сервисов и адресов, приоритеты,
+  `pinned`, источники `user` / `migration` / `smart` и детерминированное
+  разрешение конфликтов.
+- Умный автоподбор: перебор матрицы стратегий по целевым доменам, выбор базовой
+  стратегии и правил `домен → стратегия` для непокрытых доменов. Показывает
+  предложение с diff и причинами, применяет изменения только после подтверждения
+  и защищает от частых переключений (антифлаппинг).
+- Проверки доступности при запуске, по расписанию (каждые 60 минут, отключаемо)
+  и вручную; асинхронный прогресс, отмена и история изменений.
+- Расширенный каталог сервисов с частями, группами и provenance: правила
+  Zapret-Zen дополнены производным каталогом NetZapret v1.11.3, а
+  пользовательский слой хранится отдельно.
 - Прогресс автотеста по конфигурациям.
 - Наборы стратегий NetZapret 1.8.0 для Windows и Linux, включая отдельную
   YouTube-стратегию.
@@ -90,10 +100,11 @@ PySide6 UI (Python)
       ▼
 zapret-zen-core (Rust sidecar)
       │
-      ├── zen-core        доменная логика: настройки, стратегии, моды, обновления
+      ├── zen-api         типизированный контракт API v1 для маршрутизации
+      ├── zen-core        доменная логика: настройки, стратегии, маршрутизация, каталог, моды, обновления
       ├── zen-platform    платформенный слой: nftables, WinDivert, launchd, пути
-      ├── zen-supervisor  управление компонентами и процессами
-      ├── zen-cli         sidecar-интерфейс и apply-update
+      ├── zen-supervisor  управление компонентами, процессами и RoutingService
+      ├── zen-cli         sidecar-интерфейс (legacy + API v1) и apply-update
       ├── zen-privileged  привилегированный helper для Linux
       └── zen-py          PyO3-модуль zapret_zen_core для вызовов без IPC
 ```
@@ -310,7 +321,8 @@ PYTHON=python VERSION=3.1 PACKAGE_FORMATS=all bash scripts/build_linux_bundle.sh
 ```bash
 python -m unittest discover -s tests -p "test_*.py"
 QT_QPA_PLATFORM=offscreen python -m unittest tests.test_routing_ui \
-  tests.test_smart_autoselect_ui tests.test_general_test_progress_ui
+  tests.test_smart_autoselect_ui tests.test_routing_api_ui \
+  tests.test_general_test_progress_ui
 
 cd core-rs
 cargo fmt --all --check
@@ -318,6 +330,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 python3 scripts/check_licenses.py
+python3 scripts/check_service_catalog.py
+python3 scripts/check_service_rules.py
 ```
 
 CI выполняет проверку лицензий, тесты и clippy ядра на Linux, macOS и Windows,
@@ -337,8 +351,9 @@ CI выполняет проверку лицензий, тесты и clippy я
 | Документ | Содержание |
 | --- | --- |
 | [Wiki: Linux-движок nfqws2](https://github.com/peshk0v/Zapret-Zen/wiki/Linux-движок-nfqws2) | сборка `nfqws2`, nftables, права, polkit, отладка |
-| [Wiki: Доменная маршрутизация](https://github.com/peshk0v/Zapret-Zen/wiki/Доменная-маршрутизация) | правила `домен → стратегия` |
-| [Wiki: Умный автоподбор](https://github.com/peshk0v/Zapret-Zen/wiki/Умный-автоподбор) | алгоритм умного автоподбора |
+| [Wiki: Доменная маршрутизация](https://github.com/peshk0v/Zapret-Zen/wiki/Доменная-маршрутизация) | модель правил, каталог сервисов, API v1 и хранение |
+| [Wiki: Умный автоподбор](https://github.com/peshk0v/Zapret-Zen/wiki/Умный-автоподбор) | матрица проверок, предложения, антифлаппинг |
+| [Wiki: Сервисы](https://github.com/peshk0v/Zapret-Zen/wiki/Сервисы) | каталог сервисов, части, provenance, импорт NetZapret |
 | [Wiki: Обновление с 3.0](https://github.com/peshk0v/Zapret-Zen/wiki/Обновление-с-3.0) | миграция настроек и изменений поведения |
 | [Wiki: Сборка Rust-ядра](https://github.com/peshk0v/Zapret-Zen/wiki/Сборка-Rust-ядра) | крейты, сборка и тесты Rust-ядра |
 | [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | сторонние компоненты и обязательства |
