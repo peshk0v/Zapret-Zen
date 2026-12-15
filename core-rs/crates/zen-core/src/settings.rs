@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{CoreError, Result};
+use crate::routing::model::RoutingSettings;
 
 pub const YOUTUBE_WS_MODES: [&str; 4] = ["disabled", "ws-fake", "ws-disorder", "ws-disorder2"];
 pub const DEFAULT_YOUTUBE_WS_MODE: &str = "ws-disorder";
@@ -125,6 +126,12 @@ pub struct AppSettings {
     /// Monotonic revision of the routing configuration. Bumped whenever
     /// `routing_rules` change so stale writers can detect a conflict.
     pub routing_revision: u64,
+    /// Canonical typed routing configuration (null until the API writes it;
+    /// legacy `routing_rules` remains the UI-compatible projection).
+    pub routing_config: Value,
+    /// Centralised routing behaviour settings (auto-apply, schedule, policy,
+    /// history retention).
+    pub routing_settings: RoutingSettings,
 }
 
 impl Default for AppSettings {
@@ -186,6 +193,8 @@ impl Default for AppSettings {
             window_geometry: String::new(),
             routing_rules: Vec::new(),
             routing_revision: 0,
+            routing_config: Value::Null,
+            routing_settings: RoutingSettings::default(),
         }
     }
 }

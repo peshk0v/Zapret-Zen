@@ -11,7 +11,9 @@ name = "zapret-zen-core"
 path = "src/main.rs"
 
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true
+zen-api.workspace = true
 zen-core.workspace = true
 zen-platform.workspace = true
 zen-supervisor.workspace = true

@@ -14,6 +14,7 @@ use crate::error::{CoreError, Result};
 use crate::routing::model::SERVICE_CATALOG_SCHEMA_VERSION;
 use crate::service_rules::{self, ServiceRule};
 use crate::settings::write_atomic;
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -308,6 +309,24 @@ impl Service {
         }
         result
     }
+}
+
+/// Hex-encoded SHA-256 of a UTF-8 string.
+pub fn sha256_hex(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    let digest = hasher.finalize();
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+/// Deterministic SHA-256 checksum of a catalog document (used by imports).
+pub fn catalog_checksum(catalog: &ServiceCatalog) -> String {
+    sha256_hex(&serde_json::to_string(catalog).unwrap_or_default())
 }
 
 impl ServiceCatalog {

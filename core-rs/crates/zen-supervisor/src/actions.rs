@@ -1481,6 +1481,8 @@ impl Registry {
                     "actions": self.names(),
                     "protocol": crate::PROTOCOL_VERSION,
                     "core": zen_core::CORE_VERSION,
+                    "api_versions": [zen_api::API_VERSION],
+                    "methods": zen_api::METHODS,
                 }),
             );
         }

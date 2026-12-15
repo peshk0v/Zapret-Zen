@@ -649,6 +649,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "zen-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zen-core",
+]
+
+[[package]]
 name = "zen-core"
 version = "0.1.0"
 dependencies = [
@@ -663,7 +672,9 @@ dependencies = [
 name = "zen-core-cli"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
+ "zen-api",
  "zen-core",
  "zen-platform",
  "zen-supervisor",
@@ -697,6 +708,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "zen-api",
  "zen-core",
  "zen-platform",
 ]

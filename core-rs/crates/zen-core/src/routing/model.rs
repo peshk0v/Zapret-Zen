@@ -266,7 +266,7 @@ impl Default for CheckSchedule {
 #[serde(default)]
 pub struct AntiFlapPolicy {
     /// Minimum coverage improvement (fraction, 0.05 = 5%).
-    pub coverage_margin: f32,
+    pub coverage_margin: f64,
     /// Minimum average latency improvement in milliseconds.
     pub latency_margin_ms: f64,
     /// Consecutive stable observations needed before a switch is proposed.
@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(settings.history.max_age_days, 30);
         assert_eq!(settings.history.max_entries, 1000);
         let policy = settings.policy;
-        assert!((policy.coverage_margin - 0.05).abs() < f32::EPSILON);
+        assert!((policy.coverage_margin - 0.05).abs() < f64::EPSILON);
         assert_eq!(policy.latency_margin_ms, 50.0);
         assert_eq!(policy.required_stable_observations, 2);
         assert_eq!(policy.failure_threshold, 3);

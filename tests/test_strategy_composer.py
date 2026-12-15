@@ -134,7 +134,8 @@ class SettingsModelTests(unittest.TestCase):
         self.assertEqual(payload["routing_rules"][0]["id"], "yt")
         self.assertEqual(payload["routing_rules"][0]["hostlist"], ["Googlevideo.com"])
         # asdict output is the exact object SettingsManager writes.
-        self.assertEqual(list(payload)[-1], "routing_revision")
+        self.assertEqual(list(payload)[-1], "routing_settings")
+        self.assertEqual(payload["routing_config"], None)
         self.assertIn("routing_rules", payload)
 
 

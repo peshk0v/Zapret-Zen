@@ -405,6 +405,97 @@ impl Supervisor {
             .find(|option| option.get("id").and_then(Value::as_str) == Some(general_id))
     }
 
+    /// Routing API check: probe one strategy (or the selected general) with
+    /// optional custom targets. The engine/settings snapshot is restored and
+    /// the previously running engine is restarted afterwards.
+    pub fn run_routing_check(
+        &mut self,
+        general_id: Option<&str>,
+        targets: Option<&[Value]>,
+        ipset_mode: Option<&str>,
+        game_mode: Option<&str>,
+        stop: Option<StopCheck<'_>>,
+        mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        let selected = self.settings.get().selected_zapret_general.clone();
+        let general_id = general_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| (!selected.is_empty()).then_some(selected))
+            .or_else(|| {
+                self.general_options_payload()
+                    .first()
+                    .and_then(|option| option.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let Some(option) = self.option_by_id(&general_id) else {
+            return Ok(diagnostics::general_not_found(
+                &general_id,
+                &self.youtube_ws_mode(),
+            ));
+        };
+        let settings = self.settings.get();
+        let ipset_mode = ipset_mode
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let value = settings.zapret_ipset_mode.trim().to_string();
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_else(|| "loaded".to_string());
+        let game_mode = game_mode
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let value = settings.zapret_game_filter_mode.trim().to_string();
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_else(|| "tcpudp".to_string());
+
+        let snapshot = self.diagnostic_snapshot();
+        self.set_diagnostic_override(true);
+        self.begin_youtube_ws_session(None)?;
+        let original_running =
+            self.prepare_diagnostic_runtime(&general_id, &ipset_mode, &game_mode)?;
+        let targets = targets
+            .map(<[Value]>::to_vec)
+            .unwrap_or_else(|| self.diagnostic_targets());
+        let outcome = {
+            let mut progress = |current: usize, total: usize, name: String| {
+                emit(
+                    &mut events,
+                    DiagnosticEvent::Progress {
+                        current,
+                        total,
+                        name,
+                    },
+                );
+            };
+            self.run_general_connectivity_check(&general_id, &targets, stop, Some(&mut progress))
+        };
+        let cleanup = (|| -> Result<(), ActionError> {
+            let _ = self.stop(ZAPRET);
+            self.restore_snapshot(&snapshot)?;
+            self.set_diagnostic_override(false);
+            self.end_youtube_ws_session();
+            self.restart_after_diagnostic(original_running, &snapshot)
+        })();
+        let outcome = outcome?;
+        cleanup?;
+        Ok(diagnostics::general_result(
+            &option,
+            &outcome,
+            &ipset_mode,
+            &game_mode,
+            &self.youtube_ws_mode(),
+        ))
+    }
+
     /// `run_single_general_diagnostic`.
     pub fn run_general_diagnostic_single(
         &mut self,
@@ -925,6 +1016,18 @@ impl Supervisor {
         ipset_mode: Option<&str>,
         game_mode: Option<&str>,
         stop: Option<StopCheck<'_>>,
+        events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        self.run_smart_autoselect_with_targets(ipset_mode, game_mode, None, stop, events)
+    }
+
+    /// Same as [`Self::run_smart_autoselect`] with optional custom targets.
+    pub fn run_smart_autoselect_with_targets(
+        &mut self,
+        ipset_mode: Option<&str>,
+        game_mode: Option<&str>,
+        targets: Option<&[Value]>,
+        stop: Option<StopCheck<'_>>,
         mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
     ) -> Result<Value, ActionError> {
         self.reload_settings()?;
@@ -946,7 +1049,9 @@ impl Supervisor {
                 (!value.is_empty()).then_some(value)
             })
             .unwrap_or_else(|| "tcpudp".to_string());
-        let targets = self.diagnostic_targets();
+        let targets = targets
+            .map(<[Value]>::to_vec)
+            .unwrap_or_else(|| self.diagnostic_targets());
         let ws_mode = self.youtube_ws_mode();
         let (domain_targets, domains) = Self::smart_domain_targets(&targets, &ws_mode);
         if options.is_empty() {
