@@ -277,7 +277,7 @@ jobs:
           PYTHON: python
           PACKAGE_FORMATS: all
           VERSION: ${{ needs.prepare.outputs.version }}
-          ZAPRET2_REF: v1.0.8
+          ZAPRET2_REF: v1.0.9
         run: bash scripts/build_linux_bundle.sh
 
       - name: Verify Linux artifacts

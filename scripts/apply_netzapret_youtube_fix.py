@@ -417,6 +417,15 @@ def _apply_exclusions(sections: list[list[str]]) -> list[list[str]]:
             continue
         cleaned.append(section)
 
+    # Dropping the first protection profile must not leave the global options
+    # as their own `--new`-separated section: nfqws2 treats an unnamed profile
+    # with no filter as matching everything and ignores every profile after it.
+    # Keep the globals attached to the next real profile, as in upstream files.
+    if len(cleaned) > 1 and not any(
+        arg.startswith("--name=") for arg in cleaned[0]
+    ):
+        cleaned = [cleaned[0] + cleaned[1]] + cleaned[2:]
+
     for section in cleaned:
         name_index = next(
             (index for index, arg in enumerate(section) if arg.startswith("--name=")),

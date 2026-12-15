@@ -95,7 +95,6 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --blob=hex_0f0e0e0f:0x0F0E0E0F ^
 --blob=hex_0f0f0f0f:0x0F0F0F0F ^
 --blob=hex_00:0x00 ^
---new ^
 --name=git.zapret.moe ^
 --hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
 --hostlist-exclude="%LISTS%list-exclude-user.txt" ^

@@ -270,6 +270,43 @@ class NetZapretStrategyTests(unittest.TestCase):
                 f"{name}: missing user ipset exclude",
             )
 
+    def test_globals_stay_attached_to_the_first_profile(self) -> None:
+        # A --new between the global options and the first profile creates an
+        # unnamed empty-filter profile; nfqws2 matches everything in it and
+        # ignores all following profiles.
+        for strategy in STRATEGIES:
+            if not strategy.name.startswith(("Default v", "Universal V13", "Universal V14")):
+                continue
+            argv = self._argv(strategy)
+            first_name = next(
+                (index for index, arg in enumerate(argv) if arg.startswith("--name=")),
+                None,
+            )
+            self.assertIsNotNone(first_name, strategy.name)
+            first_new = next(
+                (index for index, arg in enumerate(argv) if arg == "--new"),
+                len(argv),
+            )
+            self.assertLess(
+                first_name,
+                first_new,
+                f"{strategy.name}: global options were split from the first profile",
+            )
+            sections: list[list[str]] = []
+            current: list[str] = []
+            for arg in argv:
+                if arg == "--new":
+                    sections.append(current)
+                    current = []
+                else:
+                    current.append(arg)
+            sections.append(current)
+            for index, section in enumerate(sections):
+                self.assertTrue(
+                    any(arg.startswith("--name=") for arg in section),
+                    f"{strategy.name}: profile section {index} has no --name",
+                )
+
     def test_safe_exclusions_cover_roblox_download_hosts(self) -> None:
         text = (NETZAPRET / "lists" / "nz-safe-exclude.txt").read_text(encoding="utf-8")
         for domain in (

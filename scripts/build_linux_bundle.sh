@@ -65,7 +65,7 @@ if [[ ! -x runtime/zapret2-linux/bin/nfqws2 ]]; then
     warn "runtime/zapret2-linux/bin/nfqws2 missing; bundle will not start zapret"
   else
     log "building nfqws2 (scripts/build_nfqws2.sh)"
-    ZAPRET2_REF="${ZAPRET2_REF:-v1.0.8}" bash scripts/build_nfqws2.sh
+    ZAPRET2_REF="${ZAPRET2_REF:-v1.0.9}" bash scripts/build_nfqws2.sh
   fi
 fi
 
@@ -113,7 +113,7 @@ if [[ -x "$NFQWS2_BIN" && ! -f runtime/zapret2-linux/lib/libnetfilter_queue.so.1
 fi
 
 # --- tg-ws-proxy-rs ---------------------------------------------------------
-TG_WS_PROXY_RS_VERSION="${TG_WS_PROXY_RS_VERSION:-v2.7.3}"
+TG_WS_PROXY_RS_VERSION="${TG_WS_PROXY_RS_VERSION:-v2.8.3}"
 case "$ARCH" in
   x86_64|amd64) TG_RS_ASSET="tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz" ;;
   aarch64|arm64) TG_RS_ASSET="tg-ws-proxy-aarch64-unknown-linux-musl.tar.gz" ;;

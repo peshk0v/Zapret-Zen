@@ -68,7 +68,7 @@ if ($LASTEXITCODE -ne 0) { throw "sync_app_icon.py failed with exit code $LASTEX
 
 # tg-ws-proxy-rs: the Rust proxy used by the core. Windows x64 builds ship the
 # upstream binary; arm64 has no upstream asset yet and keeps the Python worker.
-$tgRsVersion = "v2.7.3"
+$tgRsVersion = "v2.8.3"
 $tgRsTarget = Join-Path $root "runtime" "tg-ws-proxy-rs.exe"
 if (($env:PROCESSOR_ARCHITECTURE -notmatch "ARM64") -and -not (Test-Path $tgRsTarget)) {
     try {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Linux zapret2 engine and fill runtime/zapret2-linux.
 #
-# zapret2 releases contain sources only (v1.0.8), so nfqws2 has to be compiled
+# zapret2 releases contain sources only (v1.0.9), so nfqws2 has to be compiled
 # on the target machine. The script never invents a binary and never touches the
 # Windows pack; the Rust core refuses to start when bin/nfqws2 is absent.
 #
@@ -16,7 +16,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 pack_dir="${PACK_DIR:-$repo_root/runtime/zapret2-linux}"
 src_dir="${ZAPRET2_SRC:-$repo_root/.build/zapret2}"
-ref="${ZAPRET2_REF:-v1.0.8}"
+ref="${ZAPRET2_REF:-v1.0.9}"
 url="${ZAPRET2_URL:-https://github.com/bol-van/zapret2.git}"
 
 say() {

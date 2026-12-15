@@ -148,6 +148,23 @@ fn default_v2_carries_every_ported_youtube_fix() {
             .any(|arg| arg == "--payload=stun,discord_ip_discovery"),
         "Discord voice fallback must not fake arbitrary media payloads"
     );
+    // The global options must stay attached to the first profile: a `--new`
+    // before it creates an unnamed empty-filter profile that makes nfqws2
+    // ignore every profile after it.
+    let first_name = plan
+        .argv
+        .iter()
+        .position(|arg| arg.starts_with("--name="))
+        .expect("a named profile must exist");
+    let first_new = plan
+        .argv
+        .iter()
+        .position(|arg| arg == "--new")
+        .unwrap_or(plan.argv.len());
+    assert!(
+        first_name < first_new,
+        "global options were separated from the first profile"
+    );
     let section = |name: &str| -> Vec<String> {
         let start = plan
             .argv

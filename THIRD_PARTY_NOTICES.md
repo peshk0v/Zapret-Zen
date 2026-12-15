@@ -52,6 +52,11 @@
 - **Условия:** должны быть запрошены у upstream-автора напрямую. До получения
   явного разрешения от автора мы не перераспределяем zapret2 как самостоятельный
   продукт.
+- **Происхождение Windows-движка:** `runtime/zapret-discord-youtube/bin/winws2.exe`
+  — нативная сборка форка [zapret2-fork](https://git.zapret.moe/zapretdiscordyoutube/zapret2-fork)
+  (loop-uh), выпуск `v1.0.8-103-g63c6fe1-native`, SHA-256
+  `0f57497472324332240c5b5c42514a022ca897b50057a2bf4adf69af6c152a3e`:
+  исходники bol-van/zapret2 и своя Windows-прослойка без Cygwin.
 - **Замечание о MIT-тексте пака:** MIT-лицензия пака Flowseal
   (`zapret-discord-youtube`) покрывает обвязку пака, но не переопределяет права на
   сам двоичный файл `winws2.exe`/исходники zapret2.
@@ -86,7 +91,8 @@
   системные файлы в `bin/` и Lua-скрипты взяты из
   [zapret-win-bundle/zapret-winws](https://github.com/bol-van/zapret-win-bundle) и
   [zapret2 releases](https://github.com/bol-van/zapret2/releases). Файлы
-  поставляются **без изменений**.
+  поставляются **без изменений**, кроме `bin/winws2.exe`: он заменён нативной
+  сборкой `zapret2-fork` (см. раздел `zapret2`).
 - **Ссылка на upstream:** <https://github.com/Flowseal/zapret-discord-youtube>.
 
 ### WinDivert (DLL / SYS) — LGPLv3 или GPLv2
