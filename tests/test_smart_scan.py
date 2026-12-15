@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -74,6 +75,28 @@ class ProbeMatrixTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["target_results"][0]["host"], "a.example")
 
+    def test_timeout_dns_451_and_missing_latency_are_kept_as_target_facts(self) -> None:
+        aggregated = evaluate_target_results(
+            [
+                _target("Timeout", "timeout.example", "failed"),
+                _target("DNS", "dns.example", "failed"),
+                _target("Blocked", "blocked.example", "blocked", 20.0),
+                _target("NoLatency", "ok.example", "ok"),
+            ]
+        )
+        self.assertEqual(aggregated["failed_targets"], ["Timeout", "DNS"])
+        self.assertEqual(aggregated["blocked_targets"], ["Blocked"])
+        self.assertEqual(aggregated["passed_targets"], 1)
+        self.assertIsNone(aggregated["target_results"][0]["latency_ms"])
+        result = build_result(
+            aggregated,
+            all_targets=[],
+            ws_mode="disabled",
+        )
+        self.assertEqual(result["status"], "error")
+        self.assertIn("failed targets: Timeout, DNS", result["error"])
+        self.assertIn("explicitly blocked (HTTP 451): Blocked", result["error"])
+
 
 @unittest.skipIf(COMPONENTS_ERROR is not None, f"components are unavailable: {COMPONENTS_ERROR}")
 class PingLatencyTests(unittest.TestCase):
@@ -140,6 +163,7 @@ class SmartAutoselectRunnerTests(unittest.TestCase):
         raise_for: str | None = None,
         batch: bool = True,
         loaded_targets: list[dict] | None = None,
+        options: list[dict] | None = None,
     ):
         settings = _Settings()
         stops: list[str] = []
@@ -187,7 +211,9 @@ class SmartAutoselectRunnerTests(unittest.TestCase):
             stop_component=lambda component_id: stops.append(component_id),
             start_component=lambda component_id: starts.append(component_id),
             is_image_running=lambda exe: running,
-            list_zapret_generals=lambda: [dict(option) for option in OPTIONS],
+            list_zapret_generals=lambda: [
+                dict(option) for option in (OPTIONS if options is None else options)
+            ],
             load_standard_test_targets=lambda: [
                 dict(target) for target in (TARGETS if loaded_targets is None else loaded_targets)
             ],
@@ -342,6 +368,85 @@ class SmartAutoselectRunnerTests(unittest.TestCase):
         diagnostics.run_smart_autoselect()
         self.assertIn("zapret", stops)
         self.assertIn("zapret", starts)
+
+    def test_broken_and_profileless_scripts_are_skipped_with_warning(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        good = root / "good.bat"
+        broken = root / "broken.bat"
+        empty = root / "empty.bat"
+        good.write_text('"%BIN%nfqws2" --filter-tcp=443 --name=ok\n', encoding="utf-8")
+        broken.write_text("@echo off\necho hello\n", encoding="utf-8")
+        empty.write_text('"%BIN%nfqws2"\n', encoding="utf-8")
+        options = [
+            {"id": "s0|good.bat", "name": "good.bat", "bundle": "", "bundle_id": "s0", "path": str(good)},
+            {"id": "s1|broken.bat", "name": "broken.bat", "bundle": "", "bundle_id": "s1", "path": str(broken)},
+            {"id": "s2|empty.bat", "name": "empty.bat", "bundle": "", "bundle_id": "s2", "path": str(empty)},
+        ]
+        diagnostics, _settings, _stops, _starts, checked, _stop = self._diagnostics(
+            options=options,
+            coverage={"s0|good.bat": {"a.example": 1.0, "b.example": 1.0, "c.example": 1.0}},
+        )
+        warnings: list[tuple] = []
+        diagnostics.logging = SimpleNamespace(
+            log=lambda level, message, **fields: warnings.append((level, message, fields))
+        )
+        rows: list[dict] = []
+        report = diagnostics.run_smart_autoselect(result_callback=rows.append)
+        self.assertEqual(checked, ["s0|good.bat"])
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["base_strategy_id"], "s0|good.bat")
+        self.assertEqual(len(report["matrix"]), 3)
+        by_id = {row["id"]: row for row in report["matrix"]}
+        for bad_id in ("s1|broken.bat", "s2|empty.bat"):
+            self.assertEqual(by_id[bad_id]["status"], "error")
+            self.assertIn(
+                "missing, unparsable or has no profile", by_id[bad_id]["error"]
+            )
+        self.assertEqual(
+            sum(1 for level, _message, _fields in warnings if level == "warning"), 2
+        )
+
+    def test_partial_failure_marks_only_failed_domains_uncovered(self) -> None:
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(
+            coverage={"s0|a.bat": {"a.example": 10.0, "b.example": 20.0}}
+        )
+        report = diagnostics.run_smart_autoselect()
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["base_covered"], ["a.example", "b.example"])
+        self.assertEqual(report["uncovered"], ["c.example"])
+
+    def test_malformed_target_results_are_ignored(self) -> None:
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics()
+        option = {"id": "s0|a.bat", "name": "a.bat", "bundle": "", "bundle_id": "s0"}
+        scan, row = diagnostics._smart_scan_from_outcome(
+            option,
+            {"status": "ok", "target_results": "not-a-list"},
+            ["a.example", "b.example"],
+            0,
+        )
+        self.assertEqual(scan.status, "error")
+        self.assertEqual(scan.covered, frozenset())
+        self.assertEqual(row["covered"], [])
+        scan, row = diagnostics._smart_scan_from_outcome(
+            option,
+            {
+                "status": "ok",
+                "target_results": [
+                    "junk",
+                    None,
+                    {"host": "a.example", "status": "ok", "latency_ms": "bad"},
+                    {"host": "b.example", "status": "ok"},
+                ],
+            },
+            ["a.example", "b.example"],
+            0,
+        )
+        self.assertEqual(scan.status, "ok")
+        self.assertEqual(scan.covered, frozenset({"a.example", "b.example"}))
+        self.assertEqual(scan.latencies, {})
+        self.assertIsNone(row["average_latency_ms"])
 
 
 if __name__ == "__main__":

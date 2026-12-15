@@ -402,9 +402,6 @@ class LinuxDialectTests(unittest.TestCase):
             self.assertNotIn("51820", plan["capture"]["udp_out"])
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
 
 
 @unittest.skipIf(zapret_zen_core is None, "zapret_zen_core is not built")
@@ -473,3 +470,7 @@ class StrategyExpansionParityTests(unittest.TestCase):
         self.assertEqual(rust, python.argv)
         self.assertIn("--name=GooglevideoWS", rust)
         self.assertTrue(any(arg.startswith("--wf-tcp-out=") for arg in rust))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

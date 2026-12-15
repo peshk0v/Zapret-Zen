@@ -1,16 +1,44 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any, Callable
 
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.smart_autoselect import StrategyScan, normalize_domain, select_smart
+from zapret_zen.services.strategy_parser import parse_strategy_text
 from zapret_zen.services.zapret_v2_state import (
     is_youtube_redirect_target,
     normalize_youtube_ws_mode,
     youtube_ws_active,
 )
+
+
+def _strategy_is_launchable(option: dict[str, str]) -> bool:
+    """A strategy script must exist, parse and define at least one profile."""
+    raw_path = str(option.get("path", "") or "").strip()
+    if not raw_path:
+        return True
+    path = Path(raw_path)
+    if not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    root = path.parent
+    sep = os.sep
+    variables = {
+        "%~dp0": f"{root}{sep}",
+        "%CD%": str(root),
+        "%BIN%": f"{root / 'bin'}{sep}",
+        "%LISTS%": f"{root / 'lists'}{sep}",
+        "%LUA%": f"{root / 'lua'}{sep}",
+    }
+    command = parse_strategy_text(text, variables)
+    return bool(command and command.argv)
 
 
 class RuntimeDiagnostics:
@@ -309,6 +337,27 @@ class RuntimeDiagnostics:
                     progress_callback(
                         index, total, str(option.get("name") or general_id)
                     )
+                if not _strategy_is_launchable(option):
+                    message = "strategy script is missing, unparsable or has no profile"
+                    self.logging.log(
+                        "warning",
+                        "Smart auto-select skipped invalid strategy",
+                        strategy=general_id,
+                        error=message,
+                    )
+                    outcome = {
+                        "status": "error",
+                        "error": message,
+                        "target_results": [],
+                    }
+                    scan, row = self._smart_scan_from_outcome(
+                        option, outcome, domains, index - 1
+                    )
+                    scans.append(scan)
+                    matrix.append(row)
+                    if result_callback is not None:
+                        result_callback(row)
+                    continue
                 try:
                     outcome = check_fn(
                         general_id,

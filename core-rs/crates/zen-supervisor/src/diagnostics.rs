@@ -7,6 +7,7 @@
 //! diagnostic run starts and stops the engine exactly like the Python path.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -19,6 +20,7 @@ use zen_core::jsonio::python_truthy;
 use zen_core::routing;
 use zen_core::service_rules;
 use zen_core::smart_select::{self, StrategyScan};
+use zen_core::strategy;
 use zen_platform::probe::{self, ProbeRunner};
 
 use crate::protocol::ActionError;
@@ -69,6 +71,35 @@ fn cancelled(stop: Option<StopCheck<'_>>) -> bool {
 
 fn round1(value: f64) -> f64 {
     format!("{value:.1}").parse().unwrap_or(value)
+}
+
+/// A strategy script can be scanned only when it exists, parses to an engine
+/// launch line and carries at least one argument (one profile). Broken or
+/// profileless scripts are skipped with a warning instead of being launched.
+fn strategy_is_launchable(path: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let sep = std::path::MAIN_SEPARATOR;
+    let mut variables = std::collections::HashMap::new();
+    variables.insert("%~dp0".to_string(), format!("{}{sep}", dir.display()));
+    variables.insert("%CD%".to_string(), dir.display().to_string());
+    variables.insert(
+        "%BIN%".to_string(),
+        format!("{}{sep}", dir.join("bin").display()),
+    );
+    variables.insert(
+        "%LISTS%".to_string(),
+        format!("{}{sep}", dir.join("lists").display()),
+    );
+    variables.insert(
+        "%LUA%".to_string(),
+        format!("{}{sep}", dir.join("lua").display()),
+    );
+    strategy::parse_strategy_text(&text, &variables)
+        .map(|command| !command.argv.is_empty())
+        .unwrap_or(false)
 }
 
 fn probe_one(
@@ -1111,6 +1142,35 @@ impl Supervisor {
                     name: name.clone(),
                 },
             );
+            let launchable = option
+                .get("path")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+                .is_some_and(|path| strategy_is_launchable(&path));
+            if !launchable {
+                let error = "strategy script is missing, unparsable or has no profile";
+                let scan = StrategyScan {
+                    strategy_id: general_id.clone(),
+                    order: index as i64 - 1,
+                    covered: Vec::new(),
+                    latencies: serde_json::Map::new(),
+                    status: "error".into(),
+                    error: error.into(),
+                };
+                let row = json!({
+                    "id": general_id,
+                    "name": name,
+                    "bundle": option.get("bundle").map(zen_core::jsonio::python_str).unwrap_or_default(),
+                    "status": "error",
+                    "error": error,
+                    "covered": [],
+                    "latency_ms": {},
+                });
+                scans.push(scan);
+                matrix.push(row.clone());
+                emit(&mut events, DiagnosticEvent::ScanResult(row));
+                continue;
+            }
             let outcome = {
                 match self.run_batch_connectivity_check(
                     &general_id,
@@ -1443,5 +1503,39 @@ mod tests {
             .collect();
         assert_eq!(progress.len(), 1);
         assert_eq!(progress[0]["name"], payload["matrix"][0]["name"]);
+    }
+
+    #[test]
+    fn smart_autoselect_skips_broken_and_profileless_scripts() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("smart-broken");
+        let good_id = general_id(&supervisor);
+        let runtime = supervisor.paths.base_zapret_runtime();
+        std::fs::write(runtime.join("broken.bat"), "@echo off\necho hello\n").unwrap();
+        std::fs::write(runtime.join("empty.bat"), "\"%BIN%winws2.exe\"\n").unwrap();
+        let reply = Registry::new().dispatch(
+            &mut supervisor,
+            &request("run_smart_autoselect", json!({})),
+            &mut |_| {},
+        );
+        assert!(reply.ok, "{reply:?}");
+        let payload = reply.payload.unwrap();
+        // The scan continued past both bad scripts and still picked the good one.
+        assert_eq!(payload["status"], "ok");
+        assert_eq!(payload["base_strategy_id"], json!(good_id));
+        let matrix = payload["matrix"].as_array().unwrap();
+        assert_eq!(matrix.len(), 3);
+        for name in ["broken.bat", "empty.bat"] {
+            let row = matrix
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap_or_else(|| panic!("missing row for {name}"));
+            assert_eq!(row["status"], "error");
+            assert!(
+                row["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("missing, unparsable or has no profile")
+            );
+        }
     }
 }

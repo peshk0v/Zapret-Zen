@@ -565,6 +565,14 @@ pub fn build_autoselect_proposal(
             other => format!("auto-select status {other}; nothing was changed"),
         });
     }
+    for scan in scans {
+        if scan.status == "error" && !scan.error.is_empty() {
+            reasons.push(format!(
+                "skipped strategy {}: {}",
+                scan.strategy_id, scan.error
+            ));
+        }
+    }
     if config.global.manual {
         reasons.push("global.manual is preserved".into());
     }
@@ -937,5 +945,47 @@ mod tests {
                 .any(|reason| reason == "degradation_accelerated_proposal")
         );
         assert_eq!(config, before);
+    }
+
+    #[test]
+    fn broken_strategy_scan_is_reported_and_skipped() {
+        let mut config = RoutingConfig {
+            global: GlobalRoute {
+                strategy: RouteStrategy::zapret("s2", Vec::new()),
+                ..GlobalRoute::default()
+            },
+            ..RoutingConfig::default()
+        };
+        config
+            .routes
+            .push(smart_route("smart-1", &["a.example"], "s2"));
+        let mut broken = scan("broken", 0, &[], 0.0);
+        broken.status = "error".into();
+        broken.error = "strategy script is missing, unparsable or has no profile".into();
+        let scans = vec![broken, scan("s2", 1, &["a.example"], 80.0)];
+        let selection = select_smart(
+            &scans,
+            &["a.example".to_string(), "b.example".to_string()],
+            false,
+        );
+        // The broken scan is skipped, `s2` is still picked as the best base.
+        assert_eq!(selection.base_strategy_id.as_deref(), Some("s2"));
+        let mut stability = StabilityState::default();
+        let proposal = build_autoselect_proposal(
+            &config,
+            None,
+            &selection,
+            &scans,
+            &AntiFlapPolicy::default(),
+            &mut stability,
+            10_000,
+        );
+        assert!(
+            proposal
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("skipped strategy broken"))
+        );
+        assert_eq!(proposal.base_strategy_id.as_deref(), Some("s2"));
     }
 }

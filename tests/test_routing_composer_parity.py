@@ -139,7 +139,7 @@ class RoutingComposerParityTests(unittest.TestCase):
 
     def test_random_matrices(self) -> None:
         rng = random.Random(20261208)
-        for case in range(150):
+        for case in range(300):
             base = _base(rng)
             strategies = {
                 "s": _strategy(rng),

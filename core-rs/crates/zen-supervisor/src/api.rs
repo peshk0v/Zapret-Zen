@@ -391,6 +391,10 @@ impl OperationManager {
     ) -> Option<OperationSnapshot> {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let entry = inner.get_mut(id)?;
+        // A late result must never overwrite an already finished operation.
+        if entry.snapshot.state != OperationState::Running {
+            return None;
+        }
         entry.snapshot.state = state;
         entry.snapshot.result = result;
         entry.snapshot.error = error;
@@ -2628,6 +2632,34 @@ mod tests {
     }
 
     #[test]
+    fn late_result_does_not_overwrite_finished_operation() {
+        let manager = OperationManager::new();
+        let (snapshot, _cancel) = manager.create(OperationKind::ConnectivityCheck);
+        assert!(
+            manager
+                .finish(
+                    &snapshot.operation_id,
+                    OperationState::Cancelled,
+                    None,
+                    None
+                )
+                .is_some()
+        );
+        assert!(
+            manager
+                .finish(
+                    &snapshot.operation_id,
+                    OperationState::Succeeded,
+                    None,
+                    None
+                )
+                .is_none()
+        );
+        let after = manager.get(&snapshot.operation_id).expect("operation");
+        assert_eq!(after.state, OperationState::Cancelled);
+    }
+
+    #[test]
     fn scheduler_runs_startup_and_periodic_checks() {
         let mut h = harness("scheduler");
         let first = h
@@ -2659,6 +2691,34 @@ mod tests {
             .expect("periodic tick")
             .expect("periodic check");
         assert_eq!(later.kind, OperationKind::ConnectivityCheck);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            assert!(
+                h.service.operations().active().is_none() || std::time::Instant::now() < deadline
+            );
+            if h.service.operations().active().is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        h.service
+            .set_settings(SetSettingsParams {
+                expected_revision: None,
+                schedule: Some(zen_core::routing::model::CheckSchedule {
+                    run_on_startup: false,
+                    periodic_enabled: false,
+                    interval_minutes: 15,
+                }),
+                ..SetSettingsParams::default()
+            })
+            .expect("disable periodic checks");
+        assert!(
+            h.service
+                .run_scheduled_checks(1_000 + 2 * 60 * 60 * 1000)
+                .expect("disabled tick")
+                .is_none()
+        );
     }
 
     #[test]
