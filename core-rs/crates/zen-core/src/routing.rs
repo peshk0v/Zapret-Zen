@@ -16,6 +16,8 @@ pub mod catalog;
 pub mod history;
 pub mod legacy;
 pub mod model;
+pub mod policy;
+pub mod proposal;
 pub mod resolve;
 
 pub use model::*;

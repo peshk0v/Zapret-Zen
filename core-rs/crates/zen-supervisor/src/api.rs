@@ -27,10 +27,13 @@ use zen_core::routing::history::{
 };
 use zen_core::routing::legacy::{config_from_settings_values, legacy_rules_value};
 use zen_core::routing::model::{
-    ROUTING_SCHEMA_VERSION, Route, RouteSource, RouteStrategy, RouteTarget, RoutingConfig,
-    RoutingSettings,
+    AntiFlapPolicy, ROUTING_SCHEMA_VERSION, Route, RouteSource, RouteStrategy, RouteTarget,
+    RoutingConfig, RoutingSettings,
 };
+use zen_core::routing::policy::StabilityState;
+use zen_core::routing::proposal::{self, merge_smart_routes};
 use zen_core::routing::resolve::resolve;
+use zen_core::smart_select::{SmartRoute, SmartSelection, StrategyScan as CoreStrategyScan};
 use zen_core::{routing, strategy};
 
 use crate::diagnostics::DiagnosticEvent;
@@ -581,12 +584,20 @@ fn autoselect_result_from_json(value: &Value) -> AutoselectResult {
         .and_then(Value::as_array)
         .map(|items| items.iter().map(scan_view_from_row).collect())
         .unwrap_or_default();
+    let mut status = value
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("error")
+        .to_string();
+    let error_message = value.get("error").and_then(Value::as_str).unwrap_or("");
+    if status == "error"
+        && (error_message.starts_with("No strategies available")
+            || error_message.starts_with("No routable domains"))
+    {
+        status = "no_working_strategy".into();
+    }
     AutoselectResult {
-        status: value
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("error")
-            .to_string(),
+        status,
         cancelled: value
             .get("cancelled")
             .and_then(Value::as_bool)
@@ -605,6 +616,7 @@ fn autoselect_result_from_json(value: &Value) -> AutoselectResult {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        base_covered: string_vec(value.get("base_covered")),
         rules,
         uncovered: string_vec(value.get("uncovered")),
         domains: string_vec(value.get("domains")),
@@ -625,7 +637,90 @@ fn autoselect_result_from_json(value: &Value) -> AutoselectResult {
             .unwrap_or_default()
             .to_string(),
         scans,
+        reasons: Vec::new(),
+        proposal: None,
     }
+}
+
+fn api_proposal_from_core(proposal: &proposal::AutoselectProposal) -> AutoselectProposal {
+    AutoselectProposal {
+        base_strategy_id: proposal.base_strategy_id.clone(),
+        base_strategy_changed: proposal.base_strategy_changed,
+        proposed_rules: proposal.proposed_rules.iter().map(route_to_view).collect(),
+        preserved_rules: proposal.preserved_rules.iter().map(route_to_view).collect(),
+        diff: ProposalDiff {
+            added: proposal.diff.added.iter().map(route_to_view).collect(),
+            changed: proposal
+                .diff
+                .changed
+                .iter()
+                .map(|change| RouteRuleDiff {
+                    before: route_to_view(&change.before),
+                    after: route_to_view(&change.after),
+                })
+                .collect(),
+            removed: proposal.diff.removed.iter().map(route_to_view).collect(),
+            global_changed: proposal.diff.global_changed,
+            warnings: proposal.diff.warnings.clone(),
+        },
+        uncovered: proposal
+            .uncovered
+            .iter()
+            .map(|item| UncoveredService {
+                service_id: item.service_id.clone(),
+                part_id: item.part_id.clone(),
+                domains: item.domains.clone(),
+                reason: item.reason.clone(),
+                suggestion: item.suggestion.clone(),
+            })
+            .collect(),
+        reasons: proposal.reasons.clone(),
+        ready: proposal.ready,
+        degraded: proposal.degraded,
+        candidate_observations: proposal.candidate_observations,
+        required_stable_observations: proposal.required_stable_observations,
+        signature: proposal.signature.clone(),
+    }
+}
+
+fn selection_from_result(result: &AutoselectResult) -> SmartSelection {
+    SmartSelection {
+        status: result.status.clone(),
+        cancelled: result.cancelled,
+        base_strategy_id: result.base_strategy_id.clone(),
+        base_covered: result.base_covered.clone(),
+        rules: result
+            .rules
+            .iter()
+            .map(|rule| SmartRoute {
+                strategy_id: rule.strategy.strategy_id().unwrap_or_default().to_string(),
+                domains: rule.hostlist.clone(),
+                average_latency: None,
+            })
+            .collect(),
+        uncovered: result.uncovered.clone(),
+        scanned: result.scanned.clone(),
+        average_latency: result.average_latency_ms,
+    }
+}
+
+fn core_scans_from_views(scans: &[StrategyScanView]) -> Vec<CoreStrategyScan> {
+    scans
+        .iter()
+        .enumerate()
+        .map(|(index, scan)| CoreStrategyScan {
+            strategy_id: scan.strategy_id.clone(),
+            order: index as i64,
+            covered: scan.covered.clone(),
+            latencies: scan
+                .latencies
+                .iter()
+                .map(|(domain, value)| (domain.clone(), json!(value)))
+                .collect(),
+            status: scan.status.clone(),
+            error: scan.error.clone(),
+        })
+        .collect()
 }
 
 fn targets_from_params(targets: Option<&Vec<CheckTarget>>) -> Option<Vec<Value>> {
@@ -731,6 +826,8 @@ pub struct RoutingService {
     paths: AppPaths,
     operations: Arc<OperationManager>,
     event_sink: Option<EventSink>,
+    stability: Arc<Mutex<StabilityState>>,
+    stability_path: PathBuf,
     startup_checked: bool,
     last_check_ms: Option<u64>,
 }
@@ -741,11 +838,15 @@ impl RoutingService {
             let guard = supervisor.lock().unwrap_or_else(|error| error.into_inner());
             guard.paths.clone()
         };
+        let stability_path = StabilityState::path_in(&paths.data_dir);
+        let stability = StabilityState::load(&stability_path).unwrap_or_default();
         Self {
             supervisor,
             paths,
             operations: Arc::new(OperationManager::new()),
             event_sink,
+            stability: Arc::new(Mutex::new(stability)),
+            stability_path,
             startup_checked: false,
             last_check_ms: None,
         }
@@ -885,6 +986,14 @@ impl RoutingService {
                 healthy_after_apply: true,
             });
         }
+        {
+            let mut stability = self
+                .stability
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            stability.record_applied(now_ms());
+            let _ = stability.save(&self.stability_path);
+        }
         let history_entry_id = self.append_history(
             supervisor,
             actor,
@@ -955,6 +1064,20 @@ impl RoutingService {
         if self.operations.active().is_some() {
             return Ok(None);
         }
+        let pending_degraded = {
+            let mut stability = self
+                .stability
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let pending = stability.take_pending_degraded_proposal();
+            if pending {
+                let _ = stability.save(&self.stability_path);
+            }
+            pending
+        };
+        if pending_degraded {
+            return self.autoselect_start(AutoselectParams::default()).map(Some);
+        }
         let schedule = {
             let supervisor_arc = Arc::clone(&self.supervisor);
             let mut guard = api_lock(&supervisor_arc)?;
@@ -1002,6 +1125,9 @@ impl RoutingService {
         let supervisor = Arc::clone(&self.supervisor);
         let operations = Arc::clone(&self.operations);
         let sink = self.event_sink.clone();
+        let paths = self.paths.clone();
+        let stability = Arc::clone(&self.stability);
+        let stability_path = self.stability_path.clone();
         let targets_values = targets_from_params(params.targets.as_ref());
         thread::spawn(move || {
             let mut events = |event: DiagnosticEvent| match event {
@@ -1057,7 +1183,7 @@ impl RoutingService {
             let cancelled_flag = cancel.load(Ordering::Relaxed);
             match outcome {
                 Ok(value) => {
-                    let result = autoselect_result_from_json(&value);
+                    let mut result = autoselect_result_from_json(&value);
                     let cancelled =
                         cancelled_flag || result.cancelled || result.status == "cancelled";
                     if cancelled {
@@ -1084,11 +1210,58 @@ impl RoutingService {
                             Some(ApiError::new(ApiErrorCode::EngineError, message)),
                         );
                     } else {
-                        if let Some(sink) = &sink {
-                            sink(ApiEvent::new(
-                                "routing.proposal_ready",
-                                json!({ "operation_id": id, "proposal": &result }),
-                            ));
+                        let config_and_policy = match supervisor.lock() {
+                            Ok(mut guard) => {
+                                let policy = guard.settings.get().routing_settings.policy.clone();
+                                match sync_config(&mut guard) {
+                                    Ok(config) => (Some(config), policy),
+                                    Err(_) => (None, policy),
+                                }
+                            }
+                            Err(_) => (None, AntiFlapPolicy::default()),
+                        };
+                        if let (Some(config), policy) = config_and_policy {
+                            let catalog = load_catalog(&paths);
+                            let selection = selection_from_result(&result);
+                            let core_scans = core_scans_from_views(&result.scans);
+                            let core_proposal = {
+                                let mut state =
+                                    stability.lock().unwrap_or_else(|error| error.into_inner());
+                                let proposal = proposal::build_autoselect_proposal(
+                                    &config,
+                                    Some(&catalog),
+                                    &selection,
+                                    &core_scans,
+                                    &policy,
+                                    &mut state,
+                                    now_ms(),
+                                );
+                                let _ = state.save(&stability_path);
+                                proposal
+                            };
+                            result.reasons = core_proposal.reasons.clone();
+                            let api_proposal = api_proposal_from_core(&core_proposal);
+                            result.proposal = Some(Box::new(api_proposal.clone()));
+                            if let Some(sink) = &sink {
+                                sink(ApiEvent::new(
+                                    "routing.proposal_ready",
+                                    json!({
+                                        "operation_id": id,
+                                        "ready": api_proposal.ready,
+                                        "proposal": &api_proposal,
+                                    }),
+                                ));
+                                if result.status == "no_working_strategy" {
+                                    sink(ApiEvent::new(
+                                        "routing.problems_detected",
+                                        json!({
+                                            "severity": "warning",
+                                            "issues": result.reasons,
+                                            "checked_at": now_ms(),
+                                        }),
+                                    ));
+                                }
+                            }
                         }
                         publish_finish(
                             &operations,
@@ -1421,6 +1594,8 @@ impl RoutingApi for RoutingService {
         let supervisor_arc = Arc::clone(&self.supervisor);
         let operations = Arc::clone(&self.operations);
         let sink = self.event_sink.clone();
+        let stability = Arc::clone(&self.stability);
+        let stability_path = self.stability_path.clone();
         let targets_values = targets_from_params(params.targets.as_ref());
         let ipset_mode = params.ipset_mode;
         let game_mode = params.game_filter_mode;
@@ -1464,7 +1639,8 @@ impl RoutingApi for RoutingService {
             let fallback = strategy_id.unwrap_or_default();
             match outcome {
                 Ok(value) => {
-                    let (result, cancelled_json) = Self::check_result_from_json(value, &fallback);
+                    let (mut result, cancelled_json) =
+                        Self::check_result_from_json(value, &fallback);
                     let cancelled = cancelled_flag || cancelled_json;
                     if cancelled {
                         publish_finish(
@@ -1475,23 +1651,51 @@ impl RoutingApi for RoutingService {
                             Some(OperationResult::Check(result)),
                             None,
                         );
-                    } else if result.status == "error" {
-                        let message = result.status.clone();
-                        publish_finish(
-                            &operations,
-                            &sink,
-                            &id,
-                            OperationState::Failed,
-                            None,
-                            Some(ApiError::new(ApiErrorCode::EngineError, message)),
-                        );
                     } else {
-                        if !result.failed_targets.is_empty() {
+                        let check_ok = result.status == "ok"
+                            && result.failed_targets.is_empty()
+                            && result.blocked_targets.is_empty();
+                        let policy = match supervisor_arc.lock() {
+                            Ok(guard) => guard.settings.get().routing_settings.policy.clone(),
+                            Err(_) => AntiFlapPolicy::default(),
+                        };
+                        let newly_degraded = {
+                            let mut state =
+                                stability.lock().unwrap_or_else(|error| error.into_inner());
+                            let newly = state.record_check(&policy, check_ok, now_ms());
+                            if newly {
+                                result.issues.push(RoutingIssue {
+                                    rule_id: String::new(),
+                                    code: "routing-degraded".into(),
+                                    message: format!(
+                                        "connectivity check failed {} consecutive time(s); a switch proposal will be prepared",
+                                        state.consecutive_failures
+                                    ),
+                                    level: "warning".into(),
+                                    index: -1,
+                                });
+                            }
+                            let _ = state.save(&stability_path);
+                            newly
+                        };
+                        if !result.failed_targets.is_empty() || newly_degraded {
+                            let issues = if !result.failed_targets.is_empty() {
+                                json!(result.failed_targets)
+                            } else {
+                                json!(
+                                    result
+                                        .issues
+                                        .iter()
+                                        .map(|issue| issue.message.clone())
+                                        .collect::<Vec<_>>()
+                                )
+                            };
                             let event = ApiEvent::new(
                                 "routing.problems_detected",
                                 json!({
-                                    "severity": "warning",
-                                    "issues": result.failed_targets,
+                                    "severity": if newly_degraded { "error" } else { "warning" },
+                                    "issues": issues,
+                                    "degraded": newly_degraded,
                                     "checked_at": now_ms(),
                                 }),
                             );
@@ -1499,14 +1703,26 @@ impl RoutingApi for RoutingService {
                                 sink(event);
                             }
                         }
-                        publish_finish(
-                            &operations,
-                            &sink,
-                            &id,
-                            OperationState::Succeeded,
-                            Some(OperationResult::Check(result)),
-                            None,
-                        );
+                        if result.status == "error" {
+                            let message = result.status.clone();
+                            publish_finish(
+                                &operations,
+                                &sink,
+                                &id,
+                                OperationState::Failed,
+                                None,
+                                Some(ApiError::new(ApiErrorCode::EngineError, message)),
+                            );
+                        } else {
+                            publish_finish(
+                                &operations,
+                                &sink,
+                                &id,
+                                OperationState::Succeeded,
+                                Some(OperationResult::Check(result)),
+                                None,
+                            );
+                        }
                     }
                 }
                 Err(error) => publish_finish(
@@ -1558,6 +1774,11 @@ impl RoutingApi for RoutingService {
                 "operation is not an auto-select operation",
             ));
         };
+        if result.status != "ok" {
+            return Err(ApiError::invalid_params(
+                "auto-select did not produce a usable proposal",
+            ));
+        }
         let apply_base = params.apply_base_strategy;
         let overwrite_user = params.overwrite_user_rules;
         let new_rules = result.rules;
@@ -1881,50 +2102,23 @@ fn apply_autoselect_to_config(
             config.global.strategy = RouteStrategy::zapret(base, Vec::new());
         }
     }
-    let preserved: Vec<Route> = if overwrite_user {
-        config
-            .routes
-            .iter()
-            .filter(|route| route.pinned)
-            .cloned()
-            .collect()
-    } else {
-        config
-            .routes
-            .iter()
-            .filter(|route| route.source != RouteSource::Smart)
-            .cloned()
-            .collect()
-    };
-    let manual_domains: HashSet<String> = preserved
-        .iter()
-        .flat_map(|route| match &route.target {
-            RouteTarget::Domains { hostlist } => hostlist.clone(),
-            RouteTarget::ServiceWithExtra { extra_hosts, .. } => extra_hosts.clone(),
-            _ => Vec::new(),
+    let incoming: Vec<Route> = new_rules
+        .into_iter()
+        .map(|view| Route {
+            id: view.id,
+            enabled: view.enabled,
+            target: RouteTarget::Domains {
+                hostlist: view.hostlist,
+            },
+            strategy: view.strategy,
+            priority: view.priority,
+            pinned: false,
+            source: RouteSource::Smart,
+            revision: 1,
         })
         .collect();
-    let mut merged = preserved;
-    for (index, view) in new_rules.into_iter().enumerate() {
-        let mut view = view;
-        view.source = RouteSource::Smart;
-        view.pinned = false;
-        view.priority = 100;
-        if !overwrite_user {
-            view.hostlist
-                .retain(|domain| !manual_domains.contains(domain));
-            if view.hostlist.is_empty() {
-                continue;
-            }
-        }
-        view.id = if view.id.trim().is_empty() {
-            format!("smart-{}", index + 1)
-        } else {
-            view.id
-        };
-        merged.push(view_to_route(&view, 1));
-    }
-    config.routes = merged;
+    let merged = merge_smart_routes(&config.routes, &incoming, overwrite_user);
+    config.routes = merged.into_routes();
 }
 
 #[cfg(test)]
@@ -1932,6 +2126,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    use crate::supervisor::ProbeTools;
     use crate::testing::{FakePlatform, FakeProbeRunner};
     use crate::{ActionRequest, Registry};
     use zen_api::{CheckParams, CheckTarget, SetSettingsParams, UpsertRuleParams};
@@ -2558,7 +2753,7 @@ mod tests {
             .collect();
         assert!(ids.contains(&"user-1"), "{ids:?}");
         assert!(ids.contains(&"pin-1"), "{ids:?}");
-        assert!(!ids.contains(&"smart-old"), "{ids:?}");
+        assert!(ids.contains(&"smart-old"), "{ids:?}");
         assert_eq!(ids.len(), 3);
         assert_eq!(
             config.global.strategy,
@@ -2629,5 +2824,270 @@ mod tests {
             serde_json::from_value(payload["methods"].clone()).expect("methods");
         assert!(methods.iter().any(|method| method == "routing.get_state"));
         assert!(methods.iter().any(|method| method == "check.start"));
+    }
+
+    fn wait_operation(service: &mut RoutingService, operation_id: &str) -> OperationSnapshot {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let snapshot = service
+                .operation_get(zen_api::OperationRef {
+                    operation_id: operation_id.to_string(),
+                })
+                .expect("operation");
+            if snapshot.state != OperationState::Running {
+                return snapshot;
+            }
+            assert!(std::time::Instant::now() < deadline, "operation timed out");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn configure_probe(h: &mut Harness) {
+        h.fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        h.supervisor
+            .lock()
+            .unwrap()
+            .set_probe_runner(Arc::new(FakeProbeRunner::new(|_, args| {
+                let joined = args.join(" ");
+                let stdout = if joined.contains("b.example") {
+                    "000 0".to_string()
+                } else if args.iter().any(|arg| arg == "-c") {
+                    "Reply from 127.0.0.1: bytes=32 time=12ms TTL=64".to_string()
+                } else {
+                    "200 0.05".to_string()
+                };
+                Some(zen_platform::probe::CommandOutput {
+                    success: true,
+                    stdout,
+                })
+            })));
+        h.supervisor
+            .lock()
+            .unwrap()
+            .set_probe_tools(Some(ProbeTools {
+                curl: Some("curl".into()),
+                ping: Some("ping".into()),
+            }));
+    }
+
+    fn autoselect_targets() -> Vec<CheckTarget> {
+        vec![
+            CheckTarget {
+                name: "A".into(),
+                url: "https://a.example/".into(),
+            },
+            CheckTarget {
+                name: "B".into(),
+                url: "https://b.example/".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn autoselect_start_returns_a_proposal_without_changing_configuration() {
+        let mut h = harness("autoselect-proposal");
+        configure_probe(&mut h);
+        let before = h.service.get_config().expect("config");
+
+        let first_handle = h
+            .service
+            .autoselect_start(AutoselectParams {
+                targets: Some(autoselect_targets()),
+                ..AutoselectParams::default()
+            })
+            .expect("autoselect start");
+        let first = wait_operation(&mut h.service, &first_handle.operation_id);
+        assert_eq!(first.state, OperationState::Succeeded, "{:?}", first.error);
+        let OperationResult::Autoselect(first_result) = first.result.expect("result") else {
+            panic!("expected autoselect result");
+        };
+        assert_eq!(first_result.status, "ok");
+        let proposal = first_result.proposal.expect("proposal");
+        assert_eq!(
+            proposal.base_strategy_id.as_deref(),
+            Some("base|general.bat")
+        );
+        assert!(proposal.base_strategy_changed);
+        assert!(proposal.diff.global_changed);
+        assert!(!proposal.ready);
+        assert_eq!(proposal.candidate_observations, 1);
+        assert_eq!(proposal.required_stable_observations, 2);
+        assert!(
+            proposal
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("awaiting_stable_observations"))
+        );
+        assert_eq!(proposal.uncovered.len(), 1);
+        assert_eq!(proposal.uncovered[0].domains, vec!["b.example"]);
+        assert_eq!(proposal.uncovered[0].suggestion, "retry_check");
+        assert!(
+            proposal
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("uncovered domain"))
+        );
+
+        // The scan populated the proposal but left the configuration alone.
+        let after = h.service.get_config().expect("config after");
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.rules, before.rules);
+        assert_eq!(after.global.strategy, before.global.strategy);
+        let history_path =
+            zen_core::routing::history::HistoryStore::path_in(&h.service.paths.data_dir);
+        let history = zen_core::routing::history::HistoryStore::open(&history_path).unwrap();
+        assert!(history.history().last_stable.is_none());
+
+        let second_handle = h
+            .service
+            .autoselect_start(AutoselectParams {
+                targets: Some(autoselect_targets()),
+                ..AutoselectParams::default()
+            })
+            .expect("second autoselect");
+        let second = wait_operation(&mut h.service, &second_handle.operation_id);
+        let OperationResult::Autoselect(second_result) = second.result.expect("result") else {
+            panic!("expected autoselect result");
+        };
+        let second_proposal = second_result.proposal.expect("proposal");
+        assert!(second_proposal.ready);
+        assert_eq!(second_proposal.candidate_observations, 2);
+        assert_eq!(second_proposal.signature, proposal.signature);
+
+        let ready_events = h
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.event == "routing.proposal_ready")
+            .count();
+        assert_eq!(ready_events, 2);
+    }
+
+    #[test]
+    fn autoselect_without_strategies_warns_and_keeps_last_stable() {
+        let mut h = harness("autoselect-empty");
+        let paths = {
+            let guard = h.supervisor.lock().unwrap();
+            guard.paths.clone()
+        };
+        std::fs::remove_file(paths.base_zapret_runtime().join("general.bat")).unwrap();
+        let handle = h
+            .service
+            .autoselect_start(AutoselectParams {
+                targets: Some(autoselect_targets()),
+                ..AutoselectParams::default()
+            })
+            .expect("autoselect start");
+        let snapshot = wait_operation(&mut h.service, &handle.operation_id);
+        assert_eq!(
+            snapshot.state,
+            OperationState::Succeeded,
+            "{:?}",
+            snapshot.error
+        );
+        let OperationResult::Autoselect(result) = snapshot.result.expect("result") else {
+            panic!("expected autoselect result");
+        };
+        assert_eq!(result.status, "no_working_strategy");
+        let proposal = result.proposal.expect("proposal");
+        assert!(!proposal.ready);
+        assert!(proposal.proposed_rules.is_empty());
+        assert!(
+            proposal
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("no_working_strategy"))
+        );
+        let history_path = zen_core::routing::history::HistoryStore::path_in(&paths.data_dir);
+        let history = zen_core::routing::history::HistoryStore::open(&history_path).unwrap();
+        assert!(history.history().last_stable.is_none());
+        let apply = h
+            .service
+            .autoselect_apply(AutoselectApplyParams {
+                operation_id: handle.operation_id,
+                expected_revision: None,
+                apply_base_strategy: true,
+                restart_engine: true,
+                overwrite_user_rules: false,
+            })
+            .expect_err("no usable proposal");
+        assert_eq!(apply.code, ApiErrorCode::InvalidParams);
+        let events = h.events.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event == "routing.problems_detected"
+                    && event.data["severity"] == "warning")
+        );
+    }
+
+    #[test]
+    fn repeated_failed_checks_degrade_and_scheduler_prepares_a_proposal() {
+        let mut h = harness("degraded");
+        let before = h.service.get_config().expect("config");
+        for _ in 0..3 {
+            let handle = h
+                .service
+                .check_start(CheckParams {
+                    strategy_id: Some("base|general.bat".into()),
+                    targets: Some(autoselect_targets()),
+                    ..CheckParams::default()
+                })
+                .expect("check start");
+            let snapshot = wait_operation(&mut h.service, &handle.operation_id);
+            assert_eq!(snapshot.state, OperationState::Failed);
+        }
+        let stability = StabilityState::load(StabilityState::path_in(&h.service.paths.data_dir))
+            .expect("stability");
+        assert!(stability.degraded);
+        assert_eq!(stability.consecutive_failures, 3);
+        assert!(stability.pending_degraded_proposal);
+        let events = h.events.lock().unwrap();
+        assert!(events.iter().any(|event| {
+            event.event == "routing.problems_detected"
+                && event.data["degraded"] == json!(true)
+                && event.data["severity"] == json!("error")
+        }));
+        drop(events);
+
+        let tick = h
+            .service
+            .run_scheduled_checks(10_000)
+            .expect("scheduler tick")
+            .expect("degraded proposal start");
+        assert_eq!(tick.kind, OperationKind::Autoselect);
+        let snapshot = wait_operation(&mut h.service, &tick.operation_id);
+        assert_eq!(
+            snapshot.state,
+            OperationState::Succeeded,
+            "{:?}",
+            snapshot.error
+        );
+        let after = h.service.get_config().expect("config after");
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.rules, before.rules);
+        let events = h.events.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event == "routing.proposal_ready")
+        );
+    }
+
+    #[test]
+    fn startup_check_reports_problems_but_does_not_change_configuration() {
+        let mut h = harness("startup-check");
+        let before = h.service.get_config().expect("config");
+        let handle = h
+            .service
+            .run_scheduled_checks(1_000)
+            .expect("startup tick")
+            .expect("startup check");
+        assert_eq!(handle.kind, OperationKind::ConnectivityCheck);
+        let snapshot = wait_operation(&mut h.service, &handle.operation_id);
+        assert_ne!(snapshot.state, OperationState::Running);
+        let after = h.service.get_config().expect("config after");
+        assert_eq!(before, after);
     }
 }

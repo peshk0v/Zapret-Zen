@@ -503,12 +503,30 @@ pub struct CheckResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoselectProposal {
+    pub base_strategy_id: Option<String>,
+    pub base_strategy_changed: bool,
+    pub proposed_rules: Vec<RouteRuleView>,
+    pub preserved_rules: Vec<RouteRuleView>,
+    pub diff: ProposalDiff,
+    pub uncovered: Vec<UncoveredService>,
+    pub reasons: Vec<String>,
+    pub ready: bool,
+    pub degraded: bool,
+    pub candidate_observations: u32,
+    pub required_stable_observations: u32,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutoselectResult {
     pub status: String,
     pub cancelled: bool,
     pub base_strategy_id: Option<String>,
     pub base_name: String,
     pub base_bundle: String,
+    #[serde(default)]
+    pub base_covered: Vec<String>,
     pub rules: Vec<RouteRuleView>,
     pub uncovered: Vec<String>,
     pub domains: Vec<String>,
@@ -520,6 +538,10 @@ pub struct AutoselectResult {
     pub ipset_mode: String,
     pub game_filter_mode: String,
     pub scans: Vec<StrategyScanView>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub proposal: Option<Box<AutoselectProposal>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

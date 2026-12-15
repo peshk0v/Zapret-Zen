@@ -154,8 +154,14 @@ def merge_smart_rules(
     preserved: list[dict[str, Any]] = []
     manual_hosts: set[str] = set()
     used_ids: set[str] = set()
+    smart_ids_by_strategy: dict[str, str] = {}
     for item in existing_items:
         if is_smart_rule(item):
+            if isinstance(item, Mapping):
+                strategy_id = str(item.get("strategy_id") or "").strip()
+                rule_id = str(item.get("id") or "").strip()
+                if strategy_id and rule_id:
+                    smart_ids_by_strategy.setdefault(strategy_id, rule_id)
             continue
         if not isinstance(item, Mapping):
             continue
@@ -166,14 +172,22 @@ def merge_smart_rules(
         used_ids.add(rule.id)
     generated_items = list(generated) if isinstance(generated, (list, tuple)) else []
     result = list(preserved)
+    seen_strategies: set[str] = set()
     for index, item in enumerate(generated_items):
         if not isinstance(item, Mapping):
             continue
         rule = RoutingRule.from_mapping(item, index=index)
+        strategy_id = str(rule.strategy_id or "").strip()
+        if strategy_id and strategy_id in seen_strategies:
+            continue
         hosts = [host for host in rule.hostlist if host not in manual_hosts]
         if not hosts:
             continue
-        rule_id = rule.id
+        if strategy_id:
+            seen_strategies.add(strategy_id)
+        rule_id = smart_ids_by_strategy.get(strategy_id, "") if strategy_id else ""
+        if not rule_id or rule_id in used_ids:
+            rule_id = rule.id
         if rule_id in used_ids:
             suffix = 1
             while f"smart-{suffix}" in used_ids:
