@@ -344,8 +344,19 @@ pub fn get_zapret_bundles_for_pack(
     }
     // Linux ships the ported NetZapret strategy pack as a built-in bundle, so
     // its generals are selectable without installing a mod.
-    if runtime_pack == crate::paths::LINUX_RUNTIME_PACK {
-        let builtin = paths.strategies_dir().join("netzapret-linux");
+    if runtime_pack == crate::paths::LINUX_RUNTIME_PACK
+        || runtime_pack == crate::paths::WINDOWS_RUNTIME_PACK
+    {
+        // Both platforms ship the ported NetZapret strategy pack as a built-in
+        // bundle, so its generals are selectable without installing a mod. The
+        // Windows and Linux strategy packs differ in engine scripts, so each
+        // pack pulls its own copy.
+        let dir_name = if runtime_pack == crate::paths::LINUX_RUNTIME_PACK {
+            "netzapret-linux"
+        } else {
+            "netzapret"
+        };
+        let builtin = paths.strategies_dir().join(dir_name);
         if builtin.is_dir() && !bundles.iter().any(|bundle| bundle.id == "netzapret") {
             bundles.push(BundleLayer {
                 id: "netzapret".into(),
@@ -834,10 +845,11 @@ mod tests {
     }
 
     #[test]
-    fn linux_includes_the_builtin_netzapret_bundle() {
+    fn linux_and_windows_include_the_builtin_netzapret_bundle() {
         let root = std::env::temp_dir().join(format!("zen-netza-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("strategies").join("netzapret-linux")).unwrap();
+        std::fs::create_dir_all(root.join("strategies").join("netzapret")).unwrap();
         let paths = AppPaths::portable(&root);
         let linux = get_zapret_bundles_for_pack(&paths, crate::paths::LINUX_RUNTIME_PACK, true);
         assert!(
@@ -846,7 +858,11 @@ mod tests {
                 .any(|bundle| bundle.id == "netzapret" && bundle.overlays_runtime)
         );
         let windows = get_zapret_bundles_for_pack(&paths, crate::paths::WINDOWS_RUNTIME_PACK, true);
-        assert!(!windows.iter().any(|bundle| bundle.id == "netzapret"));
+        assert!(
+            windows
+                .iter()
+                .any(|bundle| bundle.id == "netzapret" && bundle.overlays_runtime)
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

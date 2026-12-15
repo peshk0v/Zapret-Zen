@@ -110,9 +110,11 @@ class BackendWorkerClient(QObject):
             return False
         self._restart_times.append(now)
         old = self._sidecar
+        old_pid = getattr(old, "pid", None) if old is not None else None
         self._sidecar = None
         self._sidecar_actions = None
         if old is not None:
+            self._log_sidecar_event("warning", "sidecar_restart_closing", pid=old_pid)
             try:
                 old.shutdown()
             except Exception:
@@ -156,6 +158,13 @@ class BackendWorkerClient(QObject):
         supported = self._sidecar_actions
         sidecar = self._sidecar
         if sidecar is None or not sidecar.available:
+            self._log_sidecar_event(
+                "warning",
+                "sidecar_restart_triggered",
+                action=action,
+                available=bool(sidecar.available) if sidecar is not None else False,
+                pid=getattr(sidecar, "pid", None) if sidecar is not None else None,
+            )
             if self._restart_sidecar():
                 supported = self._sidecar_actions
                 sidecar = self._sidecar
@@ -255,6 +264,9 @@ class BackendWorkerClient(QObject):
         if self._sidecar is not None:
             sidecar = self._sidecar
             self._sidecar = None
+            self._log_sidecar_event(
+                "info", "sidecar_stop_closing", pid=getattr(sidecar, "pid", None)
+            )
             try:
                 sidecar.shutdown()
             except Exception:
@@ -264,6 +276,9 @@ class BackendWorkerClient(QObject):
         if self._sidecar is not None:
             sidecar = self._sidecar
             self._sidecar = None
+            self._log_sidecar_event(
+                "info", "sidecar_background_shutdown", pid=getattr(sidecar, "pid", None)
+            )
             try:
                 sidecar.request_shutdown_background()
             except Exception:

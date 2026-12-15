@@ -381,6 +381,22 @@ pub fn prepare_app_update(
         );
     }
     let version = text_field(release, "latest_version");
+    // Defensive guard against re-downloading/staging the build that is already
+    // installed (or an older one): the mirror feeds can briefly disagree and a
+    // stale "available" card can point at the same tag.
+    let current = text_field(release, "current_version");
+    let ordering = if version == current || current.is_empty() {
+        // Identical tag, or the check did not carry an installed version: in
+        // the former case re-staging the running build is never wanted.
+        std::cmp::Ordering::Equal
+    } else {
+        zen_core::autotune::compare_versions(&version, &current)
+    };
+    if ordering != std::cmp::Ordering::Greater {
+        return Err(format!(
+            "{version} is not newer than the installed {current}; no update is required."
+        ));
+    }
     let mut asset_name = text_field(release, "asset_name");
     if asset_name.is_empty() {
         asset_name = zen_core::install::expected_asset_name(method, arch, &version);
@@ -1370,6 +1386,44 @@ mod tests {
         );
         discard_staged_update(&paths);
         assert!(staged_update_info(&paths).is_none());
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn prepare_refuses_same_or_older_version() {
+        let paths = temp_paths("prepare-guard");
+        let mut progress = |_stage: &str, _detail: &str| {};
+        let same = json!({
+            "current_version": "3.1b10",
+            "latest_version": "3.1b10",
+            "asset_name": "zapret_zen_3.1b10_portable_win_x64.zip",
+            "asset_url": "https://example.invalid/a.zip",
+        });
+        let error = prepare_app_update(
+            &paths,
+            &same,
+            InstallMethod::Windows,
+            TargetArch::X86_64,
+            &mut progress,
+        )
+        .unwrap_err();
+        assert!(error.contains("not newer"), "{error}");
+
+        let older = json!({
+            "current_version": "3.1b10",
+            "latest_version": "3.1b9",
+            "asset_name": "zapret_zen_3.1b9_portable_win_x64.zip",
+            "asset_url": "https://example.invalid/a.zip",
+        });
+        let error = prepare_app_update(
+            &paths,
+            &older,
+            InstallMethod::Windows,
+            TargetArch::X86_64,
+            &mut progress,
+        )
+        .unwrap_err();
+        assert!(error.contains("not newer"), "{error}");
         let _ = std::fs::remove_dir_all(paths.install_root);
     }
 

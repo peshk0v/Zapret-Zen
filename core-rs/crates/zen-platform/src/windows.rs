@@ -185,6 +185,11 @@ impl ProcessControl for WindowsSystem {
                     .open(path)?;
                 let stderr = file.try_clone()?;
                 command
+                    // Daemon components must never inherit the sidecar's stdin:
+                    // that is the JSON protocol pipe, and handing its read end
+                    // to a child lets a child runtime close/invalidate it so
+                    // the sidecar sees a spurious EOF after a toggle.
+                    .stdin(Stdio::null())
                     .stdout(Stdio::from(file))
                     .stderr(Stdio::from(stderr));
             }
