@@ -201,8 +201,14 @@ mod linux {
         }
         let parent = hosts.parent().unwrap_or_else(|| Path::new("/etc"));
         let temp = parent.join(format!(".hosts.zapret-zen.{}", std::process::id()));
-        fs::write(&temp, content).map_err(|error| format!("cannot write hosts: {error}"))?;
-        let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o644));
+        if let Err(error) = fs::write(&temp, content) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("cannot write hosts: {error}"));
+        }
+        let permissions = fs::metadata(hosts)
+            .map(|metadata| metadata.permissions())
+            .unwrap_or_else(|_| fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(&temp, permissions);
         fs::rename(&temp, hosts).map_err(|error| {
             let _ = fs::remove_file(&temp);
             format!("cannot replace hosts: {error}")
