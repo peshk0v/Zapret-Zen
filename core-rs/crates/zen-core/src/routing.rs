@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::jsonio::python_str;
 
 pub mod catalog;
+pub mod catalog_update;
 pub mod history;
 pub mod legacy;
 pub mod model;

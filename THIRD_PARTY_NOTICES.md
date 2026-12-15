@@ -74,6 +74,18 @@
   файлы пресетов, Lua, блобов и списков перенесены без изменения содержимого,
   изменена только форма записи пресетов (обёртка `.bat` и пути `%~dp0`).
   Скрипт импорта — `scripts/import_netzapret_presets.py`.
+- **Каталог сервисов:** `core-rs/data/service_catalog_netzapret.json` —
+  производный слой каталога сервисов из `RixyPow/netzapret` v1.11.3,
+  закреплённый коммит `9c7944e3635b8bfd34fff7aa02bc258d70c25f64` (MIT,
+  © 2026 RixyPow). Домены/CIDR нормализованы, для каждой части сохранены
+  `provenance` (исходный файл `config/lists/*.txt`, SHA-256, версия, лицензия).
+  `russia-blacklist` импортируется только как отдельный отключённый артефакт
+  (`separate_lists`, исходник `config/lists/russia-blacklist.txt`) и не входит
+  в основную базу сервисов. Скрипт импорта и проверки —
+  `scripts/import_netzapret_catalog.py` и `scripts/check_service_catalog.py`.
+  Часть списков NetZapret происходит из Zapret GUI (censorliber, MIT) и
+  v2fly/domain-list-community (MIT); атрибуция сохраняется вместе с метаданными
+  источника в каталоге.
 - **Замечание:** `zapret-lib.lua` и `zapret-antidpi.lua` в наборе побайтово
   совпадают с файлами zapret2 v1.0.8 (bol-van). Текст их лицензии —
   [`third-party-licenses/MIT.txt`](third-party-licenses/MIT.txt).

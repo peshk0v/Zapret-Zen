@@ -25,6 +25,12 @@ jobs:
       - name: Verify licence notices
         run: python3 scripts/check_licenses.py
 
+      - name: Verify service catalog
+        run: python3 scripts/check_service_catalog.py
+
+      - name: Test catalog importer
+        run: python3 -m unittest tests.test_service_catalog_import -v
+
       - name: Lint the Linux installer
         run: |
           bash -n scripts/install_linux.sh
