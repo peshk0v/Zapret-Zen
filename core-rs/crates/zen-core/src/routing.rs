@@ -12,6 +12,14 @@ use serde_json::{Value, json};
 
 use crate::jsonio::python_str;
 
+pub mod catalog;
+pub mod history;
+pub mod legacy;
+pub mod model;
+pub mod resolve;
+
+pub use model::*;
+
 pub const DEFAULT_RULE_PREFIX: &str = "route";
 
 pub const CAPTURE_PREFIXES: [&str; 4] = [
@@ -95,7 +103,7 @@ pub struct RoutingIssue {
 }
 
 impl RoutingIssue {
-    fn error(rule_id: &str, code: &str, message: String) -> Self {
+    pub(crate) fn error(rule_id: &str, code: &str, message: String) -> Self {
         Self {
             rule_id: rule_id.to_string(),
             code: code.to_string(),
@@ -105,7 +113,7 @@ impl RoutingIssue {
         }
     }
 
-    fn warning(rule_id: &str, code: &str, message: String) -> Self {
+    pub(crate) fn warning(rule_id: &str, code: &str, message: String) -> Self {
         Self {
             rule_id: rule_id.to_string(),
             code: code.to_string(),
@@ -115,7 +123,7 @@ impl RoutingIssue {
         }
     }
 
-    fn with_index(mut self, index: usize) -> Self {
+    pub(crate) fn with_index(mut self, index: usize) -> Self {
         self.index = index as i64;
         self
     }
@@ -404,7 +412,7 @@ fn profile_has_filter(profile: &[String]) -> bool {
     })
 }
 
-fn profile_matches_sections(profile: &[String], sections: &[String]) -> bool {
+pub(crate) fn profile_matches_sections(profile: &[String], sections: &[String]) -> bool {
     if sections.is_empty() {
         return true;
     }
@@ -419,7 +427,7 @@ fn profile_matches_sections(profile: &[String], sections: &[String]) -> bool {
     !profile_filter_ids(profile).is_disjoint(&wanted)
 }
 
-fn valid_host(host: &str) -> bool {
+pub(crate) fn valid_host(host: &str) -> bool {
     let bytes = host.as_bytes();
     if bytes.is_empty() {
         return false;
@@ -435,7 +443,7 @@ fn valid_host(host: &str) -> bool {
     })
 }
 
-fn valid_hosts(rule: &RoutingRule) -> (Vec<String>, Vec<String>) {
+pub(crate) fn valid_hosts(rule: &RoutingRule) -> (Vec<String>, Vec<String>) {
     let mut valid = Vec::new();
     let mut invalid = Vec::new();
     for host in &rule.hostlist {
@@ -448,7 +456,7 @@ fn valid_hosts(rule: &RoutingRule) -> (Vec<String>, Vec<String>) {
     (valid, invalid)
 }
 
-fn strategy_profiles(argv: &[String]) -> Vec<Vec<String>> {
+pub(crate) fn strategy_profiles(argv: &[String]) -> Vec<Vec<String>> {
     let (_, tail) = split_layout(argv);
     profiles(&tail)
 }
