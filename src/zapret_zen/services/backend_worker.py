@@ -38,6 +38,9 @@ class BackendWorkerClient(QObject):
     task_finished = Signal(dict)
     task_failed = Signal(dict)
     task_progress = Signal(dict)
+    api_finished = Signal(dict)
+    api_failed = Signal(dict)
+    api_event = Signal(dict)
 
     def __init__(
         self,
@@ -53,6 +56,7 @@ class BackendWorkerClient(QObject):
         self._restart_window = 30.0
         self._max_restarts = 3
         self._eof_reported = False
+        self._api_methods: set[str] = set()
 
         self._sidecar, self._sidecar_actions, self._backend_error = self._build_sidecar()
         if self._sidecar is not None:
@@ -67,8 +71,12 @@ class BackendWorkerClient(QObject):
 
     def _build_sidecar(self) -> tuple[Any, set[str] | None, str]:
         """Spawn the sidecar and run the ``list_actions`` handshake."""
-        sidecar = _create_sidecar(on_progress=self._on_sidecar_progress)
+        sidecar = _create_sidecar(
+            on_progress=self._on_sidecar_progress,
+            on_event=self._on_sidecar_api_event,
+        )
         if sidecar is None:
+            self._api_methods = set()
             return (
                 None,
                 None,
@@ -78,7 +86,9 @@ class BackendWorkerClient(QObject):
         supported = sidecar.supported_actions()
         if supported:
             self._eof_reported = False
+            self._api_methods = set(getattr(sidecar, "api_methods", set()) or set())
             return sidecar, supported, ""
+        self._api_methods = set()
         detail = sidecar.stderr_tail() if hasattr(sidecar, "stderr_tail") else ""
         try:
             sidecar.shutdown()
@@ -133,6 +143,95 @@ class BackendWorkerClient(QObject):
 
     def _on_sidecar_progress(self, message: dict[str, Any]) -> None:
         self.task_progress.emit(message)
+
+    def _on_sidecar_api_event(self, message: dict[str, Any]) -> None:
+        self.api_event.emit(message)
+
+    def api_methods(self) -> set[str]:
+        """API v1 methods advertised by the running sidecar."""
+        return set(self._api_methods)
+
+    def supports_api(self, method: str | None = None) -> bool:
+        if not self._api_methods:
+            return False
+        if method is None:
+            return True
+        return str(method) in self._api_methods
+
+    def _emit_api_failure(
+        self,
+        task_id: str,
+        method: str,
+        code: str,
+        message: str,
+        *,
+        retryable: bool = False,
+    ) -> None:
+        self.api_failed.emit(
+            {
+                "api_version": 1,
+                "id": task_id,
+                "method": method,
+                "ok": False,
+                "error": {
+                    "code": code,
+                    "message": message,
+                    "details": None,
+                    "retryable": bool(retryable),
+                },
+            }
+        )
+
+    def submit_api(self, method: str, params: dict[str, Any] | None = None) -> str:
+        task_id = uuid.uuid4().hex
+        method = str(method)
+        sidecar = self._sidecar
+        if sidecar is None or not sidecar.available:
+            self._log_sidecar_event(
+                "warning",
+                "sidecar_restart_triggered",
+                action=f"api:{method}",
+                available=False,
+                pid=getattr(sidecar, "pid", None) if sidecar is not None else None,
+            )
+            if self._restart_sidecar():
+                sidecar = self._sidecar
+        if sidecar is None or not sidecar.available:
+            self._emit_api_failure(
+                task_id,
+                method,
+                "engine_unavailable",
+                self._backend_error or "Rust sidecar is unavailable.",
+                retryable=True,
+            )
+            return task_id
+        if not self.supports_api(method):
+            self._emit_api_failure(
+                task_id,
+                method,
+                "unknown_method",
+                f"Rust sidecar does not advertise API method `{method}`.",
+            )
+            return task_id
+        submit_api = getattr(sidecar, "submit_api", None)
+        if submit_api is None:
+            self._emit_api_failure(
+                task_id,
+                method,
+                "unknown_method",
+                "Rust sidecar transport does not support API v1.",
+            )
+            return task_id
+        try:
+            submit_api(method, dict(params or {}), task_id=task_id)
+        except Exception as error:  # noqa: BLE001
+            self._emit_api_failure(
+                task_id,
+                method,
+                "internal",
+                f"Rust sidecar API request failed: {error}",
+            )
+        return task_id
 
     def _sidecar_submit(self, task_id: str, action: str, payload: dict[str, Any]) -> None:
         self._sidecar.submit(action, payload, task_id=task_id)
@@ -242,6 +341,12 @@ class BackendWorkerClient(QObject):
             self._dispatch_message(message)
 
     def _dispatch_message(self, message: dict[str, Any]) -> None:
+        if "api_version" in message and "method" in message:
+            if bool(message.get("ok")):
+                self.api_finished.emit(message)
+            else:
+                self.api_failed.emit(message)
+            return
         if str(message.get("kind", "")) == "progress":
             self.task_progress.emit(message)
             return
@@ -286,7 +391,7 @@ class BackendWorkerClient(QObject):
         self._poll_timer.stop()
 
 
-def _create_sidecar(on_progress) -> Any:
+def _create_sidecar(on_progress, on_event=None) -> Any:
     """Try to spawn ``zapret-zen-core``; ``None`` on any failure."""
     try:
         from zapret_zen.services.rust_sidecar import RustSidecarTransport
@@ -294,6 +399,7 @@ def _create_sidecar(on_progress) -> Any:
         return RustSidecarTransport.try_create(
             install_root=None,
             on_progress=on_progress,
+            on_event=on_event,
         )
     except Exception:
         return None

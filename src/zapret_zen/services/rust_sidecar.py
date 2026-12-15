@@ -141,11 +141,15 @@ class RustSidecarTransport:
         process: subprocess.Popen,
         *,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
         binary: Path | None = None,
     ) -> None:
         self._process = process
         self._on_progress = on_progress
+        self._on_event = on_event
         self._binary = binary
+        self._api_methods: set[str] = set()
+        self._api_versions: set[int] = set()
         self._results: Queue[dict[str, Any]] = Queue()
         self._pending: dict[str, tuple[str, dict[str, Any]]] = {}
         self._stderr_tail: deque[str] = deque(maxlen=8)
@@ -171,6 +175,15 @@ class RustSidecarTransport:
     @property
     def binary(self) -> Path | None:
         return self._binary
+
+    @property
+    def api_methods(self) -> set[str]:
+        """API v1 methods advertised by the sidecar in ``list_actions``."""
+        return set(self._api_methods)
+
+    @property
+    def api_versions(self) -> set[int]:
+        return set(self._api_versions)
 
     @property
     def pid(self) -> int | None:
@@ -202,6 +215,7 @@ class RustSidecarTransport:
         data_root: Path | str | None = None,
         portable: bool | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
         binary: Path | str | None = None,
         env: dict[str, str] | None = None,
     ) -> RustSidecarTransport | None:
@@ -234,7 +248,7 @@ class RustSidecarTransport:
             )
         except OSError:
             return None
-        return cls(process, on_progress=on_progress, binary=resolved)
+        return cls(process, on_progress=on_progress, on_event=on_event, binary=resolved)
 
     # -- запросы ----------------------------------------------------------
 
@@ -283,6 +297,56 @@ class RustSidecarTransport:
             )
         return task_id
 
+    def submit_api(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        task_id: str | None = None,
+        api_version: int = 1,
+    ) -> str:
+        """Send an API v1 request ``{api_version,id,method,params}``.
+
+        Responses keep the API envelope and are queued for the backend; API
+        events arrive through the ``on_event`` callback instead of ``poll``.
+        """
+        task_id = task_id or uuid.uuid4().hex
+        method = str(method)
+        request = {
+            "api_version": int(api_version),
+            "id": task_id,
+            "method": method,
+            "params": dict(params or {}),
+        }
+        if not self.available:
+            self._results.put(
+                _api_failure_reply(
+                    task_id,
+                    method,
+                    "engine_unavailable",
+                    "Rust core sidecar is not running",
+                    retryable=True,
+                )
+            )
+            return task_id
+        with self._pending_lock:
+            self._pending[task_id] = (f"api:{method}", request["params"])
+        try:
+            self._write(request)
+        except (OSError, ValueError):
+            with self._pending_lock:
+                self._pending.pop(task_id, None)
+            self._results.put(
+                _api_failure_reply(
+                    task_id,
+                    method,
+                    "engine_unavailable",
+                    "Rust core sidecar stopped accepting requests",
+                    retryable=True,
+                )
+            )
+        return task_id
+
     def supported_actions(self, timeout: float = 5.0) -> set[str]:
         """Спросить у ядра список реализованных действий.
 
@@ -309,6 +373,7 @@ class RustSidecarTransport:
                         actions = payload.get("actions")
                         if not isinstance(actions, list):
                             return set()
+                        self._store_api_capabilities(payload)
                         return {str(item) for item in actions if str(item)}
                     deferred.append(reply)
                 if not self.available:
@@ -320,6 +385,20 @@ class RustSidecarTransport:
             # put it back so its owner still sees the reply.
             for reply in deferred:
                 self._results.put(reply)
+
+    def _store_api_capabilities(self, payload: dict[str, Any]) -> None:
+        methods = payload.get("methods")
+        if isinstance(methods, list):
+            self._api_methods = {str(item) for item in methods if str(item)}
+        versions = payload.get("api_versions")
+        if isinstance(versions, list):
+            parsed: set[int] = set()
+            for item in versions:
+                try:
+                    parsed.add(int(item))
+                except (TypeError, ValueError):
+                    continue
+            self._api_versions = parsed
 
     def poll(self) -> list[dict[str, Any]]:
         """Забрать все готовые финальные ответы (прогресс идёт в колбэк)."""
@@ -425,6 +504,19 @@ class RustSidecarTransport:
             return
         if not isinstance(reply, dict):
             return
+        if "event" in reply and "api_version" in reply:
+            if self._on_event is not None:
+                try:
+                    self._on_event(reply)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        if "api_version" in reply and "method" in reply:
+            task_id = str(reply.get("id", ""))
+            with self._pending_lock:
+                self._pending.pop(task_id, None)
+            self._results.put(reply)
+            return
         if reply.get("kind") == PROGRESS_KIND:
             if self._on_progress is not None:
                 try:
@@ -470,6 +562,17 @@ class RustSidecarTransport:
         if parts:
             message = f"{message}: {'; '.join(parts)}"
         for task_id, (action, _payload) in pending:
+            if action.startswith("api:"):
+                self._results.put(
+                    _api_failure_reply(
+                        task_id,
+                        action.split(":", 1)[1],
+                        "engine_unavailable",
+                        message,
+                        retryable=True,
+                    )
+                )
+                continue
             self._results.put(
                 {
                     "id": task_id,
@@ -487,6 +590,28 @@ class RustSidecarTransport:
                     stream.close()
             except (OSError, ValueError):
                 pass
+
+
+def _api_failure_reply(
+    task_id: str,
+    method: str,
+    code: str,
+    message: str,
+    *,
+    retryable: bool = False,
+) -> dict[str, Any]:
+    return {
+        "api_version": 1,
+        "id": task_id,
+        "method": method,
+        "ok": False,
+        "error": {
+            "code": code,
+            "message": message,
+            "details": None,
+            "retryable": bool(retryable),
+        },
+    }
 
 
 def _action_error_source(action: str) -> str:
