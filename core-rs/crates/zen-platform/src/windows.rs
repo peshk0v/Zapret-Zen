@@ -465,6 +465,122 @@ impl PlatformSystem for WindowsSystem {
             supports_user_autostart: true,
         }
     }
+
+    /// `VpnDetector.detect_vpn_priority_context` over PowerShell.
+    fn vpn_priority_context(&self) -> Result<(Vec<i64>, Vec<String>)> {
+        const SCRIPT: &str = r#"
+$patterns = @('nekobox','nekoray','v2rayn','xray','xrayw','sing-box','singbox','clash','mihomo','hiddify','outline','wireguard','openvpn','amnezia','warp')
+$adapterPatterns = @('wintun','wireguard','openvpn','tap-','tap_windows','vpn','v2ray','xray','nekobox','nekoray','sing-box','clash','mihomo','tun')
+$procById = @{}
+Get-CimInstance Win32_Process | ForEach-Object {
+  $name = ([string]$_.Name).ToLowerInvariant()
+  $path = ([string]$_.ExecutablePath).ToLowerInvariant()
+  $cmd = ([string]$_.CommandLine).ToLowerInvariant()
+  foreach ($pattern in $patterns) {
+    if ($name.Contains($pattern) -or $path.Contains($pattern) -or $cmd.Contains($pattern)) {
+      $procById[[int]$_.ProcessId] = $true
+      break
+    }
+  }
+}
+$remoteIps = New-Object System.Collections.Generic.HashSet[string]
+Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | ForEach-Object {
+  $pid = [int]$_.OwningProcess
+  if (-not $procById.ContainsKey($pid)) { return }
+  $ip = ([string]$_.RemoteAddress).Trim()
+  if (-not $ip) { return }
+  if ($ip -in @('127.0.0.1','0.0.0.0','::','::1')) { return }
+  [void]$remoteIps.Add($ip)
+}
+$adapterIndexes = New-Object System.Collections.Generic.HashSet[int]
+Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
+  $joined = (([string]$_.Name) + ' ' + ([string]$_.InterfaceDescription)).ToLowerInvariant()
+  foreach ($pattern in $adapterPatterns) {
+    if ($joined.Contains($pattern)) {
+      [void]$adapterIndexes.Add([int]$_.ifIndex)
+      break
+    }
+  }
+}
+[pscustomobject]@{
+  adapter_indexes = @($adapterIndexes | Sort-Object)
+  remote_ips = @($remoteIps | Sort-Object)
+} | ConvertTo-Json -Compress
+"#;
+        let output = match self.run(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                SCRIPT,
+            ],
+        ) {
+            Ok(output) if output.status.success() => output,
+            _ => return Ok((Vec::new(), Vec::new())),
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let mut adapter_indexes: Vec<i64> = Vec::new();
+        if let Some(items) = payload.get("adapter_indexes") {
+            match items {
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        let index = value
+                            .as_i64()
+                            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()));
+                        if let Some(index) = index {
+                            if !adapter_indexes.contains(&index) {
+                                adapter_indexes.push(index);
+                            }
+                        }
+                    }
+                }
+                other => {
+                    let index = other
+                        .as_i64()
+                        .or_else(|| other.as_str().and_then(|text| text.trim().parse().ok()));
+                    if let Some(index) = index {
+                        adapter_indexes.push(index);
+                    }
+                }
+            }
+        }
+        adapter_indexes.sort_unstable();
+        let mut remote_ips: Vec<String> = Vec::new();
+        let mut push_ip = |raw: &str| {
+            let candidate = raw.trim();
+            if candidate.is_empty() {
+                return;
+            }
+            if candidate.parse::<std::net::IpAddr>().is_ok()
+                && !remote_ips.contains(&candidate.to_string())
+            {
+                remote_ips.push(candidate.to_string());
+            }
+        };
+        if let Some(items) = payload.get("remote_ips") {
+            match items {
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        if let Some(text) = value.as_str() {
+                            push_ip(text);
+                        }
+                    }
+                }
+                other => {
+                    if let Some(text) = other.as_str() {
+                        push_ip(text);
+                    }
+                }
+            }
+        }
+        remote_ips.sort();
+        Ok((adapter_indexes, remote_ips))
+    }
 }
 
 /// Path helper used by diagnostics and tests.

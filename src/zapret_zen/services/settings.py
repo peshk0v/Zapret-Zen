@@ -38,6 +38,7 @@ class SettingsManager:
         self.storage = storage
         self._settings_path = self.storage.paths.data_dir / "settings.json"
         self._settings = self.load()
+        self._last_saved = asdict(self._settings)
         self._on_save_callbacks: list[Callable[[], None]] = []
         self._migrate_linux_windows_strategy()
 
@@ -300,13 +301,40 @@ class SettingsManager:
         return self._settings
 
     def update(self, **changes: object) -> AppSettings:
+        # Reload first so fields changed by the Rust sidecar are not replaced
+        # by a stale in-memory copy.
+        try:
+            current = self.reload()
+        except Exception:
+            current = self._settings
+        routing_changed = (
+            "routing_rules" in changes
+            and changes.get("routing_rules") != current.routing_rules
+        )
         for key, value in changes.items():
             setattr(self._settings, key, value)
+        if routing_changed and "routing_revision" not in changes:
+            self._settings.routing_revision = int(self._settings.routing_revision or 0) + 1
         self.save()
         return self._settings
 
     def save(self) -> None:
+        # Merge only the fields changed in memory into the current on-disk
+        # file, so a direct `settings.get().field = ...; settings.save()` (or
+        # a change made by the Rust sidecar) is not overwritten by a stale copy.
+        desired = asdict(self._settings)
+        previous = getattr(self, "_last_saved", None)
+        if isinstance(previous, dict):
+            try:
+                fresh = self.load()
+            except Exception:
+                fresh = self._settings
+            for key, value in desired.items():
+                if key in previous and value != previous[key]:
+                    setattr(fresh, key, value)
+            self._settings = fresh
         self._write_settings(self._settings)
+        self._last_saved = asdict(self._settings)
         for cb in self._on_save_callbacks:
             try:
                 cb()

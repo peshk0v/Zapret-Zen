@@ -79,6 +79,9 @@ class AppSettings:
     # of use. An empty list (the default) means "no routing", so old settings
     # files need no migration.
     routing_rules: list[dict[str, Any]] = field(default_factory=list)
+    # Монотонная ревизия конфигурации маршрутизации: увеличивается при
+    # изменении routing_rules, чтобы обнаруживать устаревшие записи.
+    routing_revision: int = 0
 
 
 @dataclass(slots=True)

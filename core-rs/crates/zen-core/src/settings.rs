@@ -122,6 +122,9 @@ pub struct AppSettings {
     /// (`zapret_zen.domain.routing`), the core only has to keep the key in
     /// `known_keys()` so loading and saving never drops it.
     pub routing_rules: Vec<Value>,
+    /// Monotonic revision of the routing configuration. Bumped whenever
+    /// `routing_rules` change so stale writers can detect a conflict.
+    pub routing_revision: u64,
 }
 
 impl Default for AppSettings {
@@ -182,6 +185,7 @@ impl Default for AppSettings {
             discord_rpc_enabled: true,
             window_geometry: String::new(),
             routing_rules: Vec::new(),
+            routing_revision: 0,
         }
     }
 }
@@ -922,7 +926,12 @@ impl SettingsStore {
         Ok(())
     }
 
+    /// Merge a change into the on-disk settings.
+    ///
+    /// The file is reloaded first so another writer (the Python UI via PyO3)
+    /// cannot be overwritten with a stale in-memory copy.
     pub fn update<F: FnOnce(&mut AppSettings)>(&mut self, change: F) -> Result<&AppSettings> {
+        self.reload()?;
         change(&mut self.settings);
         self.settings.normalize();
         self.values = self.settings.to_values().unwrap_or_default();

@@ -122,6 +122,7 @@ def _new_split(argv: list[str]) -> list[list[str]]:
 class SettingsModelTests(unittest.TestCase):
     def test_routing_rules_default_to_an_empty_list(self) -> None:
         self.assertEqual(AppSettings().routing_rules, [])
+        self.assertEqual(AppSettings().routing_revision, 0)
 
     def test_route_mappings_survive_asdict(self) -> None:
         settings = AppSettings(
@@ -133,7 +134,8 @@ class SettingsModelTests(unittest.TestCase):
         self.assertEqual(payload["routing_rules"][0]["id"], "yt")
         self.assertEqual(payload["routing_rules"][0]["hostlist"], ["Googlevideo.com"])
         # asdict output is the exact object SettingsManager writes.
-        self.assertEqual(list(payload)[-1], "routing_rules")
+        self.assertEqual(list(payload)[-1], "routing_revision")
+        self.assertIn("routing_rules", payload)
 
 
 class NoRulesTests(unittest.TestCase):
@@ -271,6 +273,20 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(result.argv, BASE)
         issues = validate_rules(normalize_rules(rules), STRATEGIES)
         self.assertEqual(issues[0].code, "unknown-strategy")
+
+    def test_rejected_rule_does_not_claim_domains_or_emit_duplicate_warnings(self) -> None:
+        rules = [
+            _rule("broken", ["a.example"], "gone|nope.bat"),
+            _rule("valid", ["a.example"], "base|general.bat"),
+        ]
+        result = compose_with_report(BASE, rules, STRATEGIES)
+        self.assertEqual(result.applied, ["valid"])
+        self.assertIn("unknown-strategy", [issue.code for issue in result.skipped])
+        self.assertNotIn(
+            "duplicate-domain",
+            [issue.code for issue in result.warnings if issue.rule_id == "valid"],
+        )
+        self.assertIn("--hostlist-domains=a.example", result.argv)
 
     def test_duplicate_rule_ids_keep_the_first_rule(self) -> None:
         rules = [

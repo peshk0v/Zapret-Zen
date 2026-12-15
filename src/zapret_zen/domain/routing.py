@@ -129,6 +129,69 @@ def rules_to_mappings(rules: Iterable[RoutingRule]) -> list[dict[str, Any]]:
     return [rule.to_mapping() for rule in rules]
 
 
+def is_smart_rule(raw: Any) -> bool:
+    """True for rules produced by Smart AutoSelect (`smart-N` / source=smart)."""
+    if isinstance(raw, RoutingRule):
+        return raw.id.startswith("smart-")
+    if isinstance(raw, Mapping):
+        if str(raw.get("source") or "").strip().lower() == "smart":
+            return True
+        return str(raw.get("id") or "").strip().startswith("smart-")
+    return False
+
+
+def merge_smart_rules(
+    existing: Any, generated: Any
+) -> list[dict[str, Any]]:
+    """Merge auto-selected rules into stored ones.
+
+    Only previous `smart` rules are replaced. Manual (`user`) and migrated
+    (`migration`) rules are preserved; domains already owned by them are
+    removed from generated rules so manual rules keep priority. Smart ids
+    colliding with preserved ids are renumbered.
+    """
+    existing_items = list(existing) if isinstance(existing, (list, tuple)) else []
+    preserved: list[dict[str, Any]] = []
+    manual_hosts: set[str] = set()
+    used_ids: set[str] = set()
+    for item in existing_items:
+        if is_smart_rule(item):
+            continue
+        if not isinstance(item, Mapping):
+            continue
+        rule = RoutingRule.from_mapping(item, index=len(preserved))
+        mapping = rule.to_mapping()
+        preserved.append(mapping)
+        manual_hosts.update(rule.hostlist)
+        used_ids.add(rule.id)
+    generated_items = list(generated) if isinstance(generated, (list, tuple)) else []
+    result = list(preserved)
+    for index, item in enumerate(generated_items):
+        if not isinstance(item, Mapping):
+            continue
+        rule = RoutingRule.from_mapping(item, index=index)
+        hosts = [host for host in rule.hostlist if host not in manual_hosts]
+        if not hosts:
+            continue
+        rule_id = rule.id
+        if rule_id in used_ids:
+            suffix = 1
+            while f"smart-{suffix}" in used_ids:
+                suffix += 1
+            rule_id = f"smart-{suffix}"
+        used_ids.add(rule_id)
+        result.append(
+            {
+                "id": rule_id,
+                "enabled": rule.enabled,
+                "hostlist": hosts,
+                "strategy_id": rule.strategy_id,
+                "sections": list(rule.sections),
+            }
+        )
+    return result
+
+
 T = TypeVar("T")
 
 

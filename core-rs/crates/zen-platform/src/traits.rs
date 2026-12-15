@@ -210,4 +210,10 @@ pub trait PlatformSystem:
         let _ = root;
         Ok(())
     }
+
+    /// Detected VPN adapter indexes and remote IPs (`VpnDetector`).
+    /// Platforms without the check return empty lists.
+    fn vpn_priority_context(&self) -> Result<(Vec<i64>, Vec<String>)> {
+        Ok((Vec::new(), Vec::new()))
+    }
 }

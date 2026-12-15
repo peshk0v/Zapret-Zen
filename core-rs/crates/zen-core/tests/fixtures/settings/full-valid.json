@@ -79,5 +79,6 @@
       "strategy_id": "base|general.bat",
       "sections": []
     }
-  ]
+  ],
+  "routing_revision": 3
 }

@@ -233,6 +233,29 @@ class SmartAutoselectRunnerTests(unittest.TestCase):
         self.assertEqual(settings.values["selected_zapret_general"], "s0|a.bat")
         self.assertTrue(any("selected_zapret_general" in update for update in settings.updates))
 
+    def test_youtube_redirect_is_not_required_when_ws_is_active(self) -> None:
+        targets = [
+            {
+                "name": "YouTubeVideoRedirect",
+                "host": "redirector.googlevideo.com",
+                "type": "url",
+                "url": "https://redirector.googlevideo.com/generate_204",
+            },
+            {
+                "name": "A",
+                "host": "a.example",
+                "type": "url",
+                "url": "https://a.example",
+            },
+        ]
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(
+            loaded_targets=targets
+        )
+        diagnostics._get_youtube_ws_mode = lambda: "ws-disorder"
+        chosen, domains = diagnostics._smart_domain_targets(targets)
+        self.assertEqual(domains, ["a.example"])
+        self.assertEqual([target["host"] for target in chosen], ["a.example"])
+
     def test_full_coverage_produces_no_rules(self) -> None:
         diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(
             coverage={

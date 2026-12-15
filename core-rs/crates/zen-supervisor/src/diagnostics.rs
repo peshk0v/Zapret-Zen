@@ -795,12 +795,20 @@ impl Supervisor {
     }
 
     /// `_smart_domain_targets`: one target per routable domain.
-    fn smart_domain_targets(targets: &[Value]) -> (Vec<Value>, Vec<String>) {
+    ///
+    /// Targets that are informational under the active YouTube WS mode (the
+    /// `YouTubeVideoRedirect` host, which probing marks informational) are not
+    /// required domains and must not end up in `uncovered`.
+    fn smart_domain_targets(targets: &[Value], ws_mode: &str) -> (Vec<Value>, Vec<String>) {
+        let ws_active = diagnostics::youtube_ws_active(ws_mode);
         let mut seen: HashSet<String> = HashSet::new();
         let mut chosen = Vec::new();
         let mut domains = Vec::new();
         for target in targets {
             if target.get("informational").is_some_and(python_truthy) {
+                continue;
+            }
+            if diagnostics::is_informational_target(target, ws_active) {
                 continue;
             }
             let host = target
@@ -919,6 +927,7 @@ impl Supervisor {
         stop: Option<StopCheck<'_>>,
         mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
     ) -> Result<Value, ActionError> {
+        self.reload_settings()?;
         let options = self.general_options_payload();
         let settings = self.settings.get();
         let ipset_mode = ipset_mode
@@ -938,7 +947,8 @@ impl Supervisor {
             })
             .unwrap_or_else(|| "tcpudp".to_string());
         let targets = self.diagnostic_targets();
-        let (domain_targets, domains) = Self::smart_domain_targets(&targets);
+        let ws_mode = self.youtube_ws_mode();
+        let (domain_targets, domains) = Self::smart_domain_targets(&targets, &ws_mode);
         if options.is_empty() {
             return Ok(json!({
                 "status": "error",
@@ -1252,6 +1262,44 @@ mod tests {
         assert!(payload["best"].is_object());
         assert_eq!(payload["status"], "ok");
         assert!(payload["routing"]["rules"].is_array());
+    }
+
+    #[test]
+    fn smart_autoselect_ignores_youtube_redirect_when_ws_is_active() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("smart-ws");
+        let targets_path = supervisor
+            .paths
+            .base_zapret_runtime()
+            .join("utils")
+            .join("targets.txt");
+        std::fs::write(
+            targets_path,
+            "R = \"https://redirector.googlevideo.com/generate_204\"\nA = \"https://a.example/\"\n",
+        )
+        .unwrap();
+        supervisor
+            .settings
+            .update(|settings| settings.youtube_ws_mode = "ws-disorder".into())
+            .unwrap();
+        let reply = Registry::new().dispatch(
+            &mut supervisor,
+            &request("run_smart_autoselect", json!({})),
+            &mut |_| {},
+        );
+        assert!(reply.ok, "{reply:?}");
+        let payload = reply.payload.unwrap();
+        let domains = payload["domains"].as_array().unwrap();
+        assert!(domains.contains(&json!("a.example")));
+        assert!(
+            !domains.contains(&json!("redirector.googlevideo.com")),
+            "$domains should not require the informational redirect target: {payload}"
+        );
+        assert!(
+            !payload["uncovered"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("redirector.googlevideo.com"))
+        );
     }
 
     #[test]

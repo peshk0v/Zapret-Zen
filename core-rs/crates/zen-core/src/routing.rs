@@ -520,20 +520,6 @@ pub fn validate_rules(
             );
             continue;
         }
-        for host in &valid {
-            if let Some(owner) = seen_hosts.get(host) {
-                issues.push(
-                    RoutingIssue::warning(
-                        &rule.id,
-                        "duplicate-domain",
-                        format!("{host} is already routed by {owner:?} and is ignored here"),
-                    )
-                    .with_index(index),
-                );
-            } else {
-                seen_hosts.insert(host.clone(), rule.id.clone());
-            }
-        }
         if rule.strategy_id.is_empty() {
             issues.push(
                 RoutingIssue::error(
@@ -585,6 +571,21 @@ pub fn validate_rules(
                 )
                 .with_index(index),
             );
+            continue;
+        }
+        for host in &valid {
+            if let Some(owner) = seen_hosts.get(host) {
+                issues.push(
+                    RoutingIssue::warning(
+                        &rule.id,
+                        "duplicate-domain",
+                        format!("{host} is already routed by {owner:?} and is ignored here"),
+                    )
+                    .with_index(index),
+                );
+            } else {
+                seen_hosts.insert(host.clone(), rule.id.clone());
+            }
         }
     }
     issues
@@ -1064,6 +1065,37 @@ mod tests {
             1
         );
         assert!(result.argv.contains(&"--qnum=200".to_string()));
+    }
+
+    #[test]
+    fn rejected_rule_does_not_claim_domains_or_emit_duplicate_warnings() {
+        let rules = json!([
+            {"id": "broken", "hostlist": ["a.example"], "strategy_id": "missing"},
+            {"id": "valid", "hostlist": ["a.example"], "strategy_id": "s"},
+        ]);
+        let strategies = strategy_map(&[("s", &["--filter-tcp=443", "--name=r"])]);
+        let result = compose_with_report(&base(), &rules, &strategies);
+        assert_eq!(result.applied, vec!["valid"]);
+        assert!(
+            result
+                .skipped
+                .iter()
+                .any(|issue| issue.rule_id == "broken" && issue.code == "unknown-strategy")
+        );
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|issue| issue.rule_id == "valid" && issue.code == "duplicate-domain"),
+            "a rejected rule must not shadow a later valid rule: {:?}",
+            result.warnings
+        );
+        assert!(
+            result
+                .argv
+                .iter()
+                .any(|argument| argument == "--hostlist-domains=a.example")
+        );
     }
 
     #[test]

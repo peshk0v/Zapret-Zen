@@ -6,7 +6,11 @@ from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.settings import SettingsManager
 from zapret_zen.services.smart_autoselect import StrategyScan, normalize_domain, select_smart
-from zapret_zen.services.zapret_v2_state import normalize_youtube_ws_mode, youtube_ws_active
+from zapret_zen.services.zapret_v2_state import (
+    is_youtube_redirect_target,
+    normalize_youtube_ws_mode,
+    youtube_ws_active,
+)
 
 
 class RuntimeDiagnostics:
@@ -163,10 +167,15 @@ class RuntimeDiagnostics:
         domain set to keep the matrix and the rules consistent.
         """
         chosen: dict[str, dict[str, str]] = {}
+        ws_active = self.is_youtube_ws_active()
         for target in targets:
             if bool(target.get("informational")):
                 continue
             host = str(target.get("host") or target.get("url") or "")
+            if ws_active and is_youtube_redirect_target(
+                str(target.get("name") or ""), host
+            ):
+                continue
             domain = normalize_domain(host)
             if not domain or domain in chosen:
                 continue

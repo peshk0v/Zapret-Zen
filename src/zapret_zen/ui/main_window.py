@@ -26,6 +26,7 @@ from zapret_zen import __version__
 from zapret_zen.domain import ComponentDefinition, ComponentState, ConfigProfile, FileRecord
 from zapret_zen.domain.routing import (
     RoutingRule,
+    merge_smart_rules,
     normalize_hosts,
     normalize_rules,
     reorder_items,
@@ -16391,11 +16392,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # A pending edit in the routing table would otherwise be flushed by the
         # refresh below and overwrite the freshly generated rules.
         self._flush_routing_save()
+        existing_rules = list(getattr(self.context.settings.get(), "routing_rules", []) or [])
+        merged_rules = merge_smart_rules(existing_rules, rules)
         self.context.settings.update(
             selected_zapret_general=base_id,
             zapret_ipset_mode=str(payload.get("ipset_mode", "loaded") or "loaded"),
             zapret_game_filter_mode=str(payload.get("game_mode", "tcpudp") or "tcpudp"),
-            routing_rules=list(rules),
+            routing_rules=merged_rules,
             general_autotest_done=True,
         )
         try:
@@ -16414,9 +16417,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
         uncovered = payload.get("uncovered") if isinstance(payload.get("uncovered"), list) else []
         summary = self._t(
-            f"Базовая стратегия: {base_label}. Правил маршрутизации: {len(rules)}. "
+            f"Базовая стратегия: {base_label}. Правил маршрутизации: {len(merged_rules)}. "
             f"Покрыто доменов: {payload.get('covered_count', 0)} из {payload.get('domains_count', 0)}.",
-            f"Base strategy: {base_label}. Routing rules: {len(rules)}. "
+            f"Base strategy: {base_label}. Routing rules: {len(merged_rules)}. "
             f"Domains covered: {payload.get('covered_count', 0)} of {payload.get('domains_count', 0)}.",
         )
         if uncovered:
