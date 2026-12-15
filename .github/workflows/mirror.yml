@@ -82,6 +82,20 @@ jobs:
           git config --global credential.helper '!f() { echo "username=$CODERBERG_USER"; echo "password=$CB_TOKEN"; }; f'
           cd mirror.git
           git remote add codeberg "https://codeberg.org/${CODERBERG_REPO}.git"
+          # A Codeberg release created through the API before the git mirror
+          # creates its tag from the default branch. Such a tag cannot be
+          # force-pushed, so remove mismatched remote tags first.
+          CB_API="https://codeberg.org/api/v1/repos/${CODERBERG_REPO}"
+          while read -r remote_sha remote_ref; do
+            [ -n "$remote_ref" ] || continue
+            tag="${remote_ref#refs/tags/}"
+            local_sha=$(git rev-parse "refs/tags/$tag" 2>/dev/null || true)
+            if [ -n "$local_sha" ] && [ "$local_sha" != "$remote_sha" ]; then
+              echo "Replacing conflicting Codeberg tag $tag ($remote_sha -> $local_sha)"
+              curl -sS -f -X DELETE -H "Authorization: token ${CB_TOKEN}" \
+                "$CB_API/tags/$tag" >/dev/null || git push codeberg ":refs/tags/$tag"
+            fi
+          done < <(git ls-remote --tags --refs codeberg "refs/tags/*")
           # Mirror only the release branches + tags; the rest are dev branches
           # that do not belong on a mirror hub.
           git push --force --prune codeberg "refs/heads/main:refs/heads/main" "refs/tags/*:refs/tags/*"
@@ -92,6 +106,7 @@ jobs:
           echo "Reason: mirroring main, beta + tags to Codeberg"
 
   upload-release:
+    needs: mirror
     if: >-
       github.event_name == 'release' ||
       (github.event_name == 'workflow_dispatch' && inputs.tag != '') ||
