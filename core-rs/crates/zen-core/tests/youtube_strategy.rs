@@ -102,15 +102,45 @@ fn default_v2_carries_every_ported_youtube_fix() {
         "voice fallback list must be referenced"
     );
 
-    // Safe exclusions are matched before the service profiles, so Roblox
-    // downloads and the user's exclude lists are not desynced.
+    // Safe exclusions are negative filters, so Roblox downloads and the user's
+    // exclude lists are not desynced even when a list is empty (an empty
+    // positive --hostlist/--ipset would match every packet).
     assert!(
-        has("nz-safe-exclude.txt"),
-        "built-in safe exclusions list must be referenced"
+        plan.argv.iter().any(
+            |arg| arg.starts_with("--hostlist-exclude=") && arg.contains("nz-safe-exclude.txt")
+        ),
+        "built-in safe exclusions list must be a hostlist-exclude filter"
     );
     assert!(
-        has("list-exclude-user.txt") && has("ipset-exclude-user.txt"),
-        "user exclude lists must be referenced from NetZapret strategies"
+        plan.argv
+            .iter()
+            .any(|arg| arg.starts_with("--hostlist-exclude=")
+                && arg.contains("list-exclude-user.txt")),
+        "user hostlist exclude must be a hostlist-exclude filter"
+    );
+    assert!(
+        plan.argv.iter().any(
+            |arg| arg.starts_with("--ipset-exclude=") && arg.contains("ipset-exclude-user.txt")
+        ),
+        "user ipset exclude must be an ipset-exclude filter"
+    );
+    assert!(
+        !plan
+            .argv
+            .iter()
+            .any(|arg| arg.starts_with("--name=") && arg.contains("Защита:")),
+        "early pass protection profiles must not exist"
+    );
+    assert!(
+        !plan
+            .argv
+            .iter()
+            .any(|arg| arg.starts_with("--hostlist=") && arg.contains("list-exclude-user.txt"))
+            && !plan
+                .argv
+                .iter()
+                .any(|arg| arg.starts_with("--ipset=") && arg.contains("ipset-exclude-user.txt")),
+        "empty user exclude lists must not be positive filters"
     );
     assert!(
         plan.argv

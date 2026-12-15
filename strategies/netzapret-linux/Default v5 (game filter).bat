@@ -95,33 +95,20 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --blob=hex_0f0e0e0f:0x0F0E0E0F ^
 --blob=hex_0f0f0f0f:0x0F0F0F0F ^
 --blob=hex_00:0x00 ^
---name="Защита: безопасные исключения" ^
---filter-tcp=80,443-65535 ^
---hostlist="%LISTS%nz-safe-exclude.txt" ^
---lua-desync=pass ^
---new ^
---name="Защита: исключения пользователя" ^
---filter-tcp=80,443-65535 ^
---hostlist="%LISTS%list-exclude-user.txt" ^
---lua-desync=pass ^
---new ^
---name="Защита: IP-исключения пользователя (TCP)" ^
---filter-tcp=80,443-65535 ^
---ipset="%LISTS%ipset-exclude-user.txt" ^
---lua-desync=pass ^
---new ^
---name="Защита: IP-исключения пользователя (UDP)" ^
---filter-udp=443-65535 ^
---ipset="%LISTS%ipset-exclude-user.txt" ^
---lua-desync=pass ^
 --new ^
 --name=git.zapret.moe ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=443 ^
 --hostlist="%LISTS%git-zapret-moe.txt" ^
 --out-range=-d8 ^
 --lua-desync=hostfakesplit:host=ozon.ru:tcp_ts=-1000:tcp_md5:repeats=4 ^
 --new ^
 --name="googlevideo.com (CDN сервера)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443 ^
 --hostlist="%LISTS%googlevideo.txt" ^
 --out-range=-d8 ^
@@ -129,6 +116,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:pos=sniext+1,midsld:seqovl=652 ^
 --new ^
 --name="youtube.com (интерфейс)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443 ^
 --hostlist="%LISTS%youtube.txt" ^
 --out-range=-d8 ^
@@ -137,6 +127,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multidisorder:pos=1:seqovl=681:seqovl_pattern=tls_max ^
 --new ^
 --name="youtube.com (QUIC)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-youtube.txt" ^
 --out-range=-n8 ^
@@ -145,6 +138,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=quic_upgrade ^
 --new ^
 --name="youtube.com (QUIC по имени)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --filter-l7=quic ^
 --hostlist="%LISTS%googlevideo.txt" ^
@@ -155,6 +151,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=quic_upgrade ^
 --new ^
 --name="Узлы видео Google: малое окно по надобности" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=443 ^
 --ipset-ip=74.125.0.0/16,173.194.0.0/16 ^
 --out-range=a ^
@@ -162,6 +161,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=nz_first2:syn:far=35:scale=1 ^
 --new ^
 --name="Узлы видео Google: малое окно, запасные сети" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=443 ^
 --ipset-ip=209.85.128.0/17,172.217.0.0/16 ^
 --out-range=a ^
@@ -169,6 +171,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=nz_first2:syn:far=35 ^
 --new ^
 --name="Исключения домены (RU сайты)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --hostlist="%LISTS%netrogat.txt" ^
 --out-range=-d8 ^
@@ -176,6 +181,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=pass ^
 --new ^
 --name="Исключения айпи (RU сайты)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-ru.txt" ^
 --ipset="%LISTS%ipset-dns.txt" ^
@@ -185,6 +193,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=pass ^
 --new ^
 --name=updates.discord.com ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=443 ^
 --hostlist="%LISTS%discord-updates.txt" ^
 --out-range=-d10 ^
@@ -194,6 +205,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=syndata ^
 --new ^
 --name="discord.media (voice RTC)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443,1080,2053,2083,2087,2096,8443 ^
 --hostlist="%LISTS%discord-media.txt" ^
 --out-range=-d10 ^
@@ -203,6 +217,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=syndata ^
 --new ^
 --name=discord.com ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-discord.txt" ^
 --out-range=-d10 ^
@@ -212,12 +229,18 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=syndata ^
 --new ^
 --name="Голосовые звонки/чаты" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-l7=stun,discord ^
 --out-range=-n8 ^
 --payload=stun,discord_ip_discovery ^
 --lua-desync=fake:blob=0x00 ^
 --new ^
 --name="discord.com (QUIC по имени)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --filter-l7=quic ^
 --hostlist="%LISTS%discord.txt" ^
@@ -226,6 +249,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all ^
 --new ^
 --name="Discord voice (IP fallback)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=19294-19344,50000-51000 ^
 --ipset="%LISTS%nz-discord-voice-net.txt" ^
 --out-range=-n12 ^
@@ -233,6 +259,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=fake:blob=stun_pat:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6:payload=all ^
 --new ^
 --name="Discord UDP (обычно не нужно)" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-discord.txt" ^
 --out-range=-n8 ^
@@ -241,6 +270,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name=Telegram ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443,5222 ^
 --hostlist="%LISTS%telegram.txt" ^
 --payload=all ^
@@ -249,6 +281,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name=rutracker.org ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443 ^
 --hostlist="%LISTS%rutracker.txt" ^
 --out-range=-n8 ^
@@ -257,6 +292,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="Мои сайты" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-all.txt" ^
 --out-range=-n8 ^
@@ -265,6 +303,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="Cloudflare TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --hostlist="%LISTS%cloudflare.txt" ^
 --out-range=-n8 ^
@@ -273,6 +314,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name=cloudfront.net ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --hostlist="%LISTS%cloudfront.txt" ^
 --out-range=-n8 ^
@@ -281,6 +325,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="Tanki X" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-tankix.txt" ^
 --out-range=-d8 ^
@@ -289,6 +336,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=hostfakesplit_multi:hosts=google.com,vimeo.com:tcp_ts=-1000:tcp_md5:repeats=2 ^
 --new ^
 --name="Amazon TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --hostlist="%LISTS%amazon.txt" ^
 --out-range=-n8 ^
@@ -297,6 +347,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="EpicGames & Fortnite" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --hostlist="%LISTS%epicgames-fortnite.txt" ^
 --out-range=-n8 ^
@@ -305,6 +358,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="Roblox TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-roblox.txt" ^
 --out-range=-n8 ^
@@ -313,6 +369,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="League of Legends RU TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-lol-ru.txt" ^
 --out-range=-n8 ^
@@ -321,6 +380,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="League of Legends EUW TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-lol-euw.txt" ^
 --out-range=-n8 ^
@@ -329,6 +391,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="OVH TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-ovh.txt" ^
 --out-range=-n8 ^
@@ -337,6 +402,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name=WhatsApp ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-whatsapp.txt" ^
 --out-range=-n8 ^
@@ -345,6 +413,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="WARP TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-warp.txt" ^
 --out-range=-n8 ^
@@ -353,6 +424,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="ZapretKVN TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-zapretkvn.txt" ^
 --out-range=-n8 ^
@@ -361,6 +435,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="Timeweb TCP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-tcp=80,443-65535 ^
 --ipset="%LISTS%ipset-timeweb.txt" ^
 --out-range=-n8 ^
@@ -369,6 +446,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=multisplit:seqovl=211:seqovl_pattern=tls5 ^
 --new ^
 --name="Cloudflare UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-cloudflare.txt" ^
 --out-range=-n8 ^
@@ -377,6 +457,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Cloudflare legacy UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%cloudflare-ipset.txt" ^
 --out-range=-n8 ^
@@ -385,6 +468,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Cloudflare IPv6 legacy UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%cloudflare-ipset_v6.txt" ^
 --out-range=-n8 ^
@@ -393,6 +479,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Cloudflare alt UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-cloudflare1.txt" ^
 --out-range=-n8 ^
@@ -401,6 +490,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Amazon UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-amazon.txt" ^
 --out-range=-n8 ^
@@ -409,6 +501,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Roblox UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443-65535 ^
 --ipset="%LISTS%ipset-roblox.txt" ^
 --out-range=-n8 ^
@@ -417,6 +512,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="League of Legends RU UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443-65535 ^
 --ipset="%LISTS%ipset-lol-ru.txt" ^
 --out-range=-n8 ^
@@ -425,6 +523,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="League of Legends EUW UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443-65535 ^
 --ipset="%LISTS%ipset-lol-euw.txt" ^
 --out-range=-n8 ^
@@ -433,6 +534,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="OVH UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-ovh.txt" ^
 --out-range=-n8 ^
@@ -441,6 +545,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="WARP UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-warp.txt" ^
 --out-range=-n8 ^
@@ -449,6 +556,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="ZapretKVN UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-zapretkvn.txt" ^
 --out-range=-n8 ^
@@ -457,6 +567,9 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --lua-init=@"%LUA%zapret-lib.lua" ^
 --lua-desync=udplen:increment=5:pattern=0xDEADBEEF ^
 --new ^
 --name="Timeweb UDP" ^
+--hostlist-exclude="%LISTS%nz-safe-exclude.txt" ^
+--hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--ipset-exclude="%LISTS%ipset-exclude-user.txt" ^
 --filter-udp=443 ^
 --ipset="%LISTS%ipset-timeweb.txt" ^
 --out-range=-n8 ^

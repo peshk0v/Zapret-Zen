@@ -22,9 +22,10 @@ Ported from RixyPow/netzapret:
   * ``--ctrack-timeouts=60:43200:60:300`` (1.11.0 optimizer);
   * Discord: QUIC-by-name profile, a dedicated voice address fallback and the
     ``35.214.224.0/20`` voice subnet;
-  * safe exclusions: early ``pass`` profiles for Roblox downloads and for the
-    user's exclude lists, plus narrower UDP capture so media streams and QUIC
-    are not corrupted by broad ``payload=all`` fallbacks.
+  * safe exclusions: negative ``--hostlist-exclude`` / ``--ipset-exclude`` on
+    every profile for Roblox downloads and the user's exclude lists, plus
+    narrower UDP capture so media streams and QUIC are not corrupted by broad
+    ``payload=all`` fallbacks.
 """
 
 from __future__ import annotations
@@ -74,9 +75,9 @@ SAFE_EXCLUDE_FILE = "nz-safe-exclude.txt"
 SAFE_EXCLUDE_NET = """# Защита загрузок и медиа от DPI-десинка.
 #
 # Домены, которые работают напрямую и ломаются при подмене/разбиении TLS:
-# загрузка установщика и контента Roblox. Профиль с pass стоит первым, чтобы
-# эти запросы не попали в общие правила Roblox и не обрывались на больших
-# файлах.
+# загрузка установщика и контента Roblox. Подключается как
+# --hostlist-exclude, чтобы эти запросы не попали ни в один профиль и не
+# обрывались на больших файлах.
 setup.rbxcdn.com
 setup.roblox.com
 contentdelivery.roblox.com
@@ -112,44 +113,19 @@ WIDE_UDP_PROFILES = frozenset(
     }
 )
 
-PROTECTED_PROFILES: tuple[tuple[str, list[str]], ...] = (
-    (
-        "Защита: безопасные исключения",
-        [
-            '--name="Защита: безопасные исключения"',
-            "--filter-tcp=80,443-65535",
-            '--hostlist="%LISTS%nz-safe-exclude.txt"',
-            "--lua-desync=pass",
-        ],
-    ),
-    (
-        "Защита: исключения пользователя",
-        [
-            '--name="Защита: исключения пользователя"',
-            "--filter-tcp=80,443-65535",
-            '--hostlist="%LISTS%list-exclude-user.txt"',
-            "--lua-desync=pass",
-        ],
-    ),
-    (
-        "Защита: IP-исключения пользователя (TCP)",
-        [
-            '--name="Защита: IP-исключения пользователя (TCP)"',
-            "--filter-tcp=80,443-65535",
-            '--ipset="%LISTS%ipset-exclude-user.txt"',
-            "--lua-desync=pass",
-        ],
-    ),
-    (
-        "Защита: IP-исключения пользователя (UDP)",
-        [
-            '--name="Защита: IP-исключения пользователя (UDP)"',
-            "--filter-udp=443-65535",
-            '--ipset="%LISTS%ipset-exclude-user.txt"',
-            "--lua-desync=pass",
-        ],
-    ),
+# Negative exclude filters added to every profile. They are safe when the list
+# is empty: an empty *positive* ``--hostlist``/``--ipset`` matches every packet,
+# so an early ``pass`` profile built on one would disable the whole strategy
+# (the 3.1b9 regression), while ``--hostlist-exclude`` / ``--ipset-exclude``
+# simply excludes nothing.
+EXCLUDE_OPTIONS: tuple[str, ...] = (
+    '--hostlist-exclude="%LISTS%nz-safe-exclude.txt"',
+    '--hostlist-exclude="%LISTS%list-exclude-user.txt"',
+    '--ipset-exclude="%LISTS%ipset-exclude-user.txt"',
 )
+# Old 3.1b9 protection profiles: stripped on sight so re-running the transform
+# repairs already generated presets.
+LEGACY_PROTECTION_PREFIX = "Защита:"
 
 # Upstream carries the YT FIX in the current presets (V13/V14) and in the
 # Default family. Legacy Universal V8-V12 are left on their original recipe,
@@ -395,7 +371,8 @@ def transform_argv(argv: list[str]) -> list[str]:
     )
 
     _harden_sections(sections)
-    return _add_protection_profiles(_join_sections(sections))
+    sections = _apply_exclusions(sections)
+    return _join_sections(sections)
 
 
 def _harden_sections(sections: list[list[str]]) -> None:
@@ -414,26 +391,44 @@ def _harden_sections(sections: list[list[str]]) -> None:
                     break
 
 
-def _add_protection_profiles(argv: list[str]) -> list[str]:
-    """Prepend pass profiles for built-in and user exclusions."""
-    existing = {
-        name
-        for section in _split_sections(argv)
-        if (name := _section_name(section))
-    }
-    additions: list[str] = []
-    for name, profile in PROTECTED_PROFILES:
-        if name in existing:
+def _apply_exclusions(sections: list[list[str]]) -> list[list[str]]:
+    """Apply negative exclusion filters to every profile.
+
+    The bundled Roblox list and the user's exclude lists are attached with
+    ``--hostlist-exclude`` / ``--ipset-exclude``. A list-filter that is empty
+    must not become a positive match-all profile: the previous ``pass``
+    profiles with ``--hostlist="%LISTS%list-exclude-user.txt"`` swallowed all
+    TCP/UDP traffic for users with no personal exceptions.
+    """
+    cleaned: list[list[str]] = []
+    for section in sections:
+        name_index = next(
+            (index for index, arg in enumerate(section) if arg.startswith("--name=")),
+            None,
+        )
+        if name_index is not None and _section_name(section).startswith(
+            LEGACY_PROTECTION_PREFIX
+        ):
+            # The first section carries the global options; keep them, drop
+            # only the removed protection profile itself.
+            head = section[:name_index]
+            if head:
+                cleaned.append(head)
             continue
-        additions.extend(profile)
-        additions.append("--new")
-    if not additions:
-        return argv
-    first = next(
-        (index for index, arg in enumerate(argv) if arg.startswith("--name=")),
-        len(argv),
-    )
-    return argv[:first] + additions + argv[first:]
+        cleaned.append(section)
+
+    for section in cleaned:
+        name_index = next(
+            (index for index, arg in enumerate(section) if arg.startswith("--name=")),
+            None,
+        )
+        if name_index is None:
+            continue
+        existing = set(section)
+        missing = [option for option in EXCLUDE_OPTIONS if option not in existing]
+        for offset, option in enumerate(missing):
+            section.insert(name_index + 1 + offset, option)
+    return cleaned
 
 
 def _parse_bat(text: str) -> tuple[str, str, list[str]] | None:

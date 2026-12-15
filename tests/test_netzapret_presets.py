@@ -221,10 +221,54 @@ class NetZapretStrategyTests(unittest.TestCase):
         argv = self._argv(NETZAPRET / "Default v2 (game filter).bat")
         names = [arg for arg in argv if arg.startswith("--name=")]
         self.assertTrue(names)
-        self.assertIn("Защита: безопасные исключения", names[0])
-        self.assertTrue(any("nz-safe-exclude.txt" in arg for arg in argv))
-        self.assertTrue(any("list-exclude-user.txt" in arg for arg in argv))
-        self.assertTrue(any("ipset-exclude-user.txt" in arg for arg in argv))
+        # No early pass profiles: an empty positive list filter matches every
+        # packet and would disable the whole strategy.
+        self.assertFalse(
+            [name for name in names if "Защита:" in name],
+            "protection profiles must not exist",
+        )
+        self.assertFalse(
+            any(
+                arg.startswith("--hostlist=") and "list-exclude-user.txt" in arg
+                for arg in argv
+            ),
+            "empty user exclude list must not be a positive hostlist filter",
+        )
+        self.assertFalse(
+            any(
+                arg.startswith("--ipset=") and "ipset-exclude-user.txt" in arg
+                for arg in argv
+            ),
+            "empty user exclude list must not be a positive ipset filter",
+        )
+        # Every profile carries the negative exclude filters so Roblox downloads
+        # and user exceptions are never desynced, even when the lists are empty.
+        for name in names:
+            section = self._section(argv, name.split("=", 1)[1].strip('"'))
+            self.assertTrue(
+                any(
+                    arg.startswith("--hostlist-exclude=")
+                    and "nz-safe-exclude.txt" in arg
+                    for arg in section
+                ),
+                f"{name}: missing built-in safe exclude",
+            )
+            self.assertTrue(
+                any(
+                    arg.startswith("--hostlist-exclude=")
+                    and "list-exclude-user.txt" in arg
+                    for arg in section
+                ),
+                f"{name}: missing user hostlist exclude",
+            )
+            self.assertTrue(
+                any(
+                    arg.startswith("--ipset-exclude=")
+                    and "ipset-exclude-user.txt" in arg
+                    for arg in section
+                ),
+                f"{name}: missing user ipset exclude",
+            )
 
     def test_safe_exclusions_cover_roblox_download_hosts(self) -> None:
         text = (NETZAPRET / "lists" / "nz-safe-exclude.txt").read_text(encoding="utf-8")
