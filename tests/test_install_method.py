@@ -277,6 +277,28 @@ class AurUpdateTests(unittest.TestCase):
         self.assertEqual(args[4], expected_elevated)
         self.assertEqual(result["relaunch_pid"], 123)
 
+    def test_prepare_update_accepts_the_ui_cancellation_callback(self) -> None:
+        manager = self._manager(InstallMethod.WINDOWS)
+        progress_calls: list[tuple[object, ...]] = []
+        with mock.patch.object(
+            core_bridge,
+            "prepare_app_update_json",
+            return_value='{"version": "3.1b13", "kind": "windows_zip"}',
+        ) as prepare:
+            prepared = manager.prepare_update(
+                {
+                    "latest_version": "3.1b13",
+                    "current_version": "3.1b12",
+                    "asset_name": "zapret_zen_3.1b13_portable_win_x64.zip",
+                    "asset_url": "https://example.invalid/update.zip",
+                },
+                progress=lambda *args: progress_calls.append(args),
+                is_cancelled=lambda: False,
+            )
+        self.assertEqual(prepared["version"], "3.1b13")
+        self.assertTrue(progress_calls)
+        prepare.assert_called_once()
+
     def test_tar_launch_delegates_to_the_rust_updater(self) -> None:
         manager = self._manager(InstallMethod.LINUX_TAR_GZ)
         with mock.patch.object(

@@ -210,6 +210,7 @@ class UpdatesManager:
         self,
         release: dict[str, object],
         progress: ProgressCallback | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> dict[str, object]:
         """Download, verify and unpack the release asset."""
         self._require_self_update()
