@@ -6,12 +6,13 @@
 //! implementation at a time, without touching the traits or callers.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -32,6 +33,9 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 const ZAPRET_DRIVER_SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
 const AUTOSTART_TASK: &str = "ZapretZen";
+type VpnContext = (Vec<i64>, Vec<String>);
+const VPN_CONTEXT_CACHE_TTL: Duration = Duration::from_secs(30);
+const VPN_CONTEXT_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Job Object that keeps every child process tied to this core process.
 ///
@@ -95,6 +99,7 @@ impl Drop for JobObject {
 pub struct WindowsSystem {
     children: Mutex<HashMap<u32, Child>>,
     job: JobObject,
+    vpn_cache: Mutex<Option<(Instant, VpnContext)>>,
 }
 
 impl WindowsSystem {
@@ -102,6 +107,7 @@ impl WindowsSystem {
         Self {
             children: Mutex::new(HashMap::new()),
             job: JobObject::new(),
+            vpn_cache: Mutex::new(None),
         }
     }
 
@@ -133,6 +139,44 @@ impl WindowsSystem {
                 code: output.status.code().unwrap_or(-1),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
             })
+        }
+    }
+
+    fn run_text_with_timeout(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Option<String> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().ok()?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return None;
+                    }
+                    let mut text = String::new();
+                    if let Some(mut pipe) = child.stdout.take() {
+                        pipe.read_to_string(&mut text).ok()?;
+                    }
+                    return Some(text);
+                }
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => return None,
+            }
         }
     }
 
@@ -467,39 +511,74 @@ impl PlatformSystem for WindowsSystem {
     }
 
     /// `VpnDetector.detect_vpn_priority_context` over PowerShell.
-    fn vpn_priority_context(&self) -> Result<(Vec<i64>, Vec<String>)> {
-        const SCRIPT: &str = r#"
+    fn vpn_priority_context(&self) -> Result<VpnContext> {
+        let cached = {
+            let cache = self
+                .vpn_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            cache.as_ref().and_then(|(at, value)| {
+                (at.elapsed() < VPN_CONTEXT_CACHE_TTL).then(|| value.clone())
+            })
+        };
+        if let Some(value) = cached {
+            return Ok(value);
+        }
+        let stale = {
+            let cache = self
+                .vpn_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            cache.as_ref().map(|(_, value)| value.clone())
+        };
+        let value = match detect_vpn_priority_context(self) {
+            Some(value) => value,
+            None => stale.unwrap_or_default(),
+        };
+        let mut cache = self
+            .vpn_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *cache = Some((Instant::now(), value.clone()));
+        Ok(value)
+    }
+}
+
+fn detect_vpn_priority_context(system: &WindowsSystem) -> Option<VpnContext> {
+    const SCRIPT: &str = r#"
 $patterns = @('nekobox','nekoray','v2rayn','xray','xrayw','sing-box','singbox','clash','mihomo','hiddify','outline','wireguard','openvpn','amnezia','warp')
 $adapterPatterns = @('wintun','wireguard','openvpn','tap-','tap_windows','vpn','v2ray','xray','nekobox','nekoray','sing-box','clash','mihomo','tun')
-$procById = @{}
-Get-CimInstance Win32_Process | ForEach-Object {
-  $name = ([string]$_.Name).ToLowerInvariant()
-  $path = ([string]$_.ExecutablePath).ToLowerInvariant()
-  $cmd = ([string]$_.CommandLine).ToLowerInvariant()
+$procIds = New-Object System.Collections.Generic.HashSet[int]
+Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+  $name = ([string]$_.ProcessName).ToLowerInvariant()
+  $path = ''
+  try { $path = ([string]$_.Path).ToLowerInvariant() } catch { }
   foreach ($pattern in $patterns) {
-    if ($name.Contains($pattern) -or $path.Contains($pattern) -or $cmd.Contains($pattern)) {
-      $procById[[int]$_.ProcessId] = $true
-      break
-    }
-  }
+if ($name.Contains($pattern) -or $path.Contains($pattern)) {
+  [void]$procIds.Add([int]$_.Id)
+  break
 }
-$remoteIps = New-Object System.Collections.Generic.HashSet[string]
-Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | ForEach-Object {
-  $pid = [int]$_.OwningProcess
-  if (-not $procById.ContainsKey($pid)) { return }
-  $ip = ([string]$_.RemoteAddress).Trim()
-  if (-not $ip) { return }
-  if ($ip -in @('127.0.0.1','0.0.0.0','::','::1')) { return }
-  [void]$remoteIps.Add($ip)
+  }
 }
 $adapterIndexes = New-Object System.Collections.Generic.HashSet[int]
 Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
   $joined = (([string]$_.Name) + ' ' + ([string]$_.InterfaceDescription)).ToLowerInvariant()
   foreach ($pattern in $adapterPatterns) {
-    if ($joined.Contains($pattern)) {
-      [void]$adapterIndexes.Add([int]$_.ifIndex)
-      break
-    }
+if ($joined.Contains($pattern)) {
+  [void]$adapterIndexes.Add([int]$_.ifIndex)
+  break
+}
+  }
+}
+$remoteIps = New-Object System.Collections.Generic.HashSet[string]
+if ($procIds.Count -gt 0) {
+  Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | ForEach-Object {
+$owningPid = [int]$_.OwningProcess
+if (-not $procIds.Contains($owningPid)) { return }
+$ip = ([string]$_.RemoteAddress).Trim()
+if (-not $ip) { return }
+if ($ip -in @('127.0.0.1','0.0.0.0','::','::1')) { return }
+[void]$remoteIps.Add($ip)
   }
 }
 [pscustomobject]@{
@@ -507,80 +586,76 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
   remote_ips = @($remoteIps | Sort-Object)
 } | ConvertTo-Json -Compress
 "#;
-        let output = match self.run(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                SCRIPT,
-            ],
-        ) {
-            Ok(output) if output.status.success() => output,
-            _ => return Ok((Vec::new(), Vec::new())),
-        };
-        let text = String::from_utf8_lossy(&output.stdout);
-        let Ok(payload) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let mut adapter_indexes: Vec<i64> = Vec::new();
-        if let Some(items) = payload.get("adapter_indexes") {
-            match items {
-                serde_json::Value::Array(values) => {
-                    for value in values {
-                        let index = value
-                            .as_i64()
-                            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()));
-                        if let Some(index) = index {
-                            if !adapter_indexes.contains(&index) {
-                                adapter_indexes.push(index);
-                            }
+    let text = system.run_text_with_timeout(
+        "powershell",
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            SCRIPT,
+        ],
+        VPN_CONTEXT_TIMEOUT,
+    )?;
+    let payload = serde_json::from_str::<serde_json::Value>(text.trim()).ok()?;
+    let mut adapter_indexes: Vec<i64> = Vec::new();
+    if let Some(items) = payload.get("adapter_indexes") {
+        match items {
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    let index = value
+                        .as_i64()
+                        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()));
+                    if let Some(index) = index {
+                        if !adapter_indexes.contains(&index) {
+                            adapter_indexes.push(index);
                         }
                     }
                 }
-                other => {
-                    let index = other
-                        .as_i64()
-                        .or_else(|| other.as_str().and_then(|text| text.trim().parse().ok()));
-                    if let Some(index) = index {
-                        adapter_indexes.push(index);
-                    }
+            }
+            other => {
+                let index = other
+                    .as_i64()
+                    .or_else(|| other.as_str().and_then(|text| text.trim().parse().ok()));
+                if let Some(index) = index {
+                    adapter_indexes.push(index);
                 }
             }
         }
-        adapter_indexes.sort_unstable();
-        let mut remote_ips: Vec<String> = Vec::new();
-        let mut push_ip = |raw: &str| {
-            let candidate = raw.trim();
-            if candidate.is_empty() {
-                return;
-            }
-            if candidate.parse::<std::net::IpAddr>().is_ok()
-                && !remote_ips.contains(&candidate.to_string())
-            {
-                remote_ips.push(candidate.to_string());
-            }
-        };
-        if let Some(items) = payload.get("remote_ips") {
-            match items {
-                serde_json::Value::Array(values) => {
-                    for value in values {
-                        if let Some(text) = value.as_str() {
-                            push_ip(text);
-                        }
-                    }
-                }
-                other => {
-                    if let Some(text) = other.as_str() {
+    }
+    adapter_indexes.sort_unstable();
+    let mut remote_ips: Vec<String> = Vec::new();
+    let mut push_ip = |raw: &str| {
+        let candidate = raw.trim();
+        if candidate.is_empty() {
+            return;
+        }
+        if candidate.parse::<std::net::IpAddr>().is_ok()
+            && !remote_ips.contains(&candidate.to_string())
+        {
+            remote_ips.push(candidate.to_string());
+        }
+    };
+    if let Some(items) = payload.get("remote_ips") {
+        match items {
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    if let Some(text) = value.as_str() {
                         push_ip(text);
                     }
                 }
             }
+            other => {
+                if let Some(text) = other.as_str() {
+                    push_ip(text);
+                }
+            }
         }
-        remote_ips.sort();
-        Ok((adapter_indexes, remote_ips))
     }
+    remote_ips.sort();
+    Some((adapter_indexes, remote_ips))
 }
 
 /// Path helper used by diagnostics and tests.
