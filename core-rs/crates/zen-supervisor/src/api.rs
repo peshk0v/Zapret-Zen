@@ -321,6 +321,7 @@ fn persist_config(
 struct OperationEntry {
     snapshot: OperationSnapshot,
     cancel: Arc<AtomicBool>,
+    background: bool,
     seq: u64,
 }
 
@@ -345,7 +346,16 @@ impl OperationManager {
         }
     }
 
+    #[cfg(test)]
     fn create(&self, kind: OperationKind) -> (OperationSnapshot, Arc<AtomicBool>) {
+        self.create_with_origin(kind, false)
+    }
+
+    fn create_with_origin(
+        &self,
+        kind: OperationKind,
+        background: bool,
+    ) -> (OperationSnapshot, Arc<AtomicBool>) {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let id = format!("op-{number}");
         let cancel = Arc::new(AtomicBool::new(false));
@@ -365,6 +375,7 @@ impl OperationManager {
             OperationEntry {
                 snapshot: snapshot.clone(),
                 cancel: Arc::clone(&cancel),
+                background,
                 seq: 0,
             },
         );
@@ -427,6 +438,20 @@ impl OperationManager {
             kind: entry.snapshot.kind,
             state: entry.snapshot.state,
         })
+    }
+
+    pub fn cancel_background(&self) -> usize {
+        let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let mut cancelled = 0usize;
+        for entry in inner.values() {
+            if entry.background
+                && entry.snapshot.state == OperationState::Running
+                && !entry.cancel.swap(true, Ordering::Relaxed)
+            {
+                cancelled += 1;
+            }
+        }
+        cancelled
     }
 
     pub fn active(&self) -> Option<OperationHandle> {
@@ -834,6 +859,7 @@ pub struct RoutingService {
     stability_path: PathBuf,
     startup_checked: bool,
     last_check_ms: Option<u64>,
+    background_operation: bool,
 }
 
 impl RoutingService {
@@ -853,11 +879,16 @@ impl RoutingService {
             stability_path,
             startup_checked: false,
             last_check_ms: None,
+            background_operation: false,
         }
     }
 
     pub fn operations(&self) -> Arc<OperationManager> {
         Arc::clone(&self.operations)
+    }
+
+    pub fn cancel_background_operations(&self) -> usize {
+        self.operations.cancel_background()
     }
 
     fn emit(&self, event: ApiEvent) {
@@ -1068,30 +1099,50 @@ impl RoutingService {
         if self.operations.active().is_some() {
             return Ok(None);
         }
+        let (configured, schedule, zapret_running) = {
+            let supervisor_arc = Arc::clone(&self.supervisor);
+            let mut guard = api_lock(&supervisor_arc)?;
+            guard.reload_settings().map_err(map_error)?;
+            let settings = guard.settings.get().clone();
+            let configured =
+                !settings.routing_config.is_null() || !settings.routing_rules.is_empty();
+            let running = guard.state(ZAPRET).is_running();
+            (configured, settings.routing_settings.schedule, running)
+        };
+        if !configured {
+            return Ok(None);
+        }
         let pending_degraded = {
             let mut stability = self
                 .stability
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let pending = stability.take_pending_degraded_proposal();
-            if pending {
-                let _ = stability.save(&self.stability_path);
+            if zapret_running {
+                false
+            } else {
+                let pending = stability.take_pending_degraded_proposal();
+                if pending {
+                    let _ = stability.save(&self.stability_path);
+                }
+                pending
             }
-            pending
         };
         if pending_degraded {
-            return self.autoselect_start(AutoselectParams::default()).map(Some);
+            self.background_operation = true;
+            let result = self.autoselect_start(AutoselectParams::default());
+            self.background_operation = false;
+            return result.map(Some);
         }
-        let schedule = {
-            let supervisor_arc = Arc::clone(&self.supervisor);
-            let mut guard = api_lock(&supervisor_arc)?;
-            guard.reload_settings().map_err(map_error)?;
-            guard.settings.get().routing_settings.schedule.clone()
-        };
         if schedule.run_on_startup && !self.startup_checked {
             self.startup_checked = true;
             self.last_check_ms = Some(now_unix_ms);
-            return self.check_start(CheckParams::default()).map(Some);
+            if zapret_running {
+                return Ok(None);
+            }
+            self.background_operation = true;
+            let result = self.check_start(CheckParams::default());
+            self.background_operation = false;
+            return result.map(Some);
         }
         if schedule.periodic_enabled && schedule.interval_minutes > 0 {
             let interval_ms = u64::from(schedule.interval_minutes) * 60_000;
@@ -1100,7 +1151,13 @@ impl RoutingService {
                 .is_none_or(|last| now_unix_ms.saturating_sub(last) >= interval_ms);
             if due {
                 self.last_check_ms = Some(now_unix_ms);
-                return self.check_start(CheckParams::default()).map(Some);
+                if zapret_running {
+                    return Ok(None);
+                }
+                self.background_operation = true;
+                let result = self.check_start(CheckParams::default());
+                self.background_operation = false;
+                return result.map(Some);
             }
         }
         Ok(None)
@@ -1115,7 +1172,9 @@ impl RoutingService {
         &mut self,
         params: AutoselectParams,
     ) -> Result<OperationHandle, ApiError> {
-        let (snapshot, cancel) = self.operations.create(OperationKind::Autoselect);
+        let (snapshot, cancel) = self
+            .operations
+            .create_with_origin(OperationKind::Autoselect, self.background_operation);
         let id = snapshot.operation_id.clone();
         let kind_value = serde_json::to_value(OperationKind::Autoselect).unwrap_or(Value::Null);
         self.emit(
@@ -1583,7 +1642,9 @@ impl RoutingApi for RoutingService {
                 (!selected.trim().is_empty()).then_some(selected)
             }
         };
-        let (snapshot, cancel) = self.operations.create(OperationKind::ConnectivityCheck);
+        let (snapshot, cancel) = self
+            .operations
+            .create_with_origin(OperationKind::ConnectivityCheck, self.background_operation);
         let id = snapshot.operation_id.clone();
         let kind_value =
             serde_json::to_value(OperationKind::ConnectivityCheck).unwrap_or(Value::Null);
@@ -2039,6 +2100,12 @@ impl RoutingService {
         } else {
             request.params
         };
+        if !matches!(
+            method.as_str(),
+            "api.info" | "operation.get" | "operation.cancel"
+        ) {
+            self.cancel_background_operations();
+        }
         let dispatch = (|| -> Result<Value, ApiError> {
             match method.as_str() {
                 "api.info" => to_value(self.api_info()?),
@@ -2199,6 +2266,15 @@ mod tests {
             fake,
             events,
         }
+    }
+
+    fn configure_routing(h: &mut Harness) {
+        h.service
+            .upsert_rule(UpsertRuleParams {
+                expected_revision: None,
+                rule: direct_rule("scheduler-configured", "example.com"),
+            })
+            .expect("configure routing");
     }
 
     fn direct_rule(id: &str, host: &str) -> RouteRuleView {
@@ -2660,8 +2736,61 @@ mod tests {
     }
 
     #[test]
+    fn scheduler_skips_when_routing_is_not_configured() {
+        let mut h = harness("scheduler-unconfigured");
+        assert!(
+            h.service
+                .run_scheduled_checks(1_000)
+                .expect("startup tick")
+                .is_none()
+        );
+        assert!(h.service.operations().active().is_none());
+    }
+
+    #[test]
+    fn background_cancellation_ignores_manual_operations() {
+        let manager = OperationManager::new();
+        let (_background, background_cancel) =
+            manager.create_with_origin(OperationKind::ConnectivityCheck, true);
+        let (_manual, manual_cancel) =
+            manager.create_with_origin(OperationKind::ConnectivityCheck, false);
+        assert_eq!(manager.cancel_background(), 1);
+        assert!(background_cancel.load(Ordering::Relaxed));
+        assert!(!manual_cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn scheduler_skips_automatic_checks_while_engine_runs() {
+        let mut h = harness("scheduler-running");
+        configure_routing(&mut h);
+        h.fake
+            .state
+            .ready_after_spawn
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut supervisor = h.supervisor.lock().unwrap();
+            let state = supervisor.start(ZAPRET).expect("start zapret");
+            assert!(state.is_running());
+        }
+        assert!(
+            h.service
+                .run_scheduled_checks(1_000)
+                .expect("startup tick")
+                .is_none()
+        );
+        assert!(h.service.operations().active().is_none());
+        assert!(
+            h.service
+                .run_scheduled_checks(1_001)
+                .expect("next tick")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn scheduler_runs_startup_and_periodic_checks() {
         let mut h = harness("scheduler");
+        configure_routing(&mut h);
         let first = h
             .service
             .run_scheduled_checks(1_000)
@@ -3085,6 +3214,7 @@ mod tests {
     #[test]
     fn repeated_failed_checks_degrade_and_scheduler_prepares_a_proposal() {
         let mut h = harness("degraded");
+        configure_routing(&mut h);
         let before = h.service.get_config().expect("config");
         for _ in 0..3 {
             let handle = h
@@ -3138,6 +3268,7 @@ mod tests {
     #[test]
     fn startup_check_reports_problems_but_does_not_change_configuration() {
         let mut h = harness("startup-check");
+        configure_routing(&mut h);
         let before = h.service.get_config().expect("config");
         let handle = h
             .service

@@ -253,6 +253,12 @@ fn main() -> std::process::ExitCode {
             break;
         }
 
+        if !matches!(
+            request.action.as_str(),
+            "ping" | "core_version" | "list_actions"
+        ) {
+            cancel_background_operations(&service);
+        }
         let progress_writer = Arc::clone(&writer);
         let mut progress = |payload: serde_json::Value| {
             let reply = ActionReply::progress(request.id.clone(), request.action.clone(), payload);
@@ -297,6 +303,11 @@ fn cancel_active_operations(service: &Arc<Mutex<RoutingService>>) {
             operation_id: active.operation_id,
         });
     }
+}
+
+fn cancel_background_operations(service: &Arc<Mutex<RoutingService>>) {
+    let guard = service.lock().unwrap_or_else(|error| error.into_inner());
+    guard.cancel_background_operations();
 }
 
 /// `apply-update`: wait for the running UI to exit, swap in a tar.gz payload
