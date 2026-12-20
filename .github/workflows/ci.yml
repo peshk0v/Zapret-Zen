@@ -3,16 +3,17 @@
 on:
   push:
     branches:
-      - master
+      - main
+      - beta
+      - "feat/**"
+      - "fix/**"
       - "codex/**"
-      - "feat/rust-core-migration"
-      - "feat/linux-build"
-      - "feat/domain-routing"
-      - "feat/smart-autoselect"
-      - "feat/update-migration-and-mirrors"
-      - "fix/platforms-check"
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   licenses:
@@ -23,6 +24,17 @@ jobs:
 
       - name: Verify licence notices
         run: python3 scripts/check_licenses.py
+
+      - name: Verify service catalog
+        run: python3 scripts/check_service_catalog.py
+
+      - name: Test catalog importer
+        run: python3 -m unittest tests.test_service_catalog_import -v
+
+      - name: Lint the Linux installer
+        run: |
+          bash -n scripts/install_linux.sh
+          shellcheck -S warning scripts/install_linux.sh
 
   core-linux:
     runs-on: ubuntu-latest

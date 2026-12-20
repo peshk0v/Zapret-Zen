@@ -55,6 +55,15 @@ impl HttpClient {
             max_secs,
             max_bytes,
         ));
+        // On Windows spawning `curl` through `Command::output()` would raise a
+        // visible console window next to the app and make it a target of
+        // CTRL_CLOSE_EVENT (exit 0xC000013A) if that window is ever closed.
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         let output = command.output()?;
         if !output.status.success() {
             return Err(PlatformError::CommandFailed {

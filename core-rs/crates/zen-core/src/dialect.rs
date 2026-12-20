@@ -109,8 +109,12 @@ const TRANSLATION_RULES: &[TranslationRule] = &[
     rule_prefix("--blob=", Action::Keep),
     rule_prefix("--in-range=", Action::Keep),
     rule_prefix("--out-range=", Action::Keep),
+    rule_prefix("--ctrack-disable=", Action::Keep),
+    rule_prefix("--ctrack-timeouts=", Action::Keep),
+    rule_prefix("--ipcache-lifetime=", Action::Keep),
     rule_prefix("--hostlist-domains=", Action::Keep),
     rule_prefix("--ipcache-hostname=", Action::Keep),
+    rule_exact("--ipcache-hostname", Action::Keep),
     rule_prefix("--name=", Action::Keep),
     rule_prefix("--qnum=", Action::Keep),
     rule_exact("--new", Action::Keep),
@@ -255,6 +259,50 @@ fn has_qnum(argv: &[String]) -> bool {
     argv.iter().any(|argument| argument.starts_with("--qnum="))
 }
 
+/// Conntrack timeouts ported from NetZapret v1.11.0 (`WinwsOptimizer`,
+/// `DefaultConntrackTimeouts = "60:43200:60:300"`): SYN, ESTABLISHED, FIN, UDP
+/// in seconds. The engine-side entry for a long-lived TCP flow (Chrome YouTube,
+/// Discord call, WebSocket) otherwise expires after the default 300 s, leaving
+/// the flow without a dispatch record and stalling it on the next packet.
+pub const DEFAULT_CTRACK_TIMEOUTS: &str = "--ctrack-timeouts=60:43200:60:300";
+
+/// Apply the NetZapret 1.11.0 conntrack optimization on the Linux engine.
+///
+/// The optimizer only tunes engines that keep conntrack enabled (`--ctrack-disable=0`,
+/// the default), and never overrides an explicit `--ctrack-timeouts=` the preset
+/// already chose.
+fn apply_ctrack_timeouts(argv: &mut Vec<String>) {
+    let head_end = argv
+        .iter()
+        .position(|argument| argument == "--new")
+        .unwrap_or(argv.len());
+
+    let mut disable_index = None;
+    let mut qnum_index = None;
+    for (index, argument) in argv.iter().take(head_end).enumerate() {
+        if argument.starts_with("--ctrack-timeouts=") {
+            return;
+        }
+        if argument == "--ctrack-disable=0" {
+            disable_index = Some(index);
+        } else if argument == "--ctrack-disable" || argument.starts_with("--ctrack-disable=") {
+            // Conntrack is disabled: an explicit timeout would be pointless.
+            return;
+        }
+        if argument.starts_with("--qnum=") {
+            qnum_index = Some(index);
+        }
+    }
+
+    // Conntrack is enabled (explicitly or by engine default): place the flag in
+    // the globals region, never inside a `--new` profile.
+    let insert_at = disable_index
+        .or(qnum_index)
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    argv.insert(insert_at, DEFAULT_CTRACK_TIMEOUTS.to_string());
+}
+
 /// Queue the reply direction for every intercepted outgoing port.
 ///
 /// The WinDivert constructor on Windows adds inbound `SYN+ACK`, `FIN` and `RST`
@@ -314,6 +362,8 @@ fn translate_linux(mut plan: CommandPlan, options: &DialectOptions) -> CommandPl
             ),
         }
     }
+
+    apply_ctrack_timeouts(&mut argv);
 
     capture_reply_direction(&mut capture);
 
@@ -531,6 +581,106 @@ mod tests {
         assert!(translated.capture.udp_in.is_empty());
     }
 
+    // NetZapret 1.11.0 conntrack optimizer: a preset with conntrack enabled gets
+    // the extended timeouts, so long-lived TCP/UDP flows (YouTube, Discord)
+    // keep their engine-side dispatch entry after the default 300 s.
+    #[test]
+    fn linux_adds_ctrack_timeouts_when_conntrack_is_enabled() {
+        let input = plan(&["--ctrack-disable=0", "--filter-tcp=443", "--new"]);
+        let translated = translate(input, Dialect::Linux, &options());
+        let position = translated
+            .argv
+            .iter()
+            .position(|arg| arg == DEFAULT_CTRACK_TIMEOUTS)
+            .expect("ctrack timeouts are added");
+        let first_profile = translated
+            .argv
+            .iter()
+            .position(|arg| arg == "--new")
+            .expect("profile separator");
+        assert!(
+            position < first_profile,
+            "timeouts must stay in the globals"
+        );
+        assert_eq!(
+            translated.argv[position - 1],
+            "--ctrack-disable=0",
+            "the optimizer inserts right after the switch it tunes"
+        );
+    }
+
+    #[test]
+    fn linux_adds_ctrack_timeouts_when_conntrack_is_the_engine_default() {
+        let input = plan(&["--qnum=200", "--filter-tcp=443", "--new"]);
+        let translated = translate(input, Dialect::Linux, &options());
+        let position = translated
+            .argv
+            .iter()
+            .position(|arg| arg == DEFAULT_CTRACK_TIMEOUTS)
+            .expect("ctrack timeouts are added");
+        let first_profile = translated
+            .argv
+            .iter()
+            .position(|arg| arg == "--new")
+            .expect("profile separator");
+        assert!(position < first_profile);
+    }
+
+    #[test]
+    fn linux_respects_an_explicit_ctrack_timeouts_argument() {
+        let input = plan(&[
+            "--ctrack-disable=0",
+            "--ctrack-timeouts=60:999:60:60",
+            "--filter-tcp=443",
+            "--new",
+        ]);
+        let translated = translate(input, Dialect::Linux, &options());
+        let timeouts: Vec<_> = translated
+            .argv
+            .iter()
+            .filter(|arg| arg.starts_with("--ctrack-timeouts="))
+            .collect();
+        assert_eq!(timeouts, vec!["--ctrack-timeouts=60:999:60:60"]);
+    }
+
+    #[test]
+    fn linux_does_not_force_ctrack_timeouts_when_conntrack_is_disabled() {
+        let input = plan(&["--ctrack-disable=1", "--filter-tcp=443", "--new"]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert!(
+            !translated
+                .argv
+                .iter()
+                .any(|arg| arg.starts_with("--ctrack-timeouts="))
+        );
+
+        let bare = plan(&["--ctrack-disable", "--filter-tcp=443", "--new"]);
+        let translated = translate(bare, Dialect::Linux, &options());
+        assert!(
+            !translated
+                .argv
+                .iter()
+                .any(|arg| arg.starts_with("--ctrack-timeouts="))
+        );
+    }
+
+    #[test]
+    fn ctrack_timeouts_survive_translation_as_kept_arguments() {
+        let input = plan(&[
+            "--ctrack-disable=0",
+            "--ctrack-timeouts=60:43200:60:300",
+            "--new",
+        ]);
+        let translated = translate(input, Dialect::Linux, &options());
+        assert_eq!(translated.argv.iter().filter(|a| **a == "--new").count(), 1);
+        assert!(
+            !translated
+                .warnings
+                .iter()
+                .any(|w| w.contains("--ctrack-timeouts"))
+        );
+    }
+
     #[test]
     fn linux_uses_the_externally_provided_nfqws2_path() {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -553,7 +703,10 @@ mod tests {
     fn linux_drops_windows_only_switches_with_a_warning() {
         let input = plan(&["--wf-tcp-empty=1", "--new"]);
         let translated = translate(input, Dialect::Linux, &options());
-        assert_eq!(translated.argv, vec!["--qnum=200", "--new"]);
+        assert_eq!(
+            translated.argv,
+            vec!["--qnum=200", DEFAULT_CTRACK_TIMEOUTS, "--new"]
+        );
         assert!(translated.warnings[0].contains("--wf-tcp-empty=1"));
     }
 

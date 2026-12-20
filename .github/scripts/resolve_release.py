@@ -4,8 +4,8 @@
 Reads the workflow event and its ``workflow_dispatch`` inputs and writes the
 following GitHub Actions outputs:
 
-  tag          final release tag, e.g. ``v3.0`` or ``v3.0-b3``
-  version      version embedded in artifacts / AUR pkgver, e.g. ``3.0`` or ``3.0b3``
+  tag          final release tag, e.g. ``3.1`` or ``3.1b6``
+  version      version embedded in artifacts / AUR pkgver, e.g. ``3.1`` or ``3.1b6``
   aur_version  same as ``version`` (kept explicit for the AUR job)
   name         GitHub release title
   prerelease   ``true`` / ``false``
@@ -14,10 +14,20 @@ following GitHub Actions outputs:
   prev_tag     previous release tag (for the changelog) or empty
   create_tag   ``true`` when the tag must be created from the dispatched commit
 
-Tag conventions
----------------
-* Stable:   user enters ``3.0`` (or ``3.0.0``)  -> tag ``3.0``
-* Beta:     user enters ``3.0`` + prerelease     -> next ``3.0b<N>``
+Release channels
+----------------
+* ``main`` -> stable releases (``3.1``) and the ``zapret-zen-bin`` AUR package.
+* ``beta`` -> prereleases (``3.1b6``) and the ``zapret-zen-beta-bin`` AUR
+  package. Beta numbers continue from the highest existing beta for the base.
+
+A ``workflow_dispatch`` run takes the channel from the selected branch:
+``beta`` produces a prerelease and ``main`` a stable release. On ``beta`` the
+version input is optional: the base is the highest version found in any tag and
+the next ``bN`` is chosen automatically. On ``main`` the version is required
+unless the ``beta`` checkbox is ticked, which publishes a prerelease from
+``main`` (useful right after merging ``beta`` into ``main``). Pushed tags are
+checked against the branch they must belong to, so a beta tag cannot be used to
+publish beta code as ``latest``.
 
 The tag must equal the version embedded in the application (``__version__``)
 and in the release asset names. The in-app updater derives the version from
@@ -37,6 +47,9 @@ import re
 import subprocess
 import sys
 
+STABLE_OR_BETA = re.compile(r"^(?P<base>\d+(?:\.\d+){0,2})(?:-?b(?P<beta>\d+))?$")
+BASE_VERSION = re.compile(r"^\d+(?:\.\d+){0,2}$")
+
 
 def out(name: str, value: str) -> None:
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
@@ -46,6 +59,10 @@ def out(name: str, value: str) -> None:
 def fail(message: str) -> "NoReturn":  # type: ignore[name-defined]
     print(f"::error::{message}")
     raise SystemExit(1)
+
+
+def warn(message: str) -> None:
+    print(f"::warning::{message}")
 
 
 def collect_tags() -> set[str]:
@@ -64,7 +81,66 @@ def collect_tags() -> set[str]:
     return {t for t in tags if t}
 
 
-STABLE_OR_BETA = re.compile(r"^(?P<base>\d+(?:\.\d+){0,2})(?:-?b(?P<beta>\d+))?$")
+def _version_key(base: str) -> tuple[int, ...]:
+    parts = [int(part) for part in base.split(".")]
+    return tuple(parts + [0] * (3 - len(parts)))
+
+
+def latest_base(tags: set[str]) -> str:
+    """Highest base version across stable and beta tags (``3.1b5`` -> ``3.1``)."""
+    bases: list[str] = []
+    for tag in tags:
+        text = tag[1:] if tag[:1] in "vV" else tag
+        match = STABLE_OR_BETA.fullmatch(text)
+        if match:
+            bases.append(match.group("base"))
+    return max(bases, key=_version_key, default="")
+
+
+def _ensure_remote_ref(branch: str) -> bool:
+    ref = f"refs/remotes/origin/{branch}"
+    check = ["git", "show-ref", "--verify", "--quiet", ref]
+    if subprocess.run(check, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        return True
+    subprocess.run(
+        ["git", "fetch", "--no-tags", "origin", f"{branch}:{ref}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return subprocess.run(check, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def is_on_branch(revision: str, branch: str) -> bool | None:
+    """``True``/``False``, or ``None`` when the branch could not be fetched."""
+    if not revision:
+        return None
+    if not _ensure_remote_ref(branch):
+        return None
+    code = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", revision, f"origin/{branch}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode
+    return None if code not in (0, 1) else code == 0
+
+
+def verify_tag_ancestry(sha: str, *, beta: bool, beta_branch: str, stable_branch: str) -> None:
+    """A stable tag must live on ``main``; a beta tag on ``beta`` (or ``main``)."""
+    allowed = [beta_branch, stable_branch] if beta else [stable_branch]
+    result = {branch: is_on_branch(sha, branch) for branch in allowed}
+    if any(value is True for value in result.values()):
+        return
+    if all(value is None for value in result.values()):
+        warn(
+            "Cannot verify which branch "
+            f"{sha[:8]} belongs to ({', '.join(allowed)} not fetched); continuing."
+        )
+        return
+    fail(
+        f"Tag points at {sha[:8]}, which is not on "
+        + " or ".join(f"origin/{branch}" for branch in allowed)
+    )
 
 
 def main() -> None:
@@ -72,10 +148,17 @@ def main() -> None:
     github_sha = os.environ.get("GITHUB_SHA", "")
     ref_name = os.environ.get("REF_NAME", "")
     input_version = os.environ.get("INPUT_VERSION", "").strip()
-    input_prerelease = os.environ.get("INPUT_PRERELEASE", "").strip().lower() in {"1", "true", "yes"}
-    input_name = os.environ.get("INPUT_NAME", "").strip()
+    input_beta = os.environ.get("INPUT_BETA", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    stable_branch = os.environ.get("STABLE_BRANCH", "main")
+    beta_branch = os.environ.get("BETA_BRANCH", "beta")
 
     create_tag = False
+    known_tags = collect_tags()
 
     if event == "push":
         # Tag already pushed by a maintainer: honour it as-is.
@@ -89,18 +172,41 @@ def main() -> None:
         beta = match.group("beta")
         is_beta = beta is not None
         version = f"{base}b{beta}" if is_beta else base
+        verify_tag_ancestry(
+            github_sha,
+            beta=is_beta,
+            beta_branch=beta_branch,
+            stable_branch=stable_branch,
+        )
         # Keep the pushed tag verbatim: legacy tags (``3.0b2``) already exist and
         # must not be rewritten to the new ``v3.0-b2`` spelling.
     elif event == "workflow_dispatch":
+        from_branch = (
+            "beta" if ref_name == beta_branch else "stable" if ref_name == stable_branch else None
+        )
+        if from_branch is None:
+            fail(
+                f"Releases are dispatched from '{stable_branch}' or '{beta_branch}', "
+                f"got '{ref_name}'"
+            )
+
+        is_beta = from_branch == "beta" or input_beta
+
         raw = input_version[1:] if input_version[:1] in "vV" else input_version
-        if not re.fullmatch(r"\d+(?:\.\d+){0,2}", raw):
-            fail(f"version must look like 3.0 or 3.0.0, got '{input_version}'")
+        if not raw:
+            if not is_beta:
+                fail("version is required for a stable release")
+            raw = latest_base(known_tags)
+            if not raw:
+                fail("version is empty and no release tag exists to derive the beta base")
+        if not BASE_VERSION.fullmatch(raw):
+            fail(f"version must look like 3.1 or 3.1.0, got '{input_version}'")
         base = raw
-        is_beta = input_prerelease
+
         if is_beta:
             # Continue from the highest existing beta number for this base.
-            pattern = re.compile(rf"^v?{re.escape(base)}-?b(\d+)$", re.IGNORECASE)
-            numbers = [int(m.group(1)) for t in collect_tags() if (m := pattern.match(t))]
+            pattern = re.compile(rf"^v?{re.escape(base)}(?:\.0)*-?b(\d+)$", re.IGNORECASE)
+            numbers = [int(m.group(1)) for t in known_tags if (m := pattern.match(t))]
             next_beta = (max(numbers) if numbers else 0) + 1
             version = f"{base}b{next_beta}"
             tag = version
@@ -113,9 +219,10 @@ def main() -> None:
 
     channel = "beta" if is_beta else "stable"
     aur_package = "zapret-zen-beta-bin" if is_beta else "zapret-zen-bin"
-    name = input_name or f"Zapret-Zen {version}"
+    name = f"Zapret-Zen {version}"
 
-    # Previous tag: commit right before the tagged one, as requested.
+    # Previous tag: commit right before the tagged one, as requested. A stable
+    # changelog must not start at the previous beta tag.
     prev_tag = ""
     if create_tag:
         subprocess.run(
@@ -124,9 +231,12 @@ def main() -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+    describe = ["git", "describe", "--tags", "--abbrev=0"]
+    if not is_beta:
+        describe += ["--exclude=*b[0-9]*", "--exclude=*-b[0-9]*"]
     try:
         prev_tag = subprocess.check_output(
-            ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+            [*describe, f"{tag}^"],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()

@@ -126,7 +126,9 @@ class DiagnosticsManager:
             missing.append(f"bin/{platform.ENGINE_EXE}")
         if not (root / "lists").exists():
             missing.append("lists")
-        if not any(root.glob("general*.bat")):
+        # Windows packs carry general*.bat strategies; the Linux pack ships
+        # nfqws2 with lists and lua only, so the check is Windows-specific.
+        if platform.IS_WINDOWS and not any(root.glob("general*.bat")):
             missing.append("general*.bat")
 
         if missing:

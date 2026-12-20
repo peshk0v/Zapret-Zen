@@ -11,6 +11,7 @@ pub mod components;
 pub mod diagnostics;
 pub mod dialect;
 pub mod dns;
+pub mod engine_args;
 pub mod error;
 pub mod hosts;
 pub mod install;

@@ -58,7 +58,14 @@ SERVICE_RULES: dict[str, ServiceRule] = {
             "discordstatus.com",
             "gateway.discord.gg",
         ),
-        test_targets=(("Discord", "https://discord.com"), ("Discord Gateway", "https://gateway.discord.gg")),
+        test_targets=(
+            ("Discord", "https://discord.com"),
+            ("Discord Gateway", "https://gateway.discord.gg"),
+            ("Discord CDN", "https://cdn.discordapp.com"),
+            ("Discord Media", "https://media.discordapp.net"),
+            ("Discord Images", "https://images-ext-1.discordapp.net"),
+            ("Discord Updates", "https://updates.discord.com"),
+        ),
     ),
     "youtube": ServiceRule(
         list_general=(
@@ -73,7 +80,12 @@ SERVICE_RULES: dict[str, ServiceRule] = {
             "ytimg.com",
         ),
         list_google=("googlevideo.com", "gvt1.com", "youtube.com", "youtu.be", "ytimg.com"),
-        test_targets=(("YouTube", "https://www.youtube.com"), ("YouTube 204", "https://www.youtube.com/generate_204")),
+        test_targets=(
+            ("YouTube", "https://www.youtube.com"),
+            ("YouTube 204", "https://www.youtube.com/generate_204"),
+            ("YouTube Video CDN", "https://redirector.googlevideo.com/generate_204"),
+            ("YouTube Thumbnails", "https://i.ytimg.com/generate_204"),
+        ),
     ),
     "telegram-desktop": ServiceRule(),
     "clouds": ServiceRule(

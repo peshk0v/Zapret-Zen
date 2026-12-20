@@ -65,6 +65,13 @@ from zapret_zen.services.zapret_v2_state import (
     youtube_ws_active,
 )
 
+# Windows path fragments that must be translated for nfqws2 on Linux.
+_WINDOWS_PATH_HINT = re.compile(
+    r"(?:^|[=:,\s])[A-Za-z]:\\|\\\\[^\\\s]+\\|\\[\w .-]+\.(?:txt|bin|lua|bat|conf|json|ini)\b",
+    re.IGNORECASE,
+)
+
+
 _VPN_PROCESS_PATTERNS = (
     "nekobox",
     "nekoray",
@@ -1081,6 +1088,10 @@ class ProcessManager:
         command.insert(1, f"--qnum={self._allocate_linux_qnum()}")
         return command
 
+    @staticmethod
+    def _looks_like_windows_path(arg: str) -> bool:
+        return _WINDOWS_PATH_HINT.search(arg) is not None
+
     def _linuxify_engine_args(self, argv: list[str]) -> list[str]:
         """Перевести winws2-флаги в nfqws2, когда Rust-ядро недоступно."""
         if not platform.IS_LINUX:
@@ -1097,7 +1108,9 @@ class ProcessManager:
             if lowered.startswith("--wf-"):
                 # WinDivert-специфичные фильтры nfqws2 не понимает.
                 continue
-            if "\\" in arg:
+            # Only path-like arguments lose their backslashes: desync values
+            # may legitimately contain regex escapes such as ``\d``.
+            if "\\" in arg and _looks_like_windows_path(arg):
                 result.append(arg.replace("\\", "/"))
             else:
                 result.append(arg)

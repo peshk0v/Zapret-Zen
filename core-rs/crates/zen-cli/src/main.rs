@@ -5,11 +5,95 @@
 //! `BackendWorkerClient` provides: the UI can restart or crash without leaving
 //! `winws2` orphans, and the core can outlive a single window.
 
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
+
+use zen_api::{ApiEvent, ApiRequest, ApiResponse, OperationRef, RoutingApi};
 use zen_core::paths::AppPaths;
-use zen_supervisor::{ActionRequest, Registry, Supervisor};
+use zen_supervisor::api::{EventSink, RoutingService};
+use zen_supervisor::{ActionReply, ActionRequest, Registry, Supervisor};
+
+type SharedWriter = Arc<Mutex<BufWriter<std::io::Stdout>>>;
+
+fn write_json_line(writer: &SharedWriter, value: impl serde::Serialize) {
+    let Ok(text) = serde_json::to_string(&value) else {
+        return;
+    };
+    let mut guard = writer.lock().unwrap_or_else(|error| error.into_inner());
+    let _ = writeln!(guard, "{text}");
+    let _ = guard.flush();
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_api_request(value: &Value) -> bool {
+    value.get("method").is_some() || value.get("api_version").is_some()
+}
+
+fn lock_supervisor(supervisor: &Arc<Mutex<Supervisor>>) -> MutexGuard<'_, Supervisor> {
+    supervisor.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Background scheduler: run the startup check once and then periodic checks
+/// according to `routing_settings.schedule`. Left running until the stop flag
+/// is set so the main loop never blocks on a pending check.
+fn start_scheduler(
+    service: Arc<Mutex<RoutingService>>,
+    stop: Arc<AtomicBool>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            for _ in 0..10 {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            let mut guard = match service.lock() {
+                Ok(guard) => guard,
+                Err(error) => error.into_inner(),
+            };
+            let _ = guard.run_scheduled_checks(now_ms());
+        }
+    })
+}
+
+fn sidecar_log_path(paths: &AppPaths) -> PathBuf {
+    paths.logs_dir.join("sidecar.log")
+}
+
+fn append_sidecar_log(path: &Path, message: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "[{stamp}] pid={} {message}", std::process::id());
+    }
+}
+
+fn install_panic_hook(log_path: PathBuf) {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        append_sidecar_log(&log_path, &format!("PANIC: {info}"));
+        default_hook(info);
+    }));
+}
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,7 +101,7 @@ fn main() -> std::process::ExitCode {
         return run_apply_update(&args[1..]);
     }
 
-    let options = match Options::parse(args.into_iter()) {
+    let options = match Options::parse(args.iter().cloned()) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("{message}");
@@ -27,6 +111,8 @@ fn main() -> std::process::ExitCode {
     };
 
     let paths = options.paths();
+    let log_path = sidecar_log_path(&paths);
+    install_panic_hook(log_path.clone());
 
     if options.service {
         return run_service(paths);
@@ -51,77 +137,177 @@ fn main() -> std::process::ExitCode {
     }
 
     let mirror_paths = paths.clone();
-    let mut supervisor = match Supervisor::new(paths) {
+    let supervisor = match Supervisor::new(paths.clone()) {
         Ok(supervisor) => supervisor,
         Err(error) => {
+            append_sidecar_log(&log_path, &format!("init failed: {error}"));
             eprintln!("failed to initialise the core: {error}");
             return std::process::ExitCode::from(1);
         }
     };
+    append_sidecar_log(
+        &log_path,
+        &format!(
+            "start platform={} install_root={} data_root={} args={args:?}",
+            supervisor.platform.name(),
+            paths.install_root.display(),
+            paths.data_dir.parent().unwrap_or(&paths.data_dir).display(),
+        ),
+    );
     // Refresh the dynamic mirror registry in the background so startup and the
     // request loop are never blocked by a slow or blocked mirror host.
     std::thread::spawn(move || {
         let _ = zen_supervisor::app_update::refresh_update_mirrors(&mirror_paths);
     });
+
+    let supervisor = Arc::new(Mutex::new(supervisor));
+    let writer: SharedWriter = Arc::new(Mutex::new(BufWriter::new(std::io::stdout())));
+
+    let event_writer = Arc::clone(&writer);
+    let event_sink: EventSink = Arc::new(move |event: ApiEvent| {
+        write_json_line(&event_writer, event);
+    });
+    let service = Arc::new(Mutex::new(RoutingService::new(
+        Arc::clone(&supervisor),
+        Some(event_sink),
+    )));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let scheduler = start_scheduler(Arc::clone(&service), Arc::clone(&stop));
+
     let registry = Registry::new();
-
     let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut writer = BufWriter::new(stdout.lock());
+    let lines = stdin.lock().lines();
 
-    for line in stdin.lock().lines() {
+    for line in lines {
         let Ok(line) = line else {
+            append_sidecar_log(&log_path, "stdin read error");
             break;
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let request: ActionRequest = match serde_json::from_str(trimmed) {
-            Ok(request) => request,
+        let raw: Value = match serde_json::from_str(trimmed) {
+            Ok(value) => value,
             Err(error) => {
                 eprintln!("invalid request: {error}");
+                append_sidecar_log(&log_path, &format!("invalid request: {error}"));
                 continue;
             }
         };
+        append_sidecar_log(
+            &log_path,
+            &format!("request id={} action={}", raw["id"], raw["method"]),
+        );
+
+        if is_api_request(&raw) {
+            let request: ApiRequest = match serde_json::from_value(raw.clone()) {
+                Ok(request) => request,
+                Err(error) => {
+                    let id = raw["id"].as_str().unwrap_or("").to_string();
+                    let method = raw["method"].as_str().unwrap_or("").to_string();
+                    write_json_line(
+                        &writer,
+                        ApiResponse::failed(
+                            id,
+                            method,
+                            zen_api::ApiError::invalid_params(error.to_string()),
+                        ),
+                    );
+                    continue;
+                }
+            };
+            let response = {
+                let mut guard = service.lock().unwrap_or_else(|error| error.into_inner());
+                guard.handle_request(request)
+            };
+            write_json_line(&writer, response);
+            continue;
+        }
+
+        let request: ActionRequest = match serde_json::from_value(raw) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("invalid request: {error}");
+                append_sidecar_log(&log_path, &format!("invalid request: {error}"));
+                continue;
+            }
+        };
+        append_sidecar_log(
+            &log_path,
+            &format!("request id={} action={}", request.id, request.action),
+        );
 
         if request.action == "shutdown" {
-            supervisor.stop_all();
+            append_sidecar_log(&log_path, "shutdown requested");
+            stop.store(true, Ordering::Relaxed);
+            cancel_active_operations(&service);
+            supervisor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stop_all();
             let reply =
                 zen_supervisor::ActionReply::ok(request.id, request.action, serde_json::json!({}));
-            let _ = writeln!(
-                writer,
-                "{}",
-                serde_json::to_string(&reply).unwrap_or_default()
-            );
-            let _ = writer.flush();
+            write_json_line(&writer, reply);
             break;
         }
 
+        if !matches!(
+            request.action.as_str(),
+            "ping" | "core_version" | "list_actions"
+        ) {
+            cancel_background_operations(&service);
+        }
+        let progress_writer = Arc::clone(&writer);
         let mut progress = |payload: serde_json::Value| {
-            let reply = zen_supervisor::ActionReply::progress(
-                request.id.clone(),
-                request.action.clone(),
-                payload,
-            );
-            let _ = writeln!(
-                writer,
-                "{}",
-                serde_json::to_string(&reply).unwrap_or_default()
-            );
-            let _ = writer.flush();
+            let reply = ActionReply::progress(request.id.clone(), request.action.clone(), payload);
+            write_json_line(&progress_writer, reply);
         };
-        let reply = registry.dispatch(&mut supervisor, &request, &mut progress);
-        let _ = writeln!(
-            writer,
-            "{}",
-            serde_json::to_string(&reply).unwrap_or_default()
+        let reply = {
+            let mut guard = lock_supervisor(&supervisor);
+            registry.dispatch(&mut guard, &request, &mut progress)
+        };
+        write_json_line(&writer, &reply);
+        append_sidecar_log(
+            &log_path,
+            &format!(
+                "reply id={} action={} ok={}{}",
+                reply.id,
+                reply.action,
+                reply.ok,
+                reply
+                    .error
+                    .as_deref()
+                    .map(|error| format!(" error={error}"))
+                    .unwrap_or_default()
+            ),
         );
-        let _ = writer.flush();
     }
 
-    supervisor.stop_all();
+    stop.store(true, Ordering::Relaxed);
+    let _ = scheduler.join();
+    append_sidecar_log(&log_path, "input closed, stopping components");
+    supervisor
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stop_all();
+    append_sidecar_log(&log_path, "exit");
     std::process::ExitCode::SUCCESS
+}
+
+fn cancel_active_operations(service: &Arc<Mutex<RoutingService>>) {
+    let guard = service.lock().unwrap_or_else(|error| error.into_inner());
+    for active in guard.operations().running() {
+        let _ = guard.operation_cancel(OperationRef {
+            operation_id: active.operation_id,
+        });
+    }
+}
+
+fn cancel_background_operations(service: &Arc<Mutex<RoutingService>>) {
+    let guard = service.lock().unwrap_or_else(|error| error.into_inner());
+    guard.cancel_background_operations();
 }
 
 /// `apply-update`: wait for the running UI to exit, swap in a tar.gz payload

@@ -132,7 +132,10 @@ class SmartAutoselectApplyTests(unittest.TestCase):
         self.assertEqual(harness.settings.values["selected_zapret_general"], "base|general.bat")
         self.assertEqual(harness.settings.values["zapret_ipset_mode"], "any")
         self.assertEqual(harness.settings.values["zapret_game_filter_mode"], "disabled")
-        self.assertEqual(harness.settings.values["routing_rules"][0]["id"], "smart-1")
+        rules = harness.settings.values["routing_rules"]
+        self.assertEqual([rule["id"] for rule in rules], ["manual", "smart-1"])
+        self.assertEqual(rules[0]["hostlist"], ["x.example"])
+        self.assertEqual(rules[1]["hostlist"], ["a.example"])
         self.assertTrue(harness.settings.values["general_autotest_done"])
         self.assertEqual(harness.refreshed, 1)
         self.assertEqual(harness.routing_refreshed, 1)
@@ -165,6 +168,52 @@ class SmartAutoselectApplyTests(unittest.TestCase):
         harness.done({"status": "error", "error": "No routable domains in the test targets"})
         self.assertEqual(harness.settings.values, before)
         self.assertIn("No routable domains", harness._smart_autoselect_status.text())
+
+    def test_manual_rules_are_preserved_and_win_conflict(self) -> None:
+        harness = _Harness()
+        harness.settings.values["routing_rules"] = [
+            {
+                "id": "manual",
+                "enabled": True,
+                "hostlist": ["a.example"],
+                "strategy_id": "user|general.bat",
+                "sections": [],
+            },
+            {
+                "id": "smart-1",
+                "enabled": True,
+                "hostlist": ["old.example"],
+                "strategy_id": "old|route.bat",
+                "sections": [],
+            },
+        ]
+        harness.done(
+            {
+                "status": "ok",
+                "base_strategy_id": "base|general.bat",
+                "base_name": "general.bat",
+                "base_bundle": "",
+                "ipset_mode": "loaded",
+                "game_mode": "tcpudp",
+                "rules": [
+                    {
+                        "id": "smart-1",
+                        "enabled": True,
+                        "hostlist": ["a.example", "b.example"],
+                        "strategy_id": "extra|v14.bat",
+                        "sections": [],
+                    }
+                ],
+                "uncovered": [],
+                "covered_count": 2,
+                "domains_count": 2,
+            }
+        )
+        rules = harness.settings.values["routing_rules"]
+        self.assertEqual([rule["id"] for rule in rules], ["manual", "smart-1"])
+        self.assertEqual(rules[0]["hostlist"], ["a.example"])
+        self.assertEqual(rules[1]["hostlist"], ["b.example"])
+        self.assertNotIn("old.example", [host for rule in rules for host in rule["hostlist"]])
 
     def test_progress_updates_the_bar_and_status(self) -> None:
         from PySide6.QtWidgets import QProgressBar

@@ -11,6 +11,8 @@ import os
 import platform
 import random
 import re
+import shutil
+import subprocess
 import time
 import sys
 import threading
@@ -24,6 +26,7 @@ from zapret_zen import __version__
 from zapret_zen.domain import ComponentDefinition, ComponentState, ConfigProfile, FileRecord
 from zapret_zen.domain.routing import (
     RoutingRule,
+    merge_smart_rules,
     normalize_hosts,
     normalize_rules,
     reorder_items,
@@ -38,7 +41,7 @@ from zapret_zen.services.service_catalog import (
     service_ids_in_categories,
 )
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, Signal, QPropertyAnimation, QParallelAnimationGroup, Property, QByteArray, QVariantAnimation
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QTextCharFormat, QTextCursor, QTextDocument
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -86,6 +89,7 @@ from PySide6.QtWidgets import (
 
 from zapret_zen.bootstrap import ApplicationContext
 from zapret_zen.services import core_bridge, platform_compat
+from zapret_zen.services.routing_api import ApiError, RoutingApiClient
 from zapret_zen.ui.theme import ACCENT_PALETTE, _get_theme, build_stylesheet, generate_palette, is_light_theme, list_available_themes, load_theme_registry
 from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
@@ -4410,6 +4414,874 @@ class _RoutingSettingsMixin:
         self._refresh_routing_page()
         return page, {}
 
+    # ── Routing API v1 client ────────────────────────────────────────────────
+
+    def _get_routing_api(self):
+        client = getattr(self, "_routing_api", None)
+        if client is None:
+            context = getattr(self, "context", None)
+            backend = getattr(context, "backend", None) if context is not None else None
+            if backend is not None:
+                client = RoutingApiClient(backend)
+                self._routing_api = client
+                try:
+                    client.add_event_listener(self._on_routing_api_event)
+                except Exception:
+                    pass
+        if client is None:
+            return None
+        try:
+            if not bool(getattr(client, "available", False)):
+                return None
+            supports = getattr(client, "supports", None)
+            if callable(supports):
+                try:
+                    if not supports("routing.get_config"):
+                        return None
+                except Exception:
+                    return None
+        except Exception:
+            return None
+        return client
+
+    def _on_routing_api_error(self, error) -> None:
+        text = str(getattr(error, "message", error) or error)
+        logging = getattr(getattr(self, "context", None), "logging", None)
+        if logging is not None:
+            try:
+                logging.log("warning", "routing_api_error", error=text)
+            except Exception:
+                pass
+        status = getattr(self, "_routing_status", None)
+        if isinstance(status, QLabel):
+            status.setText(self._t(f"Ошибка API маршрутизации: {text}", f"Routing API error: {text}"))
+
+    @staticmethod
+    def _api_rule_to_legacy_row(rule: dict) -> dict:
+        strategy = rule.get("strategy") if isinstance(rule.get("strategy"), dict) else {}
+        kind = str(strategy.get("kind", "") or "")
+        strategy_id = str(strategy.get("strategy_id", "") or "") if kind == "zapret" else ""
+        sections = list(strategy.get("sections") or []) if kind == "zapret" else []
+        return {
+            "id": str(rule.get("id", "") or ""),
+            "enabled": bool(rule.get("enabled", True)),
+            "hostlist": list(rule.get("hostlist") or []),
+            "strategy_id": strategy_id,
+            "sections": sections,
+            "_pinned": bool(rule.get("pinned", False)),
+            "_source": str(rule.get("source", "user") or "user"),
+            "_priority": int(rule.get("priority", 100) or 100),
+            "_strategy_kind": kind,
+        }
+
+    @staticmethod
+    def _api_rule_from_row(row: dict, previous: dict | None) -> dict:
+        strategy_id = str(row.get("strategy_id", "") or "")
+        if strategy_id:
+            strategy = {
+                "kind": "zapret",
+                "strategy_id": strategy_id,
+                "sections": list(row.get("sections") or []),
+            }
+        elif isinstance(previous, dict) and isinstance(previous.get("strategy"), dict):
+            strategy = dict(previous["strategy"])
+        else:
+            strategy = {"kind": "zapret", "strategy_id": "", "sections": []}
+        return {
+            "id": str(row.get("id", "") or ""),
+            "enabled": bool(row.get("enabled", True)),
+            "hostlist": list(row.get("hostlist") or []),
+            "strategy": strategy,
+            "priority": int(previous.get("priority", 100)) if isinstance(previous, dict) else 100,
+            "pinned": bool(previous.get("pinned", False)) if isinstance(previous, dict) else False,
+            "source": str(previous.get("source", "user")) if isinstance(previous, dict) else "user",
+        }
+
+    def _apply_api_routing_config(self, config) -> None:
+        if not isinstance(config, dict):
+            return
+        self._routing_api_config = dict(config)
+        rules = config.get("rules") if isinstance(config.get("rules"), list) else []
+        api_rules = [dict(item) for item in rules if isinstance(item, dict)]
+        self._routing_api_rules = api_rules
+        try:
+            self._routing_api_revision = int(config.get("revision", 0) or 0)
+        except (TypeError, ValueError):
+            self._routing_api_revision = 0
+        legacy_rows = [self._api_rule_to_legacy_row(rule) for rule in api_rules]
+        self._routing_sections = {
+            row["id"]: list(row.get("sections") or []) for row in legacy_rows
+        }
+        table = getattr(self, "_routing_table", None)
+        if table is not None and hasattr(table, "setRowCount") and hasattr(table, "rowCount"):
+            self._routing_loading = True
+            try:
+                table.setRowCount(0)
+                for index, row in enumerate(legacy_rows):
+                    self._append_routing_row(row, index)
+            finally:
+                self._routing_loading = False
+        self._update_routing_status()
+        context = getattr(self, "context", None)
+        settings = getattr(context, "settings", None) if context is not None else None
+        if settings is not None:
+            mappings = [
+                {
+                    "id": row["id"],
+                    "enabled": row["enabled"],
+                    "hostlist": row["hostlist"],
+                    "strategy_id": row["strategy_id"],
+                    "sections": row["sections"],
+                }
+                for row in legacy_rows
+            ]
+            changes: dict[str, object] = {}
+            current = [
+                rule.to_mapping()
+                for rule in normalize_rules(getattr(settings.get(), "routing_rules", []))
+            ]
+            if current != mappings:
+                changes["routing_rules"] = mappings
+            global_config = config.get("global") if isinstance(config.get("global"), dict) else {}
+            global_strategy = global_config.get("strategy") if isinstance(global_config.get("strategy"), dict) else {}
+            selected_general = ""
+            if str(global_strategy.get("kind", "") or "") == "zapret":
+                selected_general = str(global_strategy.get("strategy_id", "") or "")
+            if selected_general and selected_general != str(getattr(settings.get(), "selected_zapret_general", "") or ""):
+                changes["selected_zapret_general"] = selected_general
+            selected_services = config.get("selected_service_ids")
+            if isinstance(selected_services, list):
+                normalized_services = [str(item) for item in selected_services if str(item)]
+                if normalized_services != list(getattr(settings.get(), "selected_service_ids", []) or []):
+                    changes["selected_service_ids"] = normalized_services
+            if changes:
+                settings.update(**changes)
+
+    def _on_routing_api_config(self, config) -> None:
+        self._apply_api_routing_config(config)
+
+    def _on_routing_api_config_for_sync(self, config) -> None:
+        self._apply_api_routing_config(config)
+        rows = getattr(self, "_pending_routing_rows_for_api", None)
+        self._pending_routing_rows_for_api = None
+        if rows is not None:
+            self._sync_routing_rules_api(rows)
+
+    def _on_routing_api_strategies(self, strategies) -> None:
+        if not isinstance(strategies, list):
+            return
+        self._routing_api_strategies = list(strategies)
+        existing_by_id = {
+            str(option.get("id", "")): option
+            for option in (getattr(self, "_routing_strategy_options", None) or [])
+            if isinstance(option, dict)
+        }
+        options = []
+        for item in strategies:
+            if not isinstance(item, dict):
+                continue
+            strategy_id = str(item.get("id", "") or "")
+            if not strategy_id:
+                continue
+            previous = existing_by_id.get(strategy_id, {})
+            bundle = str(item.get("bundle", "") or "")
+            options.append(
+                {
+                    "id": strategy_id,
+                    "name": str(item.get("name", "") or ""),
+                    "bundle": bundle,
+                    "bundle_id": str(previous.get("bundle_id", "") or bundle),
+                    "path": str(previous.get("path", "") or ""),
+                }
+            )
+        if options:
+            self._routing_strategy_options = options
+            config = getattr(self, "_routing_api_config", None)
+            if isinstance(config, dict) and isinstance(getattr(self, "_routing_table", None), object) and getattr(self, "_routing_table", None) is not None:
+                if hasattr(self._routing_table, "setRowCount"):
+                    self._apply_api_routing_config(config)
+
+    def _on_routing_api_services(self, services) -> None:
+        if isinstance(services, list):
+            self._routing_api_services = list(services)
+
+    def _on_routing_api_history(self, page) -> None:
+        if isinstance(page, dict):
+            self._routing_history_page = page
+
+    def _on_routing_api_info(self, info) -> None:
+        if isinstance(info, dict):
+            self._routing_api_info = info
+
+    def _on_routing_api_state(self, state) -> None:
+        if not isinstance(state, dict):
+            return
+        self._routing_api_state = state
+        config = state.get("config")
+        if isinstance(config, dict):
+            self._apply_api_routing_config(config)
+
+    def _load_routing_api_snapshot(self) -> None:
+        client = self._get_routing_api()
+        if client is None:
+            return
+        calls = (
+            ("api_info", {}, self._on_routing_api_info),
+            ("get_state", {}, self._on_routing_api_state),
+            ("list_services", {}, self._on_routing_api_services),
+            ("list_strategies", {}, self._on_routing_api_strategies),
+            ("history", {"limit": 50}, self._on_routing_api_history),
+        )
+        for method_name, kwargs, callback in calls:
+            method = getattr(client, method_name, None)
+            if not callable(method):
+                continue
+            try:
+                method(on_done=callback, on_error=self._on_routing_api_error, **kwargs)
+            except Exception:
+                continue
+
+    def _sync_routing_rules_api(self, rows: list[dict]) -> None:
+        client = self._get_routing_api()
+        if client is None:
+            return
+        if getattr(self, "_routing_api_rules", None) is None:
+            self._pending_routing_rows_for_api = list(rows)
+            try:
+                client.get_config(
+                    on_done=self._on_routing_api_config_for_sync,
+                    on_error=self._on_routing_api_error,
+                )
+            except Exception:
+                self._pending_routing_rows_for_api = None
+            return
+        previous = [
+            dict(item)
+            for item in getattr(self, "_routing_api_rules", [])
+            if isinstance(item, dict)
+        ]
+        previous_by_id = {str(item.get("id", "")): item for item in previous}
+        desired: list[dict] = []
+        for row in rows:
+            if not row.get("hostlist"):
+                continue
+            previous_rule = previous_by_id.get(str(row.get("id", "")))
+            desired.append(self._api_rule_from_row(row, previous_rule))
+        desired_by_id = {str(item["id"]): item for item in desired}
+        previous_ids = [str(item.get("id", "")) for item in previous]
+        desired_ids = [str(item.get("id", "")) for item in desired]
+        operations: list[tuple[str, object, object]] = []
+        for rule_id in previous_ids:
+            if rule_id not in desired_by_id:
+                operations.append(("remove", rule_id, None))
+        for item in desired:
+            rule_id = str(item["id"])
+            prev = previous_by_id.get(rule_id)
+            if prev is None:
+                operations.append(("upsert", rule_id, item))
+                continue
+            fields = ("enabled", "hostlist", "strategy", "priority", "pinned", "source")
+            if all(prev.get(field) == item.get(field) for field in fields):
+                continue
+            only_enabled = (
+                prev.get("enabled") != item.get("enabled")
+                and all(
+                    prev.get(field) == item.get(field)
+                    for field in fields
+                    if field != "enabled"
+                )
+            )
+            if only_enabled:
+                operations.append(("enable", rule_id, bool(item.get("enabled"))))
+            else:
+                operations.append(("upsert", rule_id, item))
+        simulated = [rule_id for rule_id in previous_ids if rule_id in desired_by_id]
+        for rule_id in desired_ids:
+            if rule_id not in simulated:
+                simulated.append(rule_id)
+        if simulated != desired_ids:
+            operations.append(("reorder", list(desired_ids), None))
+        if not operations:
+            self._routing_api_rules = desired
+            return
+        self._run_routing_api_mutations(client, operations, desired)
+
+    def _run_routing_api_mutations(self, client, operations, desired: list[dict]) -> None:
+        state = {
+            "index": 0,
+            "revision": int(getattr(self, "_routing_api_revision", 0) or 0),
+            "desired": list(desired),
+        }
+
+        def step() -> None:
+            if state["index"] >= len(operations):
+                self._routing_api_rules = state["desired"]
+                self._update_routing_status()
+                return
+            kind, payload, item = operations[state["index"]]
+            state["index"] += 1
+
+            def done(result) -> None:
+                if isinstance(result, dict):
+                    mutation_state = result.get("state")
+                    if isinstance(mutation_state, dict):
+                        revision = mutation_state.get("revision")
+                        if isinstance(revision, int):
+                            state["revision"] = revision
+                        config = mutation_state.get("config")
+                        if isinstance(config, dict) and isinstance(config.get("rules"), list):
+                            state["desired"] = [
+                                dict(rule) for rule in config["rules"] if isinstance(rule, dict)
+                            ]
+                    elif isinstance(result.get("revision"), int):
+                        state["revision"] = int(result["revision"])
+                else:
+                    state["revision"] += 1
+                self._routing_api_revision = state["revision"]
+                step()
+
+            def failed(error) -> None:
+                self._on_routing_api_error(error)
+
+            try:
+                expected = state["revision"]
+                if kind == "remove":
+                    client.remove_rule(str(payload), expected_revision=expected, on_done=done, on_error=failed)
+                elif kind == "upsert":
+                    client.upsert_rule(dict(item), expected_revision=expected, on_done=done, on_error=failed)
+                elif kind == "enable":
+                    client.set_rule_enabled(str(payload), bool(item), expected_revision=expected, on_done=done, on_error=failed)
+                elif kind == "reorder":
+                    client.reorder_rules(list(payload), expected_revision=expected, on_done=done, on_error=failed)
+                else:
+                    step()
+            except Exception as error:  # noqa: BLE001
+                failed(error)
+
+        step()
+
+    # ── API import / export ──────────────────────────────────────────────────
+
+    @staticmethod
+    def _write_json_document(path, document) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(document, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    def export_routing_config_to_file(self, path, on_done=None, on_error=None):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        def done(document) -> None:
+            try:
+                self._write_json_document(path, document)
+                if on_done is not None:
+                    on_done(str(path))
+            except Exception as error:  # noqa: BLE001
+                if on_error is not None:
+                    on_error(ApiError("io", str(error)))
+        return client.export_config(on_done=done, on_error=on_error or self._on_routing_api_error)
+
+    def preview_routing_import_from_file(self, path, on_preview=None, on_error=None):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        try:
+            document = json.loads(Path(path).read_text(encoding="utf-8"))
+        except Exception as error:  # noqa: BLE001
+            if on_error is not None:
+                on_error(ApiError("invalid_params", f"Cannot read import file: {error}"))
+            return None
+        def done(preview) -> None:
+            self._show_import_preview("routing", preview)
+            if on_preview is not None:
+                on_preview(preview)
+        return client.import_preview(document, on_done=done, on_error=on_error or self._on_routing_api_error)
+
+    def apply_routing_import(
+        self,
+        document: dict,
+        expected_revision: int,
+        *,
+        overwrite_user_rules: bool = False,
+        on_done=None,
+        on_error=None,
+    ):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        def done(mutation) -> None:
+            if isinstance(mutation, dict) and isinstance(mutation.get("state"), dict):
+                self._on_routing_api_state(mutation["state"])
+            if on_done is not None:
+                on_done(mutation)
+        return client.import_apply(
+            document,
+            expected_revision=int(expected_revision),
+            overwrite_user_rules=bool(overwrite_user_rules),
+            on_done=done,
+            on_error=on_error or self._on_routing_api_error,
+        )
+
+    def export_service_catalog_to_file(self, path, on_done=None, on_error=None):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        def done(catalog) -> None:
+            try:
+                self._write_json_document(path, catalog)
+                if on_done is not None:
+                    on_done(str(path))
+            except Exception as error:  # noqa: BLE001
+                if on_error is not None:
+                    on_error(ApiError("io", str(error)))
+        return client.catalog_export(on_done=done, on_error=on_error or self._on_routing_api_error)
+
+    def preview_catalog_import_from_file(self, path, on_preview=None, on_error=None):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        try:
+            document = json.loads(Path(path).read_text(encoding="utf-8"))
+        except Exception as error:  # noqa: BLE001
+            if on_error is not None:
+                on_error(ApiError("invalid_params", f"Cannot read catalog file: {error}"))
+            return None
+        def done(preview) -> None:
+            self._show_import_preview("catalog", preview)
+            if on_preview is not None:
+                on_preview(preview)
+        return client.catalog_import_preview(document, on_done=done, on_error=on_error or self._on_routing_api_error)
+
+    def apply_catalog_import(self, document: dict, *, on_done=None, on_error=None):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        return client.catalog_import_apply(
+            document, on_done=on_done, on_error=on_error or self._on_routing_api_error
+        )
+
+    def _show_import_preview(self, kind: str, preview) -> None:
+        status = getattr(self, "_routing_status", None)
+        if not isinstance(status, QLabel) or not isinstance(preview, dict):
+            return
+        diff = preview.get("diff") if isinstance(preview.get("diff"), dict) else {}
+        if kind == "catalog":
+            added = len(diff.get("added") or [])
+            removed = len(diff.get("removed") or [])
+            changed = len(diff.get("changed") or [])
+            text = self._t(
+                f"Каталог: +{added} / ~{changed} / -{removed} сервисов.",
+                f"Catalog preview: +{added} / ~{changed} / -{removed} services.",
+            )
+        else:
+            added = len(diff.get("added") or [])
+            removed = len(diff.get("removed") or [])
+            changed = len(diff.get("changed") or [])
+            warnings = len(preview.get("warnings") or [])
+            valid = bool(preview.get("valid", False))
+            text = self._t(
+                f"Импорт маршрутов: {'валиден' if valid else 'есть ошибки'}, +{added} / ~{changed} / -{removed} правил, предупреждений: {warnings}.",
+                f"Routing import preview: {'valid' if valid else 'has errors'}, +{added} / ~{changed} / -{removed} rules, warnings: {warnings}.",
+            )
+        status.setText(text)
+
+    # ── Smart auto-select via API operations ─────────────────────────────────
+
+    def start_routing_check_via_api(
+        self,
+        params: dict | None = None,
+        *,
+        on_progress=None,
+        on_done=None,
+        on_error=None,
+        on_cancelled=None,
+    ):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        self._routing_check_callbacks = {
+            "on_progress": on_progress,
+            "on_done": on_done,
+            "on_error": on_error,
+            "on_cancelled": on_cancelled,
+        }
+        self._routing_check_operation_id = None
+        return client.check_start(
+            dict(params or {}),
+            on_done=self._on_routing_check_api_handle,
+            on_error=self._on_routing_check_api_error,
+        )
+
+    def cancel_routing_check_via_api(self) -> None:
+        operation_id = getattr(self, "_routing_check_operation_id", None)
+        client = self._get_routing_api()
+        if client is not None and operation_id:
+            try:
+                client.operation_cancel(str(operation_id))
+            except Exception:
+                pass
+
+    def _on_routing_check_api_handle(self, handle) -> None:
+        if isinstance(handle, dict) and handle.get("operation_id"):
+            self._routing_check_operation_id = str(handle["operation_id"])
+
+    def _on_routing_check_api_error(self, error) -> None:
+        callbacks = getattr(self, "_routing_check_callbacks", None) or {}
+        callback = callbacks.get("on_error")
+        if callable(callback):
+            try:
+                callback(error)
+            except Exception:
+                pass
+        self._routing_check_operation_id = None
+
+    def _on_routing_api_event(self, message: dict) -> None:
+        if not isinstance(message, dict):
+            return
+        event = str(message.get("event", "") or "")
+        operation_id = message.get("operation_id")
+        data = message.get("data")
+        if event == "operation.started" and isinstance(data, dict):
+            kind = str(data.get("kind", "") or "")
+            if kind in {"autoselect", "Autoselect"}:
+                self._smart_autoselect_operation_id = str(operation_id or "") or None
+            elif kind in {"connectivity_check", "ConnectivityCheck"}:
+                self._routing_check_operation_id = str(operation_id or "") or None
+            return
+        check_active = getattr(self, "_routing_check_operation_id", None)
+        if (
+            event.startswith("operation.")
+            and check_active
+            and str(operation_id or "") == str(check_active)
+        ):
+            callbacks = getattr(self, "_routing_check_callbacks", None) or {}
+            payload = (
+                data.get("data")
+                if isinstance(data, dict) and data.get("op") == "check"
+                else data
+            )
+            if event == "operation.progress":
+                progress = payload if isinstance(payload, dict) else {}
+                callback = callbacks.get("on_progress")
+                if callable(callback):
+                    try:
+                        callback(progress)
+                    except Exception:
+                        pass
+            elif event == "operation.completed":
+                callback = callbacks.get("on_done")
+                if callable(callback):
+                    try:
+                        callback(payload if isinstance(payload, dict) else {})
+                    except Exception:
+                        pass
+                self._routing_check_operation_id = None
+            elif event == "operation.failed":
+                error_payload = (
+                    data.get("error")
+                    if isinstance(data, dict) and isinstance(data.get("error"), dict)
+                    else data
+                )
+                callback = callbacks.get("on_error")
+                if callable(callback):
+                    try:
+                        callback(ApiError.from_payload(error_payload))
+                    except Exception:
+                        pass
+                self._routing_check_operation_id = None
+            elif event == "operation.cancelled":
+                callback = callbacks.get("on_cancelled")
+                if callable(callback):
+                    try:
+                        callback(payload if isinstance(payload, dict) else {})
+                    except Exception:
+                        pass
+                self._routing_check_operation_id = None
+            return
+        active_id = getattr(self, "_smart_autoselect_operation_id", None)
+        if event.startswith("operation.") and active_id and str(operation_id or "") != str(active_id):
+            return
+        if event == "operation.progress":
+            if not isinstance(data, dict) or str(data.get("op", "")) != "autoselect":
+                return
+            progress = data.get("data") if isinstance(data.get("data"), dict) else {}
+            scan = progress.get("scan")
+            if str(progress.get("stage", "")) == "scan_result" and isinstance(scan, dict):
+                self._on_smart_autoselect_progress({"kind": "scan_result", "result": scan})
+            else:
+                self._on_smart_autoselect_progress(
+                    {
+                        "kind": "progress",
+                        "current": int(progress.get("strategy_index", 0) or 0),
+                        "total": int(progress.get("strategy_total", 0) or 0),
+                        "name": str(progress.get("strategy_name", "") or ""),
+                    }
+                )
+            return
+        if event in {"operation.completed", "operation.failed", "operation.cancelled"}:
+            if not active_id:
+                return
+            payload = data.get("data") if isinstance(data, dict) and data.get("op") == "autoselect" else data
+            if event == "operation.completed":
+                self._on_smart_autoselect_api_proposal(payload if isinstance(payload, dict) else {})
+            elif event == "operation.failed":
+                error = data.get("error") if isinstance(data, dict) and isinstance(data.get("error"), dict) else data
+                self._on_smart_autoselect_api_error(ApiError.from_payload(error))
+            else:
+                self._on_smart_autoselect_api_cancelled(payload if isinstance(payload, dict) else {})
+            self._smart_autoselect_operation_id = None
+
+    def _smart_autoselect_apply_button(self, applying: bool) -> None:
+        button = getattr(self, "_smart_autoselect_start", None)
+        if isinstance(button, QPushButton):
+            button.setText(
+                self._t("Применить предложение", "Apply proposal")
+                if applying
+                else self._t("Начать сканирование", "Start scan")
+            )
+
+    def _smart_autoselect_finish(self, *, enable_button: bool, clear_pending: bool = False) -> None:
+        self._smart_autoselect_task_id = None
+        self._smart_autoselect_operation_id = None
+        self._smart_autoselect_cancelled = False
+        if clear_pending:
+            self._smart_autoselect_pending_proposal = None
+        progress = getattr(self, "_smart_autoselect_progress", None)
+        if isinstance(progress, QProgressBar):
+            progress.setRange(0, 1)
+            progress.setValue(1)
+        button = getattr(self, "_smart_autoselect_start", None)
+        if isinstance(button, QPushButton):
+            button.setEnabled(enable_button)
+        self._smart_autoselect_apply_button(
+            isinstance(getattr(self, "_smart_autoselect_pending_proposal", None), dict)
+        )
+        self._smart_autoselect_use_api = False
+
+    def _on_smart_autoselect_api_handle(self, handle) -> None:
+        if isinstance(handle, dict):
+            operation_id = str(handle.get("operation_id", "") or "")
+            if operation_id:
+                self._smart_autoselect_operation_id = operation_id
+
+    def _on_smart_autoselect_api_error(self, error) -> None:
+        text = str(getattr(error, "message", error) or error)
+        status = getattr(self, "_smart_autoselect_status", None)
+        if isinstance(status, QLabel):
+            status.setText(text)
+        self._pending_smart_autoselect_apply = None
+        self._smart_autoselect_finish(enable_button=True, clear_pending=False)
+
+    def _on_smart_autoselect_api_cancelled(self, result: dict | None = None) -> None:
+        status = getattr(self, "_smart_autoselect_status", None)
+        if isinstance(status, QLabel):
+            status.setText(
+                self._t(
+                    "Сканирование отменено. Настройки не изменены.",
+                    "Scan cancelled. Settings were left unchanged.",
+                )
+            )
+        self._smart_autoselect_finish(enable_button=True, clear_pending=True)
+
+    def _on_smart_autoselect_api_proposal(self, result: dict) -> None:
+        state = str(result.get("status", "") or "error")
+        status = getattr(self, "_smart_autoselect_status", None)
+        result_label = getattr(self, "_smart_autoselect_result", None)
+        if bool(getattr(self, "_smart_autoselect_cancelled", False)) or state == "cancelled":
+            self._on_smart_autoselect_api_cancelled(result)
+            return
+        if state == "no_working_strategy":
+            if isinstance(status, QLabel):
+                status.setText(
+                    self._t(
+                        "Ни одна стратегия не покрывает целевые домены. Настройки не изменены.",
+                        "No strategy covers the target domains. Settings were left unchanged.",
+                    )
+                )
+            self._smart_autoselect_finish(enable_button=True, clear_pending=True)
+            return
+        if state != "ok":
+            if isinstance(status, QLabel):
+                status.setText(str(result.get("error", "") or self._t("Не удалось выполнить сканирование.", "The scan failed.")))
+            self._smart_autoselect_finish(enable_button=True, clear_pending=True)
+            return
+        proposal = result.get("proposal") if isinstance(result.get("proposal"), dict) else None
+        if proposal is None:
+            proposal = {
+                "base_strategy_id": result.get("base_strategy_id"),
+                "proposed_rules": result.get("rules") or [],
+                "preserved_rules": [],
+                "diff": {"added": result.get("rules") or [], "changed": [], "removed": [], "global_changed": bool(result.get("base_strategy_id"))},
+                "uncovered": [],
+                "reasons": result.get("reasons") or [],
+                "ready": False,
+                "degraded": False,
+            }
+        operation_id = getattr(self, "_smart_autoselect_operation_id", None) or ""
+        self._smart_autoselect_pending_proposal = {
+            "operation_id": operation_id,
+            "result": dict(result),
+            "proposal": dict(proposal),
+        }
+        self._smart_autoselect_task_id = None
+        self._smart_autoselect_use_api = True
+        progress = getattr(self, "_smart_autoselect_progress", None)
+        if isinstance(progress, QProgressBar):
+            progress.setRange(0, 1)
+            progress.setValue(1)
+        button = getattr(self, "_smart_autoselect_start", None)
+        if isinstance(button, QPushButton):
+            button.setEnabled(bool(operation_id))
+        self._smart_autoselect_apply_button(True)
+        if isinstance(status, QLabel):
+            status.setText(
+                self._t(
+                    "Предложение готово. Проверьте изменения и подтвердите применение.",
+                    "Proposal ready. Review the changes and confirm applying.",
+                )
+            )
+        if isinstance(result_label, QLabel):
+            result_label.setText(self._format_api_proposal_summary(result, proposal))
+
+    def _format_api_proposal_summary(self, result: dict, proposal: dict) -> str:
+        base = proposal.get("base_strategy_id") or result.get("base_strategy_id") or ""
+        base_name = str(result.get("base_name", "") or base)
+        base_bundle = str(result.get("base_bundle", "") or "")
+        base_label = " ".join(part for part in (f"({base_bundle})" if base_bundle else "", base_name) if part)
+        diff = proposal.get("diff") if isinstance(proposal.get("diff"), dict) else {}
+        added = diff.get("added") if isinstance(diff.get("added"), list) else []
+        changed = diff.get("changed") if isinstance(diff.get("changed"), list) else []
+        removed = diff.get("removed") if isinstance(diff.get("removed"), list) else []
+        uncovered = proposal.get("uncovered") if isinstance(proposal.get("uncovered"), list) else []
+        uncovered_domains: list[str] = []
+        if uncovered and isinstance(uncovered[0], dict):
+            for item in uncovered:
+                if isinstance(item, dict):
+                    uncovered_domains.extend(str(d) for d in (item.get("domains") or []))
+        else:
+            uncovered_domains = [str(item) for item in (result.get("uncovered") or [])]
+        lines = [
+            self._t(
+                f"Базовая стратегия: {base_label}. Изменение базовой: {'да' if diff.get('global_changed') else 'нет'}.",
+                f"Base strategy: {base_label}. Base change: {'yes' if diff.get('global_changed') else 'no'}.",
+            ),
+            self._t(
+                f"Smart-правила: +{len(added)} / ~{len(changed)} / -{len(removed)}.",
+                f"Smart rules: +{len(added)} / ~{len(changed)} / -{len(removed)}.",
+            ),
+        ]
+        readiness = self._t(
+            f"Готовность: {'да' if proposal.get('ready') else 'нет'} (наблюдений {proposal.get('candidate_observations', 0)}/{proposal.get('required_stable_observations', 0)})",
+            f"Ready: {'yes' if proposal.get('ready') else 'no'} (observations {proposal.get('candidate_observations', 0)}/{proposal.get('required_stable_observations', 0)})",
+        )
+        if proposal.get("degraded"):
+            readiness += " · " + self._t("деградация", "degraded")
+        lines.append(readiness)
+        reasons = proposal.get("reasons") if isinstance(proposal.get("reasons"), list) else result.get("reasons") or []
+        if reasons:
+            lines.append(self._t("Причины: ", "Reasons: ") + "; ".join(str(item) for item in reasons[:6]))
+        if uncovered_domains:
+            lines.append(self._t("Не покрыто: ", "Uncovered: ") + ", ".join(uncovered_domains[:12]))
+        lines.append(
+            self._t(
+                "Настройки не изменены до подтверждения.",
+                "Settings are unchanged until you confirm.",
+            )
+        )
+        return "\n".join(lines)
+
+    def _apply_smart_autoselect_via_api(self) -> None:
+        pending = getattr(self, "_smart_autoselect_pending_proposal", None)
+        if not isinstance(pending, dict):
+            return
+        client = self._get_routing_api()
+        if client is None:
+            self._on_smart_autoselect_api_error(ApiError("engine_unavailable", "Routing API is unavailable"))
+            return
+        operation_id = str(pending.get("operation_id", "") or "")
+        if not operation_id:
+            self._on_smart_autoselect_api_error(ApiError("invalid_params", "Auto-select operation id is missing"))
+            return
+        button = getattr(self, "_smart_autoselect_start", None)
+        if isinstance(button, QPushButton):
+            button.setEnabled(False)
+        status = getattr(self, "_smart_autoselect_status", None)
+        if isinstance(status, QLabel):
+            status.setText(self._t("Применение предложения…", "Applying proposal…"))
+        params: dict[str, object] = {
+            "operation_id": operation_id,
+            "apply_base_strategy": True,
+            "restart_engine": True,
+            "overwrite_user_rules": False,
+        }
+        revision = getattr(self, "_routing_api_revision", None)
+        if isinstance(revision, int):
+            params["expected_revision"] = revision
+        def failed(error) -> None:
+            self._on_smart_autoselect_api_error(error)
+        def done(mutation) -> None:
+            if isinstance(mutation, dict) and isinstance(mutation.get("state"), dict):
+                self._on_routing_api_state(mutation["state"])
+            self._on_smart_autoselect_api_applied(mutation, pending)
+        try:
+            client.autoselect_apply(params, on_done=done, on_error=failed)
+        except Exception as error:  # noqa: BLE001
+            failed(error)
+
+    def _on_smart_autoselect_api_applied(self, mutation, pending: dict) -> None:
+        status = getattr(self, "_smart_autoselect_status", None)
+        result_label = getattr(self, "_smart_autoselect_result", None)
+        result = pending.get("result") if isinstance(pending, dict) else {}
+        result = result if isinstance(result, dict) else {}
+        base_label = " ".join(
+            part
+            for part in (
+                f"({result.get('base_bundle')})" if result.get("base_bundle") else "",
+                str(result.get("base_name", "") or result.get("base_strategy_id", "") or ""),
+            )
+            if part
+        )
+        if isinstance(status, QLabel):
+            status.setText(self._t("Готово.", "Done."))
+        if isinstance(result_label, QLabel):
+            result_label.setText(
+                self._t(
+                    f"Применено. Базовая стратегия: {base_label}. Настройки сохранены через API.",
+                    f"Applied. Base strategy: {base_label}. Settings were saved through the API.",
+                )
+            )
+        self._smart_autoselect_pending_proposal = None
+        self._smart_autoselect_finish(enable_button=True, clear_pending=True)
+        self._mark_dirty("dashboard", "components", "tray")
+        self.refresh_all()
+        if getattr(self, "_routing_table", None) is not None:
+            self._refresh_routing_page()
+
     def _routing_default_strategy(self) -> str:
         options = getattr(self, "_routing_strategy_options", [])
         if not options:
@@ -4443,7 +5315,11 @@ class _RoutingSettingsMixin:
         rule_id = str(rule.get("id") or f"route-{index + 1}")
         name_item = QTableWidgetItem(rule_id)
         name_item.setFlags(flags)
-        name_item.setData(Qt.ItemDataRole.UserRole, {"id": rule_id})
+        meta: dict[str, object] = {"id": rule_id}
+        for key in ("_pinned", "_source", "_priority", "_strategy_kind"):
+            if key in rule:
+                meta[key.lstrip("_")] = rule[key]
+        name_item.setData(Qt.ItemDataRole.UserRole, meta)
         name_item.setCheckState(
             Qt.CheckState.Checked if bool(rule.get("enabled", True)) else Qt.CheckState.Unchecked
         )
@@ -4465,7 +5341,12 @@ class _RoutingSettingsMixin:
         for option in getattr(self, "_routing_strategy_options", []):
             combo.addItem(general_option_label(option), str(option.get("id", "")))
         strategy_id = str(rule.get("strategy_id") or "")
-        combo_index = combo.findData(strategy_id)
+        strategy_kind = str(rule.get("_strategy_kind", "") or "")
+        combo_index = combo.findData(strategy_id) if strategy_id else -1
+        if combo_index < 0 and not strategy_id and strategy_kind in {"direct", "vpn"}:
+            label = self._t("(напрямую)", "(direct)") if strategy_kind == "direct" else "(VPN)"
+            combo.addItem(label, "")
+            combo_index = combo.count() - 1
         if combo_index < 0 and strategy_id:
             combo.addItem(f"(missing) {strategy_id}", strategy_id)
             combo_index = combo.count() - 1
@@ -4509,6 +5390,28 @@ class _RoutingSettingsMixin:
         finally:
             self._routing_loading = False
         self._update_routing_status()
+        client = self._get_routing_api()
+        if client is not None:
+            try:
+                client.get_config(
+                    on_done=self._on_routing_api_config,
+                    on_error=self._on_routing_api_error,
+                )
+                list_strategies = getattr(client, "list_strategies", None)
+                if callable(list_strategies):
+                    list_strategies(
+                        on_done=self._on_routing_api_strategies,
+                        on_error=self._on_routing_api_error,
+                    )
+                history = getattr(client, "history", None)
+                if callable(history):
+                    history(
+                        limit=50,
+                        on_done=self._on_routing_api_history,
+                        on_error=self._on_routing_api_error,
+                    )
+            except Exception:
+                pass
 
     def _routing_rows(self) -> list[dict]:
         table = getattr(self, "_routing_table", None)
@@ -4568,6 +5471,11 @@ class _RoutingSettingsMixin:
         ]
         self.context.settings.update(routing_rules=mappings)
         self._update_routing_status()
+        if self._get_routing_api() is not None:
+            try:
+                self._sync_routing_rules_api(rows)
+            except Exception as error:  # noqa: BLE001
+                self._on_routing_api_error(error)
 
     def _update_routing_status(self) -> None:
         label = getattr(self, "_routing_status", None)
@@ -5009,6 +5917,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._page_transition_started_at = 0.0
         self._window_opacity_animation: QPropertyAnimation | None = None
         self._window_fade_pending_action: str | None = None
+        self._background_notice_shown = False
         self._nav_highlight_initialized = False
         self._skip_next_show_fade = False
         self._initial_show_completed = False
@@ -5094,6 +6003,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._restore_window_geometry()
         self._attach_button_animations_recursive(self.centralWidget())
         self._setup_tray()
+        self._quit_shortcut = QShortcut(QKeySequence.StandardKey.Quit, self)
+        self._quit_shortcut.activated.connect(self._exit_application)
         self._prepare_onboarding_services_stage()
         QTimer.singleShot(0, self._prepare_onboarding_services_surface)
         self._ensure_local_runtime_snapshot()
@@ -5109,6 +6020,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._sync_window_icon()
         if self.context.backend is not None:
             self._connect_backend_signals(self.context.backend)
+            self._load_routing_api_snapshot()
         if not self._launch_hidden:
             QTimer.singleShot(0, lambda: _bring_widget_to_front(self))
         self._sidebar_small = self.width() < self._SIDEBAR_AUTO_COLLAPSE_WIDTH
@@ -5127,6 +6039,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             backend.task_progress.connect(self._on_backend_task_progress)
         except Exception:
             pass
+        api = getattr(self, "_routing_api", None)
+        if api is None:
+            api = RoutingApiClient()
+            self._routing_api = api
+        try:
+            api.attach(backend)
+            api.add_event_listener(self._on_routing_api_event)
+        except Exception:
+            pass
 
     def attach_backend_client(self, backend) -> None:
         self.context.backend = backend
@@ -5137,6 +6058,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._sync_power_aura_geometry()
         if not self._startup_snapshot_ready:
             QTimer.singleShot(0, lambda: self._submit_backend_task("load_startup_snapshot", action_id="__startup_snapshot__"))
+        self._load_routing_api_snapshot()
 
     def _themed_icon_color(self, filename: str) -> QColor | None:
         if filename not in {"power.svg", "share.svg", "trash.svg", "search.svg", "refresh.svg", "external.svg", "vpn.svg", "vpn.png"}:
@@ -8428,7 +9350,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         # Блок остальных чекбокс-опций — под заголовком, как Тема/Язык.
         app_section.addWidget(QLabel(self._t("Options")))
-        autostart_cb = QCheckBox(self._t("Run with Windows"))
+        autostart_cb = QCheckBox(self._t("Запускать вместе с системой", "Launch at system startup"))
         autostart_cb.setChecked(settings.autostart_windows)
         ctrl["autostart"] = autostart_cb
         app_section.addWidget(autostart_cb)
@@ -8609,8 +9531,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         name = general_id
         if "|" in name:
             name = name.rsplit("|", 1)[-1]
-        if name.lower().endswith(".bat"):
-            name = name[:-4]
+        for suffix in (".bat", ".conf", ".sh", ".txt"):
+            if name.lower().endswith(suffix):
+                name = name[: -len(suffix)]
+                break
         return name.strip() or general_id
 
     def _refresh_settings_profiles_list(self) -> None:
@@ -9094,6 +10018,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tools_section.addWidget(_make_tool_btn(self._t("Менеджер обновлений", "Update Manager"), self._show_update_manager))
         tools_section.addWidget(_make_tool_btn(self._t("Rebuild merged"), self._rebuild_runtime))
         tools_section.addWidget(_make_tool_btn(self._t("Refresh all"), self.refresh_all))
+        tools_section.addWidget(_make_tool_btn(self._t("Exit"), self._exit_application))
         tools_section.addWidget(_make_tool_btn(
             self._t("Вернуть стандартный размер окна", "Reset window size"),
             self._reset_window_size,
@@ -9734,9 +10659,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._general_test_running:
             self._cancel_general_tests()
         if not self._force_exit:
-            if self._should_minimize_to_tray():
+            if self._should_background_on_close():
                 event.ignore()
                 self._animate_window_fade(showing=False, action="tray")
+                self._notify_background_if_needed()
                 return
             event.ignore()
             self._begin_fast_exit()
@@ -10149,14 +11075,44 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._tray_toggle_action.setIcon(self._icon(icon_name))
             self._tray_toggle_action.setText(f"{self._t('Components')}: {state_text}")
 
-    def _should_minimize_to_tray(self) -> bool:
-        # В close path используем только последний snapshot, без live runtime вызовов.
+    def _should_background_on_close(self) -> bool:
+        # Closing the window must never stop the bypass while it is running.
+        # With a tray host the window hides there; on a bare Wayland session
+        # without a StatusNotifier host it hides to the background, and the
+        # single-instance launcher brings the same window back.
         states = self._component_states()
         for component_id in self._master_active_components():
             state = states.get(component_id)
             if state and state.status == "running":
                 return True
         return False
+
+    def _notify_background_if_needed(self) -> None:
+        tray = getattr(self, "tray_icon", None)
+        if (
+            tray is not None
+            and QSystemTrayIcon.isSystemTrayAvailable()
+            and tray.isVisible()
+        ):
+            return
+        if self._background_notice_shown:
+            return
+        self._background_notice_shown = True
+        message = self._t(
+            "Zapret-Zen работает в фоне, обход остаётся включённым. "
+            "Запустите приложение снова, чтобы открыть окно.",
+            "Zapret-Zen keeps running in the background with the bypass on. "
+            "Launch it again to open the window.",
+        )
+        try:
+            if shutil.which("notify-send"):
+                subprocess.Popen(
+                    ["notify-send", "-a", "Zapret-Zen", "Zapret-Zen", message],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except Exception:
+            pass
 
     def _attach_button_animations(self, widget: QWidget) -> None:
         if isinstance(widget, AnimatedNavButton):
@@ -10757,11 +11713,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     self.context.settings.update(autostart_windows=actual_autostart)
                     self._toast_notification(
                         "error",
-                        self._t("Windows autostart"),
-                        self._t(
-                            "Не удалось включить автозапуск. Проверьте права Windows или политики безопасности.",
-                            "Could not enable autostart. Check Windows permissions or security policies.",
-                        ),
+                        self._t("Autostart"),
+                        self._t(*platform_compat.autostart_error_hint()),
                     )
             if bool(payload.get("theme_changed")):
                 self._apply_theme()
@@ -12710,10 +13663,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             paths, _ = QFileDialog.getOpenFileNames(
                 self,
                 self._t("Select modification files"),
-                filter=self._t(
-                    "Совместимые файлы (*.txt *.ps1 *.bat);;Все файлы (*.*)",
-                    "Compatible files (*.txt *.ps1 *.bat);;All files (*.*)",
-                ),
+                filter=self._t(*platform_compat.mod_file_filter()),
             )
         elif selected_kind["kind"] == "github":
             repo_url = self._ask_text_value(
@@ -16229,20 +17179,55 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         dialog.exec()
 
     def _start_smart_autoselect(self) -> None:
-        if getattr(self, "_smart_autoselect_task_id", None):
+        pending = getattr(self, "_smart_autoselect_pending_proposal", None)
+        if isinstance(pending, dict) and getattr(self, "_smart_autoselect_use_api", False):
+            self._apply_smart_autoselect_via_api()
+            return
+        if getattr(self, "_smart_autoselect_task_id", None) or getattr(
+            self, "_smart_autoselect_operation_id", None
+        ):
             return
         settings = self.context.settings.get()
         start_btn = getattr(self, "_smart_autoselect_start", None)
+        status = getattr(self, "_smart_autoselect_status", None)
+        progress = getattr(self, "_smart_autoselect_progress", None)
         if isinstance(start_btn, QPushButton):
             start_btn.setEnabled(False)
-        status = getattr(self, "_smart_autoselect_status", None)
         if isinstance(status, QLabel):
             status.setText(self._t("Сканирование стратегий…", "Scanning strategies…"))
-        progress = getattr(self, "_smart_autoselect_progress", None)
         if isinstance(progress, QProgressBar):
             progress.setRange(0, 0)
         self._smart_autoselect_cancelled = False
         self._smart_autoselect_rows = []
+        self._smart_autoselect_pending_proposal = None
+        self._smart_autoselect_apply_button(False)
+        client = self._get_routing_api()
+        if client is not None:
+            supports = getattr(client, "supports", None)
+            api_ok = callable(supports) and bool(supports("autoselect.start"))
+        else:
+            api_ok = False
+        if api_ok:
+            self._smart_autoselect_use_api = True
+            self._smart_autoselect_operation_id = None
+            try:
+                task_id = client.autoselect_start(
+                    {
+                        "ipset_mode": str(settings.zapret_ipset_mode or "loaded"),
+                        "game_filter_mode": str(settings.zapret_game_filter_mode or "tcpudp"),
+                    },
+                    on_done=self._on_smart_autoselect_api_handle,
+                    on_error=self._on_smart_autoselect_api_error,
+                )
+                self._smart_autoselect_task_id = task_id
+                return
+            except Exception as error:  # noqa: BLE001
+                self._smart_autoselect_use_api = False
+                if isinstance(status, QLabel):
+                    status.setText(str(error))
+                if isinstance(start_btn, QPushButton):
+                    start_btn.setEnabled(True)
+                return
         try:
             self._smart_autoselect_task_id = self._submit_backend_task(
                 "run_smart_autoselect",
@@ -16291,26 +17276,46 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             )
 
-    def _on_smart_autoselect_dialog_closed(self, _result: int) -> None:
+    def _cancel_active_smart_autoselect(self) -> None:
         task_id = getattr(self, "_smart_autoselect_task_id", None)
-        if not task_id:
+        operation_id = getattr(self, "_smart_autoselect_operation_id", None)
+        pending = isinstance(
+            getattr(self, "_smart_autoselect_pending_proposal", None), dict
+        )
+        if not task_id and not operation_id:
+            if pending:
+                self._smart_autoselect_pending_proposal = None
+                self._smart_autoselect_finish(enable_button=True, clear_pending=True)
             return
         self._smart_autoselect_cancelled = True
-        if self.context.backend is not None:
-            self.context.backend.cancel(str(task_id))
+        client = self._get_routing_api()
+        if client is not None and operation_id:
+            try:
+                client.operation_cancel(str(operation_id))
+            except Exception:
+                pass
+        backend = getattr(getattr(self, "context", None), "backend", None)
+        if backend is not None and task_id:
+            try:
+                backend.cancel(str(task_id))
+            except Exception:
+                pass
+
+    def _on_smart_autoselect_dialog_closed(self, _result: int) -> None:
+        self._cancel_active_smart_autoselect()
 
     def _cancel_smart_autoselect(self) -> None:
-        task_id = getattr(self, "_smart_autoselect_task_id", None)
-        if not task_id:
-            return
-        self._smart_autoselect_cancelled = True
-        if self.context.backend is not None:
-            self.context.backend.cancel(str(task_id))
+        self._cancel_active_smart_autoselect()
 
     def _on_smart_autoselect_done(self, payload: dict) -> None:
         was_cancelled = bool(getattr(self, "_smart_autoselect_cancelled", False))
         self._smart_autoselect_task_id = None
         self._smart_autoselect_cancelled = False
+        self._smart_autoselect_operation_id = None
+        self._smart_autoselect_pending_proposal = None
+        apply_button = getattr(self, "_smart_autoselect_apply_button", None)
+        if callable(apply_button):
+            apply_button(False)
         progress = getattr(self, "_smart_autoselect_progress", None)
         status = getattr(self, "_smart_autoselect_status", None)
         result_label = getattr(self, "_smart_autoselect_result", None)
@@ -16358,11 +17363,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # A pending edit in the routing table would otherwise be flushed by the
         # refresh below and overwrite the freshly generated rules.
         self._flush_routing_save()
+        existing_rules = list(getattr(self.context.settings.get(), "routing_rules", []) or [])
+        merged_rules = merge_smart_rules(existing_rules, rules)
         self.context.settings.update(
             selected_zapret_general=base_id,
             zapret_ipset_mode=str(payload.get("ipset_mode", "loaded") or "loaded"),
             zapret_game_filter_mode=str(payload.get("game_mode", "tcpudp") or "tcpudp"),
-            routing_rules=list(rules),
+            routing_rules=merged_rules,
             general_autotest_done=True,
         )
         try:
@@ -16381,9 +17388,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
         uncovered = payload.get("uncovered") if isinstance(payload.get("uncovered"), list) else []
         summary = self._t(
-            f"Базовая стратегия: {base_label}. Правил маршрутизации: {len(rules)}. "
+            f"Базовая стратегия: {base_label}. Правил маршрутизации: {len(merged_rules)}. "
             f"Покрыто доменов: {payload.get('covered_count', 0)} из {payload.get('domains_count', 0)}.",
-            f"Base strategy: {base_label}. Routing rules: {len(rules)}. "
+            f"Base strategy: {base_label}. Routing rules: {len(merged_rules)}. "
             f"Domains covered: {payload.get('covered_count', 0)} of {payload.get('domains_count', 0)}.",
         )
         if uncovered:
@@ -17065,8 +18072,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "A classic DPI-based bypass method for blocked services.",
             ),
             "dns-manager": self._t(
-                "Управление DNS-серверами Windows. Позволяет выбрать DNS-провайдера для стабильного доступа к сайтам.",
-                "Manage Windows DNS servers. Select a DNS provider for stable access to websites.",
+                "Настройка DNS-серверов и выбор DNS-провайдера для стабильного доступа к сайтам.",
+                "Configure DNS servers and pick a provider for stable access to websites.",
             ),
             "tg-ws-proxy": self._t(
                 "Локальный Telegram Proxy. Позволяет подключаться к Telegram в обход блокировок, маскируясь под обычный https-трафик.",
@@ -17538,6 +18545,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return ""
 
     def _telegram_download_url(self) -> str:
+        if not platform_compat.IS_WINDOWS:
+            return platform_compat.telegram_desktop_download_url()
         machine = platform.machine().lower()
         want_arm = "arm" in machine or "aarch64" in machine
         release_page = "https://github.com/telegramdesktop/tdesktop/releases/latest"

@@ -54,8 +54,8 @@ install="$pkgname.install"
 # Тег релиза может быть как `3.0`, так и `v3.0`: pkgver всегда без `v`,
 # а `_tag` хранит точное имя тега. publish-aur обновляет обе переменные.
 _tag="${_tag:-$pkgver}"
-_zapret2ver=v1.0.8
-_tgversion=2.7.3
+_zapret2ver=v1.0.9
+_tgversion=2.8.3
 source=(
   "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz"
   "zapret2-$_zapret2ver.tar.gz::https://github.com/bol-van/zapret2/archive/refs/tags/$_zapret2ver.tar.gz"
@@ -133,6 +133,8 @@ package() {
     "$pkgdir/usr/share/icons/hicolor/256x256/apps/zapret-zen.png"
   install -Dm644 packaging/linux/org.zapretzen.policy \
     "$pkgdir/usr/share/polkit-1/actions/org.zapretzen.policy"
+  install -Dm644 packaging/linux/49-zapret-zen.rules \
+    "$pkgdir/usr/share/polkit-1/rules.d/49-zapret-zen.rules"
 
   # Source package is also an AUR installation: never self-update over it.
   install -d "$pkgdir/usr/share/zapret-zen"

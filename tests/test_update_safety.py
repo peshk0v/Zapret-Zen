@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from zapret_zen.bootstrap import _migrate_legacy_portable_data
+from zapret_zen.bootstrap import _migrate_legacy_portable_data, _migrate_linux_legacy_xdg
 from zapret_zen.services import update_auto, update_backups, update_guard, updates
 
 
@@ -99,6 +100,78 @@ class UpdateGuardTests(unittest.TestCase):
             applied = update_auto.apply_pending_staged_update(context)
         self.assertFalse(applied)
         discard.assert_called_once()
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "XDG migration is Linux-only")
+class LegacyXdgMigrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.home = Path(self._temp.name) / "home"
+        self.home.mkdir()
+        self.legacy_data = self.home / ".local" / "share" / "Zapret-Zen"
+        self.legacy_config = self.home / ".config" / "Zapret-Zen"
+        self.target = self.home / ".zapret-zen"
+        self._env = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": str(self.home),
+                "XDG_DATA_HOME": "",
+                "XDG_CONFIG_HOME": "",
+            },
+            clear=False,
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+
+    def test_copies_the_3_0_profile_without_overwriting(self) -> None:
+        (self.legacy_data / "data").mkdir(parents=True)
+        (self.legacy_data / "data" / "settings.json").write_text(
+            '{"theme":"dark"}', encoding="utf-8"
+        )
+        (self.legacy_data / "mods" / "pack").mkdir(parents=True)
+        (self.legacy_data / "mods" / "pack" / "mod.json").write_text(
+            "{}", encoding="utf-8"
+        )
+        (self.legacy_config / "configs").mkdir(parents=True)
+        (self.legacy_config / "configs" / "list-general-user.txt").write_text(
+            "example.com\n", encoding="utf-8"
+        )
+        (self.legacy_config / "themes" / "neon").mkdir(parents=True)
+        # The new profile already exists: its files must win.
+        (self.target / "data").mkdir(parents=True)
+        (self.target / "data" / "settings.json").write_text(
+            '{"theme":"light"}', encoding="utf-8"
+        )
+
+        copied = _migrate_linux_legacy_xdg(self.target)
+
+        self.assertTrue(copied)
+        self.assertEqual(
+            (self.target / "data" / "settings.json").read_text(encoding="utf-8"),
+            '{"theme":"light"}',
+        )
+        self.assertTrue((self.target / "mods" / "pack" / "mod.json").is_file())
+        self.assertTrue(
+            (self.target / "configs" / "list-general-user.txt").is_file()
+        )
+        self.assertTrue((self.target / "themes" / "neon").is_dir())
+        self.assertTrue((self.target / ".legacy_xdg_migrated").is_file())
+
+    def test_rerun_is_a_noop(self) -> None:
+        (self.legacy_data / "data").mkdir(parents=True)
+        (self.legacy_data / "data" / "settings.json").write_text(
+            "{}", encoding="utf-8"
+        )
+        self.assertTrue(_migrate_linux_legacy_xdg(self.target))
+        (self.target / "data" / "settings.json").write_text(
+            '{"theme":"x"}', encoding="utf-8"
+        )
+        self.assertFalse(_migrate_linux_legacy_xdg(self.target))
+        self.assertEqual(
+            (self.target / "data" / "settings.json").read_text(encoding="utf-8"),
+            '{"theme":"x"}',
+        )
 
 
 class LegacyDataMigrationTests(unittest.TestCase):

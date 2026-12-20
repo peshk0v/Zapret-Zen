@@ -7,6 +7,7 @@
 //! diagnostic run starts and stops the engine exactly like the Python path.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -19,6 +20,7 @@ use zen_core::jsonio::python_truthy;
 use zen_core::routing;
 use zen_core::service_rules;
 use zen_core::smart_select::{self, StrategyScan};
+use zen_core::strategy;
 use zen_platform::probe::{self, ProbeRunner};
 
 use crate::protocol::ActionError;
@@ -69,6 +71,35 @@ fn cancelled(stop: Option<StopCheck<'_>>) -> bool {
 
 fn round1(value: f64) -> f64 {
     format!("{value:.1}").parse().unwrap_or(value)
+}
+
+/// A strategy script can be scanned only when it exists, parses to an engine
+/// launch line and carries at least one argument (one profile). Broken or
+/// profileless scripts are skipped with a warning instead of being launched.
+fn strategy_is_launchable(path: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let sep = std::path::MAIN_SEPARATOR;
+    let mut variables = std::collections::HashMap::new();
+    variables.insert("%~dp0".to_string(), format!("{}{sep}", dir.display()));
+    variables.insert("%CD%".to_string(), dir.display().to_string());
+    variables.insert(
+        "%BIN%".to_string(),
+        format!("{}{sep}", dir.join("bin").display()),
+    );
+    variables.insert(
+        "%LISTS%".to_string(),
+        format!("{}{sep}", dir.join("lists").display()),
+    );
+    variables.insert(
+        "%LUA%".to_string(),
+        format!("{}{sep}", dir.join("lua").display()),
+    );
+    strategy::parse_strategy_text(&text, &variables)
+        .map(|command| !command.argv.is_empty())
+        .unwrap_or(false)
 }
 
 fn probe_one(
@@ -403,6 +434,97 @@ impl Supervisor {
         self.general_options_payload()
             .into_iter()
             .find(|option| option.get("id").and_then(Value::as_str) == Some(general_id))
+    }
+
+    /// Routing API check: probe one strategy (or the selected general) with
+    /// optional custom targets. The engine/settings snapshot is restored and
+    /// the previously running engine is restarted afterwards.
+    pub fn run_routing_check(
+        &mut self,
+        general_id: Option<&str>,
+        targets: Option<&[Value]>,
+        ipset_mode: Option<&str>,
+        game_mode: Option<&str>,
+        stop: Option<StopCheck<'_>>,
+        mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        let selected = self.settings.get().selected_zapret_general.clone();
+        let general_id = general_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| (!selected.is_empty()).then_some(selected))
+            .or_else(|| {
+                self.general_options_payload()
+                    .first()
+                    .and_then(|option| option.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let Some(option) = self.option_by_id(&general_id) else {
+            return Ok(diagnostics::general_not_found(
+                &general_id,
+                &self.youtube_ws_mode(),
+            ));
+        };
+        let settings = self.settings.get();
+        let ipset_mode = ipset_mode
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let value = settings.zapret_ipset_mode.trim().to_string();
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_else(|| "loaded".to_string());
+        let game_mode = game_mode
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let value = settings.zapret_game_filter_mode.trim().to_string();
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_else(|| "tcpudp".to_string());
+
+        let snapshot = self.diagnostic_snapshot();
+        self.set_diagnostic_override(true);
+        self.begin_youtube_ws_session(None)?;
+        let original_running =
+            self.prepare_diagnostic_runtime(&general_id, &ipset_mode, &game_mode)?;
+        let targets = targets
+            .map(<[Value]>::to_vec)
+            .unwrap_or_else(|| self.diagnostic_targets());
+        let outcome = {
+            let mut progress = |current: usize, total: usize, name: String| {
+                emit(
+                    &mut events,
+                    DiagnosticEvent::Progress {
+                        current,
+                        total,
+                        name,
+                    },
+                );
+            };
+            self.run_general_connectivity_check(&general_id, &targets, stop, Some(&mut progress))
+        };
+        let cleanup = (|| -> Result<(), ActionError> {
+            let _ = self.stop(ZAPRET);
+            self.restore_snapshot(&snapshot)?;
+            self.set_diagnostic_override(false);
+            self.end_youtube_ws_session();
+            self.restart_after_diagnostic(original_running, &snapshot)
+        })();
+        let outcome = outcome?;
+        cleanup?;
+        Ok(diagnostics::general_result(
+            &option,
+            &outcome,
+            &ipset_mode,
+            &game_mode,
+            &self.youtube_ws_mode(),
+        ))
     }
 
     /// `run_single_general_diagnostic`.
@@ -795,12 +917,20 @@ impl Supervisor {
     }
 
     /// `_smart_domain_targets`: one target per routable domain.
-    fn smart_domain_targets(targets: &[Value]) -> (Vec<Value>, Vec<String>) {
+    ///
+    /// Targets that are informational under the active YouTube WS mode (the
+    /// `YouTubeVideoRedirect` host, which probing marks informational) are not
+    /// required domains and must not end up in `uncovered`.
+    fn smart_domain_targets(targets: &[Value], ws_mode: &str) -> (Vec<Value>, Vec<String>) {
+        let ws_active = diagnostics::youtube_ws_active(ws_mode);
         let mut seen: HashSet<String> = HashSet::new();
         let mut chosen = Vec::new();
         let mut domains = Vec::new();
         for target in targets {
             if target.get("informational").is_some_and(python_truthy) {
+                continue;
+            }
+            if diagnostics::is_informational_target(target, ws_active) {
                 continue;
             }
             let host = target
@@ -917,8 +1047,21 @@ impl Supervisor {
         ipset_mode: Option<&str>,
         game_mode: Option<&str>,
         stop: Option<StopCheck<'_>>,
+        events: Option<&mut dyn FnMut(DiagnosticEvent)>,
+    ) -> Result<Value, ActionError> {
+        self.run_smart_autoselect_with_targets(ipset_mode, game_mode, None, stop, events)
+    }
+
+    /// Same as [`Self::run_smart_autoselect`] with optional custom targets.
+    pub fn run_smart_autoselect_with_targets(
+        &mut self,
+        ipset_mode: Option<&str>,
+        game_mode: Option<&str>,
+        targets: Option<&[Value]>,
+        stop: Option<StopCheck<'_>>,
         mut events: Option<&mut dyn FnMut(DiagnosticEvent)>,
     ) -> Result<Value, ActionError> {
+        self.reload_settings()?;
         let options = self.general_options_payload();
         let settings = self.settings.get();
         let ipset_mode = ipset_mode
@@ -937,8 +1080,11 @@ impl Supervisor {
                 (!value.is_empty()).then_some(value)
             })
             .unwrap_or_else(|| "tcpudp".to_string());
-        let targets = self.diagnostic_targets();
-        let (domain_targets, domains) = Self::smart_domain_targets(&targets);
+        let targets = targets
+            .map(<[Value]>::to_vec)
+            .unwrap_or_else(|| self.diagnostic_targets());
+        let ws_mode = self.youtube_ws_mode();
+        let (domain_targets, domains) = Self::smart_domain_targets(&targets, &ws_mode);
         if options.is_empty() {
             return Ok(json!({
                 "status": "error",
@@ -996,6 +1142,35 @@ impl Supervisor {
                     name: name.clone(),
                 },
             );
+            let launchable = option
+                .get("path")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+                .is_some_and(|path| strategy_is_launchable(&path));
+            if !launchable {
+                let error = "strategy script is missing, unparsable or has no profile";
+                let scan = StrategyScan {
+                    strategy_id: general_id.clone(),
+                    order: index as i64 - 1,
+                    covered: Vec::new(),
+                    latencies: serde_json::Map::new(),
+                    status: "error".into(),
+                    error: error.into(),
+                };
+                let row = json!({
+                    "id": general_id,
+                    "name": name,
+                    "bundle": option.get("bundle").map(zen_core::jsonio::python_str).unwrap_or_default(),
+                    "status": "error",
+                    "error": error,
+                    "covered": [],
+                    "latency_ms": {},
+                });
+                scans.push(scan);
+                matrix.push(row.clone());
+                emit(&mut events, DiagnosticEvent::ScanResult(row));
+                continue;
+            }
             let outcome = {
                 match self.run_batch_connectivity_check(
                     &general_id,
@@ -1255,6 +1430,44 @@ mod tests {
     }
 
     #[test]
+    fn smart_autoselect_ignores_youtube_redirect_when_ws_is_active() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("smart-ws");
+        let targets_path = supervisor
+            .paths
+            .base_zapret_runtime()
+            .join("utils")
+            .join("targets.txt");
+        std::fs::write(
+            targets_path,
+            "R = \"https://redirector.googlevideo.com/generate_204\"\nA = \"https://a.example/\"\n",
+        )
+        .unwrap();
+        supervisor
+            .settings
+            .update(|settings| settings.youtube_ws_mode = "ws-disorder".into())
+            .unwrap();
+        let reply = Registry::new().dispatch(
+            &mut supervisor,
+            &request("run_smart_autoselect", json!({})),
+            &mut |_| {},
+        );
+        assert!(reply.ok, "{reply:?}");
+        let payload = reply.payload.unwrap();
+        let domains = payload["domains"].as_array().unwrap();
+        assert!(domains.contains(&json!("a.example")));
+        assert!(
+            !domains.contains(&json!("redirector.googlevideo.com")),
+            "$domains should not require the informational redirect target: {payload}"
+        );
+        assert!(
+            !payload["uncovered"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("redirector.googlevideo.com"))
+        );
+    }
+
+    #[test]
     fn smart_autoselect_builds_a_route_plan() {
         let (mut supervisor, _fake) = diagnostic_supervisor("smart");
         let id = general_id(&supervisor);
@@ -1290,5 +1503,39 @@ mod tests {
             .collect();
         assert_eq!(progress.len(), 1);
         assert_eq!(progress[0]["name"], payload["matrix"][0]["name"]);
+    }
+
+    #[test]
+    fn smart_autoselect_skips_broken_and_profileless_scripts() {
+        let (mut supervisor, _fake) = diagnostic_supervisor("smart-broken");
+        let good_id = general_id(&supervisor);
+        let runtime = supervisor.paths.base_zapret_runtime();
+        std::fs::write(runtime.join("broken.bat"), "@echo off\necho hello\n").unwrap();
+        std::fs::write(runtime.join("empty.bat"), "\"%BIN%winws2.exe\"\n").unwrap();
+        let reply = Registry::new().dispatch(
+            &mut supervisor,
+            &request("run_smart_autoselect", json!({})),
+            &mut |_| {},
+        );
+        assert!(reply.ok, "{reply:?}");
+        let payload = reply.payload.unwrap();
+        // The scan continued past both bad scripts and still picked the good one.
+        assert_eq!(payload["status"], "ok");
+        assert_eq!(payload["base_strategy_id"], json!(good_id));
+        let matrix = payload["matrix"].as_array().unwrap();
+        assert_eq!(matrix.len(), 3);
+        for name in ["broken.bat", "empty.bat"] {
+            let row = matrix
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap_or_else(|| panic!("missing row for {name}"));
+            assert_eq!(row["status"], "error");
+            assert!(
+                row["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("missing, unparsable or has no profile")
+            );
+        }
     }
 }

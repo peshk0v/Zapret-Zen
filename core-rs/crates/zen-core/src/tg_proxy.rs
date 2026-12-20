@@ -4,7 +4,7 @@
 //! the result into a [`zen_platform::SpawnSpec`] and polls readiness with
 //! `zen_platform::net::is_port_listening`; this module never touches the host.
 //!
-//! The argv shape mirrors the Rust `tg-ws-proxy-rs` v2.7.3 binary. The Python
+//! The argv shape mirrors the Rust `tg-ws-proxy-rs` v2.8.3 binary. The Python
 //! fallback in `src/zapret_zen/services/components.py` (`_start_tg_ws_proxy`,
 //! `_parse_tg_dc_ip_settings`, `tg_proxy_connect_links`) is the reference for
 //! secret normalization, DC-IP parsing and the `dd` link prefix.

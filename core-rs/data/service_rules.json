@@ -74,6 +74,22 @@
         [
           "Discord Gateway",
           "https://gateway.discord.gg"
+        ],
+        [
+          "Discord CDN",
+          "https://cdn.discordapp.com"
+        ],
+        [
+          "Discord Media",
+          "https://media.discordapp.net"
+        ],
+        [
+          "Discord Images",
+          "https://images-ext-1.discordapp.net"
+        ],
+        [
+          "Discord Updates",
+          "https://updates.discord.com"
         ]
       ]
     },
@@ -112,6 +128,14 @@
         [
           "YouTube 204",
           "https://www.youtube.com/generate_204"
+        ],
+        [
+          "YouTube Video CDN",
+          "https://redirector.googlevideo.com/generate_204"
+        ],
+        [
+          "YouTube Thumbnails",
+          "https://i.ytimg.com/generate_204"
         ]
       ]
     },

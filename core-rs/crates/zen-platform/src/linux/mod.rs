@@ -10,6 +10,7 @@ pub mod firewall;
 pub mod install;
 pub mod iptables;
 pub mod nftables;
+pub mod privileged;
 pub mod privileges;
 pub mod process;
 pub mod service;
@@ -175,8 +176,21 @@ impl HostsFile for LinuxSystem {
     }
 
     fn write_hosts(&self, content: &str) -> Result<()> {
-        std::fs::write(self.hosts_path(), content)?;
-        Ok(())
+        write_hosts_at(&self.hosts_path(), content, privileged::write_hosts)
+    }
+}
+
+fn write_hosts_at(
+    path: &Path,
+    content: &str,
+    fallback: impl FnOnce(&str) -> std::result::Result<(), String>,
+) -> Result<()> {
+    match std::fs::write(path, content) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            fallback(content).map_err(PlatformError::Other)
+        }
+        Err(error) => Err(PlatformError::Io(error)),
     }
 }
 
@@ -242,5 +256,60 @@ mod tests {
     fn hosts_file_is_the_system_one() {
         let system = LinuxSystem::new();
         assert_eq!(system.hosts_path(), PathBuf::from("/etc/hosts"));
+    }
+
+    #[test]
+    fn write_hosts_uses_direct_path_when_writable() {
+        let root = std::env::temp_dir().join(format!("zen-hosts-direct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("hosts");
+        write_hosts_at(&path, "127.0.0.1 localhost\n", |_| {
+            panic!("fallback must not be used for a writable path")
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "127.0.0.1 localhost\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_hosts_does_not_fall_back_on_non_permission_error() {
+        let root = std::env::temp_dir().join(format!("zen-hosts-not-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let error = write_hosts_at(&root, "x", |_| {
+            panic!("fallback must only handle permission errors")
+        })
+        .unwrap_err();
+        assert!(matches!(error, PlatformError::Io(_)), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_hosts_falls_back_on_permission_denied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if privileges::current().is_root() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("zen-hosts-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("hosts");
+        std::fs::write(&path, "old\n").unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o444);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        let mut seen = String::new();
+        write_hosts_at(&path, "1.2.3.4 example.com\n", |content| {
+            seen.push_str(content);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, "1.2.3.4 example.com\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -14,8 +14,7 @@
 //!
 //! The two OS-dependent migrations stay out of the core: when `language` or
 //! `theme` are missing the file is left untouched here and the Python UI decides
-//! the value (UI language and Windows app theme). See
-//! `docs/rust-core-migration.md`, section 5.
+//! the value (UI language and Windows app theme).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{CoreError, Result};
+use crate::routing::model::RoutingSettings;
 
 pub const YOUTUBE_WS_MODES: [&str; 4] = ["disabled", "ws-fake", "ws-disorder", "ws-disorder2"];
 pub const DEFAULT_YOUTUBE_WS_MODE: &str = "ws-disorder";
@@ -123,6 +123,15 @@ pub struct AppSettings {
     /// (`zapret_zen.domain.routing`), the core only has to keep the key in
     /// `known_keys()` so loading and saving never drops it.
     pub routing_rules: Vec<Value>,
+    /// Monotonic revision of the routing configuration. Bumped whenever
+    /// `routing_rules` change so stale writers can detect a conflict.
+    pub routing_revision: u64,
+    /// Canonical typed routing configuration (null until the API writes it;
+    /// legacy `routing_rules` remains the UI-compatible projection).
+    pub routing_config: Value,
+    /// Centralised routing behaviour settings (auto-apply, schedule, policy,
+    /// history retention).
+    pub routing_settings: RoutingSettings,
 }
 
 impl Default for AppSettings {
@@ -183,6 +192,9 @@ impl Default for AppSettings {
             discord_rpc_enabled: true,
             window_geometry: String::new(),
             routing_rules: Vec::new(),
+            routing_revision: 0,
+            routing_config: Value::Null,
+            routing_settings: RoutingSettings::default(),
         }
     }
 }
@@ -923,7 +935,12 @@ impl SettingsStore {
         Ok(())
     }
 
+    /// Merge a change into the on-disk settings.
+    ///
+    /// The file is reloaded first so another writer (the Python UI via PyO3)
+    /// cannot be overwritten with a stale in-memory copy.
     pub fn update<F: FnOnce(&mut AppSettings)>(&mut self, change: F) -> Result<&AppSettings> {
+        self.reload()?;
         change(&mut self.settings);
         self.settings.normalize();
         self.values = self.settings.to_values().unwrap_or_default();

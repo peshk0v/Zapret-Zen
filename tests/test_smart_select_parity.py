@@ -235,7 +235,7 @@ class SmartSelectParityTests(unittest.TestCase):
     def test_random_matrices(self) -> None:
         source = random.Random(20261208)
         statuses = ["ok", "ok", "ok", "error", "cancelled"]
-        for case in range(120):
+        for case in range(300):
             strategies = source.randint(0, 6)
             scans = []
             for index in range(strategies):

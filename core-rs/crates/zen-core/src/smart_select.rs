@@ -978,4 +978,35 @@ mod tests {
             json!(["c.example", "d.example"])
         );
     }
+
+    #[test]
+    fn large_matrix_selection_is_repeatable() {
+        let domains: Vec<String> = (0..512).map(|i| format!("d{i}.example")).collect();
+        let scans: Vec<StrategyScan> = (0..64)
+            .map(|s| {
+                let covered: Vec<String> = (0..64)
+                    .map(|j| domains[(s * 7 + j) % domains.len()].clone())
+                    .collect();
+                let latencies = covered
+                    .iter()
+                    .enumerate()
+                    .map(|(j, domain)| (domain.clone(), json!(10.0 + j as f64)))
+                    .collect();
+                StrategyScan {
+                    strategy_id: format!("s{s}"),
+                    order: s as i64,
+                    covered,
+                    latencies,
+                    status: "ok".into(),
+                    error: String::new(),
+                }
+            })
+            .collect();
+        let first = select_smart(&scans, &domains, false);
+        let second = select_smart(&scans, &domains, false);
+        assert_eq!(first, second);
+        assert_eq!(first.status, "ok");
+        assert!(!first.base_covered.is_empty());
+        assert!(first.covered_count() <= domains.len());
+    }
 }

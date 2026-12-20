@@ -107,6 +107,8 @@ impl ProcessControl for ProcessManager {
                     .open(path)?;
                 let stderr = file.try_clone()?;
                 command
+                    // Daemon components must never inherit the sidecar's stdin.
+                    .stdin(Stdio::null())
                     .stdout(Stdio::from(file))
                     .stderr(Stdio::from(stderr));
             }

@@ -12,6 +12,17 @@ use serde_json::{Value, json};
 
 use crate::jsonio::python_str;
 
+pub mod catalog;
+pub mod catalog_update;
+pub mod history;
+pub mod legacy;
+pub mod model;
+pub mod policy;
+pub mod proposal;
+pub mod resolve;
+
+pub use model::*;
+
 pub const DEFAULT_RULE_PREFIX: &str = "route";
 
 pub const CAPTURE_PREFIXES: [&str; 4] = [
@@ -95,7 +106,7 @@ pub struct RoutingIssue {
 }
 
 impl RoutingIssue {
-    fn error(rule_id: &str, code: &str, message: String) -> Self {
+    pub(crate) fn error(rule_id: &str, code: &str, message: String) -> Self {
         Self {
             rule_id: rule_id.to_string(),
             code: code.to_string(),
@@ -105,7 +116,7 @@ impl RoutingIssue {
         }
     }
 
-    fn warning(rule_id: &str, code: &str, message: String) -> Self {
+    pub(crate) fn warning(rule_id: &str, code: &str, message: String) -> Self {
         Self {
             rule_id: rule_id.to_string(),
             code: code.to_string(),
@@ -115,7 +126,7 @@ impl RoutingIssue {
         }
     }
 
-    fn with_index(mut self, index: usize) -> Self {
+    pub(crate) fn with_index(mut self, index: usize) -> Self {
         self.index = index as i64;
         self
     }
@@ -404,7 +415,7 @@ fn profile_has_filter(profile: &[String]) -> bool {
     })
 }
 
-fn profile_matches_sections(profile: &[String], sections: &[String]) -> bool {
+pub(crate) fn profile_matches_sections(profile: &[String], sections: &[String]) -> bool {
     if sections.is_empty() {
         return true;
     }
@@ -419,7 +430,7 @@ fn profile_matches_sections(profile: &[String], sections: &[String]) -> bool {
     !profile_filter_ids(profile).is_disjoint(&wanted)
 }
 
-fn valid_host(host: &str) -> bool {
+pub(crate) fn valid_host(host: &str) -> bool {
     let bytes = host.as_bytes();
     if bytes.is_empty() {
         return false;
@@ -435,7 +446,7 @@ fn valid_host(host: &str) -> bool {
     })
 }
 
-fn valid_hosts(rule: &RoutingRule) -> (Vec<String>, Vec<String>) {
+pub(crate) fn valid_hosts(rule: &RoutingRule) -> (Vec<String>, Vec<String>) {
     let mut valid = Vec::new();
     let mut invalid = Vec::new();
     for host in &rule.hostlist {
@@ -448,7 +459,7 @@ fn valid_hosts(rule: &RoutingRule) -> (Vec<String>, Vec<String>) {
     (valid, invalid)
 }
 
-fn strategy_profiles(argv: &[String]) -> Vec<Vec<String>> {
+pub(crate) fn strategy_profiles(argv: &[String]) -> Vec<Vec<String>> {
     let (_, tail) = split_layout(argv);
     profiles(&tail)
 }
@@ -520,20 +531,6 @@ pub fn validate_rules(
             );
             continue;
         }
-        for host in &valid {
-            if let Some(owner) = seen_hosts.get(host) {
-                issues.push(
-                    RoutingIssue::warning(
-                        &rule.id,
-                        "duplicate-domain",
-                        format!("{host} is already routed by {owner:?} and is ignored here"),
-                    )
-                    .with_index(index),
-                );
-            } else {
-                seen_hosts.insert(host.clone(), rule.id.clone());
-            }
-        }
         if rule.strategy_id.is_empty() {
             issues.push(
                 RoutingIssue::error(
@@ -585,6 +582,21 @@ pub fn validate_rules(
                 )
                 .with_index(index),
             );
+            continue;
+        }
+        for host in &valid {
+            if let Some(owner) = seen_hosts.get(host) {
+                issues.push(
+                    RoutingIssue::warning(
+                        &rule.id,
+                        "duplicate-domain",
+                        format!("{host} is already routed by {owner:?} and is ignored here"),
+                    )
+                    .with_index(index),
+                );
+            } else {
+                seen_hosts.insert(host.clone(), rule.id.clone());
+            }
         }
     }
     issues
@@ -1064,6 +1076,37 @@ mod tests {
             1
         );
         assert!(result.argv.contains(&"--qnum=200".to_string()));
+    }
+
+    #[test]
+    fn rejected_rule_does_not_claim_domains_or_emit_duplicate_warnings() {
+        let rules = json!([
+            {"id": "broken", "hostlist": ["a.example"], "strategy_id": "missing"},
+            {"id": "valid", "hostlist": ["a.example"], "strategy_id": "s"},
+        ]);
+        let strategies = strategy_map(&[("s", &["--filter-tcp=443", "--name=r"])]);
+        let result = compose_with_report(&base(), &rules, &strategies);
+        assert_eq!(result.applied, vec!["valid"]);
+        assert!(
+            result
+                .skipped
+                .iter()
+                .any(|issue| issue.rule_id == "broken" && issue.code == "unknown-strategy")
+        );
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|issue| issue.rule_id == "valid" && issue.code == "duplicate-domain"),
+            "a rejected rule must not shadow a later valid rule: {:?}",
+            result.warnings
+        );
+        assert!(
+            result
+                .argv
+                .iter()
+                .any(|argument| argument == "--hostlist-domains=a.example")
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from zapret_zen.domain.routing import RoutingRule  # noqa: E402
+from zapret_zen.domain.routing import RoutingRule, merge_smart_rules  # noqa: E402
 from zapret_zen.services.smart_autoselect import (  # noqa: E402
     SmartRoute,
     SmartSelection,
@@ -457,6 +457,72 @@ class RoutingRulesTests(unittest.TestCase):
         self.assertEqual(empty.covered_count, 0)
         self.assertEqual(empty.all_domains_count, 1)
         self.assertEqual(empty.to_routing_rules(), [])
+
+
+class MergeSmartRulesTests(unittest.TestCase):
+    def test_repeated_runs_keep_stable_smart_ids_and_preserve_manual_rules(self) -> None:
+        existing = [
+            {
+                "id": "manual",
+                "enabled": True,
+                "hostlist": ["manual.example"],
+                "strategy_id": "manual-strategy",
+                "sections": [],
+            },
+            {
+                "id": "smart-5",
+                "enabled": True,
+                "hostlist": ["a.example"],
+                "strategy_id": "first",
+                "sections": [],
+            },
+        ]
+        generated = [
+            {
+                "id": "smart-1",
+                "enabled": True,
+                "hostlist": ["a.example", "manual.example"],
+                "strategy_id": "first",
+                "sections": [],
+            },
+            {
+                "id": "smart-2",
+                "enabled": True,
+                "hostlist": ["b.example"],
+                "strategy_id": "second",
+                "sections": [],
+            },
+        ]
+        merged = merge_smart_rules(existing, generated)
+        self.assertEqual([rule["id"] for rule in merged], ["manual", "smart-5", "smart-2"])
+        self.assertEqual(merged[1]["hostlist"], ["a.example"])
+        self.assertEqual(merged[2]["strategy_id"], "second")
+
+        again = merge_smart_rules(merged, generated)
+        self.assertEqual(again, merged)
+
+    def test_generated_id_colliding_with_manual_rule_is_renumbered(self) -> None:
+        existing = [
+            {
+                "id": "custom",
+                "enabled": True,
+                "hostlist": ["manual.example"],
+                "strategy_id": "manual-strategy",
+                "sections": [],
+            }
+        ]
+        generated = [
+            {
+                "id": "custom",
+                "enabled": True,
+                "hostlist": ["a.example"],
+                "strategy_id": "first",
+                "sections": [],
+            }
+        ]
+        merged = merge_smart_rules(existing, generated)
+        self.assertEqual([rule["id"] for rule in merged], ["custom", "smart-1"])
+        self.assertEqual(merged[1]["strategy_id"], "first")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -272,6 +273,45 @@ class LocateBinaryTests(unittest.TestCase):
             self.assertFalse(is_portable_install(root))
             portable.write_text("1", encoding="utf-8")
             self.assertTrue(is_portable_install(root))
+
+
+class SidecarWindowFlagTests(unittest.TestCase):
+    def test_no_window_flags_are_empty_off_windows(self) -> None:
+        from zapret_zen.services import rust_sidecar
+
+        with mock.patch.object(rust_sidecar.os, "name", "posix"):
+            self.assertEqual(rust_sidecar._no_window_flags(), {})
+
+    def test_no_window_flags_hide_the_console_on_windows(self) -> None:
+        from zapret_zen.services import rust_sidecar
+
+        with mock.patch.object(rust_sidecar.os, "name", "nt"):
+            flags = rust_sidecar._no_window_flags()
+        self.assertIn("creationflags", flags)
+        self.assertEqual(flags["creationflags"], 0x0800_0000)
+
+
+class SidecarExitCodeTests(unittest.TestCase):
+    def test_eof_reports_the_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "fake_sidecar.py"
+            _fake_script(script)
+            transport = _make_transport(script)
+            try:
+                task_id = transport.submit("crash", {})
+                reply = None
+                for _ in range(300):
+                    for item in transport.poll():
+                        if item.get("id") == task_id:
+                            reply = item
+                    if reply is not None:
+                        break
+                    time.sleep(0.01)
+                self.assertIsNotNone(reply)
+                self.assertFalse(reply.get("ok"))
+                self.assertIn("exit code", str(reply.get("error", "")))
+            finally:
+                transport.shutdown()
 
 
 class SidecarStderrTests(unittest.TestCase):

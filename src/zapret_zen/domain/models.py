@@ -14,6 +14,29 @@ class ThemeDefinition:
     stylesheet: str
 
 
+def _default_routing_settings() -> dict[str, Any]:
+    return {
+        "auto_apply": False,
+        "schedule": {
+            "run_on_startup": True,
+            "periodic_enabled": True,
+            "interval_minutes": 60,
+        },
+        "policy": {
+            "coverage_margin": 0.05,
+            "latency_margin_ms": 50.0,
+            "required_stable_observations": 2,
+            "failure_threshold": 3,
+            "min_switch_interval_secs": 1800,
+            "settle_window_secs": 300,
+        },
+        "history": {
+            "max_age_days": 30,
+            "max_entries": 1000,
+        },
+    }
+
+
 @dataclass
 class AppSettings:
     theme: str = "light"
@@ -79,6 +102,13 @@ class AppSettings:
     # of use. An empty list (the default) means "no routing", so old settings
     # files need no migration.
     routing_rules: list[dict[str, Any]] = field(default_factory=list)
+    # Монотонная ревизия конфигурации маршрутизации: увеличивается при
+    # изменении routing_rules, чтобы обнаруживать устаревшие записи.
+    routing_revision: int = 0
+    # Каноническая типизированная конфигурация маршрутизации (API v1).
+    routing_config: Any = None
+    # Централизованные настройки поведения маршрутизации.
+    routing_settings: dict[str, Any] = field(default_factory=_default_routing_settings)
 
 
 @dataclass(slots=True)

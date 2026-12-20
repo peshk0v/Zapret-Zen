@@ -120,6 +120,7 @@ pub struct Supervisor {
     probe_runner: Arc<dyn ProbeRunner>,
     probe_tools: Option<ProbeTools>,
     ws_session_mode: Option<String>,
+    last_routing_report: Value,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     privileged_pid: Option<u32>,
 }
@@ -199,8 +200,21 @@ impl Supervisor {
             probe_runner: Arc::new(SystemRunner),
             probe_tools: None,
             ws_session_mode: None,
+            last_routing_report: json!({
+                "applied": [],
+                "skipped": [],
+                "warnings": [],
+            }),
             privileged_pid: None,
         })
+    }
+
+    /// Re-read `settings.json` so changes made by another writer (the Python
+    /// UI through PyO3) are seen before the supervisor acts on them.
+    pub(crate) fn reload_settings(&mut self) -> Result<(), ActionError> {
+        self.settings
+            .reload()
+            .map_err(|error| ActionError::new(error.to_string()))
     }
 
     pub fn components(&self) -> Vec<ComponentDefinition> {
@@ -286,6 +300,7 @@ impl Supervisor {
             "components": self.components(),
             "states": self.states(),
             "settings": settings.ui_snapshot(),
+            "routing_report": self.last_routing_report,
             "core": {
                 "version": zen_core::CORE_VERSION,
                 "protocol": crate::PROTOCOL_VERSION,
@@ -301,6 +316,7 @@ impl Supervisor {
     /// The DNS manager is still a Python/Windows component; a DNS change while
     /// it runs is refused explicitly instead of leaving it stale.
     pub fn apply_settings(&mut self, payload: &Value) -> Result<Value, ActionError> {
+        self.reload_settings()?;
         let client_revision = payload
             .get("client_revision")
             .and_then(|value| {
@@ -320,18 +336,29 @@ impl Supervisor {
         }
         let mut next = AppSettings::from_values(&values);
         next.normalize();
+        if before.routing_rules != next.routing_rules
+            && !payload
+                .as_object()
+                .is_some_and(|object| object.contains_key("routing_revision"))
+        {
+            next.routing_revision = before.routing_revision.saturating_add(1);
+        }
         let zapret_changed = (
             &before.zapret_ipset_mode,
             &before.zapret_game_filter_mode,
             &before.zapret_udp_exclude_ports,
             &before.selected_zapret_general,
             &before.youtube_ws_mode,
+            &before.routing_rules,
+            &before.selected_service_ids,
         ) != (
             &next.zapret_ipset_mode,
             &next.zapret_game_filter_mode,
             &next.zapret_udp_exclude_ports,
             &next.selected_zapret_general,
             &next.youtube_ws_mode,
+            &next.routing_rules,
+            &next.selected_service_ids,
         );
         let tg_changed = (
             &before.tg_proxy_host,
@@ -411,6 +438,7 @@ impl Supervisor {
     /// Rebuild the visible runtime without launching the engine
     /// (`_finish_zapret_reconfiguration` with `restart=false`).
     pub fn rebuild_runtime(&mut self) -> Result<(), ActionError> {
+        self.reload_settings()?;
         let capabilities = self.platform.capabilities();
         let runtime_pack = capabilities.runtime_pack;
         let Some(option) = self.resolve_selected_general() else {
@@ -435,10 +463,12 @@ impl Supervisor {
         )
         .map_err(|error| ActionError::new(error.to_string()))?;
         let active_root = plan.active_root;
+        let hosts_entries = plan.hosts_entries;
         self.platform.prepare_runtime_directory(&active_root)?;
         self.prepare_runtime_switches(&active_root)?;
         self.ensure_zapret_user_lists(&active_root.join("lists"))?;
         self.materialize_visible_runtime(&active_root)?;
+        let _ = self.apply_system_hosts_entries(&hosts_entries);
         self.current_zapret_runtime = Some(active_root);
         Ok(())
     }
@@ -1304,6 +1334,33 @@ impl Supervisor {
             .iter()
             .filter_map(|item| item.get("id").map(python_str))
             .collect();
+        // Profiles moved from the 3.0 XDG layout (`~/.local/share/Zapret-Zen`,
+        // `%APPDATA%` on portable installs) to `~/.zapret-zen`/AppData. The
+        // absolute `path` stored by 3.0 then points at a directory that may be
+        // gone. Match the entry by id against the current mods directory and
+        // persist the repaired path, so an upgrade does not lose installed
+        // modifications.
+        let mut repaired = false;
+        for item in items.iter_mut() {
+            let id = item.get("id").map(python_str).unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let current = item.get("path").map(python_str).unwrap_or_default();
+            let current_path = Path::new(&current);
+            let candidate = self.paths.mods_dir.join(&id);
+            let inside_profile =
+                !current.is_empty() && current_path.starts_with(&self.paths.mods_dir);
+            if candidate.is_dir() && (!current_path.is_dir() || !inside_profile) {
+                if let Some(object) = item.as_object_mut() {
+                    object.insert(
+                        "path".to_string(),
+                        Value::String(candidate.to_string_lossy().into_owned()),
+                    );
+                    repaired = true;
+                }
+            }
+        }
         let mut discovered = false;
         if let Ok(entries) = std::fs::read_dir(&self.paths.mods_dir) {
             let mut names: Vec<String> = entries
@@ -1390,7 +1447,7 @@ impl Supervisor {
                 discovered = true;
             }
         }
-        if discovered {
+        if discovered || repaired {
             installed = serde_json::Value::Array(items.clone());
             let text = serde_json::to_string_pretty(&installed).unwrap_or_default() + "\n";
             let _ = std::fs::write(&path, text);
@@ -1495,6 +1552,22 @@ impl Supervisor {
             }
         }
         entries
+    }
+
+    /// `ZapretRuntimeBuilder.apply_system_hosts`: replace the managed block in
+    /// the system hosts file with the collected mod/service entries.
+    fn apply_system_hosts_entries(&self, entries: &[String]) -> Result<(), ActionError> {
+        let current = self.platform.read_hosts().unwrap_or_default();
+        if entries.is_empty() && !current.contains(zen_core::hosts::MARKER_START) {
+            return Ok(());
+        }
+        let updated = zen_core::hosts::apply_managed_block(&current, entries);
+        if updated == current {
+            return Ok(());
+        }
+        self.platform
+            .write_hosts(&updated)
+            .map_err(|error| ActionError::new(format!("cannot write system hosts: {error}")))
     }
 
     /// `ProcessManager.list_zapret_generals`: the payload consumed by the UI.
@@ -2289,6 +2362,9 @@ impl Supervisor {
         // Always restart: the Python path does the same to avoid conflicts with
         // processes started outside the app.
         self.stop(component_id)?;
+        if let Err(error) = self.settings.reload() {
+            return Ok(self.fail_zapret_start(component_id, None, error.to_string()));
+        }
 
         let capabilities = self.platform.capabilities();
         let runtime_pack = capabilities.runtime_pack;
@@ -2345,6 +2421,7 @@ impl Supervisor {
             }
         };
         let active_root = plan.active_root;
+        let hosts_entries = plan.hosts_entries;
         self.current_zapret_runtime = Some(active_root.clone());
 
         if let Err(error) = self.platform.prepare_runtime_directory(&active_root) {
@@ -2359,6 +2436,7 @@ impl Supervisor {
         if let Err(error) = self.materialize_visible_runtime(&active_root) {
             return Ok(self.fail_zapret_start(component_id, Some(&active_root), error.to_string()));
         }
+        let _ = self.apply_system_hosts_entries(&hosts_entries);
 
         let bin_dir = active_root.join("bin");
         let lists_dir = active_root.join("lists");
@@ -2402,7 +2480,12 @@ impl Supervisor {
         }
 
         let settings_json = serde_json::to_string(self.settings.values())?;
-        let settings = self.settings.get();
+        let settings = self.settings.get().clone();
+        let (adapter_indexes, remote_ips) = if dialect == Dialect::Windows {
+            self.platform.vpn_priority_context().unwrap_or_default()
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let options = CommandOptions {
             script_path: Some(active_script),
             script_dir: Some(active_root.clone()),
@@ -2411,6 +2494,9 @@ impl Supervisor {
             lua_dir: Some(active_root.join("lua")),
             youtube_ws_mode: Some(self.youtube_ws_mode()),
             game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
+            adapter_indexes,
+            remote_ips,
+            diagnostic_runtime_override: self.diagnostic_override,
             ..CommandOptions::default()
         };
         let mut command_plan =
@@ -2433,7 +2519,7 @@ impl Supervisor {
                 &active_root,
                 options.lists_dir.as_deref(),
                 &active_root.join("lua"),
-                settings,
+                &settings,
             ) {
                 return Ok(self.fail_zapret_start(
                     component_id,
@@ -2508,6 +2594,29 @@ impl Supervisor {
                 command_plan.executable.clone()
             }
         };
+        let engine_args = match zen_core::engine_args::maybe_launch_via_file(
+            &active_root,
+            &program,
+            &command_plan.argv,
+        ) {
+            Ok(args) => args,
+            Err(error) => {
+                return Ok(self.fail_zapret_start(
+                    component_id,
+                    Some(&active_root),
+                    error.to_string(),
+                ));
+            }
+        };
+        let launch_argv = engine_args
+            .as_ref()
+            .map(|(launch, _)| {
+                launch
+                    .get(1..)
+                    .map(|rest| rest.to_vec())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_else(|| command_plan.argv.clone());
         let use_privileged = dialect == Dialect::Linux && !self.platform.is_elevated();
         let engine_pid: u32;
         #[cfg_attr(not(target_os = "linux"), allow(unused_assignments))]
@@ -2516,7 +2625,7 @@ impl Supervisor {
             #[cfg(target_os = "linux")]
             {
                 let mut argv = vec![program.to_string_lossy().into_owned()];
-                argv.extend(command_plan.argv.clone());
+                argv.extend(launch_argv.clone());
                 let capture = &command_plan.capture;
                 let tcp = ports::format_port_ranges(
                     &capture
@@ -2582,7 +2691,7 @@ impl Supervisor {
             }
             let spec = SpawnSpec {
                 program,
-                args: command_plan.argv.clone(),
+                args: launch_argv,
                 cwd: Some(bin_dir.clone()),
                 env,
                 stdout_log: Some(log_path.clone()),
@@ -2658,11 +2767,11 @@ impl Supervisor {
         Ok(state)
     }
 
-    /// Compose the stored `routing_rules` into the base command and merge every
-    /// route's capture plan (Python `_apply_routing_rules` + `_routing_strategies`).
+    /// Compose the stored `routing_rules` into the base command and merge the
+    /// capture plan of every applied route (Python `_apply_routing_rules`).
     #[allow(clippy::too_many_arguments)]
     fn compose_routing(
-        &self,
+        &mut self,
         command_plan: &mut command::CommandPlan,
         dialect: Dialect,
         settings_json: &str,
@@ -2673,11 +2782,13 @@ impl Supervisor {
         settings: &AppSettings,
     ) -> Result<(), ActionError> {
         let rules = settings.routing_rules.clone();
-        if rules.is_empty() {
-            return Ok(());
-        }
         let normalized = routing::normalize_rules(&serde_json::Value::Array(rules.clone()));
-        if normalized.is_empty() {
+        if rules.is_empty() || normalized.is_empty() {
+            self.last_routing_report = json!({
+                "applied": [],
+                "skipped": [],
+                "warnings": [],
+            });
             return Ok(());
         }
         let options_by_id: HashMap<String, PathBuf> = self
@@ -2686,7 +2797,7 @@ impl Supervisor {
             .map(|option| (option.id, option.path))
             .collect();
         let mut strategies: HashMap<String, Vec<String>> = HashMap::new();
-        let mut route_plans: Vec<command::CommandPlan> = Vec::new();
+        let mut route_plans: Vec<(String, command::CommandPlan)> = Vec::new();
         for rule in &normalized {
             if !rule.enabled || rule.strategy_id.is_empty() {
                 continue;
@@ -2694,14 +2805,23 @@ impl Supervisor {
             if strategies.contains_key(&rule.strategy_id) {
                 continue;
             }
-            let Some(script) = options_by_id.get(&rule.strategy_id) else {
+            let Some(original_script) = options_by_id.get(&rule.strategy_id) else {
                 continue;
             };
-            if !script.is_file() {
+            if !original_script.is_file() {
                 continue;
             }
+            // Compile from the active runtime so `%~dp0`, lists and Lua point
+            // at the files that were actually materialized (with services and
+            // user overrides applied), not at the source bundle.
+            let script = original_script
+                .file_name()
+                .map(|name| active_root.join(name))
+                .filter(|candidate| candidate.is_file())
+                .unwrap_or_else(|| original_script.clone());
             let route_options = CommandOptions {
-                script_path: Some(script.clone()),
+                script_path: Some(script),
+                script_dir: Some(active_root.to_path_buf()),
                 bin_dir: Some(bin_dir.to_path_buf()),
                 lists_dir: lists_dir.map(Path::to_path_buf),
                 lua_dir: Some(lua_dir.to_path_buf()),
@@ -2711,14 +2831,14 @@ impl Supervisor {
                 game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
                 ..CommandOptions::default()
             };
-            let name = script
+            let name = original_script
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
             match command::compile(&self.paths, settings_json, name, dialect, &route_options) {
                 Ok(plan) => {
                     strategies.insert(rule.strategy_id.clone(), plan.argv.clone());
-                    route_plans.push(plan);
+                    route_plans.push((rule.strategy_id.clone(), plan));
                 }
                 Err(error) => {
                     self.log_routing(&format!(
@@ -2728,26 +2848,37 @@ impl Supervisor {
                 }
             }
         }
-        if strategies.is_empty() {
-            return Ok(());
-        }
-        let base_argv = command_plan.argv.clone();
-        let composed =
-            routing::compose_with_report(&base_argv, &serde_json::Value::Array(rules), &strategies);
+        let composed = routing::compose_with_report(
+            &command_plan.argv.clone(),
+            &serde_json::Value::Array(rules.clone()),
+            &strategies,
+        );
         for issue in composed.warnings.iter().chain(composed.skipped.iter()) {
             self.log_routing(&format!(
                 "{} [{}] {}: {}",
                 issue.rule_id, issue.code, issue.level, issue.message
             ));
         }
+        self.last_routing_report = json!({
+            "applied": &composed.applied,
+            "skipped": &composed.skipped,
+            "warnings": &composed.warnings,
+        });
         if composed.applied.is_empty() {
             return Ok(());
         }
+        let applied_ids: HashSet<&str> = composed.applied.iter().map(String::as_str).collect();
+        let applied_strategies: HashSet<String> = normalized
+            .iter()
+            .filter(|rule| applied_ids.contains(rule.id.as_str()))
+            .map(|rule| rule.strategy_id.clone())
+            .collect();
         command_plan.argv = composed.argv;
-        for plan in route_plans {
-            merge_capture(&mut command_plan.capture, &plan.capture);
+        for (strategy_id, plan) in route_plans {
+            if applied_strategies.contains(&strategy_id) {
+                merge_capture(&mut command_plan.capture, &plan.capture);
+            }
         }
-        let _ = active_root;
         Ok(())
     }
 
@@ -2905,7 +3036,10 @@ impl Supervisor {
                     continue;
                 };
                 let lowered = name.to_ascii_lowercase();
-                if !lowered.ends_with(".bat") || lowered.starts_with("service") {
+                let is_script = lowered.ends_with(".bat")
+                    || lowered.ends_with(".sh")
+                    || lowered.ends_with(".conf");
+                if !is_script || lowered.starts_with("service") {
                     continue;
                 }
                 options.push(GeneralOption {
@@ -3087,7 +3221,11 @@ fn general_sort_key(option: &GeneralOption) -> (u8, i32, String) {
     let number = alt_number(&lowered)
         .or_else(|| (lowered == "general.bat").then_some(0))
         .unwrap_or(-1);
-    let modified_rank = if option.bundle_id == "base" { 2 } else { 0 };
+    let modified_rank = if option.bundle_id == "windows-strategies" {
+        1
+    } else {
+        0
+    };
     (modified_rank, -number, lowered)
 }
 
@@ -3600,6 +3738,53 @@ mod tests {
     }
 
     #[test]
+    fn installed_mods_repairs_a_stale_legacy_path() {
+        let (supervisor, _fake) = supervisor("legacy-mods");
+        let mod_root = supervisor.paths.mods_dir.join("legacy-pack");
+        std::fs::create_dir_all(mod_root.join("lists")).unwrap();
+        std::fs::write(
+            mod_root.join("mod.json"),
+            r#"{"name":"Legacy","version":"1","core":"zapret2"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            mod_root.join("lists").join("list-general.txt"),
+            "example.com\n",
+        )
+        .unwrap();
+
+        // What a 3.0 profile looked like after updating: the mod was copied to
+        // ~/.zapret-zen/mods, but installed_mods.json still names the old XDG
+        // directory.
+        let stale = PathBuf::from("/nonexistent/old-profile/mods/legacy-pack");
+        let installed = serde_json::json!([{
+            "id": "legacy-pack",
+            "name": "Legacy",
+            "path": stale.to_string_lossy(),
+            "enabled": true,
+            "source_type": "zapret_bundle",
+        }]);
+        std::fs::write(
+            supervisor.paths.installed_mods_path(),
+            serde_json::to_string_pretty(&installed).unwrap() + "\n",
+        )
+        .unwrap();
+
+        let payload = supervisor.installed_mods_payload();
+        let entry = payload
+            .iter()
+            .find(|item| string_field(item, "id") == "legacy-pack")
+            .expect("mod stays installed");
+        assert_eq!(PathBuf::from(string_field(entry, "path")), mod_root);
+
+        let persisted = read_json_value(&supervisor.paths.installed_mods_path(), Value::Null);
+        assert_eq!(
+            PathBuf::from(string_field(&persisted[0], "path")),
+            supervisor.paths.mods_dir.join("legacy-pack")
+        );
+    }
+
+    #[test]
     fn app_update_context_reports_the_windows_install() {
         let (supervisor, _) = supervisor("ctx-windows");
         let context = supervisor.app_update_context();
@@ -3866,6 +4051,154 @@ mod tests {
                 .iter()
                 .any(|argument| argument.starts_with("--name=routing:"))
         );
+    }
+
+    #[test]
+    fn routing_report_is_exposed_in_the_snapshot() {
+        let (mut supervisor, _fake) = routing_supervisor("linux-routing-report");
+        let _ = supervisor.start(ZAPRET).expect("start");
+        let snapshot = supervisor.snapshot();
+        assert_eq!(snapshot["routing_report"]["applied"], json!(["yt"]));
+        assert!(snapshot["routing_report"]["warnings"].is_array());
+        assert!(snapshot["routing_report"]["skipped"].is_array());
+    }
+
+    #[test]
+    fn capture_ports_come_only_from_applied_rules() {
+        let (mut supervisor, fake) = routing_supervisor("linux-routing-capture");
+        let runtime = supervisor
+            .paths
+            .zapret_runtime(zen_core::paths::LINUX_RUNTIME_PACK);
+        std::fs::write(
+            runtime.join("bad-route.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=9999 --filter-tcp=443 --name=bad\n",
+        )
+        .unwrap();
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.routing_rules.push(json!({
+                    "id": "bad",
+                    "enabled": true,
+                    "hostlist": ["bad.example"],
+                    "strategy_id": "base|bad-route.bat",
+                    "sections": ["nope"],
+                }));
+            })
+            .unwrap();
+        let _ = supervisor.start(ZAPRET).expect("start");
+        let captures = fake.state.captures.lock().unwrap();
+        assert!(
+            !captures[0].plan.tcp_out.contains(&(9999, 9999)),
+            "rejected rule must not contribute capture ports: {:?}",
+            captures[0].plan.tcp_out
+        );
+        assert!(captures[0].plan.tcp_out.contains(&(8443, 8443)));
+    }
+
+    #[test]
+    fn apply_settings_reloads_external_routing_rules_before_merging() {
+        let (mut supervisor, _fake) = supervisor("settings-reload");
+        supervisor
+            .settings
+            .update(|settings| settings.theme = "light".into())
+            .unwrap();
+        let path = supervisor.paths.settings_path();
+        let mut raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        raw["routing_rules"] = json!([{
+            "id": "external",
+            "enabled": true,
+            "hostlist": ["external.example"],
+            "strategy_id": "base|general.bat",
+            "sections": [],
+        }]);
+        raw["routing_revision"] = json!(5);
+        std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+        let payload = supervisor
+            .apply_settings(&json!({"language": "ru"}))
+            .unwrap();
+        assert_eq!(payload["routing_report"]["applied"], json!([]));
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["routing_rules"][0]["id"], "external");
+        assert_eq!(after["routing_revision"], 5);
+        assert_eq!(supervisor.settings.get().routing_rules[0]["id"], "external");
+    }
+
+    #[test]
+    fn apply_settings_rebuilds_when_routing_rules_change() {
+        let (mut supervisor, _fake) = routing_supervisor("apply-routing");
+        let running = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(running.status, STATUS_RUNNING);
+        let payload = supervisor
+            .apply_settings(&json!({"routing_rules": []}))
+            .unwrap();
+        assert_eq!(payload["zapret_restarted"], true);
+        assert_eq!(supervisor.settings.get().routing_rules.len(), 0);
+        assert_eq!(supervisor.settings.get().routing_revision, 1);
+    }
+
+    #[test]
+    fn system_hosts_are_applied_on_start() {
+        let (mut supervisor, fake) = supervisor("apply-hosts");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        supervisor
+            .settings
+            .update(|settings| settings.selected_service_ids = vec!["roblox".into()])
+            .unwrap();
+        let _ = supervisor.start(ZAPRET).expect("start");
+        let hosts = fake.state.hosts.lock().unwrap().clone();
+        assert!(hosts.contains("# === Zapret Zen START ==="));
+        assert!(hosts.contains("tr.rbxcdn.com"));
+    }
+
+    #[test]
+    fn windows_start_passes_vpn_context_to_the_command() {
+        let (mut supervisor, fake) = supervisor("vpn-context");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        *fake.state.vpn_context.lock().unwrap() = (vec![7, 3], vec!["10.0.0.22".into()]);
+        let _ = supervisor.start(ZAPRET).expect("start");
+        let spawned = fake.state.spawned.lock().unwrap();
+        let args = &spawned[0].args;
+        assert!(
+            args.iter().any(|arg| arg.starts_with("--wf-raw-part=")
+                && arg.contains("ifIdx != 3")
+                && arg.contains("ifIdx != 7")),
+            "missing VPN raw filter: {args:?}"
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg.starts_with("--ipset-exclude=")
+                    && arg.ends_with("ipset-vpn-exclude.txt")),
+            "missing VPN ipset exclude: {args:?}"
+        );
+    }
+
+    #[test]
+    fn long_routing_command_uses_the_args_file() {
+        let (mut supervisor, fake) = routing_supervisor("long-args");
+        let domains: Vec<String> = (0..3000).map(|index| format!("d{index}.example")).collect();
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.routing_rules = vec![json!({
+                    "id": "big",
+                    "enabled": true,
+                    "hostlist": domains,
+                    "strategy_id": "base|zapret-zen-youtube.bat",
+                    "sections": [],
+                })];
+            })
+            .unwrap();
+        let _ = supervisor.start(ZAPRET).expect("start");
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert_eq!(spawned[0].args.len(), 1);
+        assert!(spawned[0].args[0].starts_with('@'));
+        let path = spawned[0].args[0].trim_start_matches('@');
+        let text = std::fs::read_to_string(path).expect("@command.args");
+        assert!(text.contains("--hostlist-domains=d0.example"));
+        assert!(text.contains("--name=routing:big"));
     }
 
     #[test]

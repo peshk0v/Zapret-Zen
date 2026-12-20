@@ -1,0 +1,5163 @@
+{
+  "schema_version": 1,
+  "source": {
+    "name": "RixyPow/netzapret",
+    "url": "https://github.com/RixyPow/netzapret",
+    "version": "1.11.3",
+    "commit": "9c7944e3635b8bfd34fff7aa02bc258d70c25f64",
+    "license": "MIT",
+    "license_file": "LICENSE",
+    "retrieved_at": ""
+  },
+  "groups": [
+    {
+      "id": "gaming",
+      "name": "Gaming",
+      "order": 10
+    },
+    {
+      "id": "socials",
+      "name": "Socials",
+      "order": 20
+    },
+    {
+      "id": "workplace",
+      "name": "Workplace",
+      "order": 30
+    },
+    {
+      "id": "platform",
+      "name": "Platform",
+      "order": 40
+    },
+    {
+      "id": "general",
+      "name": "General",
+      "order": 100
+    }
+  ],
+  "services": [
+    {
+      "id": "aion-2",
+      "name": "Aion 2 и NCSoft Purple",
+      "group": "general",
+      "icon": "aion-2.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "aion-plaync",
+          "name": "Aion 2 и NCSoft Purple",
+          "kind": "domain",
+          "domains": [
+            "plaync.com",
+            "nc.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/aion-plaync.txt",
+            "sha256": "1d7eeea1c098f222cf22ca1ffd399a89f92ab4ba72f4155624c0c0f84edbe9ed",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "Aion 2, лаунчер Purple и сайты NCSoft",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "albion-online",
+      "name": "Albion Online",
+      "group": "gaming",
+      "icon": "albion-online.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "albion",
+          "name": "Вход и лаунчер",
+          "kind": "domain",
+          "domains": [
+            "albiononline.com",
+            "albion.zone",
+            "albion1.battleye.com",
+            "iam.gcdn.co"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/albion.txt",
+            "sha256": "4ed703b3491daf7e45acc7840087815d280ed2980b52864442f21ce8d3e64034",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "вход, статус серверов, лаунчер и BattlEye; для игры через VPN укажите тот же путь и для адресов ниже",
+          "probe": "live.albiononline.com"
+        },
+        {
+          "id": "albion-network",
+          "name": "Игровые серверы (адреса)",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "193.169.238.0/24",
+            "5.188.125.0/24",
+            "5.45.187.0/24"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/albion-network.txt",
+            "sha256": "c7d139dbf64c20680021af9a4d29bb75fc602575b4c70aa3914d9f2032230cb2",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "игровой трафик (UDP 5055) на серверы Albion; сюда тот же путь, что у «Входа и лаунчера»",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "amazon",
+      "name": "Amazon",
+      "group": "platform",
+      "icon": "amazon.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "amazon",
+          "name": "Amazon",
+          "kind": "domain",
+          "domains": [
+            "amazon.com",
+            "amazonaws.com",
+            "awsstatic.com",
+            "awsapps.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/amazon.txt",
+            "sha256": "703ee47cab6a37a8cdbf87e79cf05298f4b6972c701f17a1c0bb129e20fbb1c0",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "apple",
+      "name": "Apple",
+      "group": "platform",
+      "icon": "apple.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "apple",
+          "name": "Apple",
+          "kind": "domain",
+          "domains": [
+            "apple.com",
+            "icloud.com",
+            "mzstatic.com",
+            "cdn-apple.com",
+            "apple-cloudkit.com",
+            "me.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/apple.txt",
+            "sha256": "8da27ab164dfdf3a0bdc120f9a0face98da47adcee236f2eef089fb3615de45f",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "arc-raiders",
+      "name": "ARC Raiders",
+      "group": "gaming",
+      "icon": "arc-raiders.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "arc-raiders",
+          "name": "Сервисы Embark",
+          "kind": "domain",
+          "domains": [
+            "es-pio.net",
+            "embark.games",
+            "arcraiders.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/arc-raiders.txt",
+            "sha256": "675ed1498c25146fac5c9c42a79bfd5a425baa605f00da5e657f5f29a87e704d",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "вход, подбор матча и сайт игры; из России работают и так",
+          "probe": "api-gateway.europe.es-pio.net"
+        },
+        {
+          "id": "arc-raiders-voice",
+          "name": "Голос",
+          "kind": "domain",
+          "domains": [
+            "rtcp.on.epicgames.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/arc-raiders-voice.txt",
+            "sha256": "cd8c2d5f2cf857764bd4706d73299a970fc2dae639ade10d4a3c699764bd14aa",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "голосовой чат через Epic Online Services; из России, по сообщениям, работает только через VPN",
+          "probe": "signaling-service-prod.euc1.live.rtcp.on.epicgames.com"
+        },
+        {
+          "id": "arc-raiders-network",
+          "name": "Игровые серверы (адреса)",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "34.160.204.112/32"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/arc-raiders-network.txt",
+            "sha256": "c764d7cb54f349349decd33004629140d582e49ce9fe2b84b4440f9501dcd967",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "сам матч: UDP на серверы в Google Cloud; «через VPN» — и адреса дописываются сами, пока игра запущена",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "archive-org",
+      "name": "Интернет-архив",
+      "group": "workplace",
+      "icon": "archive-org.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "archive",
+          "name": "Интернет-архив",
+          "kind": "domain",
+          "domains": [
+            "archive.org"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/archive.txt",
+            "sha256": "31e0fb28273a320045942bf928d96bc6dd17c89f493efc3ed6a9b21eabc48baa",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "arknights",
+      "name": "Arknights и Yostar",
+      "group": "general",
+      "icon": "arknights.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "arknights",
+          "name": "Arknights и Yostar",
+          "kind": "domain",
+          "domains": [
+            "arknights.global",
+            "yostar.net",
+            "ak.hypergryph.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/arknights.txt",
+            "sha256": "67a7854cba35bf1734327970a32cc8bf15305d8e15d95b7acc9500b1dcb66c04",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "atlassian",
+      "name": "Atlassian: Jira, Confluence, Trello",
+      "group": "workplace",
+      "icon": "atlassian.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "atlassian",
+          "name": "Atlassian: Jira, Confluence, Trello",
+          "kind": "domain",
+          "domains": [
+            "atlassian.com",
+            "atlassian.net",
+            "trello.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/atlassian.txt",
+            "sha256": "4741a6272ac6bff5c1311a51f1603af77f246003ea37fd1bcb9db213d2c6ed9a",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "на atlassian.net живут рабочие доски компаний, а не сайт производителя",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "battle-net",
+      "name": "Battle.net и Blizzard",
+      "group": "gaming",
+      "icon": "battle-net.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "battlenet",
+          "name": "Battle.net и Blizzard",
+          "kind": "domain",
+          "domains": [
+            "battle.net",
+            "blizzard.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/battlenet.txt",
+            "sha256": "8541d75b2bd263eeb8d218b32cd8a8a8d56b2f967b323966c4600b83ad130f3c",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "античиты плохо переносят и десинк, и туннель — как у Riot",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "bluesky",
+      "name": "Bluesky",
+      "group": "socials",
+      "icon": "bluesky.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "bluesky",
+          "name": "Приложение",
+          "kind": "domain",
+          "domains": [
+            "bsky.app",
+            "bsky.social"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/bluesky.txt",
+            "sha256": "50abcf60bba54fb27bd17c6711972589cc9993d4dd39d1f49a2af26ed6d2b871",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "bluesky-cdn",
+          "name": "Картинки и видео",
+          "kind": "domain",
+          "domains": [
+            "cdn.bsky.app",
+            "web-cdn.bsky.app",
+            "video.bsky.app",
+            "video.cdn.bsky.app"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/bluesky-cdn.txt",
+            "sha256": "b02ecf96e22884598e017b9c0c9f1f53f5c378c31bce786693efd8ee4275b728",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "узлы 79.127.134.x мертвы — прибейте живой; маршрут — как у «Приложения»",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "captcha",
+      "name": "Капчи",
+      "group": "platform",
+      "icon": "captcha.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "captcha-recaptcha",
+          "name": "reCAPTCHA (Google)",
+          "kind": "domain",
+          "domains": [
+            "recaptcha.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/captcha-recaptcha.txt",
+            "sha256": "61870b4f4c7309e4ac46257285f0027654a242cb428fd85129848eef93dfad54",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "только запасное имя recaptcha.net: основная капча Google живёт на www.google.com и идёт путём Google — правила по пути не бывает",
+          "probe": "www.recaptcha.net"
+        },
+        {
+          "id": "captcha-hcaptcha",
+          "name": "hCaptcha",
+          "kind": "domain",
+          "domains": [
+            "hcaptcha.com",
+            "botstop.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/captcha-hcaptcha.txt",
+            "sha256": "117e455a1abe089f9d034c807ad230e29f3b34ce62ff02683358d09ca9cd22cf",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "Discord и многие сайты; без своего выбора идёт как Discord",
+          "probe": ""
+        },
+        {
+          "id": "captcha-turnstile",
+          "name": "Cloudflare Turnstile",
+          "kind": "domain",
+          "domains": [
+            "challenges.cloudflare.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/captcha-turnstile.txt",
+            "sha256": "b9770364d1862d5f64bd0b3e3892cf9e9e2a425fa32b8337a6aada0bd0b3de81",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "проверка «вы человек?» перед сайтами за Cloudflare; без своего выбора идёт как Cloudflare",
+          "probe": ""
+        },
+        {
+          "id": "captcha-arkose",
+          "name": "Arkose Labs (FunCaptcha)",
+          "kind": "domain",
+          "domains": [
+            "arkoselabs.com",
+            "arkoselabs.co"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/captcha-arkose.txt",
+            "sha256": "8c01ceb174a3780dadde9c724d84bc8877bd468c0cc98867d4eb1cd2979338e8",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "вход и регистрация в Roblox, Microsoft, EA, GitHub, OpenAI; без своего выбора идёт как Roblox",
+          "probe": ""
+        },
+        {
+          "id": "captcha-geetest",
+          "name": "GeeTest",
+          "kind": "domain",
+          "domains": [
+            "geetest.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/captcha-geetest.txt",
+            "sha256": "ca316feb12e189149fd33fd72717b490874c27b6e3d09c1d9943007d7e1053ab",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "вход HoYoverse и китайских сервисов",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT",
+      "group": "workplace",
+      "icon": "chatgpt.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "chatgpt",
+          "name": "ChatGPT",
+          "kind": "domain",
+          "domains": [
+            "chatgpt.com",
+            "openai.com",
+            "oaistatic.com",
+            "oaiusercontent.com",
+            "sora.com",
+            "oaistatsig.com",
+            "chatgpt.livekit.cloud",
+            "host.livekit.cloud",
+            "turn.livekit.cloud"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/chatgpt.txt",
+            "sha256": "37d433715a7623f7d92562f23a8843caac60e5ed2e49fe9b36eaf2a3b57c19e2",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "group": "workplace",
+      "icon": "claude.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "claude",
+          "name": "Сайт",
+          "kind": "domain",
+          "domains": [
+            "claude.ai",
+            "anthropic.com",
+            "claude.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/claude.txt",
+            "sha256": "273d93237f55d0870112df923b5c5acbb1e956e7eaf7b0ba730fe7b1d554cfdf",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "claude-content",
+          "name": "Содержимое",
+          "kind": "domain",
+          "domains": [
+            "claudeusercontent.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/claude-content.txt",
+            "sha256": "6e47db041aa3b5da011e9d55f953e98019ced6d9be94eadc12acfbe30dbe235d",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "артефакты и превью файлов; тем же способом, что сайт — не VPN, если сайт на пине",
+          "probe": "www.claudeusercontent.com"
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "group": "platform",
+      "icon": "cloudflare.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "cloudflare",
+          "name": "Cloudflare",
+          "kind": "domain",
+          "domains": [
+            "cloudflare.com",
+            "cloudflare-ech.com",
+            "cloudflareinsights.com",
+            "cloudflareclient.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/cloudflare.txt",
+            "sha256": "28f63249d7021ec3fbe7bce57cd3309c0c01d19e085983056fe2921bf80c4b1b",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "за ним стоит множество сайтов; трогать с осторожностью",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "cloudfront",
+      "name": "CloudFront",
+      "group": "platform",
+      "icon": "cloudfront.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "cloudfront",
+          "name": "CloudFront",
+          "kind": "domain",
+          "domains": [
+            "cloudfront.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/cloudfront.txt",
+            "sha256": "533c1aff700cfc44b13656436fd2745709a2e7448ec936b521d3ce3675df5a49",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "crunchyroll",
+      "name": "Crunchyroll",
+      "group": "socials",
+      "icon": "crunchyroll.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "crunchyroll",
+          "name": "Crunchyroll",
+          "kind": "domain",
+          "domains": [
+            "crunchyroll.com",
+            "vrv.co"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/crunchyroll.txt",
+            "sha256": "3b57bf4855dee26af39c08a5cb7fd7afb4a64aaa51f03a0e49f375aaff078920",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "dead-by-daylight",
+      "name": "Dead by Daylight",
+      "group": "general",
+      "icon": "dead-by-daylight.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "dbd",
+          "name": "Dead by Daylight",
+          "kind": "domain",
+          "domains": [
+            "bhvrdbd.com",
+            "bhvr.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/dbd.txt",
+            "sha256": "a4dac759f35ea6ee3df838ae0d2b9c82f6fee1e12dd1cce460b2eeb2ad450e65",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "серверы Behaviour Interactive; античит — отдельно в Easy Anti-Cheat",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "group": "workplace",
+      "icon": "deepseek.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "deepseek",
+          "name": "DeepSeek",
+          "kind": "domain",
+          "domains": [
+            "deepseek.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/deepseek.txt",
+            "sha256": "ed9617b3e7766c7711e966add7f2b0165967b00d1e67d86f2f210df3edc10a02",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "group": "socials",
+      "icon": "discord.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "discord-media",
+          "name": "Голос",
+          "kind": "domain",
+          "domains": [
+            "discord.media"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/discord-media.txt",
+            "sha256": "0fe4b2cb3128ef6589dacb3c78d05e5d43df73afb24671b017653b093bef8f52",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "голосовые серверы; ломается отдельно от переписки",
+          "probe": "probe.discord.media"
+        },
+        {
+          "id": "discord-voice-net",
+          "name": "Звук голоса (адреса)",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "104.29.128.0/19",
+            "35.217.16.0/20",
+            "35.217.48.0/20",
+            "35.217.0.0/20",
+            "35.217.32.0/20",
+            "35.214.224.0/20",
+            "34.0.240.0/20"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/discord-voice-net.txt",
+            "sha256": "24b6edfb84ef382f6dd03cac8982bdbce6c8ea29e0149ed0e226f5a31084d5d2",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "сам разговор: UDP на адреса Cloudflare/Google; «напрямую» — мимо VPN (как раньше), «десинк» включает секцию «Discord voice (IP fallback)», «через VPN» — заводит звук в туннель",
+          "probe": ""
+        },
+        {
+          "id": "discord",
+          "name": "Сайт и переписка",
+          "kind": "domain",
+          "domains": [
+            "discord.com",
+            "discordapp.com",
+            "discordapp.net",
+            "discord.gg",
+            "discord.gift",
+            "discord.gifts",
+            "discord.co",
+            "dis.gd",
+            "discord.dev",
+            "discord.new",
+            "discordcdn.com",
+            "discordstatus.com",
+            "discordsays.com",
+            "discordactivities.com",
+            "discord-activities.com",
+            "discord-attachments-uploads-prd.storage.googleapis.com",
+            "hcaptcha.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/discord.txt",
+            "sha256": "5fbcd44394b5f153ad95303afd25419fb2d7d8e17834198eabc3d5aa221b5f5f",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "всё, кроме голоса: переписка, шлюз, приглашения, картинки, вложения и обновления",
+          "probe": ""
+        },
+        {
+          "id": "discord-images",
+          "name": "Картинки",
+          "kind": "domain",
+          "domains": [
+            "media.discordapp.net",
+            "images-ext-1.discordapp.net",
+            "images-ext-2.discordapp.net",
+            "cdn.discordapp.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/discord-images.txt",
+            "sha256": "c46d02ed2840e47dc40c4337290420c36a504bf343fea5e871f63c0b450e3ab1",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "картинки и вложения в чатах; ломаются отдельно от переписки",
+          "probe": ""
+        },
+        {
+          "id": "discord-updates",
+          "name": "Обновления",
+          "kind": "domain",
+          "domains": [
+            "updates.discord.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/discord-updates.txt",
+            "sha256": "90ad4e977d98068c3a78014a20ace2ece0f1ae54239a13d4072bba49ed3bb300",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "обновления клиента; без них Discord зависает на запуске",
+          "probe": ""
+        },
+        {
+          "id": "discord-api",
+          "name": "Квесты и API",
+          "kind": "domain",
+          "domains": [
+            "discord.com",
+            "hcaptcha.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/discord-api.txt",
+            "sha256": "64cb634a967bf05209436f2cbdc8264e05e681b21c931e5f616f238261332f16",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "запросы клиента к discord.com: квесты и Orbs выдаются по стране этого пути — через VPN будут квесты страны выхода; сюда же отправка сообщений и настройки",
+          "probe": ""
+        },
+        {
+          "id": "vencord",
+          "name": "Vencord",
+          "kind": "domain",
+          "domains": [
+            "vencord.dev"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/vencord.txt",
+            "sha256": "4dd383600e275c3d0fd1f302402abcb0ffdd283e06b958f9aafba9f94f130ecd",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "сторонний клиент-дополнение",
+          "probe": ""
+        },
+        {
+          "id": "ipset-discord",
+          "name": "Запасной путь по адресам",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "95.101.173.0/24",
+            "162.159.129.0/24",
+            "162.159.137.0/24",
+            "84.17.42.0/24",
+            "109.252.188.0/24",
+            "5.200.0.0/16",
+            "18.165.0.0/16",
+            "23.227.0.0/16",
+            "34.0.0.0/16",
+            "34.1.0.0/16",
+            "34.125.0.0/16",
+            "34.126.0.0/16",
+            "34.127.0.0/16",
+            "34.128.0.0/16",
+            "35.186.0.0/16",
+            "35.207.0.0/16",
+            "35.208.0.0/16",
+            "35.209.0.0/16",
+            "35.210.0.0/16",
+            "35.211.0.0/16",
+            "35.212.0.0/16",
+            "35.213.0.0/16",
+            "35.214.0.0/16",
+            "35.215.0.0/16",
+            "35.216.0.0/16",
+            "35.217.0.0/16",
+            "35.218.0.0/16",
+            "35.219.0.0/16",
+            "66.22.0.0/16",
+            "64.233.0.0/16",
+            "74.125.0.0/16",
+            "104.17.0.0/16",
+            "104.18.0.0/16",
+            "104.21.0.0/16",
+            "104.22.0.0/16",
+            "104.23.0.0/16",
+            "104.24.0.0/16",
+            "104.25.0.0/16",
+            "108.177.0.0/16",
+            "138.128.0.0/16",
+            "138.199.0.0/16",
+            "142.250.0.0/16",
+            "142.251.0.0/16",
+            "142.252.0.0/16",
+            "149.152.0.0/16",
+            "149.153.0.0/16",
+            "162.157.0.0/16",
+            "162.158.0.0/16",
+            "162.159.0.0/16",
+            "162.160.0.0/16",
+            "172.65.0.0/16",
+            "172.66.0.0/16",
+            "172.67.0.0/16",
+            "173.194.0.0/16",
+            "188.114.0.0/16",
+            "204.11.0.0/16",
+            "209.85.0.0/16",
+            "2606:4700:4700::/48"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/ipset-discord.txt",
+            "sha256": "8433cf1abd8e22467621fb6389cdbdee64b6281da16c28ab18a79070b95a4661",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "секция пресета «IP fallback»: 3,4 млн адресов Cloudflare, Google Cloud и Amazon — на ней держатся голос Discord и сайты Cloudflare",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "docker",
+      "name": "Docker Hub",
+      "group": "workplace",
+      "icon": "docker.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "docker",
+          "name": "Docker Hub",
+          "kind": "domain",
+          "domains": [
+            "docker.com",
+            "docker.io",
+            "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+            "dockerstatic.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/docker.txt",
+            "sha256": "2814ed710fecabc659f7ce079038f3208ee5e6228948b5f0b665d0ac43c9ec63",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "donationalerts",
+      "name": "DonationAlerts",
+      "group": "socials",
+      "icon": "donationalerts.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "donationalerts",
+          "name": "Всё",
+          "kind": "domain",
+          "domains": [
+            "donationalerts.com",
+            "donationalerts.ru",
+            "dalink.to"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/donationalerts.txt",
+            "sha256": "ebed7775903217b4caef295ef3b17565b2ed6e41a62c955ec9ad3fbd01f87324",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "dropbox",
+      "name": "Dropbox",
+      "group": "workplace",
+      "icon": "dropbox.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "dropbox",
+          "name": "Dropbox",
+          "kind": "domain",
+          "domains": [
+            "dropbox.com",
+            "dropboxusercontent.com",
+            "dropboxstatic.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/dropbox.txt",
+            "sha256": "30f43046456afd9aca3b7f13e3039190a93d230be47174f6c7daff85734fa0d8",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "выдача файлов отдельно от интерфейса: папка открывается, файл не скачивается",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "ea-origin",
+      "name": "EA и Origin",
+      "group": "general",
+      "icon": "ea-origin.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "ea",
+          "name": "EA и Origin",
+          "kind": "domain",
+          "domains": [
+            "ea.com",
+            "origin.com",
+            "apexlegends.com",
+            "respawn.com",
+            "tnt-ea.com",
+            "battlefield.com",
+            "battlelog.com",
+            "apexlegends-a.akamaihd.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/ea.txt",
+            "sha256": "8a3da56df6aeb2683fb7bff09052f845f22fb8d7c2c1ff87ee1042d645b73937",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "easy-anti-cheat",
+      "name": "Easy Anti-Cheat",
+      "group": "general",
+      "icon": "easy-anti-cheat.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "easyanticheat",
+          "name": "Easy Anti-Cheat",
+          "kind": "domain",
+          "domains": [
+            "easyanticheat.net",
+            "easy.ac",
+            "eac-cdn.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/easyanticheat.txt",
+            "sha256": "379d46bc0d3996295e93ea88f98e1d5b5b56a81e947de183e49f8aac0aa79c11",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "античит Apex Legends, Fortnite, Dead by Daylight и др.; трогать с осторожностью — античиты плохо переносят десинк и VPN",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "epic-games",
+      "name": "Epic Games и Fortnite",
+      "group": "gaming",
+      "icon": "epic-games.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "epicgames-fortnite",
+          "name": "Epic Games и Fortnite",
+          "kind": "domain",
+          "domains": [
+            "epicgames.com",
+            "fortnite.com",
+            "unrealengine.com",
+            "epicgames.net",
+            "epicgames.dev",
+            "fn.gg"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/epicgames-fortnite.txt",
+            "sha256": "532111262b69dc81aed43992b99b623429a126809e912bf602c106b033bcec1e",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "facebook",
+      "name": "Facebook",
+      "group": "socials",
+      "icon": "facebook.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "facebook",
+          "name": "Facebook",
+          "kind": "domain",
+          "domains": [
+            "facebook.com",
+            "fbcdn.net",
+            "fbsbx.com",
+            "fburl.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/facebook.txt",
+            "sha256": "c91022e60a8100d35187d7f0649addabe998e0a3519472c49cda7fc3b9a42b1c",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "fandom",
+      "name": "Fandom",
+      "group": "workplace",
+      "icon": "fandom.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "fandom",
+          "name": "Fandom",
+          "kind": "domain",
+          "domains": [
+            "fandom.com",
+            "nocookie.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/fandom.txt",
+            "sha256": "8f5064f8a28c518bdda30cec2b115c6ac4db281ab5d1f31c6b3d8b75f030493c",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "group": "workplace",
+      "icon": "figma.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "figma",
+          "name": "Figma",
+          "kind": "domain",
+          "domains": [
+            "figma.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/figma.txt",
+            "sha256": "64e5b30361fb7ebdb3d22859672bcf5863fb9afd2c518abb26a47b0f2c5e99ba",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini и Antigravity",
+      "group": "workplace",
+      "icon": "gemini.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "gemini",
+          "name": "Gemini",
+          "kind": "domain",
+          "domains": [
+            "gemini.google.com",
+            "ai.google.dev",
+            "gemini.google",
+            "gemini.gstatic.com",
+            "jnn-pa.googleapis.com",
+            "proactivebackend-pa.googleapis.com",
+            "robinfrontend-pa.googleapis.com",
+            "geminiweb-pa.clients.google.com",
+            "geminiweb-pa.clients6.google.com",
+            "waa-pa.clients6.google.com",
+            "content-push.googleapis.com",
+            "geller-pa.googleapis.com",
+            "aistudio.google.com",
+            "ai.studio",
+            "alkalimakersuite-pa.clients6.google.com",
+            "webchannel-alkalimakersuite-pa.clients6.google.com",
+            "alkalicore-pa.clients6.google.com",
+            "generativelanguage.googleapis.com",
+            "notebooklm.google.com",
+            "notebooklm.google",
+            "notebooklm-pa.googleapis.com",
+            "notebooklm.googleapis.com",
+            "tailwind-pa.googleapis.com",
+            "notebook.google.com",
+            "notebook.google"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/gemini.txt",
+            "sha256": "805a812ad7d56840a4a5255e742385953e9e8ef8b8f29b616da8ddc115f1c545",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "antigravity",
+          "name": "Antigravity",
+          "kind": "domain",
+          "domains": [
+            "antigravity.google",
+            "cloudcode-pa.googleapis.com",
+            "daily-cloudcode-pa.googleapis.com",
+            "cloudaicompanion.googleapis.com",
+            "antigravity-pa.googleapis.com",
+            "antigravity.googleapis.com",
+            "antigravity-unleash.goog"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/antigravity.txt",
+            "sha256": "579b527f2405bd9e978b00117b8129a5d1ee7e78813aecb1758767a4184828f5",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "редактор кода Google и Gemini Code Assist",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "group": "workplace",
+      "icon": "github.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "github",
+          "name": "Всё",
+          "kind": "domain",
+          "domains": [
+            "github.com",
+            "githubusercontent.com",
+            "githubassets.com",
+            "github.io",
+            "ghcr.io",
+            "githubstatus.com",
+            "githubcopilot.com",
+            "githubapp.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/github.txt",
+            "sha256": "951c4cc4ddd7fdd2f20404949c7cbb3273ed699314b0649edcdaeef72fa3b1f6",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "gog",
+      "name": "GOG",
+      "group": "general",
+      "icon": "gog.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "gog",
+          "name": "GOG",
+          "kind": "domain",
+          "domains": [
+            "gog.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/gog.txt",
+            "sha256": "460cb9cc70a1d0f734c81a601d0b8f7e56b21e3ef4e64cae1ffc3d0886cf8095",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "google",
+      "name": "Google",
+      "group": "platform",
+      "icon": "google.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "google",
+          "name": "Сервисы",
+          "kind": "domain",
+          "domains": [
+            "google.com",
+            "accounts.google.com",
+            "gstatic.com",
+            "googleapis.com",
+            "googleusercontent.com",
+            "ggpht.com",
+            "recaptcha.net",
+            "withgoogle.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/google.txt",
+            "sha256": "ba3dac537ab38107fdc131da63657c8453f884e08468d5abcac844af424515a3",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "почта, диск, поиск — отдельно от YouTube",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "goose-goose-duck",
+      "name": "Goose Goose Duck",
+      "group": "general",
+      "icon": "goose-goose-duck.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "goose-goose-duck",
+          "name": "Goose Goose Duck",
+          "kind": "domain",
+          "domains": [
+            "gaggle.fun"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/goose-goose-duck.txt",
+            "sha256": "73022fecbafbcf6ea5cac6d04a69c23fe65ef505b9040bbb497c04b569aa060e",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "grok",
+      "name": "Grok",
+      "group": "workplace",
+      "icon": "grok.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "grok",
+          "name": "Grok",
+          "kind": "domain",
+          "domains": [
+            "grok.com",
+            "x.ai"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/grok.txt",
+            "sha256": "84faf6b384a3bb3ba8b08320eb60d17c32613d8e5d0d25ba24d5a91a3fc0bf3b",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "hoyoverse",
+      "name": "HoYoverse: Genshin и Honkai",
+      "group": "general",
+      "icon": "hoyoverse.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "hoyoverse",
+          "name": "HoYoverse: Genshin и Honkai",
+          "kind": "domain",
+          "domains": [
+            "hoyoverse.com",
+            "hoyolab.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/hoyoverse.txt",
+            "sha256": "e749ad71d5989083b09a228a95314d541e0af19751ac779c96c49ae47ad6c669",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "group": "workplace",
+      "icon": "huggingface.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "huggingface",
+          "name": "Hugging Face",
+          "kind": "domain",
+          "domains": [
+            "huggingface.co",
+            "hf.co"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/huggingface.txt",
+            "sha256": "4e605c8ac2d1912f036e8f0935e716bad745d2d24699501b218238c4693430bd",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "туда же ходят библиотеки при загрузке моделей",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "instagram",
+      "name": "Instagram",
+      "group": "socials",
+      "icon": "instagram.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "instagram",
+          "name": "Instagram",
+          "kind": "domain",
+          "domains": [
+            "instagram.com",
+            "cdninstagram.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/instagram.txt",
+            "sha256": "14236cd4e4673587af6d9837e9726239aafed6a3be3abd5a214bf96789c9a9a8",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "itch-io",
+      "name": "itch.io",
+      "group": "gaming",
+      "icon": "itch-io.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "itch",
+          "name": "itch.io",
+          "kind": "domain",
+          "domains": [
+            "itch.io",
+            "itch.zone",
+            "itchstatus.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/itch.txt",
+            "sha256": "b34260f23a3d1096e3c825985fae865bd9d08ba025075bb8b1d1f5d014550a44",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "jetbrains",
+      "name": "JetBrains",
+      "group": "workplace",
+      "icon": "jetbrains.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "jetbrains",
+          "name": "JetBrains",
+          "kind": "domain",
+          "domains": [
+            "jetbrains.com",
+            "jetbrains.ai",
+            "grazie.ai",
+            "grazie.aws.intellij.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/jetbrains.txt",
+            "sha256": "c87e9d668783e903db6188f475ee78222e7b69fdb4c98d1758e5146eb9a1431a",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "kick",
+      "name": "Kick",
+      "group": "socials",
+      "icon": "kick.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "kick",
+          "name": "Сайт и чат",
+          "kind": "domain",
+          "domains": [
+            "kick.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/kick.txt",
+            "sha256": "2ac8030ff2dea2f62bdb4b4805ddb720b295b7a85e99e4cf295e1c12f600aec9",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "kick-video",
+          "name": "Видео (Amazon IVS)",
+          "kind": "domain",
+          "domains": [
+            "live-video.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/kick-video.txt",
+            "sha256": "3737539a325dc773e9ff2ad6912f78374ed0b92fef5a3cbc4ba498f11108d1fb",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "общая с Twitch: те же серверы, у Twitch — приём трансляции",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "linkedin",
+      "name": "LinkedIn",
+      "group": "general",
+      "icon": "linkedin.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "linkedin",
+          "name": "LinkedIn",
+          "kind": "domain",
+          "domains": [
+            "linkedin.com",
+            "licdn.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/linkedin.txt",
+            "sha256": "06c2f9d88220f9baff3f03c40392f790c480733398c73f55cc94a6a10132d184",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "medium",
+      "name": "Medium",
+      "group": "workplace",
+      "icon": "medium.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "medium",
+          "name": "Medium",
+          "kind": "domain",
+          "domains": [
+            "medium.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/medium.txt",
+            "sha256": "499f3c58f14ded6b762b6bfe8eda3dd03df6fbd6ff31d3b902363574768ae9ef",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "microsoft-store",
+      "name": "Microsoft Store",
+      "group": "platform",
+      "icon": "microsoft-store.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "microsoft-store",
+          "name": "Microsoft Store",
+          "kind": "domain",
+          "domains": [
+            "microsoft.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/microsoft-store.txt",
+            "sha256": "a1ab479dc3a2ca330fe018d788834e1f2e519f94a0053444d37b7bf0c6584408",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "minecraft",
+      "name": "Minecraft",
+      "group": "general",
+      "icon": "minecraft.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "minecraft",
+          "name": "Minecraft",
+          "kind": "domain",
+          "domains": [
+            "minecraft.net",
+            "mojang.com",
+            "minecraftservices.com",
+            "minecraft-services.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/minecraft.txt",
+            "sha256": "8bc08e12d25202d017599f8064df2156bcc1a1928ce3c62ad9106f0e5c41f6a6",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "без mojang.com игра запускается только в оффлайне — похоже на слетевшую учётку",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "miro",
+      "name": "Miro",
+      "group": "workplace",
+      "icon": "miro.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "miro",
+          "name": "Miro",
+          "kind": "domain",
+          "domains": [
+            "miro.com",
+            "realtimeboard.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/miro.txt",
+            "sha256": "c0bc65f1cb66eb8e119476e51062b5eeb7e1febdd9a0f22c02649c71c62d6754",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "mistral",
+      "name": "Mistral",
+      "group": "workplace",
+      "icon": "mistral.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "mistral",
+          "name": "Mistral",
+          "kind": "domain",
+          "domains": [
+            "mistral.ai"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/mistral.txt",
+            "sha256": "88a14eaf1116724e48d7b94fbe6f717d26eda98ff31eca9728154a0bafe7e4b4",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "mtg-arena",
+      "name": "MTG Arena",
+      "group": "general",
+      "icon": "mtg-arena.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "mtg-arena",
+          "name": "MTG Arena",
+          "kind": "domain",
+          "domains": [
+            "mtgarena.com",
+            "wizards.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/mtg-arena.txt",
+            "sha256": "a6842e0f8b86fcca7fa959540f2832440890b2df452ac20d490d823330cb86aa",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "Magic: The Gathering Arena и сервисы Wizards of the Coast",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "netflix",
+      "name": "Netflix",
+      "group": "socials",
+      "icon": "netflix.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "netflix",
+          "name": "Netflix",
+          "kind": "domain",
+          "domains": [
+            "netflix.com",
+            "nflxvideo.net",
+            "nflximg.net",
+            "nflxext.com",
+            "nflxso.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/netflix.txt",
+            "sha256": "b4574cc2d04005394686a9012d48230354a1cfc76c6ab9f07af9c531cc3edffa",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "поток отделён от интерфейса: каталог листается, а фильм не запускается",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "nexon",
+      "name": "Nexon и Blue Archive",
+      "group": "general",
+      "icon": "nexon.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "nexon",
+          "name": "Nexon и Blue Archive",
+          "kind": "domain",
+          "domains": [
+            "nexon.com",
+            "nexon.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/nexon.txt",
+            "sha256": "26925ed8701b17e177abe6a5f75d3cffd8998d97d7975e43d2c42092d4239192",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "nintendo",
+      "name": "Nintendo",
+      "group": "general",
+      "icon": "nintendo.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "nintendo",
+          "name": "Nintendo",
+          "kind": "domain",
+          "domains": [
+            "nintendo.com",
+            "nintendo.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/nintendo.txt",
+            "sha256": "6c2d38229ff7d67e5af52683f05554b41d34e5c4d1078890bbf8464bb532046e",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "group": "workplace",
+      "icon": "notion.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "notion",
+          "name": "Notion",
+          "kind": "domain",
+          "domains": [
+            "notion.com",
+            "notion.so",
+            "notionusercontent.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/notion.txt",
+            "sha256": "4f9150f7e5b659af2074b02c3dccefcdbcb0288ae7315ed290d5fa8388cf12d7",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "npm",
+      "name": "npm",
+      "group": "workplace",
+      "icon": "npm.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "npm",
+          "name": "npm",
+          "kind": "domain",
+          "domains": [
+            "npmjs.com",
+            "npmjs.org"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/npm.txt",
+            "sha256": "ec2214df8be44cd91ca666e31580c88fa365300ce2cd805b98ed2921a5d20f44",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "туда ходит сама установка пакетов, а не только сайт",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "obsidian",
+      "name": "Obsidian",
+      "group": "workplace",
+      "icon": "obsidian.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "obsidian",
+          "name": "Obsidian",
+          "kind": "domain",
+          "domains": [
+            "obsidian.md"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/obsidian.txt",
+            "sha256": "025d6bb63ea8194f7cb85218752d75cd099a40c825bafa75b2ca2f73fc32e0ae",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity",
+      "group": "workplace",
+      "icon": "perplexity.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "perplexity",
+          "name": "Perplexity",
+          "kind": "domain",
+          "domains": [
+            "perplexity.ai",
+            "pplx-res.cloudinary.com",
+            "ppl-ai-file-upload.s3.amazonaws.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/perplexity.txt",
+            "sha256": "ea1a5a39aedea785fc054684e57a63d9af0d2fc78cccc1aa4e59b0df8191a33d",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "photon",
+      "name": "Photon: R.E.P.O. и другие",
+      "group": "gaming",
+      "icon": "photon.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "photon",
+          "name": "Сервер и лобби",
+          "kind": "domain",
+          "domains": [
+            "exitgames.com",
+            "photonengine.io",
+            "photonengine.com",
+            "photonengine.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/photon.txt",
+            "sha256": "cf1d2255650e402d865ec76f3b524ccaffefd4ac760eef3407ac18be4aa44610",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "по именам: сервер имён и игровые серверы по TCP; в сети владельца игровые серверы закрыты напрямую — чинится VPN",
+          "probe": "ns.photonengine.io"
+        },
+        {
+          "id": "photon-network",
+          "name": "Игровые серверы (адреса)",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "5.8.93.0/24",
+            "5.189.203.0/24",
+            "5.189.220.0/24",
+            "37.9.34.0/24",
+            "45.67.210.0/24",
+            "45.67.211.0/24",
+            "45.82.160.0/24",
+            "79.133.126.0/24",
+            "80.93.214.0/24",
+            "82.117.225.0/24",
+            "85.234.65.0/24",
+            "85.234.79.0/24",
+            "87.120.167.0/24",
+            "87.121.33.0/24",
+            "89.39.70.0/24",
+            "91.199.82.0/24",
+            "91.199.84.0/24",
+            "92.223.42.0/24",
+            "95.85.93.0/24",
+            "103.22.193.0/24",
+            "109.61.125.0/24",
+            "130.198.79.0/24",
+            "158.177.97.0/24",
+            "158.177.122.0/24",
+            "161.156.38.0/24",
+            "161.156.71.0/24",
+            "161.202.79.0/24",
+            "161.202.142.0/24",
+            "161.202.241.0/24",
+            "162.133.70.0/24",
+            "162.216.231.0/24",
+            "169.56.24.0/24",
+            "185.14.47.0/24",
+            "185.244.208.0/24",
+            "188.241.71.0/24",
+            "193.57.88.0/24",
+            "193.169.239.0/24",
+            "194.99.79.0/24"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/photon-network.txt",
+            "sha256": "c1cca90b23f2ce06ebcd05b98f7a80b93ba3149df241401fe01ea523b323d01f",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": true,
+          "note": "сам матч: UDP на голые адреса серверов Photon — сюда тот же путь, что у «Сервера и лобби»",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "pinterest",
+      "name": "Pinterest",
+      "group": "socials",
+      "icon": "pinterest.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "pinterest",
+          "name": "Сайт и картинки",
+          "kind": "domain",
+          "domains": [
+            "pinterest.com",
+            "pinimg.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/pinterest.txt",
+            "sha256": "eef2a99c42545b52a8a654518ef5ca4ce31f0619790fe711550e535fc497b548",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "в списках Zapret его нет, десинк к нему не применяется",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "playstation-network",
+      "name": "PlayStation Network",
+      "group": "general",
+      "icon": "playstation-network.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "playstation",
+          "name": "PlayStation Network",
+          "kind": "domain",
+          "domains": [
+            "playstation.com",
+            "playstation.net",
+            "sonyentertainmentnetwork.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/playstation.txt",
+            "sha256": "513ce958e8bcc339678542a6e97f3667d4f3540fe354e1410620388b659022d8",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "proton",
+      "name": "Proton: почта и диск",
+      "group": "workplace",
+      "icon": "proton.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "proton",
+          "name": "Proton: почта и диск",
+          "kind": "domain",
+          "domains": [
+            "proton.me",
+            "protonmail.com",
+            "protonmail.ch",
+            "protonvpn.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/proton.txt",
+            "sha256": "63c1e6a5c4d2bb65d2d32e0e92b7b9cf395db156d1df57da2758cf90ddd15c2a",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "pypi",
+      "name": "PyPI и python.org",
+      "group": "workplace",
+      "icon": "pypi.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "pypi",
+          "name": "PyPI и python.org",
+          "kind": "domain",
+          "domains": [
+            "pypi.org",
+            "pythonhosted.org",
+            "python.org"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/pypi.txt",
+            "sha256": "6b75f7cd0677f6a6c1d6c1c7d53c04110a8f5374bad7f80564f041ce12fd6068",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "pythonhosted.org раздаёт сами пакеты: pip находит версию и обрывается на скачивании",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "reddit",
+      "name": "Reddit",
+      "group": "socials",
+      "icon": "reddit.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "reddit",
+          "name": "Reddit",
+          "kind": "domain",
+          "domains": [
+            "reddit.com",
+            "redd.it",
+            "redditstatic.com",
+            "redditmedia.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/reddit.txt",
+            "sha256": "dd85bd6438982940a577b922d17222c98694ba3d2f76f5e2e3aabcd1fbb7603b",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "без redd.it страница открывается голой, и это выглядит поломкой самого Reddit",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "riot-games",
+      "name": "Riot и Valorant",
+      "group": "gaming",
+      "icon": "riot-games.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "riot-valorant",
+          "name": "Вход и клиент",
+          "kind": "domain",
+          "domains": [
+            "riotgames.com",
+            "valorant.com",
+            "playvalorant.com",
+            "riotcdn.net",
+            "riotcdn.com",
+            "riotgames.es",
+            "rgpub.io",
+            "rdatasrv.net",
+            "pvp.net",
+            "riotclientservices.com",
+            "leagueoflegends.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/riot-valorant.txt",
+            "sha256": "b96caf450093705223f3407e6579f2858e37a5aacb7ea3b5523fbb22022af2f3",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "по именам: вход, клиент, магазин, чат; античиты плохо переносят и десинк, и туннель",
+          "probe": ""
+        },
+        {
+          "id": "riot-network",
+          "name": "Игровой UDP",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "43.229.64.0/22",
+            "45.7.36.0/22",
+            "45.250.208.0/22",
+            "103.219.128.0/22",
+            "103.240.224.0/22",
+            "104.160.128.0/19",
+            "138.0.12.0/23",
+            "138.0.14.0/24",
+            "138.0.15.0/24",
+            "151.106.246.0/24",
+            "151.106.247.0/24",
+            "151.106.248.0/24",
+            "151.106.249.0/24",
+            "151.106.250.0/23",
+            "151.106.252.0/24",
+            "151.106.253.0/24",
+            "151.106.254.0/24",
+            "162.249.72.0/21",
+            "185.40.64.0/22",
+            "192.64.168.0/21",
+            "192.207.0.0/24",
+            "2a04:82c0::/29"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/riot-network.txt",
+            "sha256": "007a0c4c1bb7fb3bdda8b6afb9688de1c672a0293683a69b29a0aba715cace02",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "сети Riot Direct, игровые серверы; «напрямую» — мимо десинка целиком",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "roblox",
+      "name": "Roblox",
+      "group": "gaming",
+      "icon": "roblox.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "roblox",
+          "name": "Игра и сайт",
+          "kind": "domain",
+          "domains": [
+            "roblox.com",
+            "rbxcdn.com",
+            "rblx.com",
+            "rbx.com",
+            "rblx.co",
+            "rbxinfra.net",
+            "robloxapp.com",
+            "roblox.net",
+            "arkoselabs.com",
+            "arkoselabs.co"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/roblox.txt",
+            "sha256": "1ad88bc98d656c8fba92da543003c6fccbafe46d8a2abe4426d691490777bc13",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "roblox-cdn",
+          "name": "Превью предметов",
+          "kind": "domain",
+          "domains": [
+            "tr.rbxcdn.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/roblox-cdn.txt",
+            "sha256": "4ada015e9b39af20a4b8d840bd4347c5d449a1cb199d78de3171f093d41c56d9",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "если превью не грузятся — пункт «Закрепить пин», вариант с честным резолвером",
+          "probe": ""
+        },
+        {
+          "id": "roblox-network",
+          "name": "Игровые серверы (адреса)",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "103.140.28.0/23",
+            "128.116.0.0/17",
+            "141.193.3.0/24",
+            "205.201.62.0/24",
+            "2620:135:6000::/40",
+            "2620:2b:e000::/48",
+            "52.59.48.0/20",
+            "18.196.64.0/20",
+            "3.79.176.0/20",
+            "3.127.64.0/20",
+            "18.196.208.0/20",
+            "52.28.208.0/20"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/roblox-network.txt",
+            "sha256": "b7124ced58d03b1c927196566a529004cfc291b10246a77d3140dc1e6cc17309",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "сам матч: UDP на сети Roblox; при ошибке 279 — сюда тот же путь, что у «Игры и сайта»",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "rockstar",
+      "name": "Rockstar",
+      "group": "gaming",
+      "icon": "rockstar.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "rockstar",
+          "name": "Rockstar",
+          "kind": "domain",
+          "domains": [
+            "rockstargames.com",
+            "rsg.sc"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/rockstar.txt",
+            "sha256": "288b1f940e0899d48591f9e3d6de49ef4c829711eb1bbfae65b21ae5c02b2daa",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "rutor",
+      "name": "Rutor",
+      "group": "general",
+      "icon": "rutor.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "rutor",
+          "name": "Rutor",
+          "kind": "domain",
+          "domains": [
+            "rutor.info"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/rutor.txt",
+            "sha256": "d88e734d7180ed8d976487d6541e043ede938ced832ce7b1ad9fec71244b366e",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "rutracker",
+      "name": "RuTracker",
+      "group": "general",
+      "icon": "rutracker.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "rutracker",
+          "name": "RuTracker",
+          "kind": "domain",
+          "domains": [
+            "rutracker.org"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/rutracker.txt",
+            "sha256": "431b22f54c0f579ae269ad33343bfe8ef155021604853f804c373990d3d32187",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "seriesgraph",
+      "name": "SeriesGraph",
+      "group": "socials",
+      "icon": "seriesgraph.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "seriesgraph",
+          "name": "SeriesGraph",
+          "kind": "domain",
+          "domains": [
+            "seriesgraph.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/seriesgraph.txt",
+            "sha256": "32cdb23c932c198222d55ad54f04c2a900bdf34a3568af84df9dcb5d44218de6",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "по умолчанию десинк с рецептом pass: рецепт пресета рвал загрузку страницы",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "signal",
+      "name": "Signal",
+      "group": "socials",
+      "icon": "signal.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "signal",
+          "name": "Signal",
+          "kind": "domain",
+          "domains": [
+            "signal.org",
+            "whispersystems.org"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/signal.txt",
+            "sha256": "e7b9d487865092bb0e03b0709cf50333192ddc007a9199a5c8e5c4944567ae46",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "slack",
+      "name": "Slack",
+      "group": "workplace",
+      "icon": "slack.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "slack",
+          "name": "Slack",
+          "kind": "domain",
+          "domains": [
+            "slack.com",
+            "slack-edge.com",
+            "slack-msgs.com",
+            "slack-imgs.com",
+            "slackb.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/slack.txt",
+            "sha256": "7ba29780084cdbfe998e6641785bc35fe0a5e6128305038d8f49217904b55d7d",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "переписка ломается отдельно от вложений",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "soundcloud",
+      "name": "SoundCloud",
+      "group": "socials",
+      "icon": "soundcloud.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "soundcloud",
+          "name": "Всё",
+          "kind": "domain",
+          "domains": [
+            "soundcloud.com",
+            "sndcdn.com",
+            "soundcloudstatus.com",
+            "soundcloudforartists.com",
+            "soundclouddesign.com",
+            "soundcloudpress.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/soundcloud.txt",
+            "sha256": "f2968c43f4cfddc780deda9ddbf510d3d060846d2f9ac335d5e733b172cc8abc",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "speedtest",
+      "name": "Speedtest",
+      "group": "platform",
+      "icon": "speedtest.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "speedtest",
+          "name": "Всё",
+          "kind": "domain",
+          "domains": [
+            "speedtest.net",
+            "ooklaserver.net",
+            "cdnst.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/speedtest.txt",
+            "sha256": "271f5382f3f213a324d650bb58784007c24aeea5201a7e2436d305099eea4df4",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "spotify",
+      "name": "Spotify",
+      "group": "general",
+      "icon": "spotify.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "spotify",
+          "name": "Сайт и вход",
+          "kind": "domain",
+          "domains": [
+            "spotify.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/spotify.txt",
+            "sha256": "945407f05260fa0e26bf4ca5aaad7db376ff89173f8bb3fbf6b580550c0378ff",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "страница, вход, поиск, плейлисты",
+          "probe": ""
+        },
+        {
+          "id": "spotify-cdn",
+          "name": "Музыка и обложки",
+          "kind": "domain",
+          "domains": [
+            "scdn.co",
+            "spotifycdn.com",
+            "spotifycdn.net",
+            "audio-ak-spotify-com.akamaized.net",
+            "audio4-ak-spotify-com.akamaized.net",
+            "heads-ak-spotify-com.akamaized.net",
+            "heads4-ak-spotify-com.akamaized.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/spotify-cdn.txt",
+            "sha256": "7a85b6bda1127aeed8033860f15d69a4adc28cd2ee7d1f9920db8f68458151ed",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "раздача: не играет звук, не грузятся обложки",
+          "probe": "i.scdn.co"
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "stackoverflow",
+      "name": "Stack Overflow",
+      "group": "workplace",
+      "icon": "stackoverflow.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "stackoverflow",
+          "name": "Stack Overflow",
+          "kind": "domain",
+          "domains": [
+            "stackoverflow.com",
+            "stackexchange.com",
+            "sstatic.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/stackoverflow.txt",
+            "sha256": "36c6e2be87a2a78deab3aeecb3c254cf091509fe955b87cf02a550fb9ccc89bd",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "steam",
+      "name": "Steam",
+      "group": "gaming",
+      "icon": "steam.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "steam-web",
+          "name": "Сайт и сообщество",
+          "kind": "domain",
+          "domains": [
+            "steamcommunity.com",
+            "store.steampowered.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/steam-web.txt",
+            "sha256": "22667c03d519ed771a771ee1f44c3a8ae64bf8dc2149c62630c8cbd4114da87c",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "страницы; ломаются отдельно от загрузок и лечатся иначе",
+          "probe": ""
+        },
+        {
+          "id": "steam",
+          "name": "Загрузки и всё прочее",
+          "kind": "domain",
+          "domains": [
+            "steampowered.com",
+            "steamcommunity.com",
+            "steamstatic.com",
+            "steamcontent.com",
+            "steamusercontent.com",
+            "steamgames.com",
+            "steam-chat.com",
+            "steam-api.com",
+            "steamserver.net",
+            "s.team",
+            "steam.tv",
+            "steamdeck.com",
+            "playartifact.com",
+            "underlords.com",
+            "valvesoftware.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/steam.txt",
+            "sha256": "ae04dbe124a419011843dc1a8f287cf07ac21fc4697ad92a5f8d8cd2749de2cc",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "игры идут десятками гигабайт — через туннель не стоит",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "telegram-desktop",
+      "name": "Telegram",
+      "group": "socials",
+      "icon": "telegram-desktop.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "ipset-telegram",
+          "name": "Приложение",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "91.108.4.0/22",
+            "91.108.8.0/22",
+            "91.108.12.0/22",
+            "91.108.16.0/22",
+            "91.108.20.0/22",
+            "91.108.56.0/22",
+            "91.105.192.0/23",
+            "149.154.160.0/20",
+            "185.76.151.0/24",
+            "2001:b28:f23c::/48",
+            "2001:b28:f23d::/48",
+            "2001:b28:f23f::/48",
+            "2001:67c:4e8::/48",
+            "2a0a:f280::/32"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/ipset-telegram.txt",
+            "sha256": "437d614a2e9fab7fbd0ae78fddb4d76da53da49e9e845ad6cafcf9d0cfbcf97c",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "клиент ходит по адресам, не спрашивая DNS — поэтому подсети, а не домены",
+          "probe": ""
+        },
+        {
+          "id": "telegram",
+          "name": "Сайт и веб-версия",
+          "kind": "domain",
+          "domains": [
+            "telegram.org",
+            "t.me",
+            "telesco.pe",
+            "telegramusercontent.com",
+            "telegram-cdn.org",
+            "tdesktop.com",
+            "telegram.tips",
+            "telegram.me",
+            "telegram.dog",
+            "telegra.ph",
+            "fragment.com",
+            "cdn-telegram.org"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/telegram.txt",
+            "sha256": "1735124c851f2a9d7914c7d387ce2c45fffd24afdafcf9a9e4e35c73a5385c79",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "tiktok",
+      "name": "TikTok",
+      "group": "socials",
+      "icon": "tiktok.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "tiktok",
+          "name": "Всё",
+          "kind": "domain",
+          "domains": [
+            "tiktok.com",
+            "tiktokcdn.com",
+            "tiktokv.com",
+            "ttwstatic.com",
+            "tiktokcdn-us.com",
+            "tiktokw.us",
+            "p16-tiktokcdn-com.akamaized.net",
+            "v16-tiktokcdn-com.akamaized.net",
+            "ibytedtos.com",
+            "ibyteimg.com",
+            "muscdn.com",
+            "musical.ly",
+            "byteoversea.com",
+            "bytedance.com",
+            "bytedance.net",
+            "bytedanceapi.com",
+            "bytecdn.cn",
+            "byted.org",
+            "isnssdk.com",
+            "tiktokcdn-eu.com",
+            "tiktokw.eu",
+            "tiktokv.eu"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/tiktok.txt",
+            "sha256": "af556dfa7a45b82958c72f0bcb342409cc4f336577fc9050d46b5619db92fcf6",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "tmdb",
+      "name": "TMDB: постеры и описания",
+      "group": "socials",
+      "icon": "tmdb.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "tmdb",
+          "name": "TMDB: постеры и описания",
+          "kind": "domain",
+          "domains": [
+            "image.tmdb.org",
+            "themoviedb.org",
+            "b-cdn.net",
+            "tmdb-image-prod.b-cdn.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/tmdb.txt",
+            "sha256": "44b6b5df816a3ed29e01fdad696cc73861d6379643062a5391ad699350add187",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "на нём держатся трекеры сериалов; без него страницы открываются без картинок",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "twitch",
+      "name": "Twitch",
+      "group": "socials",
+      "icon": "twitch.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "twitch",
+          "name": "Сайт и чат",
+          "kind": "domain",
+          "domains": [
+            "twitch.tv",
+            "twitchcon.com",
+            "twitchcdn.net",
+            "ttvnw.net",
+            "jtvnw.net",
+            "twitchsvc.net",
+            "ext-twitch.tv",
+            "twitch.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/twitch.txt",
+            "sha256": "e15789889236fc06ee51972f8bbce34c2d659a746f17efae3c9635459de762c1",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "twitch-video",
+          "name": "Эфиры",
+          "kind": "domain",
+          "domains": [
+            "hermes.twitch.tv",
+            "ttvnw.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/twitch-video.txt",
+            "sha256": "8446d0f0fee71353d4659d60cfae26c5c1c9cebf01229eaae400f1e3cba42b56",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "плейлисты и видео; при ошибке #2000 — «десинк» или VPN, сайт не трогая",
+          "probe": ""
+        },
+        {
+          "id": "kick-video",
+          "name": "Приём трансляции (Amazon IVS)",
+          "kind": "domain",
+          "domains": [
+            "live-video.net"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/kick-video.txt",
+            "sha256": "3737539a325dc773e9ff2ad6912f78374ed0b92fef5a3cbc4ba498f11108d1fb",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "общая с Kick: трансляция из OBS",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "ubisoft",
+      "name": "Ubisoft",
+      "group": "gaming",
+      "icon": "ubisoft.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "ubisoft",
+          "name": "Ubisoft",
+          "kind": "domain",
+          "domains": [
+            "ubisoft.com",
+            "ubisoftconnect.com",
+            "uplay.com",
+            "ubisoftclub.com",
+            "ubi.com",
+            "ubiservices.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/ubisoft.txt",
+            "sha256": "a57d94a4f0d279dc192a5819474cadf09f03dc0e8a51382db766e596354fe5d3",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "valheim",
+      "name": "Valheim",
+      "group": "gaming",
+      "icon": "valheim.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "valheim",
+          "name": "Сайт",
+          "kind": "domain",
+          "domains": [
+            "valheim.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/valheim.txt",
+            "sha256": "f8970026c5dc9f78cf59df7cd651e89b6381c99a29146345f684432e71b4cf3a",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "viber",
+      "name": "Viber",
+      "group": "socials",
+      "icon": "viber.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "viber",
+          "name": "Viber",
+          "kind": "domain",
+          "domains": [
+            "viber.com",
+            "vbrpl.io"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/viber.txt",
+            "sha256": "88670948e0483f000add364e4b8f3bfea6a9c59aa57154c47b88e1457b971f5a",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "vimeo",
+      "name": "Vimeo",
+      "group": "socials",
+      "icon": "vimeo.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "vimeo",
+          "name": "Vimeo",
+          "kind": "domain",
+          "domains": [
+            "vimeo.com",
+            "vimeocdn.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/vimeo.txt",
+            "sha256": "05a9be19bba30c7226184a0baaf1964d9acad5dde02892dfba0b08966f1109e0",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "virustotal",
+      "name": "VirusTotal",
+      "group": "workplace",
+      "icon": "virustotal.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "virustotal",
+          "name": "Сайт",
+          "kind": "domain",
+          "domains": [
+            "virustotal.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/virustotal.txt",
+            "sha256": "8ba8103eac2bd88af2120f96a6f43a168bb339fc40db9b250e8ffe2e6de1ebfa",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "virustotal-docs",
+          "name": "Документация",
+          "kind": "domain",
+          "domains": [
+            "readme.io"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/virustotal-docs.txt",
+            "sha256": "993e762d63a5430c5bb08eac6e358ee569e1f13548df0fa1bb0f0a3a1aaa6aff",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "Закрыта по адресу — лечится пином, адрес подберёт автоподбор.",
+          "probe": "cdn.readme.io"
+        },
+        {
+          "id": "virustotal-login",
+          "name": "Вход",
+          "kind": "domain",
+          "domains": [
+            "virustotalcloud.firebaseapp.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/virustotal-login.txt",
+            "sha256": "a2f416840ee32e7fb20b12c56b633b3fb2cd2e187f58dba5ddef40b85f525556",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "Окно входа Firebase: живого адреса нет, только VPN.",
+          "probe": ""
+        },
+        {
+          "id": "virustotal-google-api",
+          "name": "Вход — API Google",
+          "kind": "domain",
+          "domains": [
+            "identitytoolkit.googleapis.com",
+            "securetoken.googleapis.com",
+            "www.googleapis.com",
+            "storage.googleapis.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/virustotal-google-api.txt",
+            "sha256": "8eb4ae5c8b9dca7bdb3e0630c98201a3ac5b60df3635cd6a78cfeb0ac2bf405b",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "Только пин, не VPN: браузер не пускает страницу к адресам туннеля.",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "wardogs",
+      "name": "Wardogs",
+      "group": "gaming",
+      "icon": "wardogs.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "wardogs",
+          "name": "Wardogs",
+          "kind": "domain",
+          "domains": [
+            "wardogs.bulkhead.pragmaengine.com",
+            "firstlook.gg",
+            "api.epicgames.dev"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/wardogs.txt",
+            "sha256": "28a2e9b84f96ceb075ae7acba4082bec194d527b15bead1b4fbeab620563fcc5",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "на V11 Lite, по сообщению, не заходит в игру, на V10 — заходит",
+          "probe": "live.wardogs.bulkhead.pragmaengine.com"
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "whatsapp",
+      "name": "WhatsApp",
+      "group": "socials",
+      "icon": "whatsapp.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "whatsapp",
+          "name": "Всё",
+          "kind": "domain",
+          "domains": [
+            "whatsapp.com",
+            "whatsapp.net",
+            "wa.me",
+            "whatsapp.co",
+            "whatsappbrand.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/whatsapp.txt",
+            "sha256": "4ca20591ced1ee1bde34f03f9b3af1e46ea0e56749ed3231a52481de1e76203a",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "wikipedia",
+      "name": "Википедия",
+      "group": "workplace",
+      "icon": "wikipedia.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "wikipedia",
+          "name": "Википедия",
+          "kind": "domain",
+          "domains": [
+            "wikipedia.org",
+            "wikimedia.org",
+            "wikidata.org"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/wikipedia.txt",
+            "sha256": "9cabc1728b874234a611d1e02dcf03994fe06de7f2975358c440ff749ac4a628",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "без wikimedia.org статьи открываются без иллюстраций",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "x-twitter",
+      "name": "Twitter / X",
+      "group": "socials",
+      "icon": "x-twitter.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "twitter",
+          "name": "Twitter / X",
+          "kind": "domain",
+          "domains": [
+            "x.com",
+            "t.co",
+            "twimg.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/twitter.txt",
+            "sha256": "2f4105a32c19e033d1cae0612c64e59022a9c20fed50305e9835805fbdf35ae3",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "ipset-twitter",
+          "name": "Twitter / X по адресам",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "104.244.42.0/24",
+            "104.244.43.0/24",
+            "104.244.44.0/24",
+            "104.244.45.0/24",
+            "104.244.46.0/24",
+            "199.16.156.0/22",
+            "199.59.148.0/22",
+            "192.133.76.0/22",
+            "104.18.37.0/24",
+            "104.18.39.0/24",
+            "172.64.148.0/24",
+            "172.66.0.0/22",
+            "146.75.120.0/24",
+            "199.232.172.0/24",
+            "146.75.72.0/24"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/ipset-twitter.txt",
+            "sha256": "f8db25688a6f80fed323641253f4904da7de231dff1a6e2ddd08762cdaf313ae",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "xbox-live",
+      "name": "Xbox Live",
+      "group": "general",
+      "icon": "xbox-live.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "xbox",
+          "name": "Xbox Live",
+          "kind": "domain",
+          "domains": [
+            "xbox.com",
+            "xboxlive.com",
+            "xboxservices.com",
+            "gamepass.com",
+            "xboxgamepass.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/xbox.txt",
+            "sha256": "10be7bf7f4cfdf206bbedb6fba479e3d34c99bd99ef33fc5e8c52dfed1118b12",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "group": "socials",
+      "icon": "youtube.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "googlevideo",
+          "name": "Видеопоток",
+          "kind": "domain",
+          "domains": [
+            "googlevideo.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/googlevideo.txt",
+            "sha256": "9417be1eee68b371379c7d874ad9753d9952ff4bda6935ffd9f107f86bcca972",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "сам просмотр; отдельно от страницы",
+          "probe": "redirector.googlevideo.com"
+        },
+        {
+          "id": "youtube",
+          "name": "Интерфейс",
+          "kind": "domain",
+          "domains": [
+            "youtube.com",
+            "youtu.be",
+            "ytimg.com",
+            "ggpht.com",
+            "yt.be",
+            "youtubekids.com",
+            "youtube-nocookie.com",
+            "youtube.googleapis.com",
+            "youtubei.googleapis.com",
+            "youtubeembeddedplayer.googleapis.com",
+            "jnn-pa.googleapis.com",
+            "gvt1.com",
+            "lh3.googleusercontent.com",
+            "yt3.googleusercontent.com",
+            "youtube-ui.l.google.com",
+            "yt-video-upload.l.google.com",
+            "wide-youtube.l.google.com",
+            "ytimg.l.google.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/youtube.txt",
+            "sha256": "f774e66a783937e19f0436eb4193f1c23856bb009fb0f9620ad25503737a0b82",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "страница, поиск, комментарии",
+          "probe": ""
+        },
+        {
+          "id": "i-ytimg",
+          "name": "Превью",
+          "kind": "domain",
+          "domains": [
+            "i.ytimg.com",
+            "i1.ytimg.com",
+            "i2.ytimg.com",
+            "i3.ytimg.com",
+            "i4.ytimg.com",
+            "i9.ytimg.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/i-ytimg.txt",
+            "sha256": "09f8dc4a832e11c33616998ee7db0dd3a9338585100fe4cdce90427f9be3cd2e",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        },
+        {
+          "id": "ipset-youtube",
+          "name": "QUIC по адресам",
+          "kind": "address",
+          "domains": [],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [
+            "64.233.161.0/24",
+            "64.233.164.0/24",
+            "74.125.0.0/16",
+            "216.58.206.0/23",
+            "2001:4860::/32",
+            "2a00:1450::/32",
+            "2a00:1450::/29",
+            "2a00:1450:4010::/48",
+            "2a00:1450:4000::/37",
+            "2a0a:2698::/32",
+            "2a01:620::/32",
+            "2a02:28::/32"
+          ],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/ipset-youtube.txt",
+            "sha256": "1d9c2c37ee591ba755c6fdc70265757237e338159f0ef09cce1948507928d86a",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    },
+    {
+      "id": "zoom",
+      "name": "Zoom",
+      "group": "workplace",
+      "icon": "zoom.svg",
+      "always_apply": false,
+      "parts": [
+        {
+          "id": "zoom",
+          "name": "Zoom",
+          "kind": "domain",
+          "domains": [
+            "zoom.us",
+            "zoom.com"
+          ],
+          "google_domains": [],
+          "exclude_domains": [],
+          "ips": [],
+          "exclude_ips": [],
+          "hosts": [],
+          "extra_lists": [],
+          "extra_list_files": [],
+          "zapret2_args": [],
+          "test_targets": [],
+          "provenance": {
+            "source_file": "config/lists/zoom.txt",
+            "sha256": "ca1fb1100e777a9484a6c7aac74ce3b3f7dcd0209cb3d7640f30b2a99da5e475",
+            "source_version": "1.11.3",
+            "license": "MIT"
+          },
+          "default_off": false,
+          "note": "",
+          "probe": ""
+        }
+      ],
+      "provenance": {
+        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
+        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      },
+      "revision": 1
+    }
+  ],
+  "separate_lists": [
+    {
+      "id": "russia-blacklist",
+      "title": "Реестр блокировок РФ",
+      "file": "russia-blacklist.txt",
+      "enabled": false,
+      "provenance": {
+        "source_file": "config/lists/russia-blacklist.txt",
+        "sha256": "5d7b24eb328de359ab3ad152f3e9f46c8d790e29fb971394bc1fda90b98aa357",
+        "source_version": "1.11.3",
+        "license": "MIT"
+      }
+    }
+  ]
+}

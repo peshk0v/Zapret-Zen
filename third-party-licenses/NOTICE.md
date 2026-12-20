@@ -1,4 +1,4 @@
-# Какие LICENSES к чему относятся
+# Какие файлы лицензий к чему относятся
 
 Этот каталог содержит канонические тексты лицензий, включённые в поставку Zapret
 Zen. Ниже — соответствие «файл ↔ компонент», а также уточнение про компоненты,
@@ -32,14 +32,18 @@ GPL v2 можно получить по ссылке <https://www.gnu.org/licens
   MIT или любые другие условия и не включаем для него текст лицензии здесь.
   Атрибуция автору дана в [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md), а
   условия использования должен разъяснить сам upstream-автор.
-- **Flowseal/zapret-discord-youtube:** лицензия пака — MIT; её текст как правило
-  идёт внутри каталога пака `runtime/zapret-discord-youtube/LICENSE.txt` и
-  сохраняется на месте, а не дублируется в этот каталог.
-- **RixyPow/netzapret (пресеты стратегий):** все пресеты NetZapret v1.8.0
-  (`strategies/netzapret/` — `.bat`, `lua/`, `bin/`, `lists/`,
-  `windivert.filter/`) распространяются под MIT, © 2026 RixyPow.
-  Текст лицензии — [`MIT.txt`](MIT.txt); происхождение и список файлов —
-  в [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+- **Flowseal/zapret-discord-youtube:** лицензия пака — MIT; её текст лежит рядом
+  с файлами пака (`runtime/zapret-discord-youtube/LICENSE.txt` и
+  `strategies/zapret/LICENSE.txt`) и не дублируется в этот каталог.
+- **RixyPow/netzapret (пресеты стратегий и каталог сервисов):** все пресеты
+  NetZapret v1.8.0 (`strategies/netzapret/` — `.bat`, `lua/`, `bin/`, `lists/`,
+  `windivert.filter/`), а также производный слой каталога сервисов
+  `core-rs/data/service_catalog_netzapret.json` из NetZapret v1.11.3
+  (закреплённый коммит `9c7944e3635b8bfd34fff7aa02bc258d70c25f64`) распространяются
+  под MIT, © 2026 RixyPow. Текст лицензии — [`MIT.txt`](MIT.txt); происхождение и
+  список файлов — в [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+  Списки каталога также происходят из Zapret GUI (censorliber, MIT) и
+  v2fly/domain-list-community (MIT).
 - **tg-ws-proxy-rs (`tg-ws-proxy`):** MIT, © Flowseal; Rust-порт —
   <https://github.com/valnesfjord/tg-ws-proxy-rs>, upstream —
   <https://github.com/Flowseal/tg-ws-proxy>. Текст лицензии —

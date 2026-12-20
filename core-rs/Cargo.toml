@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/zen-core",
+    "crates/zen-api",
     "crates/zen-platform",
     "crates/zen-supervisor",
     "crates/zen-cli",
@@ -12,6 +13,7 @@ members = [
 # `cargo test` must not require a Python toolchain.
 default-members = [
     "crates/zen-core",
+    "crates/zen-api",
     "crates/zen-platform",
     "crates/zen-supervisor",
     "crates/zen-cli",
@@ -31,5 +33,6 @@ serde_json = { version = "1.0", features = ["preserve_order"] }
 thiserror = "2.0"
 
 zen-core = { path = "crates/zen-core" }
+zen-api = { path = "crates/zen-api" }
 zen-platform = { path = "crates/zen-platform" }
 zen-supervisor = { path = "crates/zen-supervisor" }

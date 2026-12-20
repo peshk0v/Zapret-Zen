@@ -325,20 +325,6 @@ def validate_rules(
                 )
             )
             continue
-        for host in valid:
-            owner = seen_hosts.get(host)
-            if owner is not None:
-                issues.append(
-                    RoutingIssue(
-                        rule.id,
-                        "duplicate-domain",
-                        f"{host} is already routed by {owner!r} and is ignored here",
-                        level="warning",
-                        index=index,
-                    )
-                )
-            else:
-                seen_hosts[host] = rule.id
         if not rule.strategy_id:
             issues.append(
                 RoutingIssue(
@@ -380,6 +366,21 @@ def validate_rules(
                     index=index,
                 )
             )
+            continue
+        for host in valid:
+            owner = seen_hosts.get(host)
+            if owner is not None:
+                issues.append(
+                    RoutingIssue(
+                        rule.id,
+                        "duplicate-domain",
+                        f"{host} is already routed by {owner!r} and is ignored here",
+                        level="warning",
+                        index=index,
+                    )
+                )
+            else:
+                seen_hosts[host] = rule.id
     return issues
 
 

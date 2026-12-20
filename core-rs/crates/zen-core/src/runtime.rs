@@ -208,8 +208,9 @@ pub struct GeneralEntry {
     pub path: PathBuf,
 }
 
-/// Every `*.bat` general across the base pack and enabled mod bundles, sorted
-/// like `_general_option_sort_key` (favorites are applied by the caller).
+/// Every general script (`*.bat`, `*.sh`, `*.conf`) across the base pack and
+/// enabled strategy/mod bundles, sorted like `_general_option_sort_key`
+/// (favorites are applied by the caller).
 pub fn general_options(
     paths: &AppPaths,
     runtime_pack: &str,
@@ -229,7 +230,9 @@ pub fn general_options(
                 continue;
             };
             let lowered = name.to_ascii_lowercase();
-            if !lowered.ends_with(".bat") || lowered.starts_with("service") {
+            let is_script =
+                lowered.ends_with(".bat") || lowered.ends_with(".sh") || lowered.ends_with(".conf");
+            if !is_script || lowered.starts_with("service") {
                 continue;
             }
             options.push(GeneralEntry {
@@ -246,7 +249,11 @@ pub fn general_options(
         let number = alt_number(&lowered)
             .or_else(|| (lowered == "general.bat").then_some(0))
             .unwrap_or(-1);
-        let modified_rank = if option.bundle_id == "base" { 2 } else { 0 };
+        let modified_rank = if option.bundle_id == "windows-strategies" {
+            1
+        } else {
+            0
+        };
         (modified_rank, -number, lowered)
     });
     options
@@ -266,8 +273,45 @@ fn alt_number(lowered: &str) -> Option<i32> {
     }
 }
 
+/// Title of a strategy folder: `mod.json` name, else the folder name
+/// (`strategy_meta.read_bundle_title`).
+pub fn read_bundle_title(root: &Path) -> String {
+    let payload = read_json_value(&root.join(crate::mods::METADATA_FILENAME), Value::Null);
+    if let Some(title) = payload
+        .get("name")
+        .map(python_str)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        return title;
+    }
+    root.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn bundle_has_general(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if !path.is_file() {
+            return false;
+        }
+        let lowered = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        lowered.ends_with(".bat") || lowered.ends_with(".sh") || lowered.ends_with(".conf")
+    })
+}
+
 /// `ZapretRuntimeBuilder.get_zapret_bundles` for the engine pack selected by
 /// the platform (`zapret-discord-youtube` or `zapret2-linux`).
+///
+/// Layer order matches Python exactly: base first, then every strategy folder
+/// under `strategies/` (sorted by name), then installed `zapret_bundle` mods
+/// on top. `prepare_runtime_with_layout` copies the engine pack first and then
+/// applies these layers in order.
 pub fn get_zapret_bundles_for_pack(
     paths: &AppPaths,
     runtime_pack: &str,
@@ -296,13 +340,55 @@ pub fn get_zapret_bundles_for_pack(
         })
         .unwrap_or_default();
 
-    let strategy_base = paths.strategy_pack(runtime_pack);
-    let base = if strategy_base.is_dir() {
-        strategy_base
+    let strategies_root = paths.strategies_dir();
+    let native = paths.strategy_pack(runtime_pack);
+    let base = if native.is_dir() {
+        native.clone()
     } else {
         paths.zapret_runtime(runtime_pack)
     };
     let mut bundles = Vec::new();
+    if base.exists() {
+        bundles.push(BundleLayer {
+            id: "base".into(),
+            title: String::new(),
+            path: base,
+            overlays_runtime: false,
+        });
+    }
+    if strategies_root.is_dir() {
+        let mut roots: Vec<PathBuf> = std::fs::read_dir(&strategies_root)
+            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        roots.sort_by_key(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        });
+        for root in roots {
+            if !root.is_dir() {
+                continue;
+            }
+            if root == native || root == strategies_root.join("zapret") {
+                continue;
+            }
+            if !bundle_has_general(&root) {
+                continue;
+            }
+            let id = root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_string();
+            bundles.push(BundleLayer {
+                title: read_bundle_title(&root),
+                id,
+                path: root,
+                overlays_runtime: true,
+            });
+        }
+    }
     for raw in installed_mods(paths) {
         if raw.get("source_type").and_then(Value::as_str) != Some("zapret_bundle") {
             continue;
@@ -342,27 +428,6 @@ pub fn get_zapret_bundles_for_pack(
             overlays_runtime: true,
         });
     }
-    // Linux ships the ported NetZapret strategy pack as a built-in bundle, so
-    // its generals are selectable without installing a mod.
-    if runtime_pack == crate::paths::LINUX_RUNTIME_PACK {
-        let builtin = paths.strategies_dir().join("netzapret-linux");
-        if builtin.is_dir() && !bundles.iter().any(|bundle| bundle.id == "netzapret") {
-            bundles.push(BundleLayer {
-                id: "netzapret".into(),
-                title: "NetZapret".into(),
-                path: builtin,
-                overlays_runtime: true,
-            });
-        }
-    }
-    if base.exists() {
-        bundles.push(BundleLayer {
-            id: "base".into(),
-            title: String::new(),
-            path: base,
-            overlays_runtime: false,
-        });
-    }
     bundles
 }
 
@@ -375,7 +440,9 @@ fn overlay_bundle_runtime(active_root: &Path, bundle_root: &Path) -> Result<()> 
     for name in list_dir_names(bundle_root)? {
         let source = bundle_root.join(&name);
         let lowered = name.to_ascii_lowercase();
-        if !lowered.ends_with(".bat") || lowered.starts_with("service") || !source.is_file() {
+        let is_script =
+            lowered.ends_with(".bat") || lowered.ends_with(".sh") || lowered.ends_with(".conf");
+        if !is_script || lowered.starts_with("service") || !source.is_file() {
             continue;
         }
         copy_file(&source, &active_root.join(&name))?;
@@ -834,10 +901,25 @@ mod tests {
     }
 
     #[test]
-    fn linux_includes_the_builtin_netzapret_bundle() {
+    fn linux_and_windows_include_the_builtin_netzapret_bundle() {
         let root = std::env::temp_dir().join(format!("zen-netza-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("strategies").join("netzapret-linux")).unwrap();
+        std::fs::create_dir_all(root.join("strategies").join("netzapret")).unwrap();
+        std::fs::write(
+            root.join("strategies")
+                .join("netzapret-linux")
+                .join("general.bat"),
+            "",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("strategies")
+                .join("netzapret")
+                .join("general.bat"),
+            "",
+        )
+        .unwrap();
         let paths = AppPaths::portable(&root);
         let linux = get_zapret_bundles_for_pack(&paths, crate::paths::LINUX_RUNTIME_PACK, true);
         assert!(
@@ -846,7 +928,71 @@ mod tests {
                 .any(|bundle| bundle.id == "netzapret" && bundle.overlays_runtime)
         );
         let windows = get_zapret_bundles_for_pack(&paths, crate::paths::WINDOWS_RUNTIME_PACK, true);
-        assert!(!windows.iter().any(|bundle| bundle.id == "netzapret"));
+        assert!(
+            windows
+                .iter()
+                .any(|bundle| bundle.id == "netzapret" && bundle.overlays_runtime)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bundle_layers_match_python_order_and_script_extensions() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("zen-runtime-order-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = AppPaths::portable(&root);
+        std::fs::create_dir_all(paths.strategy_pack(crate::paths::WINDOWS_RUNTIME_PACK)).unwrap();
+        std::fs::write(
+            paths
+                .strategy_pack(crate::paths::WINDOWS_RUNTIME_PACK)
+                .join("general.bat"),
+            "",
+        )
+        .unwrap();
+        let netzapret = paths.strategies_dir().join("netzapret");
+        std::fs::create_dir_all(&netzapret).unwrap();
+        std::fs::write(netzapret.join("mod.json"), r#"{"name":"NetZapret"}"#).unwrap();
+        std::fs::write(netzapret.join("general.bat"), "").unwrap();
+        std::fs::write(netzapret.join("extra.sh"), "").unwrap();
+        let other = paths.strategies_dir().join("alpha");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("general.conf"), "").unwrap();
+        let mod_root = paths.mods_dir.join("mod-one");
+        std::fs::create_dir_all(&mod_root).unwrap();
+        std::fs::write(mod_root.join("mod.json"), r#"{"name":"Mod One"}"#).unwrap();
+        std::fs::write(mod_root.join("general.bat"), "").unwrap();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(
+            paths.installed_mods_path(),
+            format!(
+                r#"[{{"id":"mod-one","name":"Mod One","enabled":true,"source_type":"zapret_bundle","path":{}}}]"#,
+                serde_json::to_string(&mod_root.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&paths.cache_dir).unwrap();
+        std::fs::write(paths.cache_dir.join("mods_index.json"), "[]").unwrap();
+
+        let bundles = get_zapret_bundles_for_pack(&paths, crate::paths::WINDOWS_RUNTIME_PACK, true);
+        let ids: Vec<&str> = bundles.iter().map(|bundle| bundle.id.as_str()).collect();
+        assert_eq!(ids, vec!["base", "alpha", "netzapret", "mod-one"]);
+        assert_eq!(bundles[2].title, "NetZapret");
+        let options = general_options(&paths, crate::paths::WINDOWS_RUNTIME_PACK, true);
+        assert!(
+            options
+                .iter()
+                .any(|option| option.id == "netzapret|extra.sh")
+        );
+        assert!(
+            options
+                .iter()
+                .any(|option| option.id == "alpha|general.conf")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

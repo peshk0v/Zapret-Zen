@@ -32,6 +32,8 @@ pub struct FakeState {
     pub used_queues: Mutex<HashSet<u16>>,
     /// Path and line appended when `spawn` is called (Linux readiness tests).
     pub spawn_log: Mutex<Option<(PathBuf, String)>>,
+    /// VPN context returned by `PlatformSystem::vpn_priority_context`.
+    pub vpn_context: Mutex<(Vec<i64>, Vec<String>)>,
 }
 
 #[derive(Clone, Default)]
@@ -240,6 +242,10 @@ impl PlatformSystem for FakePlatform {
                 supports_user_autostart: true,
             }
         }
+    }
+
+    fn vpn_priority_context(&self) -> Result<(Vec<i64>, Vec<String>)> {
+        Ok(self.state.vpn_context.lock().unwrap().clone())
     }
 }
 

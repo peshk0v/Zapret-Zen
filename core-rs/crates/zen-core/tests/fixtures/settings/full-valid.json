@@ -75,9 +75,33 @@
     {
       "id": "youtube",
       "enabled": true,
-      "hostlist": ["googlevideo.com"],
+      "hostlist": [
+        "googlevideo.com"
+      ],
       "strategy_id": "base|general.bat",
       "sections": []
     }
-  ]
+  ],
+  "routing_revision": 3,
+  "routing_config": null,
+  "routing_settings": {
+    "auto_apply": false,
+    "schedule": {
+      "run_on_startup": true,
+      "periodic_enabled": true,
+      "interval_minutes": 60
+    },
+    "policy": {
+      "coverage_margin": 0.05,
+      "latency_margin_ms": 50.0,
+      "required_stable_observations": 2,
+      "failure_threshold": 3,
+      "min_switch_interval_secs": 1800,
+      "settle_window_secs": 300
+    },
+    "history": {
+      "max_age_days": 30,
+      "max_entries": 1000
+    }
+  }
 }

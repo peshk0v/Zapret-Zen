@@ -190,6 +190,39 @@ class SettingsParityTests(unittest.TestCase):
                 manager = SettingsManager(storage)
             self.assertEqual(dataclasses.asdict(manager.get()), expected)
 
+    def test_update_merges_external_changes_and_bumps_routing_revision(self) -> None:
+        fixture = FIXTURES / "full-valid.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = stage(fixture, Path(tmp))
+            path = Path(tmp) / "data" / "settings.json"
+            with (
+                mock.patch.object(
+                    SettingsManager, "_detect_system_language", return_value="en"
+                ),
+                mock.patch.object(
+                    SettingsManager, "_detect_system_theme", return_value="light"
+                ),
+            ):
+                manager = SettingsManager(storage)
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                raw["theme"] = "oled"
+                path.write_text(json.dumps(raw), encoding="utf-8")
+                manager.update(
+                    routing_rules=[
+                        {
+                            "id": "explicit",
+                            "enabled": True,
+                            "hostlist": ["external.example"],
+                            "strategy_id": "base|general.bat",
+                            "sections": [],
+                        }
+                    ]
+                )
+            written = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(written["theme"], "oled")
+        self.assertEqual(written["routing_revision"], 4)
+        self.assertEqual(written["routing_rules"][0]["id"], "explicit")
+
     def test_save_is_delegated_to_rust(self) -> None:
         fixture = FIXTURES / "full-valid.json"
         with tempfile.TemporaryDirectory() as tmp:
