@@ -91,6 +91,7 @@ jobs:
             echo "| Field | Value |"
             echo "|-------|-------|"
             echo "| Tag | \`${{ steps.meta.outputs.tag }}\` |"
+            echo "| Release title | \`${{ steps.meta.outputs.name }}\` |"
             echo "| Version | \`${{ steps.meta.outputs.version }}\` |"
             echo "| Source ref | \`${{ github.ref_name }}\` |"
             echo "| Channel | ${{ steps.meta.outputs.channel }} |"

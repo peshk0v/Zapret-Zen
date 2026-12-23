@@ -99,6 +99,7 @@ class ReleaseChannelTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, log)
         self.assertEqual(values["tag"], "3.1b1")
+        self.assertEqual(values["name"], "3.1 BETA 1")
         self.assertEqual(values["channel"], "beta")
         self.assertEqual(values["prerelease"], "true")
         self.assertEqual(values["aur_package"], "zapret-zen-beta-bin")
@@ -114,6 +115,7 @@ class ReleaseChannelTests(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(values["channel"], "beta")
         self.assertEqual(values["version"], "3.2b3")
+        self.assertEqual(values["name"], "3.2 BETA 3")
 
     def test_beta_accepts_an_explicit_new_base(self) -> None:
         code, values, log = self._resolve(
@@ -141,6 +143,7 @@ class ReleaseChannelTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, log)
         self.assertEqual(values["tag"], "3.2")
+        self.assertEqual(values["name"], "3.2")
         self.assertEqual(values["channel"], "stable")
         self.assertEqual(values["aur_package"], "zapret-zen-bin")
 
@@ -155,6 +158,7 @@ class ReleaseChannelTests(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(values["tag"], "3.2b1")
         self.assertEqual(values["version"], "3.2b1")
+        self.assertEqual(values["name"], "3.2 BETA 1")
         self.assertEqual(values["channel"], "beta")
         self.assertEqual(values["prerelease"], "true")
         self.assertEqual(values["aur_package"], "zapret-zen-beta-bin")
@@ -212,6 +216,7 @@ class ReleaseChannelTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, log)
         self.assertEqual(values["channel"], "beta")
+        self.assertEqual(values["name"], "3.0 BETA 1")
 
     def test_stable_tag_pushed_from_a_beta_commit_is_rejected(self) -> None:
         self._git("tag", "9.9")
