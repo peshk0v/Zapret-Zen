@@ -91,6 +91,7 @@ from zapret_zen.bootstrap import ApplicationContext
 from zapret_zen.services import core_bridge, platform_compat
 from zapret_zen.services.routing_api import ApiError, RoutingApiClient
 from zapret_zen.ui.theme import ACCENT_PALETTE, _get_theme, build_stylesheet, generate_palette, is_light_theme, list_available_themes, load_theme_registry
+from zapret_zen.ui.window_corners import linux_corner_radius, linux_outer_shadow_margin
 from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
 
@@ -3096,6 +3097,19 @@ def _chrome_surface_color(theme: str) -> QColor:
     return QColor("#101726")
 
 
+def _window_surface_color(theme: str, accent: str = "") -> QColor:
+    """Root window surface colour, including the light-theme accent tint."""
+    base = _chrome_surface_color(theme)
+    if accent and is_light_theme(theme):
+        c = QColor(accent)
+        return QColor(
+            int(255 * 0.92 + c.red() * 0.08),
+            int(255 * 0.92 + c.green() * 0.08),
+            int(255 * 0.92 + c.blue() * 0.08),
+        )
+    return base
+
+
 def _load_ui_font_family(ui_assets_dir: Path) -> str:
     font_path = ui_assets_dir / "fonts" / "JetBrainsSans[wght]-VF.ttf"
     family = "JetBrains Sans"
@@ -3472,12 +3486,34 @@ class OnboardingFrame(QFrame):
         self._glow_y = 1.18
         self._glow_target = (self._glow_x, self._glow_y)
         self._glow_animation: QParallelAnimationGroup | None = None
+        self._corner_radius = 16.0
+        self._base_background_color = QColor(0, 0, 0, 0)
+        self._custom_rounded_background = False
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
     def set_onboarding_background(self, color: QColor, active: bool) -> None:
         self._background_color = QColor(color)
         self._onboarding_active = bool(active)
         self.update()
+
+    def set_corner_radius(self, radius: float) -> None:
+        value = max(0.0, float(radius))
+        if abs(value - self._corner_radius) < 0.01:
+            return
+        self._corner_radius = value
+        self.update()
+
+    def set_rounded_surface(self, enabled: bool, base_color: QColor | None = None) -> None:
+        """Draw the root surface with client-side rounded corners (Linux)."""
+        changed = self._custom_rounded_background != bool(enabled)
+        self._custom_rounded_background = bool(enabled)
+        if base_color is not None:
+            color = QColor(base_color)
+            if color != self._base_background_color:
+                self._base_background_color = color
+                changed = True
+        if changed:
+            self.update()
 
     def set_glow_position(self, x: float, y: float, *, animated: bool = True) -> None:
         x = max(-0.35, min(1.35, float(x)))
@@ -3526,21 +3562,24 @@ class OnboardingFrame(QFrame):
     glowX = Property(float, _get_glow_x, _set_glow_x)
     glowY = Property(float, _get_glow_y, _set_glow_y)
 
-def paintEvent(self, event: QEvent) -> None:
-        if not self._onboarding_active:
+    def paintEvent(self, event: QEvent) -> None:
+        if not self._custom_rounded_background:
             super().paintEvent(event)
-
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         if rect.width() <= 0 or rect.height() <= 0:
             return
+        radius = max(0.0, float(self._corner_radius))
         path = QPainterPath()
-        path.addRoundedRect(rect, 16, 16)
-        painter.fillPath(path, self._background_color)
+        path.addRoundedRect(rect, radius, radius)
+        surface = self._background_color if self._onboarding_active else self._base_background_color
+        if surface.alpha() > 0:
+            painter.fillPath(path, surface)
         painter.save()
         painter.setClipPath(path)
-        light = self._background_color.lightnessF() > 0.6
+        light = surface.lightnessF() > 0.6
         glow = QRadialGradient(
             rect.left() + rect.width() * self._glow_x,
             rect.top() + rect.height() * self._glow_y,
@@ -3571,7 +3610,10 @@ def paintEvent(self, event: QEvent) -> None:
         border = QColor("#24304a" if not light else "#d2ddeb")
         painter.setPen(QPen(border, 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 16, 16)
+        if radius > 0.0:
+            painter.drawRoundedRect(rect, radius, radius)
+        else:
+            painter.drawRect(rect)
 
 
 class RoundedProgressBar(QProgressBar):
@@ -4006,7 +4048,32 @@ class AppDialog(QDialog):
         self.body_layout.setSpacing(10)
         root_layout.addWidget(self.body)
         shell.addWidget(root)
+        self._linux_dialog_root = root
+        self._linux_dialog_corner_radius = (
+            linux_corner_radius() if sys.platform.startswith("linux") else 0
+        )
+        if sys.platform.startswith("linux") and self._linux_dialog_corner_radius > 0:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._apply_linux_dialog_rounding()
         _apply_native_dwm_rounding(self)
+
+    def _apply_linux_dialog_rounding(self) -> None:
+        if not sys.platform.startswith("linux"):
+            return
+        base = int(getattr(self, "_linux_dialog_corner_radius", 0))
+        root = getattr(self, "_linux_dialog_root", None)
+        if root is None:
+            return
+        if base <= 0:
+            root.setStyleSheet("")
+            return
+        radius = 0 if (self.isMaximized() or self.isFullScreen()) else base
+        root.setStyleSheet(f"QFrame#DialogRoot {{ border-radius: {radius}px; }}")
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and sys.platform.startswith("linux"):
+            self._apply_linux_dialog_rounding()
 
     def prepare_and_center(self) -> None:
         self.adjustSize()
@@ -4040,6 +4107,7 @@ class AppDialog(QDialog):
         super().keyPressEvent(event)
 
     def showEvent(self, event: QEvent) -> None:
+        self._apply_linux_dialog_rounding()
         _apply_native_dwm_rounding(self)
         super().showEvent(event)
         self._fade_closing = False
@@ -5813,6 +5881,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._native_corner_rounding = True
         self._dwm_corner_failure_traced = False
         self._corner_style_rounded: bool | None = None
+        self._corner_style_radius: int | None = None
+        self._theme_base_css: str = ""
+        self._linux_de_corner_radius: int = 0
+        self._linux_outer_shadow_margin: int = 0
+        if sys.platform.startswith("linux"):
+            self._linux_de_corner_radius = linux_corner_radius()
+            self._linux_outer_shadow_margin = linux_outer_shadow_margin()
         self._sidebar_host = None
         self._sidebar_panel = None
         self._sidebar_stored_visible = True   # состояние по настройке/ширине окна
@@ -5998,6 +6073,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.setWindowIcon(self._runtime_window_icon())
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
+        if sys.platform.startswith("linux") and self._linux_de_corner_radius > 0:
+            # Client-side rounded corners need an alpha-capable top-level
+            # surface on both X11 (compositor) and Wayland.  Tiling WMs keep
+            # sharp corners and stay fully opaque.
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._load_general_options_native()
         self._build_ui()
         self._restore_window_geometry()
@@ -6533,6 +6613,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             # does not leave square 90-degree corners.
             self._apply_opaque_window_mask()
             _startup_trace("MainWindow: DWM rounded corners re-applied on show")
+        elif sys.platform.startswith("linux"):
+            self._apply_opaque_window_mask()
         if self.isMinimized():
             # The window is being shown in a minimized state (custom minimize
             # button / OS minimize). Never run the fade-in animation, the
@@ -6568,6 +6650,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         каждой смене темы.
         """
         self._corner_style_rounded = None
+        self._corner_style_radius = None
         self._sync_window_corner_style()
 
     def _restore_window_geometry(self) -> None:
@@ -6889,7 +6972,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if sys.platform.startswith("win"):
+        if sys.platform.startswith(("win", "linux")):
             self._apply_opaque_window_mask()
         self._sync_title_bar_for_height()
         self._sync_sidebar_for_width()
@@ -6955,13 +7038,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         super().changeEvent(event)
         if event.type() != QEvent.Type.WindowStateChange:
             return
-        if not sys.platform.startswith("win"):
-            return
-        if self.isMinimized() or not self.isVisible():
-            return
-        # Re-affirm DWM corner rounding after minimize/restore cycles, where
-        # Windows can drop the corner-preference attribute.
-        QTimer.singleShot(60, self._apply_opaque_window_mask)
+        if sys.platform.startswith("win"):
+            if self.isMinimized() or not self.isVisible():
+                return
+            # Re-affirm DWM corner rounding after minimize/restore cycles, where
+            # Windows can drop the corner-preference attribute.
+            QTimer.singleShot(60, self._apply_opaque_window_mask)
+        elif sys.platform.startswith("linux"):
+            if not self.isVisible():
+                return
+            # Maximized/fullscreen windows must use square corners.
+            QTimer.singleShot(0, self._apply_opaque_window_mask)
 
     def _relayout_onboarding_content(self) -> None:
         if self._onboarding_widget is None:
@@ -7110,12 +7197,46 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._dwm_corner_failure_traced = True
             return False
 
+    def _effective_linux_corner_radius(self) -> int:
+        if not sys.platform.startswith("linux"):
+            return 0
+        if self.isMaximized() or self.isFullScreen():
+            return 0
+        return max(0, int(getattr(self, "_linux_de_corner_radius", 0)))
+
+    def _window_corner_radius(self) -> int:
+        if sys.platform.startswith("linux"):
+            return self._effective_linux_corner_radius()
+        if sys.platform.startswith("win"):
+            if self.isMaximized() or self.isFullScreen():
+                return 0
+            return 8 if bool(getattr(self, "_native_corner_rounding", True)) else 0
+        return 0
+
+    def _apply_linux_window_corners(self) -> None:
+        radius = self._effective_linux_corner_radius()
+        self._native_corner_rounding = radius > 0
+        # Wayland/X11 client-side rounding is drawn by the translucent
+        # top-level surface; no stepped QRegion mask is required.
+        self.clearMask()
+        self._sync_window_corner_style()
+
     def _apply_opaque_window_mask(self) -> None:
         if self.isMinimized():
             # Leave the mask as-is while minimized: SetWindowRgn / DWM calls
             # made during a minimize cycle can interfere with the minimized
             # state (a resizeEvent with the minimized geometry would otherwise
             # re-apply the region mask mid-transition). Re-applied on next show.
+            return
+        if sys.platform.startswith("linux"):
+            self._apply_linux_window_corners()
+            return
+        if self.isMaximized() or self.isFullScreen():
+            # Maximized/fullscreen windows are square on every platform.
+            self._native_corner_rounding = False
+            self.clearMask()
+            self._sync_window_corner_style()
+            self._ensure_frameless_resize_style()
             return
         # Трассировка — только при смене состояния углов: раньше эти
         # _startup_trace (запись в файл) выполнялись на каждый resizeEvent
@@ -7138,21 +7259,73 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._sync_window_corner_style()
         self._ensure_frameless_resize_style()
 
+    def _apply_window_corner_css(self) -> None:
+        """Rebuild the app stylesheet with the current window corner radius."""
+        base = getattr(self, "_theme_base_css", "")
+        if not base:
+            return
+        if sys.platform.startswith("linux"):
+            radius = self._window_corner_radius()
+            css = base + (
+                f"\n#RootFrame {{ border: none; border-radius: {radius}px; }}"
+                f"\n#TitleBar {{ border: none; border-top-left-radius: {radius}px; border-top-right-radius: {radius}px; }}"
+                f"\n#Sidebar {{ border: none; border-bottom-left-radius: {radius}px; }}"
+                f"\n#DialogRoot {{ border: none; border-radius: {radius}px; }}"
+                f"\n#DialogTitleBar {{ border: none; border-top-left-radius: {radius}px; border-top-right-radius: {radius}px; }}"
+            )
+            if getattr(self, "_linux_de_corner_radius", 0) > 0:
+                css += (
+                    "\n#WindowShell { background: transparent; }"
+                    "\n#RootFrame { background: transparent; }"
+                    f"\n#ContentSurface {{ border-bottom-right-radius: {radius}px; }}"
+                )
+            self.setStyleSheet(css)
+            return
+        css = base + (
+            "\n#RootFrame { border: none; border-radius: 0px; }"
+            "\n#TitleBar { border: none; border-top-left-radius: 0px; border-top-right-radius: 0px; }"
+            "\n#Sidebar { border: none; border-bottom-left-radius: 0px; }"
+            "\n#DialogRoot { border: none; border-radius: 0px; }"
+            "\n#DialogTitleBar { border: none; border-top-left-radius: 0px; border-top-right-radius: 0px; }"
+        )
+        self.setStyleSheet(css)
+
     def _sync_window_corner_style(self) -> None:
         """Согласует оформление краёв окна с фактическим стилем углов.
 
         Win11 (DWM): углы скругляет система, рамка RootFrame не нужна,
         свечение обрезается по 8px. Win10: прямые углы + тонкая рамка 1px
         по периметру, чтобы край окна читался как у родного окна, а свечение
-        обрезается строго по прямоугольнику.
+        обрезается строго по прямоугольнику. На Linux окно рисует
+        собственные скруглённые углы по правилам активного DE/WM.
         """
-        rounded = bool(getattr(self, "_native_corner_rounding", True))
+        radius = self._window_corner_radius()
+        rounded = radius > 0
         glow = getattr(self, "_pages_host", None)
         if glow is not None:
             try:
-                glow.set_corner_radius(8.0 if rounded else 0.0)
+                glow.set_corner_radius(float(radius))
             except Exception:
                 pass
+        if sys.platform.startswith("linux"):
+            if getattr(self, "_corner_style_radius", None) == radius:
+                return
+            self._corner_style_radius = radius
+            self._corner_style_rounded = rounded
+            root_frame = self.findChild(OnboardingFrame, "RootFrame")
+            if root_frame is not None:
+                root_frame.set_corner_radius(float(radius))
+                if getattr(self, "_linux_de_corner_radius", 0) > 0:
+                    settings = self.context.settings.get()
+                    root_frame.set_rounded_surface(
+                        True,
+                        _window_surface_color(settings.theme, settings.accent_color),
+                    )
+                else:
+                    root_frame.setStyleSheet("")
+                    root_frame.set_rounded_surface(False)
+            self._apply_window_corner_css()
+            return
         if getattr(self, "_corner_style_rounded", None) == rounded:
             return
         self._corner_style_rounded = rounded
@@ -12213,15 +12386,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._service_check_cache.clear()
         chevron = str((self._icons_dir / "chevron_down.svg").resolve())
         check = str((self._icons_dir / "check.svg").resolve())
-        css = build_stylesheet(theme, chevron_icon=chevron, check_icon=check, accent=accent)
-        css += (
-            "\n#RootFrame { border: none; border-radius: 0px; }"
-            "\n#TitleBar { border: none; border-top-left-radius: 0px; border-top-right-radius: 0px; }"
-            "\n#Sidebar { border: none; border-bottom-left-radius: 0px; }"
-            "\n#DialogRoot { border: none; border-radius: 0px; }"
-            "\n#DialogTitleBar { border: none; border-top-left-radius: 0px; border-top-right-radius: 0px; }"
+        self._theme_base_css = build_stylesheet(
+            theme, chevron_icon=chevron, check_icon=check, accent=accent
         )
-        self.setStyleSheet(css)
+        self._apply_window_corner_css()
         self._update_power_icon()
         if isinstance(self.power_button, AnimatedPowerButton):
             self.power_button.set_power_theme(theme, accent)
