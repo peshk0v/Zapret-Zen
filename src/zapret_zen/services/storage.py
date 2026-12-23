@@ -259,6 +259,10 @@ class StorageManager:
         bundled_dir = Path(__file__).resolve().parent.parent / "assets" / "icons"
         for svg_file in sorted(bundled_dir.glob("*.svg")):
             target = icons_dir / svg_file.name
+            # Refresh only the app icon when it changed; other icons may be a
+            # richer canonical set in ui_assets and must not be downgraded.
+            if target.exists() and svg_file.name != "app.svg":
+                continue
             try:
                 content = svg_file.read_text(encoding="utf-8")
             except OSError:
