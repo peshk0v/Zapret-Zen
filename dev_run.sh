@@ -184,6 +184,9 @@ export_runtime_env() {
   export PATH="$CORE_ROOT/target/release:$PATH"
   export ZAPRET_ZEN_CORE_SIDECAR="$SIDECAR"
   export ZEN_INSTALL_ROOT="$ROOT"
+  # Dev run must resolve ui_assets from the checkout, never from an installed
+  # system package that may still carry older icons.
+  unset ZAPRET_ZEN_INSTALLED ZAPRET_ZEN_APP_ROOT ZAPRET_ZEN_PACKAGE_FORMAT ZAPRET_ZEN_AUR_INSTALL
 }
 
 copy_strategy_blobs() {

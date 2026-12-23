@@ -6864,12 +6864,29 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         QTimer.singleShot(6500, self._maybe_show_tg_proxy_connect_dialog)
 
     def _runtime_window_icon(self) -> QIcon:
+        sizes = (16, 20, 22, 24, 32, 40, 48, 64, 96, 128, 256)
         if sys.platform.startswith("linux"):
             svg_path = self._icons_dir / "app.svg"
             if svg_path.exists():
-                svg_icon = QIcon(str(svg_path))
-                if not svg_icon.isNull():
-                    return svg_icon
+                renderer = QSvgRenderer(str(svg_path))
+                if renderer.isValid():
+                    icon = QIcon()
+                    for size in sizes:
+                        image = QImage(
+                            size, size, QImage.Format.Format_ARGB32_Premultiplied
+                        )
+                        image.fill(Qt.GlobalColor.transparent)
+                        painter = QPainter(image)
+                        try:
+                            renderer.render(
+                                painter,
+                                QRectF(0.0, 0.0, float(size), float(size)),
+                            )
+                        finally:
+                            painter.end()
+                        icon.addPixmap(QPixmap.fromImage(image))
+                    if not icon.isNull():
+                        return icon
         png_path = self._icons_dir / "app.png"
         if png_path.exists():
             image = QImage(str(png_path))
@@ -6877,7 +6894,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 source = QPixmap.fromImage(image)
                 if not source.isNull():
                     icon = QIcon()
-                    for size in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):
+                    for size in sizes:
                         icon.addPixmap(
                             source.scaled(
                                 size,

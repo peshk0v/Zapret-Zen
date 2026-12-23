@@ -259,10 +259,18 @@ class StorageManager:
         bundled_dir = Path(__file__).resolve().parent.parent / "assets" / "icons"
         for svg_file in sorted(bundled_dir.glob("*.svg")):
             target = icons_dir / svg_file.name
-            if target.exists():
-                continue
             try:
-                target.write_text(svg_file.read_text(encoding="utf-8"), encoding="utf-8")
+                content = svg_file.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if target.exists():
+                try:
+                    if target.read_text(encoding="utf-8") == content:
+                        continue
+                except (OSError, UnicodeError):
+                    pass
+            try:
+                target.write_text(content, encoding="utf-8")
             except OSError:
                 return
 

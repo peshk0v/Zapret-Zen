@@ -251,10 +251,11 @@ def _create_single_instance_server(server_name: str) -> QLocalServer | None:
 
 
 def _icon_names_for_platform() -> tuple[str, ...]:
-    # Linux/AppIndicator prefers the scalable SVG; Windows uses the embedded
-    # ICO or a multi-size PNG.
+    # Linux panels/AppIndicator need an icon with explicit pixmap sizes, so
+    # prefer the multi-size PNG over an SVG-only QIcon. Windows uses the
+    # embedded ICO or PNG fallback.
     if sys.platform.startswith("linux"):
-        return ("app.svg", "app.png", "app.ico")
+        return ("app.png", "app.svg", "app.ico")
     if sys.platform.startswith("win"):
         return ("app.ico", "app.png")
     return ("app.png", "app.ico")
