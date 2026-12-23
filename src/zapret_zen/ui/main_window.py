@@ -6800,6 +6800,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         QTimer.singleShot(6500, self._maybe_show_tg_proxy_connect_dialog)
 
     def _runtime_window_icon(self) -> QIcon:
+        if sys.platform.startswith("linux"):
+            svg_path = self._icons_dir / "app.svg"
+            if svg_path.exists():
+                svg_icon = QIcon(str(svg_path))
+                if not svg_icon.isNull():
+                    return svg_icon
         png_path = self._icons_dir / "app.png"
         if png_path.exists():
             image = QImage(str(png_path))

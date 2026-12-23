@@ -250,30 +250,29 @@ def _create_single_instance_server(server_name: str) -> QLocalServer | None:
     return None
 
 
+def _icon_names_for_platform() -> tuple[str, ...]:
+    # Linux/AppIndicator prefers the scalable SVG; Windows uses the embedded
+    # ICO or a multi-size PNG.
+    if sys.platform.startswith("linux"):
+        return ("app.svg", "app.png", "app.ico")
+    if sys.platform.startswith("win"):
+        return ("app.ico", "app.png")
+    return ("app.png", "app.ico")
+
+
 def _resolve_app_icon_path() -> Path | None:
-    candidates: list[Path] = []
+    names = _icon_names_for_platform()
+    roots: list[Path] = []
     if is_packaged_runtime():
-        install_root = packaged_install_root()
-        resource_root = packaged_resource_root()
-        candidates.extend(
-            [
-                install_root / "ui_assets" / "icons" / "app.png",
-                install_root / "ui_assets" / "icons" / "app.ico",
-                resource_root / "ui_assets" / "icons" / "app.png",
-                resource_root / "ui_assets" / "icons" / "app.ico",
-            ]
-        )
+        roots.extend([packaged_install_root(), packaged_resource_root()])
     else:
-        install_root = development_install_root(__file__)
-        candidates.extend(
-            [
-                install_root / "ui_assets" / "icons" / "app.png",
-                install_root / "ui_assets" / "icons" / "app.ico",
-            ]
-        )
-    for path in candidates:
-        if path.exists():
-            return path
+        roots.append(development_install_root(__file__))
+    for root in roots:
+        icons_dir = root / "ui_assets" / "icons"
+        for name in names:
+            path = icons_dir / name
+            if path.exists():
+                return path
     return None
 
 

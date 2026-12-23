@@ -317,7 +317,13 @@ install_tar() {
         run_root install -Dm644 "$root/zapret-zen.desktop" \
             /usr/share/applications/zapret-zen.desktop
     fi
-    if [ -f "$root/ui_assets/icons/app.png" ]; then
+    if [ -d "$root/ui_assets/icons/hicolor" ]; then
+        for icon in "$root"/ui_assets/icons/hicolor/*/apps/*; do
+            [ -f "$icon" ] || continue
+            relative="${icon#"$root/ui_assets/icons/hicolor/"}"
+            run_root install -Dm644 "$icon" "/usr/share/icons/hicolor/$relative"
+        done
+    elif [ -f "$root/ui_assets/icons/app.png" ]; then
         run_root install -Dm644 "$root/ui_assets/icons/app.png" \
             /usr/share/icons/hicolor/256x256/apps/zapret-zen.png
     fi
@@ -425,8 +431,8 @@ uninstall() {
         run_root rm -f /usr/bin/zapret-zen \
             /usr/share/applications/zapret-zen.desktop \
             /usr/share/polkit-1/actions/org.zapretzen.policy \
-            /usr/share/polkit-1/rules.d/49-zapret-zen.rules \
-            /usr/share/icons/hicolor/256x256/apps/zapret-zen.png
+            /usr/share/polkit-1/rules.d/49-zapret-zen.rules
+        run_root sh -c 'rm -f /usr/share/icons/hicolor/*/apps/zapret-zen.png /usr/share/icons/hicolor/*/apps/zapret-zen.svg'
         if has nft; then
             run_root nft delete table inet zapret_zen 2>/dev/null || true
             run_root nft delete table inet zapret_zen_quic 2>/dev/null || true

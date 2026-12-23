@@ -310,6 +310,8 @@ jobs:
           grep -q '/zapret-zen$' "$RUNNER_TEMP/tar-list.txt"
           grep -q '/zapret-zen-core$' "$RUNNER_TEMP/tar-list.txt"
           grep -q 'zapret_zen_core.*\.so$' "$RUNNER_TEMP/tar-list.txt"
+          grep -q 'ui_assets/icons/hicolor/256x256/apps/zapret-zen.png' "$RUNNER_TEMP/tar-list.txt"
+          grep -q 'ui_assets/icons/hicolor/scalable/apps/zapret-zen.svg' "$RUNNER_TEMP/tar-list.txt"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4

@@ -129,8 +129,12 @@ package() {
 
   install -Dm644 packaging/linux/zapret-zen.desktop \
     "$pkgdir/usr/share/applications/zapret-zen.desktop"
-  install -Dm644 ui_assets/icons/app.png \
-    "$pkgdir/usr/share/icons/hicolor/256x256/apps/zapret-zen.png"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "ui_assets/icons/hicolor/${size}x${size}/apps/zapret-zen.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/zapret-zen.png"
+  done
+  install -Dm644 ui_assets/icons/hicolor/scalable/apps/zapret-zen.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/zapret-zen.svg"
   install -Dm644 packaging/linux/org.zapretzen.policy \
     "$pkgdir/usr/share/polkit-1/actions/org.zapretzen.policy"
   install -Dm644 packaging/linux/49-zapret-zen.rules \

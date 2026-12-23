@@ -53,7 +53,8 @@ package() {
     "$_bundle/org.zapretzen.policy" \
     "$_bundle/49-zapret-zen.rules" \
     "$_bundle/zapret-zen.desktop" \
-    "$_bundle/ui_assets/icons/app.png"; do
+    "$_bundle/ui_assets/icons/hicolor/256x256/apps/zapret-zen.png" \
+    "$_bundle/ui_assets/icons/hicolor/scalable/apps/zapret-zen.svg"; do
     [[ -e "$required" ]] || { error "missing file in the release archive: $required"; return 1; }
   done
 
@@ -84,8 +85,12 @@ EOF
     "$pkgdir/usr/share/polkit-1/rules.d/49-zapret-zen.rules"
   install -Dm644 "$_bundle/zapret-zen.desktop" \
     "$pkgdir/usr/share/applications/zapret-zen.desktop"
-  install -Dm644 "$_bundle/ui_assets/icons/app.png" \
-    "$pkgdir/usr/share/icons/hicolor/256x256/apps/zapret-zen.png"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$_bundle/ui_assets/icons/hicolor/${size}x${size}/apps/zapret-zen.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/zapret-zen.png"
+  done
+  install -Dm644 "$_bundle/ui_assets/icons/hicolor/scalable/apps/zapret-zen.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/zapret-zen.svg"
 
   install -Dm644 "$_bundle/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
