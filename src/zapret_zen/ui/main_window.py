@@ -44,6 +44,7 @@ from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEasingCurve, Q
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QAbstractItemView,
     QAbstractScrollArea,
     QApplication,
@@ -3991,6 +3992,55 @@ def _bring_widget_to_front(widget: QWidget) -> None:
         return
 
 
+class FramelessResizeHandle(QWidget):
+    """Invisible edge/corner grip for client-side frameless resize."""
+
+    def __init__(self, parent: QWidget, edge: str, cursor: Qt.CursorShape) -> None:
+        super().__init__(parent)
+        self._edge = edge
+        self.setCursor(cursor)
+        self.setMouseTracking(True)
+        self.setAutoFillBackground(False)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setStyleSheet("background: transparent; border: none;")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        parent = self.parentWidget()
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and parent is not None
+            and hasattr(parent, "_begin_resize_from_edge")
+        ):
+            parent._begin_resize_from_edge(self._edge, event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        parent = self.parentWidget()
+        if (
+            event.buttons() & Qt.MouseButton.LeftButton
+            and parent is not None
+            and bool(getattr(parent, "_manual_resize_active", False))
+            and hasattr(parent, "_update_manual_resize")
+        ):
+            parent._update_manual_resize(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        parent = self.parentWidget()
+        if parent is not None and bool(getattr(parent, "_manual_resize_active", False)):
+            finish = getattr(parent, "_finish_manual_resize", None)
+            if finish is not None:
+                finish()
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+
 class AppDialog(QDialog):
     def __init__(self, parent: QWidget, context: ApplicationContext, title: str) -> None:
         super().__init__(parent)
@@ -4084,6 +4134,15 @@ class AppDialog(QDialog):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 42:
+            if sys.platform.startswith("linux"):
+                handle = self.windowHandle()
+                if handle is not None:
+                    try:
+                        if handle.startSystemMove():
+                            event.accept()
+                            return
+                    except Exception:
+                        pass
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
             return
@@ -5639,7 +5698,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     _DEFAULT_WINDOW_SIZE = (860, 520)
     # Резервная (Qt-уровневая) зона ресайза у краёв, если нативный
     # WM_NCHITTEST не отработал. Логические пиксели.
-    _FRAMELESS_RESIZE_BORDER = 6
+    _FRAMELESS_RESIZE_BORDER = 8
 
     def __init__(
         self,
@@ -5885,6 +5944,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._theme_base_css: str = ""
         self._linux_de_corner_radius: int = 0
         self._linux_outer_shadow_margin: int = 0
+        self._resize_handles: dict[str, QWidget] = {}
+        self._title_bar_drag_targets: list[QWidget] = []
+        self._manual_resize_active = False
         if sys.platform.startswith("linux"):
             self._linux_de_corner_radius = linux_corner_radius()
             self._linux_outer_shadow_margin = linux_outer_shadow_margin()
@@ -6081,6 +6143,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._load_general_options_native()
         self._build_ui()
         self._restore_window_geometry()
+        self._setup_frameless_resize_handles()
+        self._install_linux_titlebar_drag_filter()
         self._attach_button_animations_recursive(self.centralWidget())
         self._setup_tray()
         self._quit_shortcut = QShortcut(QKeySequence.StandardKey.Quit, self)
@@ -6986,6 +7050,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._reposition_page_transition_overlay()
         self._position_onboarding_service_action()
         self._apply_content_surface_mask()
+        self._position_resize_handles()
         self._relayout_onboarding_content()
         self._sync_power_aura_geometry()
         # Отложенные обновления страниц идут через _defer_resize_refresh:
@@ -7226,6 +7291,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # top-level surface; no stepped QRegion mask is required.
         self.clearMask()
         self._sync_window_corner_style()
+        self._position_resize_handles()
 
     def _apply_opaque_window_mask(self) -> None:
         if self.isMinimized():
@@ -10779,14 +10845,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if event.button() == Qt.MouseButton.LeftButton:
             edge = self._frameless_edge_at(event.position().toPoint())
             if edge:
-                # Резервный ресайз у края: если нативный WM_NCHITTEST
-                # не сработал, Qt получил бы обычное нажатие — ресайзим сами.
-                self._resize_edge = edge
-                self._resize_origin = event.globalPosition().toPoint()
-                self._resize_rect = QRect(self.geometry())
+                self._begin_resize_from_edge(edge, event.globalPosition().toPoint())
                 event.accept()
                 return
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= self._title_bar_height_for_drag():
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and event.position().y() <= self._title_bar_height_for_drag()
+            and not self.isMaximized()
+            and not self.isFullScreen()
+        ):
+            if self._start_system_window_move():
+                event.accept()
+                return
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
             return
@@ -10818,9 +10888,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._resize_edge:
-            self._resize_edge = ""
-            self._resize_rect = None
+        if self._resize_edge or self._manual_resize_active:
+            self._finish_manual_resize()
         self._drag_pos = None
         super().mouseReleaseEvent(event)
 
@@ -10848,6 +10917,158 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         event.accept()
         super().closeEvent(event)
+
+    def _start_system_window_move(self) -> bool:
+        if not sys.platform.startswith("linux"):
+            return False
+        if self.isMaximized() or self.isFullScreen():
+            return False
+        handle = self.windowHandle()
+        if handle is None:
+            return False
+        try:
+            return bool(handle.startSystemMove())
+        except Exception:
+            return False
+
+    def _start_system_resize(self, edge: str) -> bool:
+        if not sys.platform.startswith("linux") or not edge:
+            return False
+        handle = self.windowHandle()
+        if handle is None:
+            return False
+        edges = None
+        for letter, flag in (
+            ("l", Qt.Edge.LeftEdge),
+            ("r", Qt.Edge.RightEdge),
+            ("t", Qt.Edge.TopEdge),
+            ("b", Qt.Edge.BottomEdge),
+        ):
+            if letter in edge:
+                edges = flag if edges is None else edges | flag
+        if edges is None:
+            return False
+        try:
+            return bool(handle.startSystemResize(edges))
+        except Exception:
+            return False
+
+    def _begin_resize_from_edge(self, edge: str, global_pos: QPoint) -> None:
+        if self.isMaximized() or self.isFullScreen():
+            return
+        self._finish_manual_resize()
+        if self._start_system_resize(edge):
+            return
+        self._resize_edge = edge
+        self._resize_origin = QPoint(global_pos)
+        self._resize_rect = QRect(self.geometry())
+        self._manual_resize_active = True
+
+    def _update_manual_resize(self, global_pos: QPoint) -> None:
+        if not self._resize_edge or self._resize_rect is None:
+            return
+        self._apply_frameless_resize(global_pos - self._resize_origin)
+
+    def _finish_manual_resize(self) -> None:
+        self._resize_edge = ""
+        self._resize_rect = None
+        self._manual_resize_active = False
+
+    def _setup_frameless_resize_handles(self) -> None:
+        if not sys.platform.startswith("linux"):
+            return
+        if getattr(self, "_linux_de_corner_radius", 0) <= 0:
+            return
+        if self._resize_handles:
+            return
+        for edge in ("l", "r", "t", "b", "tl", "tr", "bl", "br"):
+            handle = FramelessResizeHandle(self, edge, self._frameless_edge_cursor(edge))
+            handle.setObjectName(f"FramelessResizeHandle_{edge}")
+            handle.show()
+            self._resize_handles[edge] = handle
+        self._position_resize_handles()
+
+    def _position_resize_handles(self) -> None:
+        handles = getattr(self, "_resize_handles", None)
+        if not handles:
+            return
+        width, height = self.width(), self.height()
+        if width <= 0 or height <= 0:
+            return
+        border = max(4, int(self._FRAMELESS_RESIZE_BORDER))
+        corner = min(border * 2, max(1, width // 3), max(1, height // 3))
+        rects = {
+            "l": QRect(0, corner, border, max(0, height - 2 * corner)),
+            "r": QRect(width - border, corner, border, max(0, height - 2 * corner)),
+            "t": QRect(corner, 0, max(0, width - 2 * corner), border),
+            "b": QRect(corner, height - border, max(0, width - 2 * corner), border),
+            "tl": QRect(0, 0, corner, corner),
+            "tr": QRect(width - corner, 0, corner, corner),
+            "bl": QRect(0, height - corner, corner, corner),
+            "br": QRect(width - corner, height - corner, corner, corner),
+        }
+        visible = (
+            self.isVisible()
+            and not self.isMinimized()
+            and not self.isMaximized()
+            and not self.isFullScreen()
+        )
+        for edge, handle in handles.items():
+            handle.setGeometry(rects.get(edge, QRect()))
+            if visible:
+                handle.show()
+                handle.raise_()
+            else:
+                handle.hide()
+
+    def _install_linux_titlebar_drag_filter(self) -> None:
+        if not sys.platform.startswith("linux"):
+            return
+        bar = self._title_bar
+        if bar is None:
+            return
+        candidates = [bar, *bar.findChildren(QWidget)]
+        for widget in candidates:
+            if isinstance(widget, QAbstractButton):
+                continue
+            if any(widget is existing for existing in self._title_bar_drag_targets):
+                continue
+            widget.installEventFilter(self)
+            self._title_bar_drag_targets.append(widget)
+
+    def _handle_linux_titlebar_drag_press(self, watched: QObject, event: QEvent) -> bool:
+        if not sys.platform.startswith("linux"):
+            return False
+        if event.type() != QEvent.Type.MouseButtonPress:
+            return False
+        if not isinstance(event, QMouseEvent) or not isinstance(watched, QWidget):
+            return False
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        if not self._title_bar_drag_targets:
+            return False
+        if not any(watched is target for target in self._title_bar_drag_targets):
+            return False
+        if watched.window() is not self:
+            return False
+        if not self.isVisible() or self.isMinimized():
+            return False
+        if self.isMaximized() or self.isFullScreen():
+            return False
+        pos = self.mapFromGlobal(event.globalPosition().toPoint())
+        if pos.y() > self._title_bar_height_for_drag():
+            return False
+        if self._frameless_edge_at(pos):
+            return False
+        widget = watched
+        while widget is not None and widget is not self:
+            if isinstance(widget, QAbstractButton):
+                return False
+            widget = widget.parentWidget()
+        if self._start_system_window_move():
+            event.accept()
+            return True
+        return False
 
     def _frameless_edge_at(self, pos: QPoint) -> str:
         """Зона изменения размера у края окна (логические пиксели).
@@ -11319,6 +11540,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if self._handle_linux_titlebar_drag_press(watched, event):
+            return True
         if watched is self._sidebar_host or watched is self._sidebar_panel:
             if event.type() == QEvent.Type.Enter:
                 self._on_sidebar_hover_enter()
