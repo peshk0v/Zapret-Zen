@@ -10,9 +10,10 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::{CoreError, Result};
+use crate::paths::AppPaths;
 use crate::routing::model::{RouteTarget, RoutingConfig, SERVICE_CATALOG_SCHEMA_VERSION};
 use crate::service_rules::{self, ServiceRule};
 use crate::settings::write_atomic;
@@ -827,6 +828,203 @@ impl ServiceCatalog {
     }
 }
 
+fn mod_domains_from_directory(root: &Path) -> Vec<String> {
+    let mut domains: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut stack = vec![root.join("lists")];
+    // Some mods declare domains in mod.json instead of lists.
+    if let Ok(text) = std::fs::read_to_string(root.join("mod.json")) {
+        if let Ok(metadata) = serde_json::from_str::<serde_json::Value>(
+            text.trim_start_matches('\u{feff}'),
+        ) {
+            if let Some(items) = metadata.get("domains").and_then(|value| value.as_array()) {
+                for item in items {
+                    let Some(raw) = item.as_str() else { continue };
+                    let host = raw
+                        .trim()
+                        .trim_start_matches("*.")
+                        .trim_end_matches('.')
+                        .to_ascii_lowercase();
+                    if crate::routing::valid_host(&host) && seen.insert(host.clone()) {
+                        domains.push(host);
+                    }
+                }
+            }
+        }
+    }
+    while let Some(directory) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let is_txt = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| extension.eq_ignore_ascii_case("txt"))
+                .unwrap_or(false);
+            if !is_txt {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for raw in text.lines() {
+                let line = raw.trim();
+                if line.is_empty()
+                    || line.starts_with('#')
+                    || line.starts_with("--")
+                    || line.starts_with("//")
+                {
+                    continue;
+                }
+                let token = line.split_whitespace().next().unwrap_or("");
+                let host = token
+                    .trim_start_matches("*.")
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                if host.is_empty() || host.contains('/') || host.contains(':') {
+                    continue;
+                }
+                if crate::routing::valid_host(&host) && seen.insert(host.clone()) {
+                    domains.push(host);
+                    if domains.len() >= 5000 {
+                        return domains;
+                    }
+                }
+            }
+        }
+    }
+    domains
+}
+
+/// Build service-catalog entries for installed mods so mods are first-class
+/// routing entities alongside regular services.
+pub fn installed_mod_services(paths: &AppPaths) -> Vec<Service> {
+    let raw = std::fs::read_to_string(paths.installed_mods_path())
+        .ok()
+        .and_then(|text| {
+            serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok()
+        })
+        .unwrap_or(serde_json::Value::Null);
+    let Some(items) = raw.as_array() else {
+        return Vec::new();
+    };
+    let mut services = Vec::new();
+    for item in items {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        let mod_id = object
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if mod_id.is_empty() {
+            continue;
+        }
+        let enabled = match object.get("enabled") {
+            Some(serde_json::Value::Bool(value)) => *value,
+            Some(serde_json::Value::String(value)) => {
+                !matches!(value.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off")
+            }
+            Some(serde_json::Value::Null) | None => true,
+            Some(_) => true,
+        };
+        if !enabled {
+            continue;
+        }
+        let path = Path::new(
+            object
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or(""),
+        );
+        let folder = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(mod_id.as_str())
+            .to_string();
+        let mut name = object
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            if let Ok(text) = std::fs::read_to_string(path.join("mod.json")) {
+                if let Ok(metadata) = serde_json::from_str::<serde_json::Value>(
+                    text.trim_start_matches('\u{feff}'),
+                ) {
+                    if let Some(value) = metadata.get("name").and_then(|value| value.as_str()) {
+                        name = value.trim().to_string();
+                    }
+                }
+            }
+        }
+        if name.is_empty() {
+            name = mod_id.clone();
+        }
+        if crate::mods::is_excluded_mod(&folder, &mod_id, &name) {
+            continue;
+        }
+        let domains = mod_domains_from_directory(path);
+        let test_targets: Vec<TestTarget> = domains
+            .iter()
+            .take(12)
+            .map(|domain| TestTarget {
+                name: domain.clone(),
+                url: format!("https://{domain}"),
+            })
+            .collect();
+        let part = ServicePart {
+            id: "mod".into(),
+            name: name.clone(),
+            kind: PartKind::Mixed,
+            domains,
+            test_targets,
+            note: format!("Community mod: {mod_id}"),
+            ..ServicePart::default()
+        };
+        services.push(Service {
+            id: format!("mod:{mod_id}"),
+            name,
+            group: "mods".into(),
+            icon: "mods.svg".into(),
+            always_apply: false,
+            parts: vec![part],
+            provenance: None,
+            revision: 1,
+        });
+    }
+    services
+}
+
+/// Add installed mod services (group `mods`) to the effective catalog.
+pub fn merge_installed_mod_services(catalog: &mut ServiceCatalog, paths: &AppPaths) {
+    let services = installed_mod_services(paths);
+    if services.is_empty() {
+        return;
+    }
+    if !catalog.groups.iter().any(|group| group.id == "mods") {
+        catalog.groups.push(ServiceGroup {
+            id: "mods".into(),
+            name: "Mods".into(),
+            order: 900,
+        });
+    }
+    for service in services {
+        if !catalog.services.iter().any(|existing| existing.id == service.id) {
+            catalog.services.push(service);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,5 +1244,42 @@ mod tests {
             vec!["new-service".to_string(), "other".to_string()]
         );
         assert_eq!(config.routes.len(), 2);
+    }
+
+    #[test]
+    fn installed_mods_become_catalog_services() {
+        let root = std::env::temp_dir().join(format!(
+            "zen-mod-catalog-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = crate::paths::AppPaths::portable(&root);
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let mod_dir = paths.mods_dir.join("Demo-Mod");
+        std::fs::create_dir_all(mod_dir.join("lists")).unwrap();
+        std::fs::write(mod_dir.join("lists").join("list-general.txt"), "Example.com\n# comment\nbad domain\n").unwrap();
+        std::fs::write(
+            paths.installed_mods_path(),
+            serde_json::json!([{
+                "id": "demo",
+                "name": "Demo Mod",
+                "path": mod_dir.to_string_lossy(),
+                "enabled": true
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let mut catalog = ServiceCatalog::embedded();
+        merge_installed_mod_services(&mut catalog, &paths);
+        let service = catalog.find_service("mod:demo").expect("mod service");
+        assert_eq!(service.group, "mods");
+        assert!(service.domains().contains(&"example.com".to_string()));
+        assert!(catalog.groups.iter().any(|group| group.id == "mods"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

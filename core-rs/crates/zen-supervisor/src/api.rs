@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ use zen_core::routing::catalog::{ServiceCatalog, catalog_checksum, sha256_hex};
 use zen_core::routing::history::{
     HistoryAction, HistoryStore, RoutingHistoryEntry, StableSnapshot,
 };
-use zen_core::routing::legacy::{config_from_settings_values, legacy_rules_value};
+use zen_core::routing::legacy::config_from_settings_values;
 use zen_core::routing::model::{
     AntiFlapPolicy, ROUTING_SCHEMA_VERSION, Route, RouteSource, RouteStrategy, RouteTarget,
     RoutingConfig, RoutingSettings, ServiceModeEntry, ServiceRoutingMode,
@@ -184,7 +184,9 @@ fn load_catalog(paths: &AppPaths) -> ServiceCatalog {
     let base = ServiceCatalog::embedded();
     let user_path = ServiceCatalog::user_layer_path(&paths.data_dir);
     let user = ServiceCatalog::load_user_layer(&user_path).unwrap_or_default();
-    ServiceCatalog::merge_with_user_layer(&base, &user)
+    let mut catalog = ServiceCatalog::merge_with_user_layer(&base, &user);
+    zen_core::routing::catalog::merge_installed_mod_services(&mut catalog, paths);
+    catalog
 }
 
 /// Build strategy views and the `id -> argv` map used for validation/resolution.
@@ -304,7 +306,44 @@ fn persist_config(
     settings_override: Option<&RoutingSettings>,
 ) -> Result<(), ApiError> {
     let serialized = serde_json::to_value(config).map_err(map_error)?;
-    let legacy = legacy_rules_value(config);
+    // Project the *resolved* typed routes into the legacy engine-facing rule
+    // list. `route_to_legacy` alone drops `Service`, `ServiceWithExtra` and
+    // override-expanded targets, so pinned/Own routes never reached nfqws.
+    let (_, strategies) = strategy_views(supervisor);
+    let catalog = load_catalog(&supervisor.paths);
+    let resolved = resolve(config, Some(&strategies), Some(&catalog));
+    let legacy = Value::Array(
+        resolved
+            .routes
+            .iter()
+            .filter_map(|route| {
+                if route.domains.is_empty() && route.ips.is_empty() {
+                    return None;
+                }
+                let RouteStrategy::Zapret {
+                    strategy_id,
+                    sections,
+                } = &route.strategy
+                else {
+                    return None;
+                };
+                if strategy_id.trim().is_empty() {
+                    return None;
+                }
+                let mut mapping = json!({
+                    "id": route.route_id,
+                    "enabled": true,
+                    "hostlist": route.domains,
+                    "strategy_id": strategy_id,
+                    "sections": sections,
+                });
+                if !route.ips.is_empty() {
+                    mapping["ips"] = json!(route.ips);
+                }
+                Some(mapping)
+            })
+            .collect(),
+    );
     let selected = match &config.global.strategy {
         RouteStrategy::Zapret { strategy_id, .. } if !strategy_id.is_empty() => {
             Some(strategy_id.clone())
@@ -562,6 +601,7 @@ fn parse_check_result(value: &Value, fallback_strategy: &str) -> CheckResult {
             .get("effective_route")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        checked_at_unix_ms: None,
         issues: Vec::new(),
     }
 }
@@ -875,6 +915,16 @@ fn issue_error(message: impl Into<String>) -> RoutingIssue {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct SchedulerState {
+    #[serde(default)]
+    startup_checked: bool,
+    #[serde(default)]
+    last_check_ms: Option<u64>,
+    #[serde(default)]
+    pending_recheck: bool,
+}
+
 /// Routing API v1 implementation.
 pub struct RoutingService {
     supervisor: Arc<Mutex<Supervisor>>,
@@ -883,12 +933,15 @@ pub struct RoutingService {
     event_sink: Option<EventSink>,
     stability: Arc<Mutex<StabilityState>>,
     stability_path: PathBuf,
+    scheduler_path: PathBuf,
     startup_checked: bool,
     last_check_ms: Option<u64>,
+    last_settings_reload_ms: u64,
     background_operation: bool,
     pending_auto_apply: Arc<Mutex<Option<AutoApplyRequest>>>,
     pending_recheck: Arc<AtomicBool>,
 }
+
 
 impl RoutingService {
     pub fn new(supervisor: Arc<Mutex<Supervisor>>, event_sink: Option<EventSink>) -> Self {
@@ -898,6 +951,13 @@ impl RoutingService {
         };
         let stability_path = StabilityState::path_in(&paths.data_dir);
         let stability = StabilityState::load(&stability_path).unwrap_or_default();
+        let scheduler_path = paths.data_dir.join("routing_scheduler.json");
+        let scheduler = std::fs::read_to_string(&scheduler_path)
+            .ok()
+            .and_then(|text| {
+                serde_json::from_str::<SchedulerState>(text.trim_start_matches('\u{feff}')).ok()
+            })
+            .unwrap_or_default();
         Self {
             supervisor,
             paths,
@@ -905,11 +965,24 @@ impl RoutingService {
             event_sink,
             stability: Arc::new(Mutex::new(stability)),
             stability_path,
-            startup_checked: false,
-            last_check_ms: None,
+            scheduler_path,
+            startup_checked: scheduler.startup_checked,
+            last_check_ms: scheduler.last_check_ms,
+            last_settings_reload_ms: 0,
             background_operation: false,
             pending_auto_apply: Arc::new(Mutex::new(None)),
-            pending_recheck: Arc::new(AtomicBool::new(false)),
+            pending_recheck: Arc::new(AtomicBool::new(scheduler.pending_recheck)),
+        }
+    }
+
+    fn save_scheduler_state(&self) {
+        let state = SchedulerState {
+            startup_checked: self.startup_checked,
+            last_check_ms: self.last_check_ms,
+            pending_recheck: self.pending_recheck.load(Ordering::Relaxed),
+        };
+        if let Ok(text) = serde_json::to_string_pretty(&state) {
+            let _ = std::fs::write(&self.scheduler_path, format!("{text}\n"));
         }
     }
 
@@ -942,6 +1015,10 @@ impl RoutingService {
         let last_stable = HistoryStore::open(&history_path)
             .ok()
             .and_then(|store| store.history().last_stable.clone());
+        let (last_check_at_unix_ms, degraded) = {
+            let state = self.stability.lock().unwrap_or_else(|error| error.into_inner());
+            (state.last_check_at_unix_ms, state.degraded)
+        };
         Ok(RoutingState {
             revision: config.revision,
             config: config_view(config, &settings),
@@ -950,6 +1027,8 @@ impl RoutingService {
             applied_revision: last_stable.as_ref().map(|item| item.config.revision),
             last_applied_at_unix_ms: last_stable.as_ref().map(|item| item.applied_at),
             last_stable_revision: last_stable.as_ref().map(|item| item.config.revision),
+            last_check_at_unix_ms,
+            degraded,
             active_operation: self.operations.active(),
             uncovered: Vec::new(),
         })
@@ -1071,6 +1150,7 @@ impl RoutingService {
         // A changed routing configuration invalidates availability results;
         // the scheduler will recheck once the engine is not running.
         self.pending_recheck.store(true, Ordering::Relaxed);
+        self.save_scheduler_state();
         let state = self.state_from(supervisor, next, &catalog)?;
         self.emit(ApiEvent::new(
             "routing.changed",
@@ -1154,25 +1234,43 @@ impl RoutingService {
         now_unix_ms: u64,
     ) -> Result<Option<OperationHandle>, ApiError> {
         if let Some(request) = self.take_pending_auto_apply() {
-            if let Err(error) = self.apply_auto_request(request) {
-                self.emit(ApiEvent::new(
-                    "routing.problems_detected",
-                    json!({
-                        "severity": "warning",
-                        "issues": [error.message],
-                        "auto_apply": true,
-                        "checked_at": now_ms(),
-                    }),
-                ));
+            let allow_auto_apply = {
+                let supervisor_arc = Arc::clone(&self.supervisor);
+                match api_lock(&supervisor_arc) {
+                    Ok(guard) => {
+                        let settings = guard.settings.get().routing_settings.clone();
+                        settings.auto_apply && settings.periodic_optimization_enabled
+                    }
+                    Err(_) => false,
+                }
+            };
+            if allow_auto_apply {
+                if let Err(error) = self.apply_auto_request(request) {
+                    self.emit(ApiEvent::new(
+                        "routing.problems_detected",
+                        json!({
+                            "severity": "warning",
+                            "issues": [error.message],
+                            "auto_apply": true,
+                            "checked_at": now_ms(),
+                        }),
+                    ));
+                }
             }
         }
         if self.operations.active().is_some() {
             return Ok(None);
         }
+        let should_reload_settings = self.last_settings_reload_ms == 0
+            || now_unix_ms.saturating_sub(self.last_settings_reload_ms) >= 5_000;
+        let mut reloaded_settings = false;
         let (configured, schedule, zapret_running, optimization_enabled) = {
             let supervisor_arc = Arc::clone(&self.supervisor);
             let mut guard = api_lock(&supervisor_arc)?;
-            guard.reload_settings().map_err(map_error)?;
+            if should_reload_settings {
+                guard.reload_settings().map_err(map_error)?;
+                reloaded_settings = true;
+            }
             let settings = guard.settings.get().clone();
             let configured =
                 !settings.routing_config.is_null() || !settings.routing_rules.is_empty();
@@ -1184,10 +1282,74 @@ impl RoutingService {
                 settings.routing_settings.periodic_optimization_enabled,
             )
         };
+        if reloaded_settings {
+            self.last_settings_reload_ms = now_unix_ms;
+        }
         if !configured {
             return Ok(None);
         }
-        if self.pending_recheck.swap(false, Ordering::Relaxed) {
+        let pending_rollback = {
+            let mut stability = self
+                .stability
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let pending = stability.take_pending_rollback();
+            if pending {
+                let _ = stability.save(&self.stability_path);
+            }
+            pending
+        };
+        if pending_rollback {
+            let should_rollback = {
+                let supervisor_arc = Arc::clone(&self.supervisor);
+                let mut guard = api_lock(&supervisor_arc)?;
+                let current = sync_config(&mut guard).ok();
+                let history_path = HistoryStore::path_in(&self.paths.data_dir);
+                let target = HistoryStore::open(&history_path)
+                    .ok()
+                    .and_then(|store| {
+                        store
+                            .history()
+                            .previous_stable
+                            .clone()
+                            .or_else(|| store.history().last_stable.clone())
+                    });
+                match (current, target) {
+                    (Some(current), Some(target)) => target.config != current,
+                    _ => false,
+                }
+            };
+            if should_rollback {
+                match self.rollback_last_stable(RollbackLastStableParams {
+                    expected_revision: None,
+                }) {
+                    Ok(_) => {
+                        self.emit(ApiEvent::new(
+                            "routing.problems_detected",
+                            json!({
+                                "severity": "warning",
+                                "rolled_back": true,
+                                "issues": ["post-apply verification failed; configuration rolled back"],
+                                "checked_at": now_ms(),
+                            }),
+                        ));
+                    }
+                    Err(error) => {
+                        self.emit(ApiEvent::new(
+                            "routing.problems_detected",
+                            json!({
+                                "severity": "error",
+                                "rolled_back": false,
+                                "issues": [error.message],
+                                "checked_at": now_ms(),
+                            }),
+                        ));
+                    }
+                }
+                return Ok(None);
+            }
+        }
+        if self.pending_recheck.load(Ordering::Relaxed) {
             if !zapret_running {
                 self.background_operation = true;
                 let result = self.check_start(CheckParams::default());
@@ -1217,14 +1379,19 @@ impl RoutingService {
             return result.map(Some);
         }
         if schedule.run_on_startup && !self.startup_checked {
-            self.startup_checked = true;
-            self.last_check_ms = Some(now_unix_ms);
             if zapret_running {
+                // Do not consume the startup slot while traffic is active;
+                // retry on the next tick once the engine is stopped.
                 return Ok(None);
             }
             self.background_operation = true;
             let result = self.check_start(CheckParams::default());
             self.background_operation = false;
+            if result.is_ok() {
+                self.startup_checked = true;
+                self.last_check_ms = Some(now_unix_ms);
+                self.save_scheduler_state();
+            }
             return result.map(Some);
         }
         if schedule.periodic_enabled && schedule.interval_minutes > 0 {
@@ -1233,13 +1400,17 @@ impl RoutingService {
                 .last_check_ms
                 .is_none_or(|last| now_unix_ms.saturating_sub(last) >= interval_ms);
             if due {
-                self.last_check_ms = Some(now_unix_ms);
                 if zapret_running {
+                    // Preserve the due slot; retry after the engine stops.
                     return Ok(None);
                 }
                 self.background_operation = true;
                 let result = self.check_start(CheckParams::default());
                 self.background_operation = false;
+                if result.is_ok() {
+                    self.last_check_ms = Some(now_unix_ms);
+                    self.save_scheduler_state();
+                }
                 return result.map(Some);
             }
         }
@@ -1256,6 +1427,7 @@ impl RoutingService {
         params: AutoselectParams,
     ) -> Result<OperationHandle, ApiError> {
         self.pending_recheck.store(false, Ordering::Relaxed);
+        self.save_scheduler_state();
         let (snapshot, cancel) = self
             .operations
             .create_with_origin(OperationKind::Autoselect, self.background_operation);
@@ -1868,6 +2040,7 @@ impl RoutingApi for RoutingService {
 
     fn check_start(&mut self, params: CheckParams) -> Result<OperationHandle, ApiError> {
         self.pending_recheck.store(false, Ordering::Relaxed);
+        self.save_scheduler_state();
         let strategy_id = match params
             .strategy_id
             .as_deref()
@@ -1946,6 +2119,7 @@ impl RoutingApi for RoutingService {
                 Ok(value) => {
                     let (mut result, cancelled_json) =
                         Self::check_result_from_json(value, &fallback);
+                    result.checked_at_unix_ms = Some(now_ms());
                     let cancelled = cancelled_flag || cancelled_json;
                     if cancelled {
                         publish_finish(
@@ -3048,6 +3222,91 @@ mod tests {
     }
 
     #[test]
+    fn scheduler_retries_startup_check_after_engine_stops() {
+        let mut h = harness("scheduler-startup-retry");
+        configure_routing(&mut h);
+        h.service.pending_recheck.store(false, Ordering::Relaxed);
+        h.fake
+            .state
+            .ready_after_spawn
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut supervisor = h.supervisor.lock().unwrap();
+            let state = supervisor.start(ZAPRET).expect("start zapret");
+            assert!(state.is_running());
+        }
+        assert!(
+            h.service
+                .run_scheduled_checks(1_000)
+                .expect("startup tick while running")
+                .is_none()
+        );
+        assert!(!h.service.startup_checked);
+        assert!(h.service.last_check_ms.is_none());
+        {
+            let mut supervisor = h.supervisor.lock().unwrap();
+            let _ = supervisor.stop(ZAPRET);
+        }
+        let handle = h
+            .service
+            .run_scheduled_checks(1_001)
+            .expect("startup tick after stop")
+            .expect("startup check retried");
+        assert_eq!(handle.kind, OperationKind::ConnectivityCheck);
+        assert!(h.service.startup_checked);
+    }
+
+    #[test]
+    fn scheduler_state_persists_across_service_restart() {
+        let mut h = harness("scheduler-persist");
+        configure_routing(&mut h);
+        h.service.pending_recheck.store(false, Ordering::Relaxed);
+        let handle = h
+            .service
+            .run_scheduled_checks(1_000)
+            .expect("startup tick")
+            .expect("startup check");
+        assert_eq!(handle.kind, OperationKind::ConnectivityCheck);
+        assert!(h.service.startup_checked);
+        let restored = RoutingService::new(Arc::clone(&h.supervisor), None);
+        assert!(restored.startup_checked);
+        assert_eq!(restored.last_check_ms, Some(1_000));
+    }
+
+    #[test]
+    fn scheduler_retains_pending_recheck_while_engine_runs() {
+        let mut h = harness("scheduler-recheck-retry");
+        configure_routing(&mut h);
+        h.service.pending_recheck.store(true, Ordering::Relaxed);
+        h.fake
+            .state
+            .ready_after_spawn
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut supervisor = h.supervisor.lock().unwrap();
+            let state = supervisor.start(ZAPRET).expect("start zapret");
+            assert!(state.is_running());
+        }
+        assert!(
+            h.service
+                .run_scheduled_checks(2_000)
+                .expect("tick while running")
+                .is_none()
+        );
+        assert!(h.service.pending_recheck.load(Ordering::Relaxed));
+        {
+            let mut supervisor = h.supervisor.lock().unwrap();
+            let _ = supervisor.stop(ZAPRET);
+        }
+        let handle = h
+            .service
+            .run_scheduled_checks(2_001)
+            .expect("tick after stop")
+            .expect("pending recheck started");
+        assert_eq!(handle.kind, OperationKind::ConnectivityCheck);
+    }
+
+    #[test]
     fn scheduler_runs_startup_and_periodic_checks() {
         let mut h = harness("scheduler");
         configure_routing(&mut h);
@@ -3614,6 +3873,65 @@ mod tests {
             })
             .expect("auto mode");
         assert!(auto.state.config.service_modes.get("discord").is_none());
+    }
+
+    #[test]
+    fn service_route_reaches_engine_routing_rules() {
+        let mut h = harness("service-route-engine");
+        ensure_valid_general_strategy(&h);
+        h.service
+            .set_service_mode(SetServiceModeParams {
+                expected_revision: None,
+                service_id: "discord".into(),
+                mode: ServiceRoutingMode::Own,
+                strategy_id: "base|general.bat".into(),
+                sections: Vec::new(),
+            })
+            .expect("own mode");
+        let settings_rules = h
+            .supervisor
+            .lock()
+            .unwrap()
+            .settings
+            .get()
+            .routing_rules
+            .clone();
+        let engine_rule = settings_rules
+            .iter()
+            .find(|rule| rule.get("id").and_then(Value::as_str) == Some("service:discord"))
+            .expect("service route projected to engine rules");
+        assert!(
+            engine_rule
+                .get("hostlist")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+        );
+        assert_eq!(
+            engine_rule.get("strategy_id").and_then(Value::as_str),
+            Some("base|general.bat")
+        );
+        h.service
+            .set_service_mode(SetServiceModeParams {
+                expected_revision: None,
+                service_id: "discord".into(),
+                mode: ServiceRoutingMode::General,
+                strategy_id: String::new(),
+                sections: Vec::new(),
+            })
+            .expect("general mode");
+        let settings_rules = h
+            .supervisor
+            .lock()
+            .unwrap()
+            .settings
+            .get()
+            .routing_rules
+            .clone();
+        assert!(
+            !settings_rules
+                .iter()
+                .any(|rule| rule.get("id").and_then(Value::as_str) == Some("service:discord"))
+        );
     }
 
     #[test]

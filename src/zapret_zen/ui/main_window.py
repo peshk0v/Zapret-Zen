@@ -4525,6 +4525,20 @@ class _RoutingSettingsMixin:
         hint.setWordWrap(True)
         section_layout.addWidget(hint)
 
+        global_row = QHBoxLayout()
+        global_row.setSpacing(8)
+        global_label = QLabel(self._t("Общая стратегия:", "General strategy:"))
+        global_label.setProperty("class", "muted")
+        global_row.addWidget(global_label)
+        self._routing_global_combo = QComboBox()
+        self._routing_global_combo.setMinimumWidth(260)
+        self._routing_global_combo.currentIndexChanged.connect(
+            lambda _index=0: self._on_routing_global_strategy_changed()
+        )
+        self._populate_routing_global_combo()
+        global_row.addWidget(self._routing_global_combo, 1)
+        section_layout.addLayout(global_row)
+
         checks_section = QFrame()
         checks_section.setProperty("class", "settingsSection")
         checks_layout = QVBoxLayout(checks_section)
@@ -4591,6 +4605,14 @@ class _RoutingSettingsMixin:
         self._routing_controls_status.setWordWrap(True)
         checks_layout.addWidget(self._routing_controls_status)
 
+        self._routing_availability_label = QLabel("")
+        self._routing_availability_label.setProperty("class", "muted")
+        self._routing_availability_label.setWordWrap(True)
+        checks_layout.addWidget(self._routing_availability_label)
+        self._update_routing_availability_from_state(
+            getattr(self, "_routing_api_state", None)
+        )
+
         for box in (
             self._routing_check_on_startup,
             self._routing_periodic_checks,
@@ -4628,6 +4650,12 @@ class _RoutingSettingsMixin:
         remove_btn.clicked.connect(self._remove_routing_rule)
         buttons.addWidget(add_btn)
         buttons.addWidget(remove_btn)
+        export_btn = QPushButton(self._t("Экспорт", "Export"))
+        export_btn.clicked.connect(self._routing_export_config_dialog)
+        buttons.addWidget(export_btn)
+        import_btn = QPushButton(self._t("Импорт", "Import"))
+        import_btn.clicked.connect(self._routing_import_config_dialog)
+        buttons.addWidget(import_btn)
         buttons.addStretch(1)
         section_layout.addLayout(buttons)
 
@@ -4637,7 +4665,12 @@ class _RoutingSettingsMixin:
         self._routing_status = status
         section_layout.addWidget(status)
 
-        note = QLabel(self._t("Routing applies the next time Zapret starts."))
+        note = QLabel(
+            self._t(
+                "Изменения маршрутизации применяются сразу; запущенный движок Zapret может кратковременно перезапуститься.",
+                "Routing changes are applied immediately; a running Zapret engine may restart briefly.",
+            )
+        )
         note.setProperty("class", "muted")
         note.setWordWrap(True)
         section_layout.addWidget(note)
@@ -4654,6 +4687,74 @@ class _RoutingSettingsMixin:
         self._refresh_routing_page()
         self._load_routing_controls()
         return page, {}
+
+    def _populate_routing_global_combo(self) -> None:
+        combo = getattr(self, "_routing_global_combo", None)
+        if not isinstance(combo, QComboBox):
+            return
+        options = list(getattr(self, "_routing_strategy_options", None) or [])
+        if not options:
+            options = list(getattr(self, "_general_options_cache", None) or [])
+        loading = getattr(self, "_routing_global_loading", False)
+        self._routing_global_loading = True
+        try:
+            current = combo.currentData()
+            combo.clear()
+            for option in options:
+                if not isinstance(option, dict):
+                    continue
+                sid = str(option.get("id", "") or "")
+                if not sid:
+                    continue
+                combo.addItem(str(option.get("name") or sid), sid)
+            if current:
+                index = combo.findData(current)
+                if index >= 0:
+                    combo.setCurrentIndex(index)
+        finally:
+            self._routing_global_loading = loading
+
+    def _on_routing_global_strategy_changed(self) -> None:
+        if getattr(self, "_routing_global_loading", False):
+            return
+        combo = getattr(self, "_routing_global_combo", None)
+        if not isinstance(combo, QComboBox):
+            return
+        strategy_id = str(combo.currentData() or "")
+        if not strategy_id:
+            return
+        client = self._get_routing_api()
+        setter = getattr(client, "set_global", None) if client is not None else None
+        if not callable(setter):
+            container = getattr(self.context, "settings", None)
+            if container is not None and hasattr(container, "update"):
+                try:
+                    container.update(selected_zapret_general=strategy_id)
+                except Exception:
+                    pass
+            return
+        revision = getattr(self, "_routing_api_revision", None)
+        kwargs = {}
+        if isinstance(revision, int):
+            kwargs["expected_revision"] = revision
+        def _done(result) -> None:
+            state = result.get("state") if isinstance(result, dict) else None
+            config = state.get("config") if isinstance(state, dict) else None
+            if isinstance(config, dict):
+                self._apply_api_routing_config(config)
+            self._set_routing_controls_status(self._t("Сохранено", "Saved"))
+        def _error(error) -> None:
+            self._set_routing_controls_status(str(error))
+        try:
+            setter(
+                {"kind": "zapret", "strategy_id": strategy_id, "sections": []},
+                True,
+                on_done=_done,
+                on_error=_error,
+                **kwargs,
+            )
+        except Exception as error:  # noqa: BLE001
+            self._set_routing_controls_status(str(error))
 
     def _load_routing_controls(self, settings=None) -> None:
         spin = getattr(self, "_routing_interval_spin", None)
@@ -4682,6 +4783,26 @@ class _RoutingSettingsMixin:
                 bool(data.get("periodic_optimization_enabled", True))
             )
             self._routing_auto_apply.setChecked(bool(data.get("auto_apply", True)))
+            combo = getattr(self, "_routing_global_combo", None)
+            if isinstance(combo, QComboBox):
+                prefix = ""
+                if isinstance(config, dict):
+                    global_cfg = config.get("global") if isinstance(config.get("global"), dict) else {}
+                    global_strategy = global_cfg.get("strategy") if isinstance(global_cfg.get("strategy"), dict) else {}
+                    if str(global_strategy.get("kind", "") or "") == "zapret":
+                        prefix = str(global_strategy.get("strategy_id", "") or "")
+                if not prefix and settings is not None:
+                    current_value = settings.get() if hasattr(settings, "get") else None
+                    prefix = str(getattr(current_value, "selected_zapret_general", "") or "")
+                if prefix:
+                    index = combo.findData(prefix)
+                    if index >= 0:
+                        was_loading = getattr(self, "_routing_global_loading", False)
+                        self._routing_global_loading = True
+                        try:
+                            combo.setCurrentIndex(index)
+                        finally:
+                            self._routing_global_loading = was_loading
         finally:
             self._routing_controls_loading = False
 
@@ -4707,6 +4828,7 @@ class _RoutingSettingsMixin:
             return
         payload = self._routing_controls_payload()
         container = getattr(self.context, "settings", None)
+        merged: dict | None = None
         try:
             current_settings = container.get() if container is not None else None
             raw = getattr(current_settings, "routing_settings", None) if current_settings is not None else None
@@ -4716,13 +4838,17 @@ class _RoutingSettingsMixin:
             schedule = dict(merged.get("schedule") or {}) if isinstance(merged.get("schedule"), dict) else {}
             schedule.update(payload["schedule"])
             merged["schedule"] = schedule
-            if container is not None and hasattr(container, "update"):
-                container.update(routing_settings=merged)
         except Exception:
-            pass
+            merged = None
         client = self._get_routing_api()
         setter = getattr(client, "set_settings", None) if client is not None else None
         if not callable(setter):
+            # No routing API: preserve the legacy Python persistence path.
+            if merged is not None and container is not None and hasattr(container, "update"):
+                try:
+                    container.update(routing_settings=merged)
+                except Exception:
+                    pass
             self._set_routing_controls_status(self._t("Сохранено", "Saved"))
             return
         params = dict(payload)
@@ -4736,6 +4862,15 @@ class _RoutingSettingsMixin:
                 updated = dict(config)
                 updated["settings"] = result
                 self._routing_api_config = updated
+            # Keep the in-memory copy aligned without writing settings.json
+            # a second time: the Rust sidecar owns this persistence path.
+            if merged is not None and container is not None:
+                try:
+                    current = container.get()
+                    if current is not None and hasattr(current, "routing_settings"):
+                        current.routing_settings = dict(merged)
+                except Exception:
+                    pass
             self._set_routing_controls_status(self._t("Сохранено", "Saved"))
 
         def _error(error) -> None:
@@ -4923,6 +5058,22 @@ class _RoutingSettingsMixin:
                     self._append_routing_row(row, index)
             finally:
                 self._routing_loading = False
+        combo = getattr(self, "_routing_global_combo", None)
+        if isinstance(combo, QComboBox):
+            global_cfg = config.get("global") if isinstance(config.get("global"), dict) else {}
+            global_strategy = global_cfg.get("strategy") if isinstance(global_cfg.get("strategy"), dict) else {}
+            chosen = str(global_strategy.get("strategy_id", "") or "") if str(global_strategy.get("kind", "") or "") == "zapret" else ""
+            if chosen:
+                if combo.findData(chosen) < 0:
+                    combo.addItem(chosen, chosen)
+                index = combo.findData(chosen)
+                if index >= 0:
+                    was_loading = getattr(self, "_routing_global_loading", False)
+                    self._routing_global_loading = True
+                    try:
+                        combo.setCurrentIndex(index)
+                    finally:
+                        self._routing_global_loading = was_loading
         self._update_routing_status()
         context = getattr(self, "context", None)
         settings = getattr(context, "settings", None) if context is not None else None
@@ -5004,6 +5155,7 @@ class _RoutingSettingsMixin:
             )
         if options:
             self._routing_strategy_options = options
+            self._populate_routing_global_combo()
             config = getattr(self, "_routing_api_config", None)
             if isinstance(config, dict) and isinstance(getattr(self, "_routing_table", None), object) and getattr(self, "_routing_table", None) is not None:
                 if hasattr(self._routing_table, "setRowCount"):
@@ -5022,13 +5174,153 @@ class _RoutingSettingsMixin:
         if isinstance(info, dict):
             self._routing_api_info = info
 
+    def _on_routing_api_routes(self, routes) -> None:
+        if isinstance(routes, list):
+            self._routing_api_routes = [dict(item) for item in routes if isinstance(item, dict)]
+
+    def load_routing_routes_via_api(self, *, on_done=None, on_error=None):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        def _done(routes) -> None:
+            self._on_routing_api_routes(routes)
+            if on_done is not None:
+                on_done(routes)
+        return client.list_routes(on_done=_done, on_error=on_error or self._on_routing_api_error)
+
+    def replace_routing_rules_via_api(
+        self,
+        rules: list[dict],
+        *,
+        overwrite_user_rules: bool = False,
+        expected_revision: int | None = None,
+        on_done=None,
+        on_error=None,
+    ):
+        client = self._get_routing_api()
+        if client is None:
+            error = ApiError("engine_unavailable", "Routing API is unavailable")
+            if on_error is not None:
+                on_error(error)
+            return None
+        revision = expected_revision if expected_revision is not None else getattr(self, "_routing_api_revision", None)
+        def _done(result) -> None:
+            state = result.get("state") if isinstance(result, dict) else None
+            config = state.get("config") if isinstance(state, dict) else None
+            if isinstance(config, dict):
+                self._apply_api_routing_config(config)
+            if on_done is not None:
+                on_done(result)
+        return client.replace_rules(
+            rules,
+            overwrite_user_rules=bool(overwrite_user_rules),
+            expected_revision=revision,
+            on_done=_done,
+            on_error=on_error or self._on_routing_api_error,
+        )
+
+    def resume_routing_operation_via_api(self, operation_id: str, *, on_done=None, on_error=None):
+        client = self._get_routing_api()
+        operation_id = str(operation_id or "").strip()
+        if client is None or not operation_id:
+            return None
+        def _done(snapshot) -> None:
+            if isinstance(snapshot, dict):
+                state = str(snapshot.get("state", "") or "").lower()
+                if state == "running":
+                    self._resumed_operation_id = operation_id
+            if on_done is not None:
+                on_done(snapshot)
+        return client.operation_get(operation_id, on_done=_done, on_error=on_error or self._on_routing_api_error)
+
+    def _resume_active_operation_from_state(self, state: dict) -> None:
+        active = state.get("active_operation") if isinstance(state.get("active_operation"), dict) else None
+        operation_id = str(active.get("operation_id", "") or "") if active else ""
+        if not operation_id or operation_id == getattr(self, "_resumed_operation_id", None):
+            return
+        self._resumed_operation_id = operation_id
+        try:
+            self.resume_routing_operation_via_api(operation_id)
+        except Exception:
+            pass
+
     def _on_routing_api_state(self, state) -> None:
         if not isinstance(state, dict):
             return
         self._routing_api_state = state
+        self._update_routing_availability_from_state(state)
+        self._resume_active_operation_from_state(state)
         config = state.get("config")
         if isinstance(config, dict):
             self._apply_api_routing_config(config)
+
+    def _format_check_timestamp(self, value) -> str:
+        try:
+            millis = float(value)
+        except (TypeError, ValueError):
+            return ""
+        try:
+            return datetime.fromtimestamp(millis / 1000.0).astimezone().strftime("%H:%M:%S")
+        except Exception:
+            return ""
+
+    def _update_routing_availability_from_state(self, state) -> None:
+        label = getattr(self, "_routing_availability_label", None)
+        if not isinstance(label, QLabel):
+            return
+        parts: list[str] = []
+        if isinstance(state, dict):
+            last_ms = state.get("last_check_at_unix_ms")
+            timestamp = self._format_check_timestamp(last_ms)
+            if timestamp:
+                parts.append(
+                    self._t(
+                        f"Последняя проверка: {timestamp}",
+                        f"Last check: {timestamp}",
+                    )
+                )
+            else:
+                parts.append(self._t("Проверка ещё не выполнялась", "Not checked yet"))
+            if bool(state.get("degraded")):
+                parts.append(self._t("Обнаружена деградация", "Degradation detected"))
+        else:
+            parts.append(self._t("Проверка ещё не выполнялась", "Not checked yet"))
+        label.setText(" · ".join(parts))
+
+    def _handle_routing_problems_event(self, data) -> None:
+        if not isinstance(data, dict):
+            return
+        issues = data.get("issues")
+        if isinstance(issues, list):
+            summary = ", ".join(str(item) for item in issues[:4] if str(item).strip())
+        else:
+            summary = str(issues or "")
+        prefix = self._t("Обнаружены проблемы маршрутизации", "Routing problems detected")
+        self._set_routing_controls_status(f"{prefix}: {summary}" if summary else prefix)
+        label = getattr(self, "_routing_availability_label", None)
+        if isinstance(label, QLabel):
+            timestamp = self._format_check_timestamp(data.get("checked_at"))
+            parts: list[str] = []
+            if timestamp:
+                parts.append(self._t(f"Последняя проверка: {timestamp}", f"Last check: {timestamp}"))
+            if bool(data.get("degraded")):
+                parts.append(self._t("Обнаружена деградация", "Degradation detected"))
+            if parts:
+                label.setText(" · ".join(parts))
+
+    def _handle_routing_proposal_event(self, data) -> None:
+        if not isinstance(data, dict):
+            return
+        ready = bool(data.get("ready"))
+        text = (
+            self._t("Предложение маршрутизации готово", "Routing proposal ready")
+            if ready
+            else self._t("Предложение маршрутизации ещё не готово", "Routing proposal is not ready yet")
+        )
+        self._set_routing_controls_status(text)
 
     def _load_routing_api_snapshot(self) -> None:
         client = self._get_routing_api()
@@ -5037,6 +5329,7 @@ class _RoutingSettingsMixin:
         calls = (
             ("api_info", {}, self._on_routing_api_info),
             ("get_state", {}, self._on_routing_api_state),
+            ("list_routes", {}, self._on_routing_api_routes),
             ("list_services", {}, self._on_routing_api_services),
             ("list_strategies", {}, self._on_routing_api_strategies),
             ("history", {"limit": 50}, self._on_routing_api_history),
@@ -5212,6 +5505,7 @@ class _RoutingSettingsMixin:
             return None
         def done(preview) -> None:
             self._show_import_preview("routing", preview)
+            self._pending_routing_import_document = document
             if on_preview is not None:
                 on_preview(preview)
         return client.import_preview(document, on_done=done, on_error=on_error or self._on_routing_api_error)
@@ -5289,6 +5583,66 @@ class _RoutingSettingsMixin:
             return None
         return client.catalog_import_apply(
             document, on_done=on_done, on_error=on_error or self._on_routing_api_error
+        )
+
+    def _routing_export_config_dialog(self) -> None:
+        path, _selected = QFileDialog.getSaveFileName(
+            self,
+            self._t("Экспорт конфигурации маршрутизации", "Export routing configuration"),
+            str(Path.home() / "routing-export.json"),
+            self._t("JSON (*.json)", "JSON (*.json)"),
+        )
+        if not path:
+            return
+        self.export_routing_config_to_file(
+            path,
+            on_done=lambda target: self._set_routing_controls_status(
+                self._t(f"Экспортировано: {target}", f"Exported: {target}")
+            ),
+            on_error=lambda error: self._set_routing_controls_status(str(error)),
+        )
+
+    def _routing_import_config_dialog(self) -> None:
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            self._t("Импорт конфигурации маршрутизации", "Import routing configuration"),
+            str(Path.home()),
+            self._t("JSON (*.json)", "JSON (*.json)"),
+        )
+        if not path:
+            return
+        self.preview_routing_import_from_file(
+            path,
+            on_preview=self._on_routing_import_preview,
+            on_error=lambda error: self._set_routing_controls_status(str(error)),
+        )
+
+    def _on_routing_import_preview(self, preview) -> None:
+        if not isinstance(preview, dict):
+            return
+        document = getattr(self, "_pending_routing_import_document", None)
+        revision = int(preview.get("base_revision", 0) or 0)
+        if not isinstance(document, dict) or not bool(preview.get("valid", False)):
+            return
+        answer = QMessageBox.question(
+            self,
+            self._t("Импорт маршрутизации", "Routing import"),
+            self._t(
+                "Применить импортированную конфигурацию?",
+                "Apply the imported routing configuration?",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.apply_routing_import(
+            document,
+            revision,
+            on_done=lambda _result: self._set_routing_controls_status(
+                self._t("Импорт применён", "Import applied")
+            ),
+            on_error=lambda error: self._set_routing_controls_status(str(error)),
         )
 
     def _show_import_preview(self, kind: str, preview) -> None:
@@ -5375,6 +5729,20 @@ class _RoutingSettingsMixin:
         event = str(message.get("event", "") or "")
         operation_id = message.get("operation_id")
         data = message.get("data")
+        if event == "routing.problems_detected":
+            self._handle_routing_problems_event(data)
+            return
+        if event == "routing.proposal_ready":
+            self._handle_routing_proposal_event(data)
+            return
+        if event == "routing.changed":
+            try:
+                self._load_routing_api_snapshot()
+            except Exception:
+                pass
+            return
+        if event in {"history.appended", "catalog.changed"}:
+            return
         if event == "operation.started" and isinstance(data, dict):
             kind = str(data.get("kind", "") or "")
             if kind in {"autoselect", "Autoselect"}:
@@ -5410,6 +5778,10 @@ class _RoutingSettingsMixin:
                     except Exception:
                         pass
                 self._routing_check_operation_id = None
+                try:
+                    self._load_routing_api_snapshot()
+                except Exception:
+                    pass
             elif event == "operation.failed":
                 error_payload = (
                     data.get("error")
@@ -6096,11 +6468,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._general_test_original_general = ""
         self._general_test_waiting_runtime_prepare = False
         self._general_test_runtime_restore_payload: dict[str, object] | None = None
-        self._isolated_profile_pending_benchmark_mods: set[str] = set()
-        self._isolated_profile_benchmark_queue: list[str] = []
         self._mod_welcome_shown = False
-        self._isolated_profile_benchmark: dict[str, object] | None = None
-        self._isolated_profile_benchmark_task_id: str | None = None
         self._strategy_selection_active = False
         self._zapret_restart_active = False
         self._zapret_restart_task_ids: set[str] = set()
@@ -9113,6 +9481,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             "platform": ("Платформы", "Platforms"),
             "general": ("Другое", "Other"),
             "clouds": ("Clouds", "Clouds"),
+            "mods": ("Моды", "Mods"),
         }
         order = [g for g in ("platform", "general", "clouds") if g in catalog_groups]
         order += [g for g in catalog_groups if g not in used and g not in order]
@@ -9270,6 +9639,40 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.context.settings.update(favorite_service_ids=updated)
         self._refresh_dashboard_favorites()
 
+    def _service_availability(self, service_id: str) -> dict | None:
+        return (getattr(self, "_service_availability_cache", None) or {}).get(str(service_id))
+
+    def _set_service_availability(self, service_id: str, result: dict) -> None:
+        cache = getattr(self, "_service_availability_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._service_availability_cache = cache
+        cache[str(service_id)] = dict(result)
+        refresh = getattr(self, "_refresh_dashboard_favorites", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                pass
+
+    def _service_availability_text(self, service_id: str) -> str:
+        record = self._service_availability(service_id)
+        if isinstance(record, dict) and record:
+            passed = int(record.get("passed_targets", 0) or 0)
+            total = int(record.get("total_targets", 0) or 0)
+            if total:
+                if passed >= total:
+                    return self._t(f"доступно {passed}/{total}", f"available {passed}/{total}")
+                return self._t(f"недоступно {passed}/{total}", f"unavailable {passed}/{total}")
+        state = getattr(self, "_routing_api_state", None)
+        if isinstance(state, dict):
+            timestamp = self._format_check_timestamp(state.get("last_check_at_unix_ms"))
+            if bool(state.get("degraded")):
+                return self._t("деградация", "degraded")
+            if timestamp:
+                return self._t(f"проверено {timestamp}", f"checked {timestamp}")
+        return self._t("не проверялось", "not checked")
+
     def _refresh_dashboard_favorites(self) -> None:
         layout = getattr(self, "_dashboard_favorites_layout", None)
         panel = getattr(self, "_dashboard_favorites_panel", None)
@@ -9303,7 +9706,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             name = self._t(preset.title_ru, preset.title_en)
             mode = self._service_mode_for(sid)
             state = self._t("выбран", "selected") if sid in selected else self._t("не выбран", "not selected")
-            btn = QPushButton(f"{name} · {state} · {mode}")
+            availability = self._service_availability_text(sid)
+            btn = QPushButton(f"{name} · {state} · {mode} · {availability}")
+            btn.setToolTip(self._t(
+                f"Доступность: {availability}",
+                f"Availability: {availability}",
+            ))
             btn.setObjectName(f"FavoriteService_{sid}")
             btn.setProperty("class", "action")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -9335,6 +9743,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         domains_label.setProperty("class", "muted")
         domains_label.setWordWrap(True)
         body.addWidget(domains_label)
+        availability_label = QLabel(
+            self._t("Доступность: ", "Availability: ") + self._service_availability_text(service_id)
+        )
+        availability_label.setProperty("class", "muted")
+        availability_label.setWordWrap(True)
+        body.addWidget(availability_label)
 
         favorite_check = QCheckBox(self._t("В избранном", "Favorite"))
         try:
@@ -9427,6 +9841,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 if failed:
                     text += " · " + self._t("Недоступно: ", "Unavailable: ") + ", ".join(str(item) for item in failed[:6])
                 status_label.setText(text)
+                self._set_service_availability(service_id, {
+                    "status": str(result.get("status", "") or ""),
+                    "passed_targets": passed,
+                    "total_targets": total,
+                    "failed_targets": failed,
+                    "checked_at": result.get("checked_at_unix_ms"),
+                })
+                availability_label.setText(self._t("Доступность: ", "Availability: ") + self._service_availability_text(service_id))
 
             def _error(error) -> None:
                 status_label.setText(str(error))
@@ -11141,8 +11563,42 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             title,
             pages,
             on_close=self._save_advanced_window_geometry,
+            on_page_changed=self._on_advanced_settings_page_changed,
         )
+        self._apply_advanced_window_appearance()
         self._advanced_settings_window.hide()
+
+    def _apply_advanced_window_appearance(self) -> None:
+        window = getattr(self, "_advanced_settings_window", None)
+        if window is None:
+            return
+        settings = self.context.settings.get()
+        try:
+            window.apply_appearance(
+                theme=str(settings.theme or "dark"),
+                accent_color=str(settings.accent_color or "#7380ff"),
+                stylesheet=str(getattr(self, "_theme_base_css", "") or ""),
+            )
+        except Exception:
+            pass
+
+    def _on_advanced_settings_page_changed(self, key: str) -> None:
+        if key in {"zapret", "dns", "proxy"}:
+            try:
+                self._refresh_components_for_settings()
+            except Exception:
+                pass
+        elif key == "routing":
+            try:
+                self._refresh_routing_page()
+                self._load_routing_controls()
+            except Exception:
+                pass
+        elif key in {"files", "logs"}:
+            try:
+                self._request_page_refresh(key)
+            except Exception:
+                pass
 
     def _open_advanced_settings_window(self) -> None:
         window = getattr(self, "_advanced_settings_window", None)
@@ -11157,12 +11613,19 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 window.restoreGeometry(QByteArray.fromBase64(raw.encode("ascii")))
         except Exception:
             pass
+        self._apply_advanced_window_appearance()
         window.show()
         window.raise_()
         window.activateWindow()
         if window.current_key in {"zapret", "dns", "proxy"}:
             try:
                 self._refresh_components_for_settings()
+            except Exception:
+                pass
+        elif window.current_key == "routing":
+            try:
+                self._refresh_routing_page()
+                self._load_routing_controls()
             except Exception:
                 pass
 
@@ -11496,7 +11959,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         page = self.pages.widget(2) if self.pages.count() > 2 else None
         if page is None:
             return
-        ctrl = getattr(page, "_settings_ctrl", {})
+        ctrl = dict(getattr(page, "_settings_ctrl", {}) or {})
+        components_ctrl = getattr(self, "_components_settings_ctrl_dict", None)
+        if isinstance(components_ctrl, dict):
+            ctrl = {**components_ctrl, **ctrl}
         if not ctrl:
             return
         settings = self.context.settings.get()
@@ -11634,7 +12100,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             cb.update()
 
     def _save_settings_page(self, page: QWidget) -> None:
-        ctrl = getattr(page, "_settings_ctrl", {})
+        ctrl = dict(getattr(page, "_settings_ctrl", {}) or {})
+        components_ctrl = getattr(self, "_components_settings_ctrl_dict", None)
+        if isinstance(components_ctrl, dict):
+            ctrl = {**components_ctrl, **ctrl}
         if not ctrl:
             return
         payload: dict[str, object] = {}
@@ -13056,6 +13525,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "components": payload.get("components", []),
                 "states": payload.get("states", []),
                 "general_options": payload.get("general_options", []),
+                "dns_presets": payload.get("dns_presets", []),
             }
             self._page_payload_cache["mods"] = {
                 "index": payload.get("index", []),
@@ -13135,12 +13605,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if isinstance(payload, dict):
                 mod_id = str(payload.get("mod_id", "") or "")
                 self._update_mods_cache_from_payload(payload)
-                entry = self._mods_installed_cache.get(mod_id)
-                enabled = bool(self._obj_field(entry, "enabled", False))
-                if enabled:
-                    self._enqueue_isolated_profile_benchmark(mod_id)
-                else:
-                    self._drop_isolated_profile_benchmark(mod_id)
                 self._show_mod_welcome_once()
                 self._page_payload_cache["mods"] = {
                     "index": payload.get("index", []),
@@ -13155,11 +13619,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 mod_finished_id = str(payload.get("mod_id", "") or "")
                 if mod_finished_id:
                     self._pending_mod_add_ids.discard(mod_finished_id)
-                if action == "install_mod" and mod_finished_id:
-                    QTimer.singleShot(0, lambda mid=mod_finished_id: self._enqueue_isolated_profile_benchmark(mid))
-                if action in {"import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
-                    if mod_finished_id:
-                        QTimer.singleShot(0, lambda mid=mod_finished_id: self._enqueue_isolated_profile_benchmark(mid))
             self.refresh_services()
             self._mark_dirty("dashboard", "mods", "components", "files", "logs", "tray")
             return
@@ -13229,9 +13688,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._ui_signals.general_test_done.emit(payload)
             return
         if action == "run_general_diagnostic_batch":
-            if self._isolated_profile_benchmark is not None:
-                self._on_isolated_profile_benchmark_done(payload.get("results", []) if isinstance(payload, dict) else [])
-                return
             results = payload.get("results", []) if isinstance(payload, dict) else []
             self._general_test_results = list(results) if isinstance(results, list) else []
             self._ui_signals.general_test_done.emit(self._general_test_results)
@@ -13312,13 +13768,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._start_next_general_test()
             return
         if action in {"run_general_diagnostics", "run_general_diagnostic_single", "run_general_diagnostic_batch"}:
-            if self._isolated_profile_benchmark is not None:
-                self._isolated_profile_benchmark = None
-                self._isolated_profile_benchmark_task_id = None
-                self._set_strategy_selection_active(False)
-                self._pump_isolated_profile_benchmark()
-                self._mark_dirty("dashboard", "tray")
-                return
             if self._general_test_cancelled:
                 self._general_test_task_id = None
                 self._general_test_eta_timer.stop()
@@ -13520,12 +13969,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 if isinstance(result, dict):
                     self._on_batch_general_result(result)
             else:
-                if self._isolated_profile_benchmark is not None:
-                    self._set_strategy_selection_active(
-                        True,
-                        current=int(payload.get("current", 0) or 0),
-                        total=int(payload.get("total", 0) or 0),
-                    )
                 self._ui_signals.general_test_progress.emit(
                     {
                         "config_only": True,
@@ -13598,6 +14041,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if tab_bar is not None:
             tab_bar.set_accent(QColor(accent))
             tab_bar.set_light_theme(self._light_theme)
+        self._apply_advanced_window_appearance()
         for btn in self._nav_buttons:
             if isinstance(btn, AnimatedNavButton):
                 btn.set_nav_theme(theme)
@@ -13926,6 +14370,32 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._settings_btn.setToolTip(self._t("Settings"))
         if getattr(self, "_settings_tab_bar", None) is not None:
             self._settings_tab_bar.set_texts(self._settings_tab_labels())
+        advanced_window = getattr(self, "_advanced_settings_window", None)
+        if advanced_window is not None:
+            try:
+                if advanced_window.isVisible():
+                    current_key = advanced_window.current_key
+                    geometry = advanced_window.saveGeometry()
+                    advanced_window.hide()
+                    advanced_window.deleteLater()
+                    self._build_advanced_settings_window()
+                    rebuilt = getattr(self, "_advanced_settings_window", None)
+                    if rebuilt is not None:
+                        try:
+                            if geometry is not None:
+                                rebuilt.restoreGeometry(geometry)
+                        except Exception:
+                            pass
+                        if current_key:
+                            rebuilt.show_page(current_key)
+                        rebuilt.show()
+                else:
+                    advanced_window.set_labels(self._advanced_settings_labels())
+            except Exception:
+                try:
+                    advanced_window.set_labels(self._advanced_settings_labels())
+                except Exception:
+                    pass
         if getattr(self, "_onboarding_back_btn", None) is not None:
             self._onboarding_back_btn.setToolTip(self._t("Back"))
         if self._dashboard_title_label is not None:
@@ -14499,6 +14969,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             payload["components"] = [asdict(item) for item in self._component_defs_cache.values()]
         if self._component_states_cache:
             payload["states"] = [asdict(item) for item in self._component_states_cache.values()]
+        if getattr(self, "_dns_presets_cache", None):
+            payload["dns_presets"] = [dict(item) for item in self._dns_presets_cache]
         return payload
 
     def _refresh_file_collection_view_with_values(self, values: list[str] | None, *, finish_loading: bool = False) -> None:
@@ -17925,7 +18397,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.context.settings.update(general_autotest_done=True)
         self._submit_backend_task("set_general_autotest_done", {"done": True}, action_id="__autotest_declined__")
         self._set_onboarding_visible(False)
-        self._pump_isolated_profile_benchmark()
         self.refresh_all()
         QTimer.singleShot(0, self._restore_sidebar_after_onboarding)
         QTimer.singleShot(80, self._restore_sidebar_after_onboarding)
@@ -18122,7 +18593,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _fade_out_onboarding_to_app(self) -> None:
         if self._onboarding_widget is None:
             self._set_onboarding_visible(False)
-            self._pump_isolated_profile_benchmark()
             self.refresh_all()
             QTimer.singleShot(0, self._restore_sidebar_after_onboarding)
             return
@@ -18137,7 +18607,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         overlay.raise_()
         self._startup_snapshot_ready = True
         self._set_onboarding_visible(False)
-        self._pump_isolated_profile_benchmark()
         self._sync_power_aura_geometry()
         self.refresh_all()
         QTimer.singleShot(0, self._restore_sidebar_after_onboarding)
@@ -18423,16 +18892,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _run_general_tests_popup(self, auto_apply: bool = False, embedded: bool = False) -> None:
         if self._general_test_running:
-            return
-        if self._isolated_profile_benchmark is not None:
-            self._toast_notification(
-                "info",
-                self._t("Find best configuration"),
-                self._t(
-                    "Дождитесь завершения автоматического подбора стратегии для изолированного профиля.",
-                    "Wait for the automatic strategy selection for the isolated profile to finish.",
-                ),
-            )
             return
         options = self._general_options_for_current_service_tests(self._sorted_general_options())
         if not options:
@@ -19145,7 +19604,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._general_test_counter_label = None
         self._general_test_progress_bar = None
         self._clear_windows_taskbar_progress()
-        self._pump_isolated_profile_benchmark()
         self._show_mod_welcome_once()
         if self.isMinimized() or not self.isActiveWindow():
             hwnd = self._window_hwnd()
@@ -20162,312 +20620,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         except Exception:
             pass
         self._submit_backend_task("toggle_mod", {"mod_id": mod_id}, action_id=f"mod:{mod_id}")
-
-    def _maybe_create_mod_isolated_profile(self, mod_id: str) -> str | None:
-        # Profiles are removed from the UI; mods use domain-scoped routing.
-        return None
-        try:
-            installed = self._mods_installed_cache.get(mod_id)
-            if installed is None:
-                return None
-            mod_path = Path(str(self._obj_field(installed, "path", "") or ""))
-            meta_path = mod_path / "mod.json"
-            if not meta_path.is_file():
-                return None
-            import json as _json
-            meta = _json.loads(meta_path.read_text(encoding="utf-8-sig"))
-            if not isinstance(meta, dict) or not meta.get("isolated_profile"):
-                return None
-            profile_name = str(meta.get("name", mod_id) or mod_id)
-            existing_profiles = self.context.profiles.list_profiles()
-            for profile in existing_profiles:
-                if profile.name == profile_name:
-                    return profile.id
-            current_id = self._active_profile_id()
-            source = self.context.profiles.get_profile(current_id)
-            snapshot = dict(source.settings_snapshot) if source else self.context.profiles._make_snapshot(self.context.settings)
-            snapshot["selected_service_ids"] = []
-            mod_settings = meta.get("settings") if isinstance(meta.get("settings"), dict) else {}
-            for key, value in mod_settings.items():
-                key = str(key).strip()
-                normalized = str(value).strip().lower()
-                if key in {"ipset_mode", "zapret_ipset_mode"} and normalized in {"loaded", "none", "any"}:
-                    snapshot["zapret_ipset_mode"] = normalized
-                elif key in {"game_mode", "game_filter_mode", "zapret_game_filter_mode"} and normalized in {"disabled", "tcp", "udp", "tcpudp", "all"}:
-                    snapshot["zapret_game_filter_mode"] = settings_game_filter_mode(normalized)
-                elif key in {"udp_exclude_ports", "zapret_udp_exclude_ports"}:
-                    raw_ports = str(value).strip()
-                    if raw_ports and re.fullmatch(r"[\d,\s]+", raw_ports):
-                        snapshot["zapret_udp_exclude_ports"] = raw_ports
-            created = self.context.profiles.create_profile(profile_name, snapshot)
-            self._refresh_settings_profiles_list()
-            self._update_profile_carousel()
-            return created.id
-        except Exception:
-            return None
-
-    def _find_isolated_profile_id(self, mod_id: str) -> str | None:
-        # Legacy profile-based mod configuration is no longer created/used.
-        return None
-        try:
-            installed = self._mods_installed_cache.get(mod_id)
-            if installed is None:
-                return None
-            meta_path = Path(installed.path) / "mod.json"
-            if not meta_path.is_file():
-                return None
-            import json as _json
-            meta = _json.loads(meta_path.read_text(encoding="utf-8-sig"))
-            if not isinstance(meta, dict) or not meta.get("isolated_profile"):
-                return None
-            profile_name = str(meta.get("name", mod_id) or mod_id)
-            for profile in self.context.profiles.list_profiles():
-                if profile.name == profile_name:
-                    return profile.id
-        except Exception:
-            pass
-        return None
-
-    def _isolated_profile_has_mod_strategy(self, mod_id: str, profile_id: str) -> bool:
-        try:
-            profile = self.context.profiles.get_profile(profile_id)
-            if profile is None:
-                return False
-            selected = str((profile.settings_snapshot or {}).get("selected_zapret_general", "") or "")
-            if not selected:
-                return False
-            bundle = selected.split("|", 1)[0].strip()
-            return bool(bundle) and bundle == str(mod_id)
-        except Exception:
-            return False
-
-    def _isolated_profile_candidate_options(self, mod_id: str) -> list[dict[str, str]]:
-        try:
-            options = [dict(option) for option in self._sorted_general_options()]
-        except Exception:
-            options = []
-        self._general_options_cache = list(options)
-        return [dict(option) for option in options if str(option.get("bundle_id", "") or "") == str(mod_id)]
-
-    def _load_mod_test_targets(self, mod_id: str) -> list[dict[str, str]] | None:
-        try:
-            installed = self._mods_installed_cache.get(mod_id)
-            if installed is None or not getattr(installed, "path", ""):
-                return None
-            mod_root = Path(installed.path)
-            targets_file = next(
-                (
-                    candidate
-                    for candidate in (mod_root / "lists" / "targets.txt", mod_root / "utils" / "targets.txt", mod_root / "targets.txt")
-                    if candidate.is_file()
-                ),
-                None,
-            )
-            if targets_file is None:
-                return None
-            eq_pattern = re.compile(r'^\s*(.+?)\s*=\s*"(.+)"\s*$')
-            targets: list[dict[str, str]] = []
-            for raw in targets_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#"):
-                    continue
-                match = eq_pattern.match(line)
-                if match:
-                    name = match.group(1).strip()
-                    value = match.group(2).strip()
-                else:
-                    parts = line.split()
-                    if len(parts) < 2:
-                        host = parts[0].strip() if parts else ""
-                        if not host:
-                            continue
-                        if host.startswith("http://") or host.startswith("https://"):
-                            name = host
-                            value = host
-                        else:
-                            name = host
-                            value = f"https://{host}"
-                    else:
-                        name = parts[0].strip()
-                        value = parts[1].strip()
-                native = core_bridge.diagnostics_convert_target_json(name, value)
-                converted = dict(json.loads(native)) if native else None
-                if converted:
-                    targets.append(converted)
-            return targets or None
-        except Exception:
-            return None
-
-    def _enqueue_isolated_profile_benchmark(self, mod_id: str) -> None:
-        mod_id = str(mod_id or "").strip()
-        if not mod_id:
-            return
-        if mod_id not in self._isolated_profile_pending_benchmark_mods:
-            if self._isolated_profile_benchmark and str(self._isolated_profile_benchmark.get("mod_id", "") or "") == mod_id:
-                return
-            self._isolated_profile_pending_benchmark_mods.add(mod_id)
-            self._isolated_profile_benchmark_queue.append(mod_id)
-            self.context.logging.log("info", "Mod strategy benchmark queued", mod_id=mod_id)
-        self._pump_isolated_profile_benchmark()
-
-    def _drop_isolated_profile_benchmark(self, mod_id: str) -> None:
-        mod_id = str(mod_id or "")
-        if mod_id in self._isolated_profile_pending_benchmark_mods:
-            self._isolated_profile_pending_benchmark_mods.discard(mod_id)
-            self._isolated_profile_benchmark_queue[:] = [mid for mid in self._isolated_profile_benchmark_queue if mid != mod_id]
-
-    def _pump_isolated_profile_benchmark(self) -> None:
-        if self._onboarding_active or self._general_test_running or self._strategy_selection_active:
-            return
-        if self._isolated_profile_benchmark is not None:
-            return
-        while self._isolated_profile_benchmark_queue:
-            mod_id = self._isolated_profile_benchmark_queue.pop(0)
-            self._isolated_profile_pending_benchmark_mods.discard(mod_id)
-            self._start_isolated_profile_benchmark(mod_id)
-            if self._isolated_profile_benchmark is not None:
-                return
-
-    def _start_isolated_profile_benchmark(self, mod_id: str) -> None:
-        try:
-            profile_id = self._find_isolated_profile_id(mod_id) or self._maybe_create_mod_isolated_profile(mod_id)
-            if not profile_id:
-                return
-            if self._isolated_profile_has_mod_strategy(mod_id, profile_id):
-                return
-            options = self._isolated_profile_candidate_options(mod_id)
-            if not options:
-                self.context.logging.log(
-                    "info",
-                    "Isolated profile has no bundled strategies to benchmark",
-                    mod_id=mod_id,
-                    profile_id=profile_id,
-                )
-                return
-            targets = self._load_mod_test_targets(mod_id)
-            if targets is None:
-                targets = self._standard_test_targets()
-            if not targets:
-                self.context.logging.log(
-                    "warning",
-                    "Isolated profile benchmark has no test targets",
-                    mod_id=mod_id,
-                    profile_id=profile_id,
-                )
-                return
-            profile = self.context.profiles.get_profile(profile_id)
-            snapshot_settings: dict[str, object] = dict(profile.settings_snapshot) if profile else {}
-            default_ipset = str(snapshot_settings.get("zapret_ipset_mode", "loaded") or "loaded")
-            default_game = str(snapshot_settings.get("zapret_game_filter_mode", "tcpudp") or "tcpudp")
-            batch = [
-                {
-                    "general_id": str(option.get("id", "") or ""),
-                    "ipset_mode": default_ipset,
-                    "game_mode": default_game,
-                }
-                for option in options
-            ]
-            batch = [entry for entry in batch if str(entry.get("general_id", "") or "").strip()]
-            if not batch:
-                return
-            self._isolated_profile_benchmark = {
-                "mod_id": mod_id,
-                "profile_id": profile_id,
-                "profile_name": profile.name if profile else profile_id,
-                "started_at": time.time(),
-            }
-            profile_name = str(self._isolated_profile_benchmark.get("profile_name", profile_id) or profile_id)
-            self._toast_notification(
-                "info",
-                self._t("Подбор стратегии", "Strategy selection"),
-                self._t(
-                    f'Запущен подбор стратегии для профиля «{profile_name}»...',
-                    f'Strategy selection started for the profile "{profile_name}"...',
-                ),
-            )
-            self._submit_backend_task(
-                "run_general_diagnostic_batch",
-                {"batch": batch, "targets": targets},
-                action_id="__isolated_profile_benchmark__",
-            )
-            self._set_strategy_selection_active(True)
-        except Exception as error:
-            self.context.logging.log(
-                "error",
-                "Isolated profile benchmark failed to start",
-                mod_id=mod_id,
-                error=str(error),
-            )
-            self._isolated_profile_benchmark = None
-
-    def _on_isolated_profile_benchmark_done(self, results: object) -> None:
-        benchmark = self._isolated_profile_benchmark
-        self._isolated_profile_benchmark = None
-        self._isolated_profile_benchmark_task_id = None
-        self._set_strategy_selection_active(False)
-        self._pump_isolated_profile_benchmark()
-        if benchmark is None:
-            return
-        profile_id = str(benchmark.get("profile_id", "") or "")
-        profile_name = str(benchmark.get("profile_name", profile_id) or profile_id)
-        mod_id = str(benchmark.get("mod_id", "") or "")
-        ranked = [item for item in (results if isinstance(results, list) else []) if isinstance(item, dict)]
-        working = [item for item in ranked if str(item.get("status", "")) == "ok"]
-        chosen = next(iter(working), None)
-        if chosen is None and ranked:
-            chosen = max(ranked, key=lambda item: int(item.get("passed_targets", 0) or 0))
-        if chosen is None:
-            self.context.logging.log(
-                "warning",
-                "Isolated profile benchmark returned no usable results",
-                mod_id=mod_id,
-                profile_id=profile_id,
-            )
-            self._toast_notification(
-                "error",
-                self._t("Подбор стратегии", "Strategy selection"),
-                self._t(
-                    f'Не удалось подобрать стратегию для профиля «{profile_name}»: все стратегии неработоспособны.',
-                    f'Could not select a strategy for the profile "{profile_name}": all strategies are unusable.',
-                ),
-            )
-            return
-        chosen_id = str(chosen.get("id", "") or "")
-        if not chosen_id:
-            return
-        profile = self.context.profiles.get_profile(profile_id)
-        if profile is None:
-            return
-        snapshot = dict(profile.settings_snapshot or {})
-        snapshot["selected_zapret_general"] = chosen_id
-        snapshot["zapret_ipset_mode"] = str(chosen.get("ipset_mode", snapshot.get("zapret_ipset_mode", "loaded")) or "loaded")
-        snapshot["zapret_game_filter_mode"] = str(chosen.get("game_mode", snapshot.get("zapret_game_filter_mode", "tcpudp")) or "tcpudp")
-        favorites = [str(item) for item in (snapshot.get("favorite_zapret_generals") or []) if str(item)]
-        if chosen_id not in favorites:
-            favorites.append(chosen_id)
-        snapshot["favorite_zapret_generals"] = favorites
-        self.context.profiles.update_profile(profile_id, settings_snapshot=snapshot)
-        self._mark_dirty("dashboard", "tray")
-        passed = int(chosen.get("passed_targets", 0) or 0)
-        total = int(chosen.get("total_targets", 0) or 0)
-        chosen_label = str(chosen.get("name", "") or chosen_id)
-        self.context.logging.log(
-            "info",
-            "Isolated profile strategy selected",
-            mod_id=mod_id,
-            profile_id=profile_id,
-            strategy=chosen_id,
-            passed=passed,
-            total=total,
-        )
-        self._toast_notification(
-            "success",
-            self._t("Подбор стратегии", "Strategy selection"),
-            self._t(
-                f'Для профиля «{profile_name}» выбрана стратегия {chosen_label} ({passed}/{total}).',
-                f'Strategy {chosen_label} ({passed}/{total}) was selected for the profile "{profile_name}".',
-            ),
-        )
 
     def _mod_circle_action_style(self, role: str, *, active: bool) -> str:
         theme = self.context.settings.get().theme

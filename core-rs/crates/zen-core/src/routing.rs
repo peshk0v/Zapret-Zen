@@ -71,6 +71,8 @@ pub struct RoutingRule {
     #[serde(default)]
     pub hostlist: Vec<String>,
     #[serde(default)]
+    pub ips: Vec<String>,
+    #[serde(default)]
     pub strategy_id: String,
     #[serde(default)]
     pub sections: Vec<String>,
@@ -84,13 +86,19 @@ fn default_enabled() -> bool {
 
 impl RoutingRule {
     pub fn to_mapping(&self) -> Value {
-        json!({
+        let mut mapping = json!({
             "id": self.id,
             "enabled": self.enabled,
             "hostlist": self.hostlist,
             "strategy_id": self.strategy_id,
             "sections": self.sections,
-        })
+        });
+        if !self.ips.is_empty() {
+            if let Some(object) = mapping.as_object_mut() {
+                object.insert("ips".into(), json!(self.ips));
+            }
+        }
+        mapping
     }
 }
 
@@ -218,6 +226,9 @@ impl RoutingRule {
         Self {
             id: rule_id,
             hostlist: normalize_hosts(raw.get("hostlist").unwrap_or(&Value::Null)),
+            ips: normalize_rule_ips(
+                raw.get("ips").or_else(|| raw.get("ipset")),
+            ),
             strategy_id: raw
                 .get("strategy_id")
                 .map(python_str)
@@ -228,6 +239,63 @@ impl RoutingRule {
             enabled: as_bool(raw.get("enabled"), true),
         }
     }
+}
+
+fn normalize_rule_ips(raw: Option<&Value>) -> Vec<String> {
+    let chunks: Vec<String> = match raw {
+        None | Some(Value::Null) => return Vec::new(),
+        Some(Value::String(text)) => text
+            .replace(',', "\n")
+            .split('\n')
+            .map(str::to_string)
+            .collect(),
+        Some(Value::Array(items)) => {
+            let mut chunks = Vec::new();
+            for item in items {
+                match item {
+                    Value::String(text) => chunks
+                        .extend(text.replace(',', "\n").split('\n').map(str::to_string)),
+                    Value::Null => {}
+                    other => chunks.push(python_str(other)),
+                }
+            }
+            chunks
+        }
+        Some(other) => vec![python_str(other)],
+    };
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for chunk in chunks {
+        let token = chunk.trim().to_ascii_lowercase();
+        if !token.is_empty() && valid_route_ip(&token) && seen.insert(token.clone()) {
+            result.push(token);
+        }
+    }
+    result
+}
+
+pub(crate) fn valid_route_ip(token: &str) -> bool {
+    let token = token.trim();
+    if token.is_empty() {
+        return false;
+    }
+    let (address, prefix) = match token.split_once('/') {
+        Some((address, prefix)) => (address, Some(prefix)),
+        None => (token, None),
+    };
+    let Ok(parsed) = address.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    if let Some(prefix) = prefix {
+        let Ok(length) = prefix.parse::<u8>() else {
+            return false;
+        };
+        let maximum = if parsed.is_ipv4() { 32 } else { 128 };
+        if length > maximum {
+            return false;
+        }
+    }
+    true
 }
 
 /// `normalize_rules`: any stored value as a list of rules.
@@ -459,6 +527,19 @@ pub(crate) fn valid_hosts(rule: &RoutingRule) -> (Vec<String>, Vec<String>) {
     (valid, invalid)
 }
 
+pub(crate) fn valid_ips(rule: &RoutingRule) -> (Vec<String>, Vec<String>) {
+    let mut valid = Vec::new();
+    let mut invalid = Vec::new();
+    for ip in &rule.ips {
+        if valid_route_ip(ip) {
+            valid.push(ip.clone());
+        } else {
+            invalid.push(ip.clone());
+        }
+    }
+    (valid, invalid)
+}
+
 pub(crate) fn strategy_profiles(argv: &[String]) -> Vec<Vec<String>> {
     let (_, tail) = split_layout(argv);
     profiles(&tail)
@@ -510,6 +591,7 @@ pub fn validate_rules(
             continue;
         }
         let (valid, invalid) = valid_hosts(rule);
+        let (_valid_ips, invalid_ips) = valid_ips(rule);
         if !invalid.is_empty() {
             issues.push(
                 RoutingIssue::warning(
@@ -520,12 +602,22 @@ pub fn validate_rules(
                 .with_index(index),
             );
         }
-        if valid.is_empty() {
+        if !invalid_ips.is_empty() {
+            issues.push(
+                RoutingIssue::warning(
+                    &rule.id,
+                    "invalid-ip",
+                    format!("ignored invalid addresses: {}", invalid_ips.join(", ")),
+                )
+                .with_index(index),
+            );
+        }
+        if valid.is_empty() && _valid_ips.is_empty() {
             issues.push(
                 RoutingIssue::error(
                     &rule.id,
                     "empty-hostlist",
-                    "rule has no usable domains".to_string(),
+                    "rule has no usable domains or addresses".to_string(),
                 )
                 .with_index(index),
             );
@@ -750,6 +842,7 @@ fn route_profiles(
     strategy_argv: &[String],
     base_templates: &HashMap<String, Vec<String>>,
     domains: &[String],
+    ips: &[String],
     warnings: &mut Vec<RoutingIssue>,
 ) -> Vec<Vec<String>> {
     let (_, tail) = split_layout(strategy_argv);
@@ -758,7 +851,13 @@ fn route_profiles(
     for (name, body) in template_table(strategy_argv) {
         tables.insert(name, body);
     }
-    let hostlist_arg = format!("--hostlist-domains={}", domains.join(","));
+    let mut include_args: Vec<String> = Vec::new();
+    if !domains.is_empty() {
+        include_args.push(format!("--hostlist-domains={}", domains.join(",")));
+    }
+    if !ips.is_empty() {
+        include_args.push(format!("--ipset-ip={}", ips.join(",")));
+    }
     let mut result: Vec<Vec<String>> = Vec::new();
     for profile in profiles {
         let (expanded, unresolved) = expand_imports(&profile, &tables, &HashSet::new());
@@ -794,10 +893,8 @@ fn route_profiles(
         } else {
             format!(":{}", result.len() + 1)
         };
-        let mut profile = vec![
-            format!("--name=routing:{}{suffix}", rule.id),
-            hostlist_arg.clone(),
-        ];
+        let mut profile = vec![format!("--name=routing:{}{suffix}", rule.id)];
+        profile.extend(include_args.iter().cloned());
         profile.extend(body);
         result.push(profile);
     }
@@ -864,18 +961,24 @@ pub fn compose_with_report(
     let mut route_profiles_all: Vec<Vec<String>> = Vec::new();
     let mut applied: Vec<String> = Vec::new();
     let mut used_domains: HashSet<String> = HashSet::new();
+    let mut used_ips: HashSet<String> = HashSet::new();
     let mut warnings = warnings;
     for rule in &enabled {
         let (valid, _) = valid_hosts(rule);
+        let (valid_addresses, _) = valid_ips(rule);
         let hosts: Vec<String> = valid
             .into_iter()
             .filter(|host| !used_domains.contains(host))
             .collect();
-        if hosts.is_empty() {
+        let ips: Vec<String> = valid_addresses
+            .into_iter()
+            .filter(|ip| !used_ips.contains(ip))
+            .collect();
+        if hosts.is_empty() && ips.is_empty() {
             warnings.push(RoutingIssue::warning(
                 &rule.id,
                 "no-domains-left",
-                "all domains of this rule are already routed earlier".to_string(),
+                "all targets of this rule are already routed earlier".to_string(),
             ));
             continue;
         }
@@ -883,7 +986,14 @@ pub fn compose_with_report(
             .get(&rule.strategy_id)
             .cloned()
             .unwrap_or_default();
-        let profiles = route_profiles(rule, &strategy_argv, &base_templates, &hosts, &mut warnings);
+        let profiles = route_profiles(
+            rule,
+            &strategy_argv,
+            &base_templates,
+            &hosts,
+            &ips,
+            &mut warnings,
+        );
         if profiles.is_empty() {
             warnings.push(RoutingIssue::warning(
                 &rule.id,
@@ -894,6 +1004,9 @@ pub fn compose_with_report(
         }
         for host in hosts {
             used_domains.insert(host);
+        }
+        for ip in ips {
+            used_ips.insert(ip);
         }
         route_heads.push(split_layout(&strategy_argv).0);
         route_profiles_all.extend(profiles);
@@ -1227,6 +1340,25 @@ mod tests {
                 .iter()
                 .any(|issue| issue.code == "base-has-no-profile")
         );
+    }
+
+    #[test]
+    fn ip_only_rule_emits_ipset_arguments() {
+        let rules = json!([{
+            "id": "voice", "enabled": true,
+            "ips": ["10.0.0.0/24", "2001:db8::/32"],
+            "strategy_id": "b|ip.bat", "sections": [],
+        }]);
+        let strategies = strategy_map(&[(
+            "b|ip.bat",
+            &["--filter-udp=443", "--name=ip"],
+        )]);
+        let result = compose_with_report(&base(), &rules, &strategies);
+        assert!(result.applied.contains(&"voice".to_string()));
+        assert!(result.argv.iter().any(|argument| {
+            argument == "--ipset-ip=10.0.0.0/24,2001:db8::/32"
+        }));
+        assert!(!result.argv.iter().any(|argument| argument.starts_with("--hostlist-domains=")));
     }
 
     #[test]

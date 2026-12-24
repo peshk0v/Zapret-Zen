@@ -124,6 +124,7 @@ pub fn legacy_rules(config: &RoutingConfig) -> Vec<RoutingRule> {
             Some(RoutingRule {
                 id: route.id.clone(),
                 hostlist: hostlist.clone(),
+                ips: Vec::new(),
                 strategy_id: strategy_id.clone(),
                 sections: sections.clone(),
                 enabled: route.enabled,

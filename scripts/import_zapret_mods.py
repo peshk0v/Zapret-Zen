@@ -24,7 +24,7 @@ DEFAULT_SOURCE = ROOT.parent / "Zapret-Mods"
 DEFAULT_OUTPUT = ROOT / "core-rs" / "data" / "mods_catalog.json"
 
 PINNED_BRANCH = "main"
-PINNED_COMMIT = "7f865a2ca332bbb90e481d350788e21f29be6135"
+PINNED_COMMIT = "20fd073a100a55f93df9022a984bdfe0e36a072e"
 REPO_URL = "https://github.com/peshk0v/Zapret-Mods"
 EXCLUDED_FOLDERS = {"Shizapret-Mod"}
 SCHEMA_VERSION = 1
@@ -75,7 +75,7 @@ def build_catalog(source: Path, *, allow_other_commit: bool = False) -> dict:
         )
     commit = head or PINNED_COMMIT
     mods: list[dict] = []
-    excluded: list[str] = []
+    excluded: set[str] = set(EXCLUDED_FOLDERS)
     for manifest_path in sorted(source.glob("*/mod.json")):
         folder = manifest_path.parent
         try:
@@ -85,7 +85,7 @@ def build_catalog(source: Path, *, allow_other_commit: bool = False) -> dict:
         if not isinstance(metadata, dict):
             raise SystemExit(f"Manifest is not an object: {manifest_path}")
         if _is_excluded(folder.name, metadata):
-            excluded.append(folder.name)
+            excluded.add(folder.name)
             continue
         core = str(metadata.get("core") or "zapret2").strip() or "zapret2"
         if core != "zapret2":
@@ -141,6 +141,7 @@ def build_catalog(source: Path, *, allow_other_commit: bool = False) -> dict:
             "retrieved_at": "",
         },
         "excluded": sorted(excluded),
+
         "mods": mods,
     }
 

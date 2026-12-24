@@ -580,8 +580,10 @@ pub fn load_settings_json(path: &Path) -> Result<String> {
 
 /// Filter an already serialized settings object to known keys and write it.
 ///
-/// Returns warnings for dropped unknown keys and for defaults filled in for
-/// missing ones. Invalid JSON is an [`CoreError::InvalidInput`].
+/// Unknown keys already present in the on-disk file are preserved, so a newer
+/// version of the app (or a rollback) does not lose settings it does not know
+/// about yet. Returns warnings for defaults filled in for missing keys. Invalid
+/// JSON is a [`CoreError::InvalidInput`].
 pub fn save_settings_json(path: &Path, payload: &str) -> Result<Vec<String>> {
     let value: Value =
         serde_json::from_str(payload.trim_start_matches('\u{feff}')).map_err(|error| {
@@ -596,11 +598,6 @@ pub fn save_settings_json(path: &Path, payload: &str) -> Result<Vec<String>> {
     let known = AppSettings::known_keys();
     let defaults = AppSettings::to_values(&AppSettings::default()).unwrap_or_default();
     let mut warnings = Vec::new();
-
-    let unknown: Vec<&String> = object.keys().filter(|key| !known.contains(key)).collect();
-    if !unknown.is_empty() {
-        warnings.push(format!("dropped unknown settings keys: {unknown:?}"));
-    }
     let missing: Vec<&String> = known
         .iter()
         .filter(|key| !object.contains_key(*key))
@@ -609,7 +606,22 @@ pub fn save_settings_json(path: &Path, payload: &str) -> Result<Vec<String>> {
         warnings.push(format!("filled default settings keys: {missing:?}"));
     }
 
+    let _lock = SettingsFileLock::acquire(path)?;
+    let existing = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok())
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        });
     let mut values = Map::new();
+    if let Some(existing) = existing {
+        for (key, value) in existing {
+            if !known.contains(&key) {
+                values.insert(key, value);
+            }
+        }
+    }
     for key in &known {
         let value = object
             .get(key)
@@ -662,6 +674,21 @@ fn read_settings_text(path: &Path) -> Option<String> {
             .trim_start_matches('\u{feff}')
             .to_string(),
     )
+}
+
+/// Unknown keys currently on disk (preserved across saves/updates).
+fn read_unknown_values(path: &Path) -> Map<String, Value> {
+    let Some(text) = read_settings_text(path) else {
+        return Map::new();
+    };
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&text) else {
+        return Map::new();
+    };
+    let known = AppSettings::known_keys();
+    object
+        .into_iter()
+        .filter(|(key, _)| !known.contains(key))
+        .collect()
 }
 
 fn apply_migrations(
@@ -893,6 +920,53 @@ fn read_component_defaults(settings_path: &Path) -> Option<Vec<Value>> {
 }
 
 // ---------------------------------------------------------------------------
+// Cross-process file lock
+// ---------------------------------------------------------------------------
+
+/// Advisory lock next to `settings.json`. Both the Python bridge and the Rust
+/// supervisor write through the core, so a shared lock prevents a
+/// read-modify-write race from losing a concurrent update.
+struct SettingsFileLock {
+    path: PathBuf,
+}
+
+impl SettingsFileLock {
+    fn acquire(settings_path: &Path) -> Result<Self> {
+        let file_name = settings_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("settings.json");
+        let lock_path = settings_path.with_file_name(format!("{file_name}.lock"));
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| CoreError::io(parent, error))?;
+        }
+        for _ in 0..200 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Ok(Self { path: lock_path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => return Err(CoreError::io(&lock_path, error)),
+            }
+        }
+        Err(CoreError::Other(format!(
+            "timed out waiting for settings lock {}",
+            lock_path.display()
+        )))
+    }
+}
+
+impl Drop for SettingsFileLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
 
@@ -902,6 +976,7 @@ pub struct SettingsStore {
     path: PathBuf,
     settings: AppSettings,
     values: Map<String, Value>,
+    unknown: Map<String, Value>,
     warnings: Vec<String>,
 }
 
@@ -910,10 +985,12 @@ impl SettingsStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let loaded = analyze_settings(&path)?;
+        let unknown = read_unknown_values(&path);
         Ok(Self {
             path,
             settings: AppSettings::from_values(&loaded.values),
             values: loaded.values,
+            unknown,
             warnings: loaded.warnings,
         })
     }
@@ -939,27 +1016,39 @@ impl SettingsStore {
         let loaded = analyze_settings(&self.path)?;
         self.settings = AppSettings::from_values(&loaded.values);
         self.values = loaded.values;
+        self.unknown = read_unknown_values(&self.path);
         self.warnings = loaded.warnings;
         Ok(())
     }
 
     /// Merge a change into the on-disk settings.
     ///
-    /// The file is reloaded first so another writer (the Python UI via PyO3)
-    /// cannot be overwritten with a stale in-memory copy.
+    /// The file is locked and reloaded first so another writer (the Python UI
+    /// via PyO3 or a second supervisor) cannot be overwritten with a stale
+    /// in-memory copy. Unknown keys from newer/older app versions are kept.
     pub fn update<F: FnOnce(&mut AppSettings)>(&mut self, change: F) -> Result<&AppSettings> {
+        let _lock = SettingsFileLock::acquire(&self.path)?;
         self.reload()?;
         change(&mut self.settings);
         self.settings.normalize();
-        self.values = self.settings.to_values().unwrap_or_default();
+        let mut values = self.settings.to_values().unwrap_or_default();
+        for (key, value) in &self.unknown {
+            values.insert(key.clone(), value.clone());
+        }
+        self.values = values;
         self.save()?;
         Ok(&self.settings)
     }
 
     /// Save with the same "temp file + replace, fall back to in-place" strategy
     /// as `StorageManager.write_json`, so a locked file never loses settings.
+    /// Unknown keys from newer/older app versions stay in the file.
     pub fn save(&self) -> Result<()> {
-        write_settings_file(&self.path, &self.values)
+        let mut values = self.values.clone();
+        for (key, value) in &self.unknown {
+            values.insert(key.clone(), value.clone());
+        }
+        write_settings_file(&self.path, &values)
     }
 }
 
@@ -1092,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_keeps_known_keys_only() {
+    fn roundtrip_preserves_unknown_keys() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("settings.json");
         std::fs::write(
@@ -1107,7 +1196,7 @@ mod tests {
         store.save().unwrap();
 
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(saved.get("unknown_key").is_none());
+        assert_eq!(saved.get("unknown_key").unwrap(), &Value::from(42));
         assert_eq!(saved.get("theme").unwrap(), "dark");
     }
 
@@ -1198,14 +1287,15 @@ mod tests {
     }
 
     #[test]
-    fn save_drops_unknown_keys_and_fills_missing_ones() {
+    fn save_preserves_unknown_keys_and_fills_missing_ones() {
         let dir = temp_dir("save");
         let path = dir.join("settings.json");
-        let warnings = save_settings_json(&path, r#"{"theme":"dark","extra":1}"#).unwrap();
-        assert!(warnings.iter().any(|item| item.contains("extra")));
+        std::fs::write(&path, r#"{"theme":"light","extra":1}"#).unwrap();
+        let warnings = save_settings_json(&path, r#"{"theme":"dark"}"#).unwrap();
+        assert!(warnings.iter().any(|item| item.contains("tg_proxy_port")));
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.get("theme").unwrap(), "dark");
-        assert!(saved.get("extra").is_none());
+        assert_eq!(saved.get("extra").unwrap(), &Value::from(1));
         assert_eq!(saved.get("tg_proxy_port").unwrap(), &Value::from(1443u64));
     }
 

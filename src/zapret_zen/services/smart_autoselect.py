@@ -187,6 +187,20 @@ def _latency_key(value: float | None) -> tuple[int, float]:
     return (0, value)
 
 
+def _stability_key(domains: Iterable[str], latencies: Mapping[str, float]) -> tuple[int, float]:
+    """Variance of measured latencies; unmeasured sorts after measured."""
+    values: list[float] = []
+    for domain in domains:
+        latency = _valid_latency(latencies.get(domain))
+        if latency is not None:
+            values.append(latency)
+    if not values:
+        return (1, 0.0)
+    mean = sum(values) / len(values)
+    variance = sum((value - mean) ** 2 for value in values) / len(values)
+    return (0, variance)
+
+
 def _dedupe_domains(values: Iterable[str]) -> list[str]:
     ordered: list[str] = []
     seen: set[str] = set()
@@ -338,7 +352,13 @@ def _python_select_smart(
     # Coverage desc, then (latency, order, id). ``min`` keeps the first on ties.
     def base_key(entry: tuple[StrategyScan, frozenset[str]]) -> tuple:
         scan, hit = entry
-        return (-len(hit), _latency_key(_average(hit, scan.latencies)), scan.order, scan.strategy_id)
+        return (
+            -len(hit),
+            _stability_key(hit, scan.latencies),
+            _latency_key(_average(hit, scan.latencies)),
+            scan.order,
+            scan.strategy_id,
+        )
 
     base_scan: StrategyScan | None = None
     base_hit: frozenset[str] = frozenset()
@@ -362,6 +382,7 @@ def _python_select_smart(
                 continue
             key = (
                 -len(contributed),
+                _stability_key(contributed, scan.latencies),
                 _latency_key(_average(contributed, scan.latencies)),
                 scan.order,
                 scan.strategy_id,

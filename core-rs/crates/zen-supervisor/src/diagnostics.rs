@@ -233,10 +233,11 @@ impl Supervisor {
         );
         let base = ServiceCatalog::embedded();
         let user_path = ServiceCatalog::user_layer_path(&self.paths.data_dir);
-        let catalog = match ServiceCatalog::load_user_layer(&user_path) {
+        let mut catalog = match ServiceCatalog::load_user_layer(&user_path) {
             Ok(user) => ServiceCatalog::merge_with_user_layer(&base, &user),
             Err(_) => base,
         };
+        zen_core::routing::catalog::merge_installed_mod_services(&mut catalog, &self.paths);
         diagnostics::append_catalog_test_targets(&mut targets, &catalog, &selected);
         targets
     }

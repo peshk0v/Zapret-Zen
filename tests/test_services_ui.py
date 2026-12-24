@@ -52,6 +52,18 @@ class ServiceCatalogHelperTests(unittest.TestCase):
         self.assertEqual(harness._service_mode_for("youtube"), "own")
         self.assertEqual(harness._service_mode_for("github"), "auto")
 
+    def test_mod_services_form_mods_category(self) -> None:
+        harness = self._harness(
+            [
+                {"id": "mod:demo", "name": "Demo Mod", "group": "mods"},
+                {"id": "discord", "name": "Discord", "group": "socials"},
+            ]
+        )
+        categories = {cat.id: cat for cat in harness._all_service_categories()}
+        self.assertIn("mods", categories)
+        self.assertEqual(categories["mods"].member_ids, ("mod:demo",))
+        self.assertEqual(categories["mods"].title_en, "Mods")
+
     def test_service_domains_are_aggregated_and_deduplicated(self) -> None:
         harness = self._harness(
             [

@@ -270,17 +270,44 @@ fn compare_f64(left: f64, right: f64) -> Ordering {
     left.partial_cmp(&right).unwrap_or(Ordering::Equal)
 }
 
+/// Stability proxy from already-measured latencies: spread across targets.
+/// Lower variance is more stable; unmeasured candidates sort after measured.
+fn stability_key(
+    domains: &[String],
+    latencies: &Map<String, Value>,
+) -> (u8, f64) {
+    let values: Vec<f64> = domains
+        .iter()
+        .filter_map(|domain| valid_latency(latencies.get(domain)))
+        .collect();
+    if values.is_empty() {
+        return (1, 0.0);
+    }
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let variance = values
+        .iter()
+        .map(|value| {
+            let delta = value - mean;
+            delta * delta
+        })
+        .sum::<f64>()
+        / values.len() as f64;
+    (0, variance)
+}
+
 fn compare_candidates(
-    left: &(usize, (u8, f64), i64, String),
-    right: &(usize, (u8, f64), i64, String),
+    left: &(usize, (u8, f64), (u8, f64), i64, String),
+    right: &(usize, (u8, f64), (u8, f64), i64, String),
 ) -> Ordering {
     right
         .0
         .cmp(&left.0)
         .then_with(|| left.1.0.cmp(&right.1.0))
         .then_with(|| compare_f64(left.1.1, right.1.1))
-        .then_with(|| left.2.cmp(&right.2))
+        .then_with(|| left.2.0.cmp(&right.2.0))
+        .then_with(|| compare_f64(left.2.1, right.2.1))
         .then_with(|| left.3.cmp(&right.3))
+        .then_with(|| left.4.cmp(&right.4))
 }
 
 /// Deduplicate the normalized domains, preserving input order.
@@ -364,12 +391,14 @@ pub fn select_smart(
             Some((current_scan, current_hit)) => {
                 let candidate = (
                     entry.1.len(),
+                    stability_key(&entry.1, &entry.0.latencies),
                     latency_key(average(&entry.1, &entry.0.latencies)),
                     entry.0.order,
                     entry.0.strategy_id.clone(),
                 );
                 let incumbent = (
                     current_hit.len(),
+                    stability_key(current_hit, &current_scan.latencies),
                     latency_key(average(current_hit, &current_scan.latencies)),
                     current_scan.order,
                     current_scan.strategy_id.clone(),
@@ -406,7 +435,7 @@ pub fn select_smart(
     let mut rules: Vec<SmartRoute> = Vec::new();
     while !remaining.is_empty() {
         let mut chosen: Option<(&StrategyScan, Vec<String>)> = None;
-        let mut chosen_key: Option<(usize, (u8, f64), i64, String)> = None;
+        let mut chosen_key: Option<(usize, (u8, f64), (u8, f64), i64, String)> = None;
         for (scan, hit) in &pool {
             let contributed: Vec<String> = hit
                 .iter()
@@ -418,6 +447,7 @@ pub fn select_smart(
             }
             let key = (
                 contributed.len(),
+                stability_key(&contributed, &scan.latencies),
                 latency_key(average(&contributed, &scan.latencies)),
                 scan.order,
                 scan.strategy_id.clone(),
@@ -663,6 +693,29 @@ mod tests {
             false,
         );
         assert_eq!(result.base_strategy_id.as_deref(), Some("tight"));
+    }
+
+    #[test]
+    fn stable_candidate_beats_unstable_with_same_average_latency() {
+        let result = select_smart(
+            &[
+                scan(
+                    "unstable",
+                    0,
+                    &["a.example", "b.example"],
+                    &[("a.example", 10.0), ("b.example", 190.0)],
+                ),
+                scan(
+                    "stable",
+                    1,
+                    &["a.example", "b.example"],
+                    &[("a.example", 100.0), ("b.example", 100.0)],
+                ),
+            ],
+            &domains(&ALL),
+            false,
+        );
+        assert_eq!(result.base_strategy_id.as_deref(), Some("stable"));
     }
 
     #[test]

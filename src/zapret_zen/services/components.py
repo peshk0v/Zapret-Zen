@@ -1827,14 +1827,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False
 
     def _start_dns_manager(self, component_id: str) -> ComponentState:
-        if not platform.IS_WINDOWS:
+        if not platform.IS_WINDOWS and not platform.IS_LINUX:
             state = ComponentState(
                 component_id=component_id,
                 status="error",
-                last_error=(
-                    "DNS Manager использует Windows DNS API. На Linux настройте "
-                    "systemd-resolved (resolvectl) вручную."
-                ),
+                last_error="DNS Manager is not supported on this platform.",
             )
             self._states[component_id] = state
             return state
@@ -1879,13 +1876,13 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     adapters = state.get("previous_adapters")
                     if adapters:
                         try:
-                            dns.restore_windows_dns(adapters)
+                            dns.restore_system_dns(adapters)
                         except RuntimeError:
                             pass
                 except Exception:
                     pass
                 try:
-                    dns.reset_windows_dns()
+                    dns.reset_system_dns()
                 except RuntimeError:
                     pass
                 try:
@@ -1912,11 +1909,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     if resolved6:
                         ipv6 = resolved6
 
-            adapters = dns.snapshot_windows_dns()
+            adapters = dns.snapshot_system_dns()
             if not adapters:
-                raise RuntimeError("No active network adapters found for DNS snapshot")
+                raise RuntimeError("No active network adapters/links found for DNS snapshot")
 
-            dns.apply_windows_dns(adapters, ipv4, ipv6, doh=doh_url)
+            dns.apply_system_dns(adapters, ipv4, ipv6, doh=doh_url)
             dns.write_state(state_file, {
                 "active": True,
                 "servers": {"ipv4": list(ipv4), "ipv6": list(ipv6), "source": source, "doh": doh_url},
@@ -1942,7 +1939,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _stop_dns_manager(self, component_id: str) -> ComponentState:
         state = ComponentState(component_id=component_id, status="stopped")
-        if not platform.IS_WINDOWS:
+        if not platform.IS_WINDOWS and not platform.IS_LINUX:
             self._states[component_id] = state
             return state
         try:
@@ -1953,11 +1950,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             adapters = s.get("previous_adapters")
             if adapters:
                 try:
-                    dns.restore_windows_dns(adapters)
+                    dns.restore_system_dns(adapters)
                 except RuntimeError as error:
                     self.logging.log("warning", "DNS Manager restore had issues", error=str(error))
             try:
-                dns.reset_windows_dns()
+                dns.reset_system_dns()
             except RuntimeError as error:
                 state.last_error = str(error)
                 self.logging.log("warning", "DNS Manager reset had issues", error=str(error))

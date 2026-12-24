@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -26,14 +27,18 @@ class AdvancedSettingsWindow(QDialog):
         pages: list[tuple[str, str, QWidget]],
         *,
         on_close: Callable[[], None] | None = None,
+        on_page_changed: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("AdvancedSettingsWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowTitle(title)
         self.setModal(False)
         self.setWindowModality(Qt.WindowModality.NonModal)
         self.setMinimumSize(760, 500)
         self.resize(980, 660)
         self._on_close = on_close
+        self._on_page_changed = on_page_changed
         self._keys: list[str] = []
         self._labels: dict[str, str] = {}
         self._pages: dict[str, QWidget] = {}
@@ -73,6 +78,12 @@ class AdvancedSettingsWindow(QDialog):
             return
         self._current_key = self._keys[row]
         self.stack.setCurrentIndex(row)
+        callback = self._on_page_changed
+        if callback is not None:
+            try:
+                callback(self._current_key)
+            except Exception:
+                pass
 
     @property
     def current_key(self) -> str:
@@ -93,6 +104,35 @@ class AdvancedSettingsWindow(QDialog):
                 item = self.sidebar.item(index)
                 if item is not None:
                     item.setText(label)
+
+    def apply_appearance(self, *, theme: str, accent_color: str, stylesheet: str = "") -> None:
+        """Apply the main application's theme, accent and language-neutral styling."""
+        theme_name = str(theme or "dark").lower()
+        light = theme_name in {"light", "light blue"}
+        accent = QColor(str(accent_color or "#7380ff"))
+        if not accent.isValid():
+            accent = QColor("#7380ff")
+        r, g, b = accent.red(), accent.green(), accent.blue()
+        text = "#10233d" if light else "#d9e0f0"
+        hover = "rgba(16, 35, 61, 0.08)" if light else "rgba(255, 255, 255, 0.06)"
+        self.sidebar.setStyleSheet(
+            "QListWidget { border: none; padding: 8px; background: transparent; }"
+            f"QListWidget::item {{ color: {text}; padding: 10px 12px; border-radius: 8px; }}"
+            f"QListWidget::item:hover {{ background: {hover}; }}"
+            f"QListWidget::item:selected {{ background: rgba({r}, {g}, {b}, 0.20); color: {text}; }}"
+        )
+        if theme_name == "oled":
+            background = "#05070c"
+        elif light:
+            background = "#f5f8ff"
+        else:
+            background = "#101725"
+        css = (
+            f"{stylesheet}\n"
+            f"QDialog#AdvancedSettingsWindow {{ background: {background}; }}"
+            f" QDialog#AdvancedSettingsWindow QWidget {{ color: {text}; }}"
+        )
+        self.setStyleSheet(css)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
         if self._on_close is not None:

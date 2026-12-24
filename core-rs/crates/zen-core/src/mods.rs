@@ -53,19 +53,59 @@ pub fn embedded_catalog() -> Value {
 
 /// Catalog entry (`{"dir", "emoji"}`) for a mod id from the embedded catalog.
 pub fn embedded_catalog_entry(mod_id: &str) -> Value {
+    let entry = embedded_mod_entry(mod_id);
+    if entry.is_null() {
+        return Value::Null;
+    }
+    json!({
+        "dir": entry.get("folder").and_then(Value::as_str).unwrap_or(mod_id),
+        "emoji": entry.get("emoji").and_then(Value::as_str).unwrap_or(""),
+    })
+}
+
+/// Full embedded catalog entry for a mod id (or folder name).
+pub fn embedded_mod_entry(mod_id: &str) -> Value {
     let catalog = embedded_catalog();
     let Some(mods) = catalog.get("mods").and_then(Value::as_array) else {
         return Value::Null;
     };
     for item in mods {
-        if item.get("id").and_then(Value::as_str) == Some(mod_id) {
-            return json!({
-                "dir": item.get("folder").and_then(Value::as_str).unwrap_or(mod_id),
-                "emoji": item.get("emoji").and_then(Value::as_str).unwrap_or(""),
-            });
+        if item.get("id").and_then(Value::as_str) == Some(mod_id)
+            || item.get("folder").and_then(Value::as_str) == Some(mod_id)
+        {
+            return item.clone();
         }
     }
     Value::Null
+}
+
+pub fn embedded_source_commit() -> String {
+    embedded_catalog()
+        .get("source")
+        .and_then(|source| source.get("commit"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+pub fn embedded_file_hashes(entry: &Value) -> BTreeMap<String, String> {
+    let mut result = BTreeMap::new();
+    let Some(files) = entry.get("files").and_then(Value::as_array) else {
+        return result;
+    };
+    for file in files {
+        let path = file.get("path").and_then(Value::as_str).unwrap_or("").trim();
+        let hash = file
+            .get("sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !path.is_empty() && hash.len() == 64 {
+            result.insert(path.to_string(), hash);
+        }
+    }
+    result
 }
 
 pub const EXCLUDED_MOD_REPOS: [(&str, &str); 2] = [

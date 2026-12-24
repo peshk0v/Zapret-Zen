@@ -330,6 +330,10 @@ pub struct RoutingState {
     pub applied_revision: Option<u64>,
     pub last_applied_at_unix_ms: Option<u64>,
     pub last_stable_revision: Option<u64>,
+    #[serde(default)]
+    pub last_check_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub degraded: bool,
     pub active_operation: Option<OperationHandle>,
     pub uncovered: Vec<UncoveredService>,
 }
@@ -525,6 +529,8 @@ pub struct CheckResult {
     pub skipped_targets: Vec<String>,
     #[serde(default)]
     pub effective_route: bool,
+    #[serde(default)]
+    pub checked_at_unix_ms: Option<u64>,
     pub issues: Vec<RoutingIssue>,
 }
 

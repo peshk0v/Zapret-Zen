@@ -193,6 +193,7 @@ class ModsManager:
         # авторегистрации, иначе list_installed() ↔ _auto_register_mods() уходили
         # в бесконечную рекурсию при любой неорфанной записи в installed_mods.json.
         self._auto_register_mods()
+        self._migrate_legacy_isolated_profiles()
 
     _STALE_INDEX_IDS = {"unified-by-peshk0v"}
 
@@ -776,35 +777,112 @@ class ModsManager:
             result[key] = normalized
         return result
 
+    def _migrate_legacy_isolated_profiles(self) -> None:
+        """Migrate old profile-scoped mod settings into ``mod_settings.json``.
+
+        Legacy versions created a profile per mod from ``mod.json`` with
+        ``isolated_profile: true`` and stored the mod settings inside
+        ``profiles.json``. Keep ``profiles.json`` intact (with a backup), but
+        move the isolated values into the mod-scoped store so routing/settings
+        no longer depend on the removed profile system.
+        """
+        profiles_path = self.storage.paths.data_dir / "profiles.json"
+        if not profiles_path.is_file():
+            return
+        profiles = self.storage.read_json(profiles_path, default=[]) or []
+        if not isinstance(profiles, list):
+            return
+        mod_by_name: dict[str, str] = {}
+        for mod in self.list_installed():
+            mod_id = str(mod.id)
+            name = str(getattr(mod, "name", "") or mod_id).strip()
+            mod_by_name[name] = mod_id
+            meta_path = Path(mod.path) / self.METADATA_FILENAME
+            if not meta_path.is_file():
+                continue
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(meta, dict) and meta.get("isolated_profile"):
+                meta_name = str(meta.get("name", mod_id) or mod_id).strip()
+                if meta_name:
+                    mod_by_name[meta_name] = mod_id
+        migrated: dict[str, dict[str, object]] = {}
+        for profile in profiles:
+            if not isinstance(profile, dict):
+                continue
+            name = str(profile.get("name", "") or "").strip()
+            mod_id = mod_by_name.get(name) or str(profile.get("mod_id", "") or "").strip()
+            if not mod_id:
+                continue
+            snapshot = profile.get("settings_snapshot")
+            if not isinstance(snapshot, dict):
+                continue
+            values: dict[str, object] = {}
+            for key in ("zapret_ipset_mode", "zapret_game_filter_mode", "zapret_udp_exclude_ports"):
+                if key in snapshot:
+                    normalized = _normalize_mod_setting(key, snapshot.get(key))
+                    if normalized is not None:
+                        values[key] = normalized
+            if values:
+                migrated.setdefault(mod_id, {}).update(values)
+        if not migrated:
+            return
+        store_path = self._mod_settings_path()
+        store = self.storage.read_json(store_path, default={}) or {}
+        if not isinstance(store, dict):
+            store = {}
+        changed = False
+        for mod_id, values in migrated.items():
+            existing = store.get(mod_id) if isinstance(store.get(mod_id), dict) else {}
+            merged = dict(existing)
+            merged.update(values)
+            if merged != existing:
+                store[mod_id] = merged
+                changed = True
+        if changed:
+            self.storage.write_json(store_path, store)
+            try:
+                self.storage.create_backup(profiles_path, "legacy-mod-profiles")
+            except Exception:
+                pass
+            self.logging.log(
+                "info",
+                "Migrated legacy isolated mod profiles",
+                mods=sorted(migrated),
+            )
+
+    def _mod_settings_path(self) -> Path:
+        return self.storage.paths.data_dir / "mod_settings.json"
+
     def apply_declared_settings(self, mod_id: str) -> bool:
         overrides = self.read_declared_settings(mod_id)
         if not overrides:
             return False
-        self._write_overrides_into_default_profile(overrides)
-        active_id = str(self.settings.get().active_profile_id or "default").strip()
-        if active_id == "default":
-            self.settings.update(**overrides)
-        self.logging.log("info", "Mod settings applied to default profile", mod_id=mod_id, keys=sorted(overrides))
+        path = self._mod_settings_path()
+        data = self.storage.read_json(path, default={}) or {}
+        if not isinstance(data, dict):
+            data = {}
+        data[str(mod_id)] = dict(overrides)
+        self.storage.write_json(path, data)
+        self.logging.log(
+            "info",
+            "Mod settings stored in isolated scope",
+            mod_id=mod_id,
+            keys=sorted(overrides),
+        )
         return True
-
-    def _write_overrides_into_default_profile(self, overrides: dict[str, object]) -> None:
-        profiles_path = self.storage.paths.data_dir / "profiles.json"
-        profiles = self.storage.read_json(profiles_path, default=[]) or []
-        if not isinstance(profiles, list):
-            return
-        for item in profiles:
-            if isinstance(item, dict) and item.get("id") == "default":
-                snapshot = item.get("settings_snapshot")
-                if not isinstance(snapshot, dict):
-                    snapshot = {}
-                snapshot.update(overrides)
-                item["settings_snapshot"] = snapshot
-                self.storage.write_json(profiles_path, profiles)
-                return
 
     def remove(self, mod_id: str) -> None:
         installed = [item for item in self.list_installed() if item.id != mod_id]
         self.storage.write_json(self._installed_path, [asdict(item) for item in installed])
+        settings_path = self._mod_settings_path()
+        if settings_path.exists():
+            data = self.storage.read_json(settings_path, default={}) or {}
+            if isinstance(data, dict) and mod_id in data:
+                data.pop(mod_id, None)
+                self.storage.write_json(settings_path, data)
         target_dir = self.storage.paths.mods_dir / mod_id
         if target_dir.exists():
             self.storage.create_backup(target_dir, "pre-remove-mod")

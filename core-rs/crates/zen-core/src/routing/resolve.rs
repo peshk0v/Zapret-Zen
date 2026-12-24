@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::routing::catalog::ServiceCatalog;
 use crate::routing::model::{
     GlobalRoute, ROUTING_SCHEMA_VERSION, Route, RouteSource, RouteStrategy, RouteTarget,
-    RoutingCapabilities, RoutingConfig, ServiceRuleOverride,
+    RoutingCapabilities, RoutingConfig, ServiceRoutingMode, ServiceRuleOverride,
 };
 use crate::routing::{
     RoutingIssue, normalize_hosts, profile_matches_sections, strategy_profiles, valid_host,
@@ -311,9 +311,29 @@ fn expand_target(
                 ));
                 return None;
             };
-            let mut domains =
-                apply_domain_override(service.domains(), &config.overrides, service_id);
-            let ips = apply_ip_override(service.ips(), &config.overrides, service_id);
+            let owns_overrides = config
+                .service_modes
+                .get(service_id)
+                .is_some_and(|entry| entry.mode == ServiceRoutingMode::Own);
+            if !owns_overrides && override_for(&config.overrides, service_id).is_some() {
+                report.warnings.push(RoutingIssue::warning(
+                    &route.id,
+                    "override-ignored",
+                    format!(
+                        "manual overrides for service {service_id:?} are ignored outside Own mode"
+                    ),
+                ));
+            }
+            let mut domains = if owns_overrides {
+                apply_domain_override(service.domains(), &config.overrides, service_id)
+            } else {
+                service.domains()
+            };
+            let ips = if owns_overrides {
+                apply_ip_override(service.ips(), &config.overrides, service_id)
+            } else {
+                service.ips()
+            };
             if let RouteTarget::ServiceWithExtra { extra_hosts, .. } = &route.target {
                 let (extra, invalid) = normalize_domains(extra_hosts);
                 if !invalid.is_empty() {
@@ -452,19 +472,67 @@ pub fn resolve(
             );
             continue;
         }
-        let Some(sections) = validate_route(route, strategies, &mut report) else {
+        if let RouteTarget::Service { service_id }
+        | RouteTarget::ServiceWithExtra { service_id, .. } = &route.target
+        {
+            if config
+                .service_modes
+                .get(service_id)
+                .is_some_and(|entry| entry.mode == ServiceRoutingMode::General)
+            {
+                report.warnings.push(
+                    RoutingIssue::warning(
+                        &route.id,
+                        "general-mode-ignored",
+                        format!(
+                            "service {service_id:?} is in General mode; its individual route is ignored"
+                        ),
+                    )
+                    .with_index(index),
+                );
+                continue;
+            }
+        }
+        let mut effective = route.clone();
+        if let RouteTarget::Service { service_id }
+        | RouteTarget::ServiceWithExtra { service_id, .. } = &route.target
+        {
+            let owns_overrides = config
+                .service_modes
+                .get(service_id)
+                .is_some_and(|entry| entry.mode == ServiceRoutingMode::Own);
+            if owns_overrides {
+                if let Some(override_) = override_for(&config.overrides, service_id) {
+                    if let Some(strategy) = override_.strategy.clone() {
+                        if let RouteStrategy::Vpn { .. } = strategy {
+                            report.errors.push(RoutingIssue::error(
+                                &route.id,
+                                "vpn-reserved",
+                                "VPN routes are reserved and not implemented".to_string(),
+                            ));
+                            continue;
+                        }
+                        effective.strategy = strategy;
+                    }
+                    if let Some(priority) = override_.priority {
+                        effective.priority = priority;
+                    }
+                }
+            }
+        }
+        let Some(sections) = validate_route(&effective, strategies, &mut report) else {
             continue;
         };
-        let Some((domains, ips)) = expand_target(route, config, catalog, &mut report) else {
+        let Some((domains, ips)) = expand_target(&effective, config, catalog, &mut report) else {
             continue;
         };
         candidates.push(Candidate {
             index,
             id: route.id.clone(),
-            strategy: route.strategy.clone(),
+            strategy: effective.strategy.clone(),
             domains,
             ips,
-            priority: route.priority,
+            priority: effective.priority,
             pinned: route.pinned,
             source: route.source,
             sections,
@@ -674,6 +742,53 @@ mod tests {
     }
 
     #[test]
+    fn general_mode_ignores_individual_service_route() {
+        let catalog = ServiceCatalog {
+            services: vec![Service {
+                id: "svc".into(),
+                name: "Svc".into(),
+                parts: vec![ServicePart {
+                    id: "site".into(),
+                    kind: PartKind::Domain,
+                    domains: vec!["a.example".into()],
+                    ..ServicePart::default()
+                }],
+                ..Service::default()
+            }],
+            ..ServiceCatalog::default()
+        };
+        let mut config = RoutingConfig {
+            routes: vec![Route {
+                id: "service:svc".into(),
+                enabled: true,
+                target: RouteTarget::Service {
+                    service_id: "svc".into(),
+                },
+                strategy: RouteStrategy::zapret("s", Vec::new()),
+                pinned: true,
+                ..Route::default()
+            }],
+            ..RoutingConfig::default()
+        };
+        config.service_modes.insert(
+            "svc".into(),
+            crate::routing::model::ServiceModeEntry {
+                mode: ServiceRoutingMode::General,
+                ..Default::default()
+            },
+        );
+        let resolved = resolve(&config, Some(&strategies()), Some(&catalog));
+        assert!(resolved.routes.is_empty());
+        assert!(
+            resolved
+                .report
+                .warnings
+                .iter()
+                .any(|issue| issue.code == "general-mode-ignored")
+        );
+    }
+
+    #[test]
     fn exact_subdomain_and_wildcard_conflicts_are_deterministic() {
         let config = RoutingConfig {
             routes: vec![
@@ -848,6 +963,13 @@ mod tests {
                 removed_ips: vec!["10.0.0.0/24".into()],
                 ..ServiceRuleOverride::default()
             }],
+            service_modes: std::collections::BTreeMap::from([(
+                "svc".into(),
+                crate::routing::model::ServiceModeEntry {
+                    mode: ServiceRoutingMode::Own,
+                    ..Default::default()
+                },
+            )]),
             ..RoutingConfig::default()
         };
         let resolved = resolve(&config, Some(&strategies()), Some(&catalog));
@@ -858,6 +980,47 @@ mod tests {
             vec!["one.example", "added.example", "extra.example"]
         );
         assert_eq!(route.ips, vec!["10.1.0.0/24", "10.2.0.0/24"]);
+    }
+
+    #[test]
+    fn auto_mode_ignores_service_overrides_and_warns() {
+        let mut catalog = ServiceCatalog::default();
+        catalog.services.push(Service {
+            id: "svc".into(),
+            name: "Svc".into(),
+            parts: vec![ServicePart {
+                id: "site".into(),
+                kind: PartKind::Domain,
+                domains: vec!["one.example".into()],
+                ..ServicePart::default()
+            }],
+            ..Service::default()
+        });
+        let config = RoutingConfig {
+            routes: vec![Route {
+                id: "svc".into(),
+                target: RouteTarget::Service {
+                    service_id: "svc".into(),
+                },
+                strategy: RouteStrategy::Direct,
+                ..Route::default()
+            }],
+            overrides: vec![ServiceRuleOverride {
+                service_id: "svc".into(),
+                added_domains: vec!["added.example".into()],
+                removed_domains: vec!["one.example".into()],
+                ..ServiceRuleOverride::default()
+            }],
+            ..RoutingConfig::default()
+        };
+        let resolved = resolve(&config, Some(&strategies()), Some(&catalog));
+        assert_eq!(resolved.routes.len(), 1);
+        assert_eq!(resolved.routes[0].domains, vec!["one.example"]);
+        assert!(resolved
+            .report
+            .warnings
+            .iter()
+            .any(|issue| issue.code == "override-ignored"));
     }
 
     #[test]

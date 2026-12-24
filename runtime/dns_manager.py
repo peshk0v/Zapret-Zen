@@ -501,6 +501,370 @@ foreach ($adapter in @($payload.adapters)) {
         raise RuntimeError((proc.stderr or proc.stdout or "Failed to restore DNS.").strip())
 
 
+# ─── Linux DNS backends ─────────────────────────────────────────────────────
+
+LINUX_IGNORED_PREFIXES = (
+    "lo", "docker", "veth", "virbr", "tun", "tap", "wg", "tailscale", "zt",
+)
+
+
+def _run_linux_command(args: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _command_exists(name: str) -> bool:
+    import shutil
+    return shutil.which(name) is not None
+
+
+def _ignored_linux_interface(name: str) -> bool:
+    lowered = str(name or "").strip().lower()
+    return not lowered or any(lowered.startswith(prefix) for prefix in LINUX_IGNORED_PREFIXES)
+
+
+def parse_resolvectl_dns(text: str) -> list[dict[str, Any]]:
+    """Parse `resolvectl dns` into interface entries."""
+    entries: list[dict[str, Any]] = []
+    for raw in str(text or "").splitlines():
+        match = re.match(r"^\s*Link\s+(\d+)\s+\(([^)]+)\):\s*(.*)$", raw)
+        if not match:
+            continue
+        alias = match.group(2).strip()
+        if _ignored_linux_interface(alias):
+            continue
+        ipv4: list[str] = []
+        ipv6: list[str] = []
+        for token in match.group(3).split():
+            try:
+                parsed = ipaddress.ip_address(token.strip())
+            except ValueError:
+                continue
+            if parsed.version == 4:
+                ipv4.append(str(parsed))
+            else:
+                ipv6.append(str(parsed))
+        entries.append({
+            "backend": "resolvectl",
+            "interface_index": int(match.group(1)),
+            "interface_alias": alias,
+            "ipv4": ipv4,
+            "ipv6": ipv6,
+        })
+    return entries
+
+
+def _snapshot_resolvectl() -> list[dict[str, Any]]:
+    proc = _run_linux_command(["resolvectl", "dns"])
+    if proc.returncode != 0:
+        return []
+    entries = parse_resolvectl_dns(proc.stdout)
+    if entries:
+        return entries
+    # Some links may have no upstream servers yet; still snapshot active links
+    # from `resolvectl status` when available.
+    status = _run_linux_command(["resolvectl", "status"])
+    if status.returncode == 0:
+        aliases: list[str] = []
+        for line in status.stdout.splitlines():
+            match = re.match(r"^\s*Link\s+\d+\s+\(([^)]+)\)", line)
+            if match:
+                alias = match.group(1).strip()
+                if not _ignored_linux_interface(alias) and alias not in aliases:
+                    aliases.append(alias)
+        for index, alias in enumerate(aliases, start=1):
+            entries.append({
+                "backend": "resolvectl",
+                "interface_index": index,
+                "interface_alias": alias,
+                "ipv4": [],
+                "ipv6": [],
+            })
+    return entries
+
+
+def _snapshot_nmcli() -> list[dict[str, Any]]:
+    proc = _run_linux_command([
+        "nmcli", "-t", "-f", "NAME,UUID,TYPE,DEVICE", "connection", "show", "--active",
+    ])
+    if proc.returncode != 0:
+        return []
+    entries: list[dict[str, Any]] = []
+    for raw in proc.stdout.splitlines():
+        parts = raw.split(":")
+        if len(parts) < 4:
+            continue
+        name, uuid, conn_type, device = (part.strip() for part in parts[:4])
+        lowered_type = conn_type.lower()
+        if not name or not uuid:
+            continue
+        if _ignored_linux_interface(device) or lowered_type in {"loopback", "tun", "vpn"}:
+            continue
+        values: dict[str, str] = {}
+        for field in (
+            "ipv4.dns", "ipv6.dns", "ipv4.ignore-auto-dns", "ipv6.ignore-auto-dns",
+        ):
+            value_proc = _run_linux_command(["nmcli", "-g", field, "connection", "show", uuid])
+            values[field] = (value_proc.stdout.strip() if value_proc.returncode == 0 else "")
+
+        def _split_dns(value: str) -> list[str]:
+            return [item for item in re.split(r"[,\s]+", value.strip()) if item]
+
+        entries.append({
+            "backend": "nmcli",
+            "interface_alias": name,
+            "connection_name": name,
+            "connection_uuid": uuid,
+            "connection_type": conn_type,
+            "device": device,
+            "ipv4": _split_dns(values.get("ipv4.dns", "")),
+            "ipv6": _split_dns(values.get("ipv6.dns", "")),
+            "ipv4_ignore_auto_dns": values.get("ipv4.ignore-auto-dns", "").lower() in {"yes", "true", "1"},
+            "ipv6_ignore_auto_dns": values.get("ipv6.ignore-auto-dns", "").lower() in {"yes", "true", "1"},
+        })
+    return entries
+
+
+def _snapshot_resolv_conf() -> list[dict[str, Any]]:
+    path = Path("/etc/resolv.conf")
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    ipv4: list[str] = []
+    ipv6: list[str] = []
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line.lower().startswith("nameserver"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            parsed = ipaddress.ip_address(parts[1])
+        except ValueError:
+            continue
+        (ipv4 if parsed.version == 4 else ipv6).append(str(parsed))
+    return [{
+        "backend": "resolv.conf",
+        "interface_alias": "resolv.conf",
+        "path": str(path),
+        "content": content,
+        "ipv4": ipv4,
+        "ipv6": ipv6,
+    }]
+
+
+def snapshot_linux_dns() -> list[dict[str, Any]]:
+    """Snapshot current Linux system DNS using the best available backend."""
+    if _command_exists("resolvectl"):
+        entries = _snapshot_resolvectl()
+        if entries:
+            return entries
+    if _command_exists("nmcli"):
+        entries = _snapshot_nmcli()
+        if entries:
+            return entries
+    return _snapshot_resolv_conf()
+
+
+def _apply_resolvectl(adapters: list[dict[str, Any]], servers: list[str]) -> None:
+    targets = [str(item.get("interface_alias", "")).strip() for item in adapters]
+    targets = [name for name in targets if name]
+    if not targets:
+        detected = _snapshot_resolvectl()
+        targets = [str(item["interface_alias"]) for item in detected]
+    if not targets:
+        raise RuntimeError("No Linux network interfaces found for DNS configuration")
+    for alias in targets:
+        proc = _run_linux_command(["resolvectl", "dns", alias, *servers])
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout or f"resolvectl dns failed for {alias}").strip())
+        domain_proc = _run_linux_command(["resolvectl", "domain", alias, "~."])
+        if domain_proc.returncode != 0:
+            raise RuntimeError((domain_proc.stderr or domain_proc.stdout or f"resolvectl domain failed for {alias}").strip())
+
+
+def _apply_nmcli(adapters: list[dict[str, Any]], ipv4: list[str], ipv6: list[str]) -> None:
+    targets = [item for item in adapters if item.get("connection_uuid") or item.get("connection_name")]
+    if not targets:
+        targets = _snapshot_nmcli()
+    if not targets:
+        raise RuntimeError("No active NetworkManager connections found for DNS configuration")
+    for item in targets:
+        key = str(item.get("connection_uuid") or item.get("connection_name"))
+        proc = _run_linux_command([
+            "nmcli", "connection", "modify", key,
+            "ipv4.dns", " ".join(ipv4),
+            "ipv6.dns", " ".join(ipv6),
+            "ipv4.ignore-auto-dns", "yes" if ipv4 else "no",
+            "ipv6.ignore-auto-dns", "yes" if ipv6 else "no",
+        ])
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout or f"nmcli modify failed for {key}").strip())
+        up = _run_linux_command(["nmcli", "connection", "up", key])
+        if up.returncode != 0:
+            raise RuntimeError((up.stderr or up.stdout or f"nmcli connection up failed for {key}").strip())
+
+
+def _apply_resolv_conf(adapters: list[dict[str, Any]], servers: list[str]) -> None:
+    path = Path(str((adapters[0] if adapters else {}).get("path") or "/etc/resolv.conf"))
+    try:
+        original = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        original = ""
+    preserved = [
+        line for line in original.splitlines()
+        if not line.strip().lower().startswith("nameserver")
+    ]
+    lines = [f"nameserver {server}" for server in servers] + preserved
+    content = "\n".join(lines).rstrip() + "\n"
+    try:
+        path.write_text(content, encoding="utf-8")
+    except OSError as error:
+        raise RuntimeError(f"Failed to write {path}: {error}") from error
+
+
+def apply_linux_dns(adapters: list[dict[str, Any]], ipv4: list[str], ipv6: list[str], doh: str = "") -> None:
+    servers = [str(item) for item in ([*ipv4, *ipv6]) if str(item).strip()]
+    if not servers:
+        raise RuntimeError("No DNS servers were provided")
+    backend = str((adapters[0] if adapters else {}).get("backend") or "")
+    if not backend:
+        if _command_exists("resolvectl"):
+            backend = "resolvectl"
+        elif _command_exists("nmcli"):
+            backend = "nmcli"
+        else:
+            backend = "resolv.conf"
+    if backend == "resolvectl":
+        _apply_resolvectl(adapters, servers)
+    elif backend == "nmcli":
+        _apply_nmcli(adapters, ipv4, ipv6)
+    elif backend == "resolv.conf":
+        _apply_resolv_conf(adapters, servers)
+    else:
+        raise RuntimeError(f"Unsupported Linux DNS backend: {backend}")
+
+
+def restore_linux_dns(adapters: list[dict[str, Any]]) -> None:
+    if not adapters:
+        return
+    backend = str(adapters[0].get("backend") or "")
+    if backend == "resolvectl":
+        for item in adapters:
+            alias = str(item.get("interface_alias", "")).strip()
+            if not alias:
+                continue
+            servers = [*item.get("ipv4", []), *item.get("ipv6", [])]
+            if servers:
+                proc = _run_linux_command(["resolvectl", "dns", alias, *[str(s) for s in servers]])
+                if proc.returncode != 0:
+                    raise RuntimeError((proc.stderr or proc.stdout or f"resolvectl restore failed for {alias}").strip())
+            else:
+                proc = _run_linux_command(["resolvectl", "revert", alias])
+                if proc.returncode != 0:
+                    raise RuntimeError((proc.stderr or proc.stdout or f"resolvectl revert failed for {alias}").strip())
+    elif backend == "nmcli":
+        for item in adapters:
+            key = str(item.get("connection_uuid") or item.get("connection_name") or "").strip()
+            if not key:
+                continue
+            proc = _run_linux_command([
+                "nmcli", "connection", "modify", key,
+                "ipv4.dns", " ".join(str(s) for s in item.get("ipv4", [])),
+                "ipv6.dns", " ".join(str(s) for s in item.get("ipv6", [])),
+                "ipv4.ignore-auto-dns", "yes" if item.get("ipv4_ignore_auto_dns") else "no",
+                "ipv6.ignore-auto-dns", "yes" if item.get("ipv6_ignore_auto_dns") else "no",
+            ])
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout or f"nmcli restore failed for {key}").strip())
+            up = _run_linux_command(["nmcli", "connection", "up", key])
+            if up.returncode != 0:
+                raise RuntimeError((up.stderr or up.stdout or f"nmcli connection up failed for {key}").strip())
+    elif backend == "resolv.conf":
+        path = Path(str(adapters[0].get("path") or "/etc/resolv.conf"))
+        try:
+            path.write_text(str(adapters[0].get("content") or ""), encoding="utf-8")
+        except OSError as error:
+            raise RuntimeError(f"Failed to restore {path}: {error}") from error
+
+
+def reset_linux_dns() -> None:
+    """Return managed DNS settings on Linux to their default/DHCP values."""
+    if _command_exists("resolvectl"):
+        proc = _run_linux_command(["resolvectl", "dns"])
+        if proc.returncode == 0:
+            entries = parse_resolvectl_dns(proc.stdout)
+            errors: list[str] = []
+            for item in entries:
+                alias = str(item.get("interface_alias", "")).strip()
+                if not alias:
+                    continue
+                result = _run_linux_command(["resolvectl", "revert", alias])
+                if result.returncode != 0:
+                    errors.append((result.stderr or result.stdout or alias).strip())
+            if entries and len(errors) == len(entries):
+                raise RuntimeError("; ".join(errors))
+            if entries:
+                return
+    if _command_exists("nmcli"):
+        entries = _snapshot_nmcli()
+        for item in entries:
+            key = str(item.get("connection_uuid") or item.get("connection_name") or "").strip()
+            if not key:
+                continue
+            proc = _run_linux_command([
+                "nmcli", "connection", "modify", key,
+                "ipv4.dns", "", "ipv6.dns", "",
+                "ipv4.ignore-auto-dns", "no", "ipv6.ignore-auto-dns", "no",
+            ])
+            if proc.returncode != 0:
+                raise RuntimeError((proc.stderr or proc.stdout or f"nmcli reset failed for {key}").strip())
+            _run_linux_command(["nmcli", "connection", "up", key])
+        if entries:
+            return
+    # resolv.conf fallback: restore system-provided content if available.
+    system_conf = Path("/run/systemd/resolve/resolv.conf")
+    if system_conf.is_file():
+        try:
+            content = system_conf.read_text(encoding="utf-8", errors="replace")
+            Path("/etc/resolv.conf").write_text(content, encoding="utf-8")
+        except OSError:
+            pass
+
+
+def snapshot_system_dns() -> list[dict[str, Any]]:
+    if sys.platform.startswith("win"):
+        return snapshot_windows_dns()
+    return snapshot_linux_dns()
+
+
+def apply_system_dns(adapters: list[dict[str, Any]], ipv4: list[str], ipv6: list[str], doh: str = "") -> None:
+    if sys.platform.startswith("win"):
+        return apply_windows_dns(adapters, ipv4, ipv6, doh=doh)
+    return apply_linux_dns(adapters, ipv4, ipv6, doh=doh)
+
+
+def restore_system_dns(adapters: list[dict[str, Any]]) -> None:
+    if sys.platform.startswith("win"):
+        return restore_windows_dns(adapters)
+    if adapters and str(adapters[0].get("backend") or "") in {"resolvectl", "nmcli", "resolv.conf"}:
+        return restore_linux_dns(adapters)
+    return restore_windows_dns(adapters)
+
+
+def reset_system_dns() -> None:
+    if sys.platform.startswith("win"):
+        return reset_windows_dns()
+    return reset_linux_dns()
+
+
 # ─── State file management ──────────────────────────────────────────────────
 
 def read_state(state_path: Path) -> dict[str, Any]:

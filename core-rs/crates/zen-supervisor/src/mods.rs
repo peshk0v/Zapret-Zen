@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use zen_core::jsonio::{python_str, python_truthy, read_json_value, write_json_pretty};
 use zen_core::mods;
-use zen_core::settings::AppSettings;
 
 use crate::protocol::ActionError;
 use crate::supervisor::Supervisor;
@@ -423,42 +422,28 @@ impl Supervisor {
         Ok(destination)
     }
 
-    /// `_write_overrides_into_default_profile`.
-    fn write_overrides_into_default_profile(
+    fn write_mod_scoped_settings(
         &self,
+        mod_id: &str,
         overrides: &BTreeMap<String, Value>,
     ) -> Result<(), ActionError> {
-        let path = self.paths.data_dir.join("profiles.json");
-        let raw = read_json_value(&path, Value::Array(Vec::new()));
-        let Some(profiles) = raw.as_array() else {
-            return Ok(());
+        let path = self.paths.data_dir.join("mod_settings.json");
+        let mut root = match read_json_value(&path, Value::Null) {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
         };
-        let mut profiles = profiles.clone();
-        for profile in &mut profiles {
-            let Some(object) = profile.as_object_mut() else {
-                continue;
-            };
-            if object.get("id").map(python_str).as_deref() != Some("default") {
-                continue;
-            }
-            let mut snapshot = object
-                .get("settings_snapshot")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            for (key, value) in overrides {
-                snapshot.insert(key.clone(), value.clone());
-            }
-            object.insert("settings_snapshot".into(), Value::Object(snapshot));
-            write_json_pretty(&path, &Value::Array(profiles))
-                .map_err(|error| ActionError::new(error.to_string()))?;
-            return Ok(());
+        let mut values = serde_json::Map::new();
+        for (key, value) in overrides {
+            values.insert(key.clone(), value.clone());
         }
+        root.insert(mod_id.to_string(), Value::Object(values));
+        write_json_pretty(&path, &Value::Object(root))
+            .map_err(|error| ActionError::new(error.to_string()))?;
         Ok(())
     }
 
-    /// `apply_declared_settings`: write manifest settings into the default
-    /// profile and apply them to live settings when that profile is active.
+    /// `apply_declared_settings`: store manifest settings in a mod-scoped
+    /// container without touching the shared/default profile or live settings.
     pub(crate) fn apply_declared_settings(&mut self, mod_id: &str) -> Result<bool, ActionError> {
         let root = self.mod_root(mod_id)?;
         let metadata = std::fs::read(root.join(METADATA_FILENAME))
@@ -472,15 +457,7 @@ impl Supervisor {
         if overrides.is_empty() {
             return Ok(false);
         }
-        self.write_overrides_into_default_profile(&overrides)?;
-        if self.settings.get().active_profile_id.trim() == "default" {
-            let mut merged = self.settings.values().clone();
-            for (key, value) in &overrides {
-                merged.insert(key.clone(), value.clone());
-            }
-            let next = AppSettings::from_values(&merged);
-            self.settings.update(|settings| *settings = next.clone())?;
-        }
+        self.write_mod_scoped_settings(mod_id, &overrides)?;
         Ok(true)
     }
 
@@ -730,7 +707,13 @@ mod tests {
         supervisor.toggle_mod(&id).unwrap();
         let updated = supervisor.find_installed_mod(&id).unwrap();
         assert_eq!(updated["enabled"], true);
-        assert_eq!(supervisor.settings.get().zapret_ipset_mode, "none");
+        // Mod-declared settings are isolated from global/live settings.
+        assert_eq!(supervisor.settings.get().zapret_ipset_mode, "loaded");
+        let mod_settings = read_json_value(
+            &supervisor.paths.data_dir.join("mod_settings.json"),
+            Value::Null,
+        );
+        assert_eq!(mod_settings[&id]["zapret_ipset_mode"], "none");
         assert_eq!(supervisor.settings.get().enabled_mod_ids, vec![id.clone()]);
 
         supervisor.toggle_mod(&id).unwrap();
