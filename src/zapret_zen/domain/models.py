@@ -17,6 +17,7 @@ class ThemeDefinition:
 def _default_routing_settings() -> dict[str, Any]:
     return {
         "auto_apply": True,
+        "periodic_optimization_enabled": True,
         "schedule": {
             "run_on_startup": True,
             "periodic_enabled": True,

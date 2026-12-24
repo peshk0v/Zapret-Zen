@@ -354,6 +354,9 @@ pub struct RoutingSettings {
     /// Automatically apply safe proposal improvements (pinned/user rules are
     /// never overwritten). Can be disabled in Advanced Settings.
     pub auto_apply: bool,
+    /// Periodic optimization can be disabled independently from availability
+    /// checks.
+    pub periodic_optimization_enabled: bool,
     pub schedule: CheckSchedule,
     pub policy: AntiFlapPolicy,
     pub history: HistoryRetention,
@@ -363,6 +366,7 @@ impl Default for RoutingSettings {
     fn default() -> Self {
         Self {
             auto_apply: true,
+            periodic_optimization_enabled: true,
             schedule: CheckSchedule::default(),
             policy: AntiFlapPolicy::default(),
             history: HistoryRetention::default(),
@@ -462,6 +466,7 @@ mod tests {
     fn defaults_match_the_approved_policy() {
         let settings = RoutingSettings::default();
         assert!(settings.auto_apply);
+        assert!(settings.periodic_optimization_enabled);
         assert!(settings.schedule.run_on_startup);
         assert!(settings.schedule.periodic_enabled);
         assert_eq!(settings.schedule.interval_minutes, 60);

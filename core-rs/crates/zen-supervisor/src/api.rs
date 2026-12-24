@@ -1165,7 +1165,7 @@ impl RoutingService {
         if self.operations.active().is_some() {
             return Ok(None);
         }
-        let (configured, schedule, zapret_running) = {
+        let (configured, schedule, zapret_running, optimization_enabled) = {
             let supervisor_arc = Arc::clone(&self.supervisor);
             let mut guard = api_lock(&supervisor_arc)?;
             guard.reload_settings().map_err(map_error)?;
@@ -1173,7 +1173,12 @@ impl RoutingService {
             let configured =
                 !settings.routing_config.is_null() || !settings.routing_rules.is_empty();
             let running = guard.state(ZAPRET).is_running();
-            (configured, settings.routing_settings.schedule, running)
+            (
+                configured,
+                settings.routing_settings.schedule,
+                running,
+                settings.routing_settings.periodic_optimization_enabled,
+            )
         };
         if !configured {
             return Ok(None);
@@ -1191,7 +1196,7 @@ impl RoutingService {
                 .stability
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if zapret_running {
+            if zapret_running || !optimization_enabled {
                 false
             } else {
                 let pending = stability.take_pending_degraded_proposal();
@@ -1699,6 +1704,10 @@ impl RoutingApi for RoutingService {
             .update(|settings| {
                 if let Some(auto_apply) = params.auto_apply {
                     settings.routing_settings.auto_apply = auto_apply;
+                }
+                if let Some(periodic_optimization) = params.periodic_optimization_enabled {
+                    settings.routing_settings.periodic_optimization_enabled =
+                        periodic_optimization;
                 }
                 if let Some(schedule) = &params.schedule {
                     settings.routing_settings.schedule = schedule.clone();
@@ -2692,6 +2701,7 @@ mod tests {
             })
             .expect("settings");
         assert!(updated.auto_apply);
+        assert!(updated.periodic_optimization_enabled);
         assert!(!updated.schedule.run_on_startup);
         assert_eq!(updated.schedule.interval_minutes, 15);
     }

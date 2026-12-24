@@ -411,6 +411,7 @@ pub struct ReplaceRulesParams {
 pub struct SetSettingsParams {
     pub expected_revision: Option<u64>,
     pub auto_apply: Option<bool>,
+    pub periodic_optimization_enabled: Option<bool>,
     pub schedule: Option<CheckSchedule>,
     pub policy: Option<AntiFlapPolicy>,
     pub history: Option<HistoryRetention>,

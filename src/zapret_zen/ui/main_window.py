@@ -72,6 +72,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QScrollArea,
     QSlider,
+    QSpinBox,
     QStackedLayout,
     QStackedWidget,
     QSystemTrayIcon,
@@ -4513,6 +4514,84 @@ class _RoutingSettingsMixin:
         hint.setWordWrap(True)
         section_layout.addWidget(hint)
 
+        checks_section = QFrame()
+        checks_section.setProperty("class", "settingsSection")
+        checks_layout = QVBoxLayout(checks_section)
+        checks_layout.setContentsMargins(16, 14, 16, 14)
+        checks_layout.setSpacing(10)
+        checks_title = QLabel(self._t("Проверки и оптимизация", "Checks & optimization"))
+        checks_title.setProperty("class", "title")
+        checks_layout.addWidget(checks_title)
+
+        self._routing_controls_loading = False
+        self._routing_check_on_startup = QCheckBox(
+            self._t("Проверять при запуске", "Check on startup")
+        )
+        checks_layout.addWidget(self._routing_check_on_startup)
+        self._routing_periodic_checks = QCheckBox(
+            self._t("Периодические проверки", "Periodic checks")
+        )
+        checks_layout.addWidget(self._routing_periodic_checks)
+
+        interval_row = QHBoxLayout()
+        interval_label = QLabel(self._t("Интервал проверок, минут:", "Check interval, minutes:"))
+        interval_label.setProperty("class", "muted")
+        interval_row.addWidget(interval_label)
+        self._routing_interval_spin = QSpinBox()
+        self._routing_interval_spin.setRange(5, 1440)
+        self._routing_interval_spin.setSuffix(" min")
+        self._routing_interval_spin.setValue(60)
+        interval_row.addWidget(self._routing_interval_spin)
+        interval_row.addStretch(1)
+        checks_layout.addLayout(interval_row)
+
+        self._routing_periodic_optimization = QCheckBox(
+            self._t("Периодическая оптимизация", "Periodic optimization")
+        )
+        checks_layout.addWidget(self._routing_periodic_optimization)
+        self._routing_auto_apply = QCheckBox(
+            self._t(
+                "Автоматически применять безопасные улучшения",
+                "Automatically apply safe improvements",
+            )
+        )
+        checks_layout.addWidget(self._routing_auto_apply)
+
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(8)
+        self._routing_check_now_btn = QPushButton(self._t("Проверить сейчас", "Check now"))
+        self._routing_check_now_btn.clicked.connect(self._routing_manual_check)
+        actions_row.addWidget(self._routing_check_now_btn)
+        self._routing_optimize_now_btn = QPushButton(
+            self._t("Оптимизировать сейчас", "Optimize now")
+        )
+        self._routing_optimize_now_btn.clicked.connect(self._routing_manual_optimize)
+        actions_row.addWidget(self._routing_optimize_now_btn)
+        self._routing_rollback_btn = QPushButton(
+            self._t("Откатить к последней стабильной", "Roll back to last stable")
+        )
+        self._routing_rollback_btn.clicked.connect(self._routing_rollback)
+        actions_row.addWidget(self._routing_rollback_btn)
+        actions_row.addStretch(1)
+        checks_layout.addLayout(actions_row)
+
+        self._routing_controls_status = QLabel("")
+        self._routing_controls_status.setProperty("class", "muted")
+        self._routing_controls_status.setWordWrap(True)
+        checks_layout.addWidget(self._routing_controls_status)
+
+        for box in (
+            self._routing_check_on_startup,
+            self._routing_periodic_checks,
+            self._routing_periodic_optimization,
+            self._routing_auto_apply,
+        ):
+            box.toggled.connect(lambda _checked=False: self._save_routing_controls())
+        self._routing_interval_spin.valueChanged.connect(
+            lambda _value=60: self._save_routing_controls()
+        )
+        layout.addWidget(checks_section)
+
         table = _RoutingTable()
         table.setObjectName("RoutingTable")
         table.setColumnCount(3)
@@ -4562,7 +4641,169 @@ class _RoutingSettingsMixin:
         self._routing_save_timer = save_timer
 
         self._refresh_routing_page()
+        self._load_routing_controls()
         return page, {}
+
+    def _load_routing_controls(self, settings=None) -> None:
+        spin = getattr(self, "_routing_interval_spin", None)
+        if spin is None:
+            return
+        data = None
+        config = getattr(self, "_routing_api_config", None)
+        if isinstance(config, dict) and isinstance(config.get("settings"), dict):
+            data = config["settings"]
+        if not isinstance(data, dict):
+            container = settings if settings is not None else getattr(self.context, "settings", None)
+            current = container.get() if container is not None and hasattr(container, "get") else None
+            raw = getattr(current, "routing_settings", None) if current is not None else None
+            data = dict(raw) if isinstance(raw, dict) else {}
+        schedule = data.get("schedule") if isinstance(data.get("schedule"), dict) else {}
+        self._routing_controls_loading = True
+        try:
+            self._routing_check_on_startup.setChecked(bool(schedule.get("run_on_startup", True)))
+            self._routing_periodic_checks.setChecked(bool(schedule.get("periodic_enabled", True)))
+            try:
+                interval = int(schedule.get("interval_minutes", 60) or 60)
+            except (TypeError, ValueError):
+                interval = 60
+            spin.setValue(max(5, min(1440, interval)))
+            self._routing_periodic_optimization.setChecked(
+                bool(data.get("periodic_optimization_enabled", True))
+            )
+            self._routing_auto_apply.setChecked(bool(data.get("auto_apply", True)))
+        finally:
+            self._routing_controls_loading = False
+
+    def _routing_controls_payload(self) -> dict:
+        return {
+            "auto_apply": bool(getattr(self._routing_auto_apply, "isChecked", lambda: True)()),
+            "periodic_optimization_enabled": bool(
+                getattr(self._routing_periodic_optimization, "isChecked", lambda: True)()
+            ),
+            "schedule": {
+                "run_on_startup": bool(
+                    getattr(self._routing_check_on_startup, "isChecked", lambda: True)()
+                ),
+                "periodic_enabled": bool(
+                    getattr(self._routing_periodic_checks, "isChecked", lambda: True)()
+                ),
+                "interval_minutes": int(getattr(self._routing_interval_spin, "value", lambda: 60)()),
+            },
+        }
+
+    def _save_routing_controls(self, *_args) -> None:
+        if getattr(self, "_routing_controls_loading", False):
+            return
+        payload = self._routing_controls_payload()
+        container = getattr(self.context, "settings", None)
+        try:
+            current_settings = container.get() if container is not None else None
+            raw = getattr(current_settings, "routing_settings", None) if current_settings is not None else None
+            merged = dict(raw) if isinstance(raw, dict) else {}
+            merged["auto_apply"] = payload["auto_apply"]
+            merged["periodic_optimization_enabled"] = payload["periodic_optimization_enabled"]
+            schedule = dict(merged.get("schedule") or {}) if isinstance(merged.get("schedule"), dict) else {}
+            schedule.update(payload["schedule"])
+            merged["schedule"] = schedule
+            if container is not None and hasattr(container, "update"):
+                container.update(routing_settings=merged)
+        except Exception:
+            pass
+        client = self._get_routing_api()
+        setter = getattr(client, "set_settings", None) if client is not None else None
+        if not callable(setter):
+            self._set_routing_controls_status(self._t("Сохранено", "Saved"))
+            return
+        params = dict(payload)
+        revision = getattr(self, "_routing_api_revision", None)
+        if isinstance(revision, int):
+            params["expected_revision"] = revision
+
+        def _done(result) -> None:
+            config = getattr(self, "_routing_api_config", None)
+            if isinstance(config, dict) and isinstance(result, dict):
+                updated = dict(config)
+                updated["settings"] = result
+                self._routing_api_config = updated
+            self._set_routing_controls_status(self._t("Сохранено", "Saved"))
+
+        def _error(error) -> None:
+            self._set_routing_controls_status(str(error))
+
+        try:
+            setter(params, on_done=_done, on_error=_error)
+        except Exception as error:  # noqa: BLE001
+            self._set_routing_controls_status(str(error))
+
+    def _set_routing_controls_status(self, text: str) -> None:
+        label = getattr(self, "_routing_controls_status", None)
+        if isinstance(label, QLabel):
+            label.setText(str(text))
+
+    def _routing_manual_check(self) -> None:
+        client = self._get_routing_api()
+        starter = getattr(client, "check_start", None) if client is not None else None
+        if not callable(starter):
+            self._set_routing_controls_status(
+                self._t("API маршрутизации недоступен", "Routing API is unavailable")
+            )
+            return
+
+        def _done(handle) -> None:
+            op_id = str((handle or {}).get("operation_id", "")) if isinstance(handle, dict) else ""
+            self._set_routing_controls_status(
+                self._t(f"Проверка запущена: {op_id}", f"Check started: {op_id}")
+            )
+
+        try:
+            starter({}, on_done=_done, on_error=lambda error: self._set_routing_controls_status(str(error)))
+        except Exception as error:  # noqa: BLE001
+            self._set_routing_controls_status(str(error))
+
+    def _routing_manual_optimize(self) -> None:
+        client = self._get_routing_api()
+        starter = getattr(client, "autoselect_start", None) if client is not None else None
+        if not callable(starter):
+            self._set_routing_controls_status(
+                self._t("API маршрутизации недоступен", "Routing API is unavailable")
+            )
+            return
+
+        def _done(handle) -> None:
+            op_id = str((handle or {}).get("operation_id", "")) if isinstance(handle, dict) else ""
+            self._set_routing_controls_status(
+                self._t(f"Оптимизация запущена: {op_id}", f"Optimization started: {op_id}")
+            )
+
+        try:
+            starter({}, on_done=_done, on_error=lambda error: self._set_routing_controls_status(str(error)))
+        except Exception as error:  # noqa: BLE001
+            self._set_routing_controls_status(str(error))
+
+    def _routing_rollback(self) -> None:
+        client = self._get_routing_api()
+        rollback = getattr(client, "rollback_last_stable", None) if client is not None else None
+        if not callable(rollback):
+            self._set_routing_controls_status(
+                self._t("API маршрутизации недоступен", "Routing API is unavailable")
+            )
+            return
+        kwargs = {}
+        revision = getattr(self, "_routing_api_revision", None)
+        if isinstance(revision, int):
+            kwargs["expected_revision"] = revision
+
+        def _done(result) -> None:
+            state = result.get("state") if isinstance(result, dict) else None
+            config = state.get("config") if isinstance(state, dict) else None
+            if isinstance(config, dict):
+                self._apply_api_routing_config(config)
+            self._set_routing_controls_status(self._t("Откат выполнен", "Rolled back"))
+
+        try:
+            rollback(on_done=_done, on_error=lambda error: self._set_routing_controls_status(str(error)), **kwargs)
+        except Exception as error:  # noqa: BLE001
+            self._set_routing_controls_status(str(error))
 
     # ── Routing API v1 client ────────────────────────────────────────────────
 
@@ -4709,6 +4950,9 @@ class _RoutingSettingsMixin:
         refresh_favorites = getattr(self, "_refresh_dashboard_favorites", None)
         if callable(refresh_favorites):
             refresh_favorites()
+        load_controls = getattr(self, "_load_routing_controls", None)
+        if callable(load_controls):
+            load_controls()
 
     def _on_routing_api_config(self, config) -> None:
         self._apply_api_routing_config(config)
