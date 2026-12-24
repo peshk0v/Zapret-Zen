@@ -29,6 +29,7 @@ use zen_core::paths::AppPaths;
 use zen_core::ports;
 use zen_core::qnum::{self, QnumAllocator};
 use zen_core::routing;
+use zen_core::routing::catalog::{ServiceCatalog, load_catalog};
 use zen_core::runtime::{self, PrepareSelection};
 use zen_core::service_rules;
 use zen_core::settings::{AppSettings, DEFAULT_YOUTUBE_WS_MODE, SettingsStore, YOUTUBE_WS_MODES};
@@ -1757,20 +1758,17 @@ impl Supervisor {
 
     /// `_set_zapret_enabled_from_components` + `_handler_set_selected_services`.
     pub fn set_selected_services(&mut self, requested: &[String]) -> Result<Value, ActionError> {
-        let allowed: HashSet<&str> = service_rules::SERVICE_PRESET_ORDER
-            .iter()
-            .copied()
-            .collect();
+        let catalog = load_catalog(&self.paths);
         let selected: HashSet<String> = requested
             .iter()
             .map(|id| id.trim().to_string())
-            .filter(|id| allowed.contains(id.as_str()))
+            .filter(|id| {
+                !id.is_empty()
+                    && (service_rules::SERVICE_PRESET_ORDER.contains(&id.as_str())
+                        || catalog.find_service(id).is_some())
+            })
             .collect();
-        let ordered: Vec<String> = service_rules::SERVICE_PRESET_ORDER
-            .iter()
-            .filter(|id| selected.contains(**id))
-            .map(|id| (*id).to_string())
-            .collect();
+        let ordered = order_selected_service_ids(&selected, &catalog);
         let settings = self.settings.get();
         let before: HashSet<String> = settings.selected_service_ids.iter().cloned().collect();
         let mut enabled: HashSet<String> = settings.enabled_component_ids.iter().cloned().collect();
@@ -1882,11 +1880,7 @@ impl Supervisor {
                     let _ = self.stop(TG_WS_PROXY);
                 }
             }
-            let ordered: Vec<String> = service_rules::SERVICE_PRESET_ORDER
-                .iter()
-                .filter(|id| services.contains(**id))
-                .map(|id| (*id).to_string())
-                .collect();
+            let ordered = order_selected_service_ids(&services, &load_catalog(&self.paths));
             autostart.sort();
             self.settings.update(|settings| {
                 settings.selected_service_ids = ordered.clone();
@@ -3811,6 +3805,21 @@ fn sanitize_index_item(item: &Value) -> Value {
     })
 }
 
+fn order_selected_service_ids(selected: &HashSet<String>, catalog: &ServiceCatalog) -> Vec<String> {
+    let mut ordered = Vec::new();
+    for id in service_rules::SERVICE_PRESET_ORDER {
+        if selected.contains(id) && !ordered.iter().any(|item| item == id) {
+            ordered.push(id.to_string());
+        }
+    }
+    for service in &catalog.services {
+        if selected.contains(&service.id) && !ordered.contains(&service.id) {
+            ordered.push(service.id.clone());
+        }
+    }
+    ordered
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -5012,6 +5021,33 @@ mod tests {
         assert!(bat.contains("LOCAL_VERSION=\"1.9.7\""), "{bat}");
         assert!(bat.contains("other line"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn selected_services_keep_catalog_ids() {
+        let paths = temp_paths("catalog-selection");
+        let mut supervisor =
+            Supervisor::with_platform(paths, Box::new(FakePlatform::new())).unwrap();
+        let result = supervisor
+            .set_selected_services(&[
+                "dropbox".into(),
+                "amazon".into(),
+                "discord".into(),
+                "platform".into(),
+            ])
+            .unwrap();
+        let selected: Vec<String> = result["selected_service_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_string())
+            .collect();
+        assert!(selected.contains(&"dropbox".to_string()));
+        assert!(selected.contains(&"amazon".to_string()));
+        assert!(selected.contains(&"discord".to_string()));
+        assert!(!selected.contains(&"platform".to_string()));
+        assert_eq!(selected.len(), 3);
+        assert_eq!(supervisor.settings.get().selected_service_ids, selected);
     }
 
     #[test]

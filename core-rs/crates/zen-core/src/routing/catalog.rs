@@ -1063,6 +1063,18 @@ pub fn merge_installed_mod_services(catalog: &mut ServiceCatalog, paths: &AppPat
     }
 }
 
+/// Effective catalog for the given app paths: the embedded catalog merged with
+/// the user layer and enabled installed mods. Shared by the routing API and
+/// the supervisor so selection validation sees the same service ids.
+pub fn load_catalog(paths: &AppPaths) -> ServiceCatalog {
+    let base = ServiceCatalog::embedded();
+    let user_path = ServiceCatalog::user_layer_path(&paths.data_dir);
+    let user = ServiceCatalog::load_user_layer(&user_path).unwrap_or_default();
+    let mut catalog = ServiceCatalog::merge_with_user_layer(&base, &user);
+    merge_installed_mod_services(&mut catalog, paths);
+    catalog
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

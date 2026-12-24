@@ -21,7 +21,7 @@ use zen_api::*;
 use zen_core::components::ZAPRET;
 use zen_core::diagnostics::convert_test_target;
 use zen_core::paths::AppPaths;
-use zen_core::routing::catalog::{ServiceCatalog, catalog_checksum, sha256_hex};
+use zen_core::routing::catalog::{ServiceCatalog, catalog_checksum, load_catalog, sha256_hex};
 use zen_core::routing::history::{
     HistoryAction, HistoryStore, RoutingHistoryEntry, StableSnapshot,
 };
@@ -178,15 +178,6 @@ fn service_view(service: &zen_core::routing::catalog::Service, selected: &[Strin
         selected: selected.iter().any(|id| id == &service.id),
         parts: service.parts.iter().map(service_part_view).collect(),
     }
-}
-
-fn load_catalog(paths: &AppPaths) -> ServiceCatalog {
-    let base = ServiceCatalog::embedded();
-    let user_path = ServiceCatalog::user_layer_path(&paths.data_dir);
-    let user = ServiceCatalog::load_user_layer(&user_path).unwrap_or_default();
-    let mut catalog = ServiceCatalog::merge_with_user_layer(&base, &user);
-    zen_core::routing::catalog::merge_installed_mod_services(&mut catalog, paths);
-    catalog
 }
 
 /// Build strategy views and the `id -> argv` map used for validation/resolution.
