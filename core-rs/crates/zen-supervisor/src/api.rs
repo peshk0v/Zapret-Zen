@@ -558,6 +558,10 @@ fn parse_check_result(value: &Value, fallback_strategy: &str) -> CheckResult {
         failed_targets: string_vec(value.get("failed_targets")),
         blocked_targets: string_vec(value.get("blocked_targets")),
         skipped_targets: string_vec(value.get("skipped_targets")),
+        effective_route: value
+            .get("effective_route")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         issues: Vec::new(),
     }
 }

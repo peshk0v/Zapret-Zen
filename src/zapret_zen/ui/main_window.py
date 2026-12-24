@@ -9201,6 +9201,66 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return domains
         return []
 
+    def _service_test_targets(self, service_id: str) -> list[dict[str, str]]:
+        targets: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for service in getattr(self, "_catalog_services", None) or []:
+            if not isinstance(service, dict) or str(service.get("id") or "") != service_id:
+                continue
+            for part in service.get("parts") or []:
+                if not isinstance(part, dict):
+                    continue
+                for target in part.get("test_targets") or []:
+                    if not isinstance(target, dict):
+                        continue
+                    name = str(target.get("name") or "").strip()
+                    url = str(target.get("url") or "").strip()
+                    if not url:
+                        continue
+                    key = (name, url)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    targets.append({"name": name or url, "url": url})
+        if not targets:
+            for domain in self._service_domains(service_id)[:12]:
+                if domain and ("https://" + domain, domain) not in seen:
+                    targets.append({"name": domain, "url": f"https://{domain}"})
+        return targets
+
+    def _service_effective_strategy(self, service_id: str, fallback: str = "") -> str:
+        if self._service_mode_for(service_id) == "own":
+            config = getattr(self, "_routing_api_config", None)
+            if isinstance(config, dict):
+                for rule in config.get("rules") or []:
+                    if not isinstance(rule, dict) or str(rule.get("service_id") or "") != service_id:
+                        continue
+                    strategy = rule.get("strategy") if isinstance(rule.get("strategy"), dict) else {}
+                    if str(strategy.get("kind") or "") == "zapret":
+                        strategy_id = str(strategy.get("strategy_id") or "").strip()
+                        if strategy_id:
+                            return strategy_id
+        try:
+            selected = str(self.context.settings.get().selected_zapret_general or "").strip()
+        except Exception:
+            selected = ""
+        if selected:
+            return selected
+        if fallback:
+            return fallback
+        getter = getattr(self, "_routing_default_strategy", None)
+        return str(getter() if callable(getter) else "")
+
+    def _service_check_params(self, service_id: str) -> dict:
+        params: dict = {}
+        strategy = self._service_effective_strategy(service_id)
+        if strategy:
+            params["strategy_id"] = strategy
+        targets = self._service_test_targets(service_id)
+        if targets:
+            params["targets"] = targets
+        return params
+
     def _set_service_favorite(self, service_id: str, favorite: bool) -> None:
         settings = self.context.settings.get()
         current = [str(item) for item in (getattr(settings, "favorite_service_ids", None) or []) if str(item)]
@@ -9338,21 +9398,47 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         check_btn = QPushButton(self._t("Проверить доступность", "Check availability"))
 
         def _start_check() -> None:
-            client = self._get_routing_api()
-            if client is None or not callable(getattr(client, "check_start", None)):
-                status_label.setText(self._t("API маршрутизации недоступен", "Routing API is unavailable"))
-                return
-            def _done(handle) -> None:
-                op_id = str((handle or {}).get("operation_id", "")) if isinstance(handle, dict) else ""
+            params = self._service_check_params(service_id)
+
+            def _progress(progress) -> None:
+                if not isinstance(progress, dict):
+                    return
+                current = int(progress.get("current", 0) or 0)
+                total = int(progress.get("total", 0) or 0)
+                target = str(progress.get("target") or progress.get("name") or "")
                 status_label.setText(
-                    self._t(f"Проверка запущена: {op_id}", f"Check started: {op_id}")
+                    self._t(
+                        f"Проверка {current}/{total}: {target}",
+                        f"Checking {current}/{total}: {target}",
+                    )
                 )
+
+            def _done(result) -> None:
+                if not isinstance(result, dict):
+                    status_label.setText(self._t("Проверка завершена", "Check finished"))
+                    return
+                passed = int(result.get("passed_targets", 0) or 0)
+                total = int(result.get("total_targets", 0) or 0)
+                failed = list(result.get("failed_targets") or []) + list(result.get("blocked_targets") or [])
+                text = self._t(
+                    f"Проверка завершена: доступно {passed} из {total}",
+                    f"Check finished: {passed} of {total} available",
+                )
+                if failed:
+                    text += " · " + self._t("Недоступно: ", "Unavailable: ") + ", ".join(str(item) for item in failed[:6])
+                status_label.setText(text)
+
             def _error(error) -> None:
                 status_label.setText(str(error))
-            try:
-                client.check_start({}, on_done=_done, on_error=_error)
-            except Exception as error:  # noqa: BLE001
-                status_label.setText(str(error))
+
+            started = self.start_routing_check_via_api(
+                params,
+                on_progress=_progress,
+                on_done=_done,
+                on_error=_error,
+            )
+            if started is None and not status_label.text():
+                status_label.setText(self._t("API маршрутизации недоступен", "Routing API is unavailable"))
 
         check_btn.clicked.connect(_start_check)
         actions.addWidget(check_btn)

@@ -117,6 +117,7 @@ pub struct Supervisor {
     app_started_services: HashSet<String>,
     tg_proxy_readiness: TgProxyReadiness,
     diagnostic_override: bool,
+    diagnostic_apply_routing: bool,
     probe_runner: Arc<dyn ProbeRunner>,
     probe_tools: Option<ProbeTools>,
     ws_session_mode: Option<String>,
@@ -197,6 +198,7 @@ impl Supervisor {
             app_started_services: HashSet::new(),
             tg_proxy_readiness: TgProxyReadiness::default(),
             diagnostic_override: false,
+            diagnostic_apply_routing: false,
             probe_runner: Arc::new(SystemRunner),
             probe_tools: None,
             ws_session_mode: None,
@@ -1700,6 +1702,12 @@ impl Supervisor {
         self.diagnostic_override = enabled;
     }
 
+    /// Availability checks evaluate the effective route (domain/service rules)
+    /// while strategy-matrix diagnostics keep clean strategies.
+    pub fn set_diagnostic_apply_routing(&mut self, enabled: bool) {
+        self.diagnostic_apply_routing = enabled;
+    }
+
     /// Stop zapret if it runs, then start it again (`_restart_zapret_if_running`).
     pub fn restart_zapret_if_running(&mut self) -> Result<bool, ActionError> {
         let was_running = self.state(ZAPRET).is_running();
@@ -2510,7 +2518,7 @@ impl Supervisor {
                     ));
                 }
             };
-        if !self.diagnostic_override {
+        if !self.diagnostic_override || self.diagnostic_apply_routing {
             if let Err(error) = self.compose_routing(
                 &mut command_plan,
                 dialect,
@@ -4047,6 +4055,22 @@ mod tests {
         let spawned = fake.state.spawned.lock().unwrap();
         assert!(
             !spawned[0]
+                .args
+                .iter()
+                .any(|argument| argument.starts_with("--name=routing:"))
+        );
+    }
+
+    #[test]
+    fn diagnostic_apply_routing_keeps_routing_profiles_with_override() {
+        let (mut supervisor, fake) = routing_supervisor("linux-routing-diagnostic-effective");
+        supervisor.set_diagnostic_override(true);
+        supervisor.set_diagnostic_apply_routing(true);
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert!(
+            spawned[0]
                 .args
                 .iter()
                 .any(|argument| argument.starts_with("--name=routing:"))

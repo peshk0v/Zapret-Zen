@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::routing::catalog::ServiceCatalog;
 use crate::settings::{DEFAULT_YOUTUBE_WS_MODE, GAME_FILTER_MODES, YOUTUBE_WS_MODES};
 
 /// Name of the v1 YouTube redirect test target (`zapret_v2_state`).
@@ -821,6 +822,51 @@ pub fn standard_test_targets(
     append_selected_service_targets(&targets, selected, rules)
 }
 
+/// Append real test targets from the extended service catalog for selected
+/// services (deduplicated by target name and url/host).
+pub fn append_catalog_test_targets(
+    targets: &mut Vec<Value>,
+    catalog: &ServiceCatalog,
+    selected: &[String],
+) {
+    let mut seen: BTreeSet<String> = targets
+        .iter()
+        .map(|target| {
+            format!(
+                "{}|{}",
+                target_label(target),
+                target
+                    .get("url")
+                    .or_else(|| target.get("host"))
+                    .map(crate::jsonio::python_str)
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    for service_id in crate::service_rules::effective_service_ids(selected) {
+        let Some(service) = catalog.find_service(&service_id) else {
+            continue;
+        };
+        for part in &service.parts {
+            for target in &part.test_targets {
+                let value = convert_test_target(&target.name, &target.url);
+                let key = format!(
+                    "{}|{}",
+                    target_label(&value),
+                    value
+                        .get("url")
+                        .or_else(|| value.get("host"))
+                        .map(crate::jsonio::python_str)
+                        .unwrap_or_default()
+                );
+                if seen.insert(key) {
+                    targets.push(value);
+                }
+            }
+        }
+    }
+}
+
 /// `_check_components`: 0 components is a warning, otherwise ok.
 pub fn components_check(count: usize) -> (String, String) {
     if count == 0 {
@@ -1360,4 +1406,16 @@ mod tests {
         let values = vec!["b".to_string(), "a".to_string(), "b".to_string()];
         assert_eq!(sorted_unique(&values), vec!["a", "b"]);
     }
+
+    #[test]
+    fn catalog_targets_are_appended_once_for_selected_services() {
+        let catalog = ServiceCatalog::embedded();
+        let mut targets = Vec::new();
+        append_catalog_test_targets(&mut targets, &catalog, &["discord".into(), "discord".into()]);
+        assert!(!targets.is_empty());
+        let before = targets.len();
+        append_catalog_test_targets(&mut targets, &catalog, &["discord".into()]);
+        assert_eq!(targets.len(), before, "duplicate append must not grow the list");
+    }
+
 }

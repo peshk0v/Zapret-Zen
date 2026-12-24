@@ -523,6 +523,8 @@ pub struct CheckResult {
     pub failed_targets: Vec<String>,
     pub blocked_targets: Vec<String>,
     pub skipped_targets: Vec<String>,
+    #[serde(default)]
+    pub effective_route: bool,
     pub issues: Vec<RoutingIssue>,
 }
 

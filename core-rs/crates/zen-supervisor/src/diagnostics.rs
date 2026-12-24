@@ -18,6 +18,7 @@ use zen_core::components::ZAPRET;
 use zen_core::diagnostics::{self, DiagnosticSettingsSnapshot, RawStatus};
 use zen_core::jsonio::python_truthy;
 use zen_core::routing;
+use zen_core::routing::catalog::ServiceCatalog;
 use zen_core::service_rules;
 use zen_core::smart_select::{self, StrategyScan};
 use zen_core::strategy;
@@ -224,11 +225,20 @@ impl Supervisor {
             .iter()
             .find_map(|path| std::fs::read(path).ok())
             .map(|bytes| String::from_utf8_lossy(bytes.as_slice()).into_owned());
-        diagnostics::standard_test_targets(
+        let selected = self.settings.get().selected_service_ids.clone();
+        let mut targets = diagnostics::standard_test_targets(
             text.as_deref(),
-            &self.settings.get().selected_service_ids,
+            &selected,
             service_rules::load_rules(),
-        )
+        );
+        let base = ServiceCatalog::embedded();
+        let user_path = ServiceCatalog::user_layer_path(&self.paths.data_dir);
+        let catalog = match ServiceCatalog::load_user_layer(&user_path) {
+            Ok(user) => ServiceCatalog::merge_with_user_layer(&base, &user),
+            Err(_) => base,
+        };
+        diagnostics::append_catalog_test_targets(&mut targets, &catalog, &selected);
+        targets
     }
 
     fn diagnostic_snapshot(&self) -> DiagnosticSettingsSnapshot {
@@ -490,6 +500,7 @@ impl Supervisor {
 
         let snapshot = self.diagnostic_snapshot();
         self.set_diagnostic_override(true);
+        self.set_diagnostic_apply_routing(true);
         self.begin_youtube_ws_session(None)?;
         let original_running =
             self.prepare_diagnostic_runtime(&general_id, &ipset_mode, &game_mode)?;
@@ -513,18 +524,23 @@ impl Supervisor {
             let _ = self.stop(ZAPRET);
             self.restore_snapshot(&snapshot)?;
             self.set_diagnostic_override(false);
+            self.set_diagnostic_apply_routing(false);
             self.end_youtube_ws_session();
             self.restart_after_diagnostic(original_running, &snapshot)
         })();
         let outcome = outcome?;
         cleanup?;
-        Ok(diagnostics::general_result(
+        let mut result = diagnostics::general_result(
             &option,
             &outcome,
             &ipset_mode,
             &game_mode,
             &self.youtube_ws_mode(),
-        ))
+        );
+        if let Some(object) = result.as_object_mut() {
+            object.insert("effective_route".into(), Value::Bool(true));
+        }
+        Ok(result)
     }
 
     /// `run_single_general_diagnostic`.
