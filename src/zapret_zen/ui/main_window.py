@@ -2419,10 +2419,14 @@ class PowerAuraWidget(QWidget):
         self._idle_pulse_timer.setInterval(1480)
         self._idle_pulse_timer.timeout.connect(self._play_idle_pulse)
         self._status_glow_timer = QTimer(self)
-        self._status_glow_timer.setInterval(42)
+        self._status_glow_timer.setInterval(60)
         self._status_glow_timer.timeout.connect(self._advance_status_glow_breath)
-        self._wave_progress_anim: QPropertyAnimation | None = None
-        self._wave_strength_anim: QPropertyAnimation | None = None
+        self._wave_timer = QTimer(self)
+        self._wave_timer.setInterval(50)
+        self._wave_timer.timeout.connect(self._advance_wave)
+        self._wave_started_at = 0.0
+        self._wave_duration = 0.0
+        self._wave_target_strength = 0.0
         self._status_glow_presence_anim: QPropertyAnimation | None = None
         self._accent_color = "#7380ff"
 
@@ -2435,6 +2439,26 @@ class PowerAuraWidget(QWidget):
     def set_center_point(self, point: QPointF) -> None:
         self._center_point = QPointF(point)
         self.update()
+
+    def _invalidate_aura(self, radius: float) -> None:
+        if radius <= 0.0 or self.width() <= 0 or self.height() <= 0:
+            return
+        center = self._center_point if not self._center_point.isNull() else QRectF(self.rect()).center()
+        region = QRectF(
+            center.x() - radius,
+            center.y() - radius,
+            radius * 2.0,
+            radius * 2.0,
+        ).toAlignedRect().intersected(self.rect())
+        if not region.isNull():
+            self.update(region)
+
+    def _invalidate_status_aura(self) -> None:
+        self._invalidate_aura(164.0)
+
+    def _invalidate_wave_aura(self) -> None:
+        radius = self._wave_base_radius + self._wave_travel_radius + 20.0
+        self._invalidate_aura(radius)
 
     def set_idle_pulse_enabled(self, enabled: bool) -> None:
         self._idle_enabled = enabled
@@ -2454,8 +2478,7 @@ class PowerAuraWidget(QWidget):
             if not self._status_glow_timer.isActive():
                 self._status_glow_timer.start()
         else:
-            if not self._status_glow_timer.isActive():
-                self._status_glow_timer.start()
+            self._status_glow_timer.stop()
         if self._status_glow_presence_anim is not None:
             self._status_glow_presence_anim.stop()
         anim = QPropertyAnimation(self, b"statusGlowPresence", self)
@@ -2468,20 +2491,23 @@ class PowerAuraWidget(QWidget):
                 if not self._status_glow_enabled:
                     self._status_glow_timer.stop()
                     self._status_glow_breath = 0.0
+                    self._invalidate_status_aura()
             anim.finished.connect(_finish_off)
         self._status_glow_presence_anim = anim
         anim.start()
-        self.update()
+        self._invalidate_status_aura()
 
     def _advance_status_glow_breath(self) -> None:
         if not self._status_glow_enabled:
             return
+        if not self.isVisible():
+            return
         # Irregular "campfire" breathing: slow overall motion with small phase drift.
         wobble = 0.5 + 0.5 * math.sin(self._status_glow_phase * 0.71 + 0.8)
-        self._status_glow_phase = (self._status_glow_phase + 0.026 + 0.018 * wobble) % (math.pi * 2.0)
+        self._status_glow_phase = (self._status_glow_phase + 0.038 + 0.026 * wobble) % (math.pi * 2.0)
         wave = math.sin(self._status_glow_phase + 0.28 * math.sin(self._status_glow_phase * 1.9))
         self._status_glow_breath = 0.5 + 0.5 * wave
-        self.update()
+        self._invalidate_status_aura()
 
     def _play_idle_pulse(self) -> None:
         if not self._idle_enabled or self._wave_strength > 0.08:
@@ -2490,28 +2516,28 @@ class PowerAuraWidget(QWidget):
 
     def _play_wave_internal(self, *, outward: bool, strength: float, duration: int, base_radius: float, travel_radius: float) -> None:
         self._wave_outward = outward
-        if self._wave_progress_anim is not None:
-            self._wave_progress_anim.stop()
-        if self._wave_strength_anim is not None:
-            self._wave_strength_anim.stop()
+        self._wave_timer.stop()
         self._wave_progress = 0.0
         self._wave_strength = strength
         self._wave_base_radius = base_radius
         self._wave_travel_radius = travel_radius
-        prog = QPropertyAnimation(self, b"waveProgress", self)
-        prog.setDuration(duration)
-        prog.setStartValue(0.0)
-        prog.setEndValue(1.0)
-        prog.setEasingCurve(QEasingCurve.Type.OutCubic)
-        fade = QPropertyAnimation(self, b"waveStrength", self)
-        fade.setDuration(duration)
-        fade.setStartValue(strength)
-        fade.setEndValue(0.0)
-        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        prog.start()
-        fade.start()
-        self._wave_progress_anim = prog
-        self._wave_strength_anim = fade
+        self._wave_target_strength = strength
+        self._wave_duration = max(1.0, float(duration))
+        self._wave_started_at = time.monotonic()
+        self._wave_timer.start()
+        self._invalidate_wave_aura()
+
+    def _advance_wave(self) -> None:
+        elapsed_ms = (time.monotonic() - self._wave_started_at) * 1000.0
+        progress = max(0.0, min(1.0, elapsed_ms / max(1.0, self._wave_duration)))
+        eased = 1.0 - (1.0 - progress) ** 3
+        self._wave_progress = eased
+        self._wave_strength = self._wave_target_strength * (1.0 - eased)
+        self._invalidate_wave_aura()
+        if progress >= 1.0:
+            self._wave_timer.stop()
+            self._wave_strength = 0.0
+            self._invalidate_wave_aura()
 
     def play_wave(self, outward: bool) -> None:
         self._play_wave_internal(outward=outward, strength=0.48, duration=820, base_radius=112.0, travel_radius=176.0)
@@ -2566,14 +2592,14 @@ class PowerAuraWidget(QWidget):
 
     def _set_wave_progress(self, value: float) -> None:
         self._wave_progress = float(value)
-        self.update()
+        self._invalidate_wave_aura()
 
     def _get_wave_strength(self) -> float:
         return self._wave_strength
 
     def _set_wave_strength(self, value: float) -> None:
         self._wave_strength = float(value)
-        self.update()
+        self._invalidate_wave_aura()
 
     waveProgress = Property(float, _get_wave_progress, _set_wave_progress)
     waveStrength = Property(float, _get_wave_strength, _set_wave_strength)
@@ -2583,7 +2609,7 @@ class PowerAuraWidget(QWidget):
 
     def _set_status_glow_presence(self, value: float) -> None:
         self._status_glow_presence = max(0.0, min(1.0, float(value)))
-        self.update()
+        self._invalidate_status_aura()
 
     statusGlowPresence = Property(float, _get_status_glow_presence, _set_status_glow_presence)
 
@@ -6969,7 +6995,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._load_general_options_native()
         self._build_ui()
-        self._build_advanced_settings_window()
+        # Окно Advanced Settings собирается лениво при первом открытии:
+        # его девять страниц заметно удлиняли холодный старт MainWindow.
+        self._advanced_settings_window = None
         self._restore_window_geometry()
         self._setup_frameless_resize_handles()
         self._install_linux_titlebar_drag_filter()

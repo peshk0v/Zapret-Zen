@@ -6,7 +6,7 @@
 //! implementation at a time, without touching the traits or callers.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -14,11 +14,26 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_INSUFFICIENT_BUFFER, HANDLE, INVALID_HANDLE_VALUE,
+    NO_ERROR,
+};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
+    GetExtendedTcpTable, IP_ADAPTER_ADDRESSES_LH, MIB_TCP_STATE_ESTAB, MIB_TCP6ROW_OWNER_PID,
+    MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+};
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use zen_core::hosts;
 
@@ -35,7 +50,39 @@ const ZAPRET_DRIVER_SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"]
 const AUTOSTART_TASK: &str = "ZapretZen";
 type VpnContext = (Vec<i64>, Vec<String>);
 const VPN_CONTEXT_CACHE_TTL: Duration = Duration::from_secs(30);
-const VPN_CONTEXT_TIMEOUT: Duration = Duration::from_secs(4);
+const VPN_PROCESS_PATTERNS: &[&str] = &[
+    "nekobox",
+    "nekoray",
+    "v2rayn",
+    "xray",
+    "xrayw",
+    "sing-box",
+    "singbox",
+    "clash",
+    "mihomo",
+    "hiddify",
+    "outline",
+    "wireguard",
+    "openvpn",
+    "amnezia",
+    "warp",
+];
+const VPN_ADAPTER_PATTERNS: &[&str] = &[
+    "wintun",
+    "wireguard",
+    "openvpn",
+    "tap-",
+    "tap_windows",
+    "vpn",
+    "v2ray",
+    "xray",
+    "nekobox",
+    "nekoray",
+    "sing-box",
+    "clash",
+    "mihomo",
+    "tun",
+];
 
 /// Job Object that keeps every child process tied to this core process.
 ///
@@ -139,44 +186,6 @@ impl WindowsSystem {
                 code: output.status.code().unwrap_or(-1),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
             })
-        }
-    }
-
-    fn run_text_with_timeout(
-        &self,
-        program: &str,
-        args: &[&str],
-        timeout: Duration,
-    ) -> Option<String> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = command.spawn().ok()?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        return None;
-                    }
-                    let mut text = String::new();
-                    if let Some(mut pipe) = child.stdout.take() {
-                        pipe.read_to_string(&mut text).ok()?;
-                    }
-                    return Some(text);
-                }
-                Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(_) => return None,
-            }
         }
     }
 
@@ -510,7 +519,7 @@ impl PlatformSystem for WindowsSystem {
         }
     }
 
-    /// `VpnDetector.detect_vpn_priority_context` over PowerShell.
+    /// VPN adapters and established TCP remote IPs via WinAPI (no PowerShell).
     fn vpn_priority_context(&self) -> Result<VpnContext> {
         let cached = {
             let cache = self
@@ -524,17 +533,7 @@ impl PlatformSystem for WindowsSystem {
         if let Some(value) = cached {
             return Ok(value);
         }
-        let stale = {
-            let cache = self
-                .vpn_cache
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            cache.as_ref().map(|(_, value)| value.clone())
-        };
-        let value = match detect_vpn_priority_context(self) {
-            Some(value) => value,
-            None => stale.unwrap_or_default(),
-        };
+        let value = detect_vpn_priority_context();
         let mut cache = self
             .vpn_cache
             .lock()
@@ -544,118 +543,231 @@ impl PlatformSystem for WindowsSystem {
     }
 }
 
-fn detect_vpn_priority_context(system: &WindowsSystem) -> Option<VpnContext> {
-    const SCRIPT: &str = r#"
-$patterns = @('nekobox','nekoray','v2rayn','xray','xrayw','sing-box','singbox','clash','mihomo','hiddify','outline','wireguard','openvpn','amnezia','warp')
-$adapterPatterns = @('wintun','wireguard','openvpn','tap-','tap_windows','vpn','v2ray','xray','nekobox','nekoray','sing-box','clash','mihomo','tun')
-$procIds = New-Object System.Collections.Generic.HashSet[int]
-Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
-  $name = ([string]$_.ProcessName).ToLowerInvariant()
-  $path = ''
-  try { $path = ([string]$_.Path).ToLowerInvariant() } catch { }
-  foreach ($pattern in $patterns) {
-if ($name.Contains($pattern) -or $path.Contains($pattern)) {
-  [void]$procIds.Add([int]$_.Id)
-  break
+fn detect_vpn_priority_context() -> VpnContext {
+    let process_ids = detect_vpn_process_ids();
+    let adapter_indexes = detect_vpn_adapter_indexes();
+    let mut remote_ips = Vec::new();
+    if !process_ids.is_empty() {
+        collect_tcp4_remote_ips(&process_ids, &mut remote_ips);
+        collect_tcp6_remote_ips(&process_ids, &mut remote_ips);
+        remote_ips.sort();
+    }
+    (adapter_indexes, remote_ips)
 }
-  }
+
+fn wide_slice_to_lowercase(buffer: &[u16]) -> String {
+    let length = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..length]).to_lowercase()
 }
-$adapterIndexes = New-Object System.Collections.Generic.HashSet[int]
-Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
-  $joined = (([string]$_.Name) + ' ' + ([string]$_.InterfaceDescription)).ToLowerInvariant()
-  foreach ($pattern in $adapterPatterns) {
-if ($joined.Contains($pattern)) {
-  [void]$adapterIndexes.Add([int]$_.ifIndex)
-  break
+
+fn wide_ptr_to_lowercase(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut length = 0usize;
+    unsafe {
+        while length < 4096 && *ptr.add(length) != 0 {
+            length += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, length)).to_lowercase()
+    }
 }
-  }
+
+fn process_image_path(pid: u32) -> Option<String> {
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buffer = [0u16; 1024];
+    let mut length = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buffer[..length as usize]).to_lowercase())
 }
-$remoteIps = New-Object System.Collections.Generic.HashSet[string]
-if ($procIds.Count -gt 0) {
-  Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | ForEach-Object {
-$owningPid = [int]$_.OwningProcess
-if (-not $procIds.Contains($owningPid)) { return }
-$ip = ([string]$_.RemoteAddress).Trim()
-if (-not $ip) { return }
-if ($ip -in @('127.0.0.1','0.0.0.0','::','::1')) { return }
-[void]$remoteIps.Add($ip)
-  }
+
+fn detect_vpn_process_ids() -> Vec<u32> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+        return Vec::new();
+    }
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut process_ids = Vec::new();
+    let mut has_entry = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while has_entry {
+        let pid = entry.th32ProcessID;
+        let name = wide_slice_to_lowercase(&entry.szExeFile);
+        let mut matched = VPN_PROCESS_PATTERNS
+            .iter()
+            .any(|pattern| name.contains(*pattern));
+        if !matched {
+            if let Some(path) = process_image_path(pid) {
+                matched = VPN_PROCESS_PATTERNS
+                    .iter()
+                    .any(|pattern| path.contains(*pattern));
+            }
+        }
+        if matched {
+            process_ids.push(pid);
+        }
+        has_entry = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    process_ids.sort_unstable();
+    process_ids.dedup();
+    process_ids
 }
-[pscustomobject]@{
-  adapter_indexes = @($adapterIndexes | Sort-Object)
-  remote_ips = @($remoteIps | Sort-Object)
-} | ConvertTo-Json -Compress
-"#;
-    let text = system.run_text_with_timeout(
-        "powershell",
-        &[
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            SCRIPT,
-        ],
-        VPN_CONTEXT_TIMEOUT,
-    )?;
-    let payload = serde_json::from_str::<serde_json::Value>(text.trim()).ok()?;
-    let mut adapter_indexes: Vec<i64> = Vec::new();
-    if let Some(items) = payload.get("adapter_indexes") {
-        match items {
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    let index = value
-                        .as_i64()
-                        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()));
-                    if let Some(index) = index {
-                        if !adapter_indexes.contains(&index) {
-                            adapter_indexes.push(index);
-                        }
+
+fn aligned_buffer(size: u32) -> Vec<u64> {
+    vec![0u64; ((size as usize).saturating_add(7) / 8).max(1)]
+}
+
+fn detect_vpn_adapter_indexes() -> Vec<i64> {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    for _ in 0..4 {
+        let mut buffer = aligned_buffer(size);
+        let result = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC as u32,
+                flags,
+                std::ptr::null(),
+                buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            )
+        };
+        if result == NO_ERROR {
+            let mut indexes: Vec<i64> = Vec::new();
+            let mut current = buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+            let mut guard = 0usize;
+            while !current.is_null() && guard < 256 {
+                guard += 1;
+                let adapter = unsafe { &*current };
+                let joined = format!(
+                    "{} {}",
+                    wide_ptr_to_lowercase(adapter.FriendlyName),
+                    wide_ptr_to_lowercase(adapter.Description)
+                );
+                if VPN_ADAPTER_PATTERNS
+                    .iter()
+                    .any(|pattern| joined.contains(*pattern))
+                {
+                    let index = unsafe { adapter.Anonymous1.Anonymous.IfIndex } as i64;
+                    if index > 0 && !indexes.contains(&index) {
+                        indexes.push(index);
                     }
                 }
+                current = adapter.Next;
             }
-            other => {
-                let index = other
-                    .as_i64()
-                    .or_else(|| other.as_str().and_then(|text| text.trim().parse().ok()));
-                if let Some(index) = index {
-                    adapter_indexes.push(index);
-                }
-            }
+            indexes.sort_unstable();
+            return indexes;
         }
+        if result == ERROR_BUFFER_OVERFLOW {
+            if size == 0 || size > 4 * 1024 * 1024 {
+                break;
+            }
+            continue;
+        }
+        break;
     }
-    adapter_indexes.sort_unstable();
-    let mut remote_ips: Vec<String> = Vec::new();
-    let mut push_ip = |raw: &str| {
-        let candidate = raw.trim();
-        if candidate.is_empty() {
-            return;
-        }
-        if candidate.parse::<std::net::IpAddr>().is_ok()
-            && !remote_ips.contains(&candidate.to_string())
-        {
-            remote_ips.push(candidate.to_string());
-        }
+    Vec::new()
+}
+
+fn tcp_table_buffer(family: u16) -> Option<Vec<u64>> {
+    let mut size: u32 = 0;
+    let result = unsafe {
+        GetExtendedTcpTable(
+            std::ptr::null_mut(),
+            &mut size,
+            0,
+            family as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
     };
-    if let Some(items) = payload.get("remote_ips") {
-        match items {
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    if let Some(text) = value.as_str() {
-                        push_ip(text);
-                    }
-                }
-            }
-            other => {
-                if let Some(text) = other.as_str() {
-                    push_ip(text);
-                }
-            }
+    if result != ERROR_INSUFFICIENT_BUFFER && result != NO_ERROR {
+        return None;
+    }
+    if size == 0 {
+        return None;
+    }
+    let mut buffer = aligned_buffer(size);
+    let result = unsafe {
+        GetExtendedTcpTable(
+            buffer.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut size,
+            0,
+            family as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    };
+    if result != NO_ERROR {
+        return None;
+    }
+    Some(buffer)
+}
+
+fn collect_tcp4_remote_ips(process_ids: &[u32], remote_ips: &mut Vec<String>) {
+    let Some(buffer) = tcp_table_buffer(AF_INET) else {
+        return;
+    };
+    let table = buffer.as_ptr() as *const MIB_TCPTABLE_OWNER_PID;
+    let count = unsafe { (*table).dwNumEntries } as usize;
+    let rows = unsafe { std::ptr::addr_of!((*table).table) } as *const MIB_TCPROW_OWNER_PID;
+    for index in 0..count {
+        let row = unsafe { *rows.add(index) };
+        if row.dwState != MIB_TCP_STATE_ESTAB as u32 {
+            continue;
+        }
+        if !process_ids.contains(&row.dwOwningPid) {
+            continue;
+        }
+        let ip = Ipv4Addr::from(row.dwRemoteAddr.to_ne_bytes());
+        if ip.is_unspecified() || ip.is_loopback() {
+            continue;
+        }
+        let text = ip.to_string();
+        if !remote_ips.contains(&text) {
+            remote_ips.push(text);
         }
     }
-    remote_ips.sort();
-    Some((adapter_indexes, remote_ips))
+}
+
+fn collect_tcp6_remote_ips(process_ids: &[u32], remote_ips: &mut Vec<String>) {
+    let Some(buffer) = tcp_table_buffer(AF_INET6) else {
+        return;
+    };
+    let table = buffer.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID;
+    let count = unsafe { (*table).dwNumEntries } as usize;
+    let rows = unsafe { std::ptr::addr_of!((*table).table) } as *const MIB_TCP6ROW_OWNER_PID;
+    for index in 0..count {
+        let row = unsafe { *rows.add(index) };
+        if row.dwState != MIB_TCP_STATE_ESTAB as u32 {
+            continue;
+        }
+        if !process_ids.contains(&row.dwOwningPid) {
+            continue;
+        }
+        let ip = Ipv6Addr::from(row.ucRemoteAddr);
+        if ip.is_unspecified() || ip.is_loopback() {
+            continue;
+        }
+        let text = ip.to_string();
+        if !remote_ips.contains(&text) {
+            remote_ips.push(text);
+        }
+    }
 }
 
 /// Path helper used by diagnostics and tests.
