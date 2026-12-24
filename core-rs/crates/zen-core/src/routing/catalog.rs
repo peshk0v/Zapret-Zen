@@ -721,7 +721,14 @@ impl ServiceCatalog {
         let mut known_groups: std::collections::HashSet<String> =
             self.groups.iter().map(|group| group.id.clone()).collect();
         for group in [
-            "gaming", "socials", "media", "ai", "dev", "workplace", "files", "platform",
+            "gaming",
+            "socials",
+            "media",
+            "ai",
+            "dev",
+            "workplace",
+            "files",
+            "platform",
             "general",
         ] {
             known_groups.insert(group.to_string());
@@ -860,9 +867,9 @@ fn mod_domains_from_directory(root: &Path) -> Vec<String> {
     let mut stack = vec![root.join("lists")];
     // Some mods declare domains in mod.json instead of lists.
     if let Ok(text) = std::fs::read_to_string(root.join("mod.json")) {
-        if let Ok(metadata) = serde_json::from_str::<serde_json::Value>(
-            text.trim_start_matches('\u{feff}'),
-        ) {
+        if let Ok(metadata) =
+            serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+        {
             if let Some(items) = metadata.get("domains").and_then(|value| value.as_array()) {
                 for item in items {
                     let Some(raw) = item.as_str() else { continue };
@@ -956,9 +963,10 @@ pub fn installed_mod_services(paths: &AppPaths) -> Vec<Service> {
         }
         let enabled = match object.get("enabled") {
             Some(serde_json::Value::Bool(value)) => *value,
-            Some(serde_json::Value::String(value)) => {
-                !matches!(value.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off")
-            }
+            Some(serde_json::Value::String(value)) => !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "false" | "0" | "no" | "off"
+            ),
             Some(serde_json::Value::Null) | None => true,
             Some(_) => true,
         };
@@ -984,9 +992,9 @@ pub fn installed_mod_services(paths: &AppPaths) -> Vec<Service> {
             .to_string();
         if name.is_empty() {
             if let Ok(text) = std::fs::read_to_string(path.join("mod.json")) {
-                if let Ok(metadata) = serde_json::from_str::<serde_json::Value>(
-                    text.trim_start_matches('\u{feff}'),
-                ) {
+                if let Ok(metadata) =
+                    serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+                {
                     if let Some(value) = metadata.get("name").and_then(|value| value.as_str()) {
                         name = value.trim().to_string();
                     }
@@ -1045,7 +1053,11 @@ pub fn merge_installed_mod_services(catalog: &mut ServiceCatalog, paths: &AppPat
         });
     }
     for service in services {
-        if !catalog.services.iter().any(|existing| existing.id == service.id) {
+        if !catalog
+            .services
+            .iter()
+            .any(|existing| existing.id == service.id)
+        {
             catalog.services.push(service);
         }
     }
@@ -1288,7 +1300,11 @@ mod tests {
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         let mod_dir = paths.mods_dir.join("Demo-Mod");
         std::fs::create_dir_all(mod_dir.join("lists")).unwrap();
-        std::fs::write(mod_dir.join("lists").join("list-general.txt"), "Example.com\n# comment\nbad domain\n").unwrap();
+        std::fs::write(
+            mod_dir.join("lists").join("list-general.txt"),
+            "Example.com\n# comment\nbad domain\n",
+        )
+        .unwrap();
         std::fs::write(
             paths.installed_mods_path(),
             serde_json::json!([{

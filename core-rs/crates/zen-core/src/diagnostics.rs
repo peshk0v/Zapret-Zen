@@ -482,12 +482,8 @@ pub fn apply_youtube_ws_signal(targets: &[Value], ws_mode: &str) -> Vec<Value> {
     apply_youtube_ws_signal_posix(targets, ws_mode, false)
 }
 
-const YOUTUBE_HINT_SUFFIXES: [&str; 4] = [
-    "youtube.com",
-    "youtu.be",
-    "googlevideo.com",
-    "ytimg.com",
-];
+const YOUTUBE_HINT_SUFFIXES: [&str; 4] =
+    ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com"];
 
 pub fn is_youtube_related_target(target: &Value) -> bool {
     let name = target
@@ -507,9 +503,9 @@ pub fn is_youtube_related_target(target: &Value) -> bool {
     if is_youtube_redirect_target(&name, host) {
         return true;
     }
-    YOUTUBE_HINT_SUFFIXES.iter().any(|suffix| {
-        host == *suffix || host.ends_with(&format!(".{suffix}"))
-    })
+    YOUTUBE_HINT_SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
 }
 
 /// Platform-aware [`apply_youtube_ws_signal`]. `posix` means the engine is
@@ -517,11 +513,7 @@ pub fn is_youtube_related_target(target: &Value) -> bool {
 /// `YouTubeVideoRedirect` stays meaningful. The video probe is appended for any
 /// YouTube target regardless of mode: a short HTTP/204 on the page does not
 /// prove that the video stream actually loads.
-pub fn apply_youtube_ws_signal_posix(
-    targets: &[Value],
-    ws_mode: &str,
-    posix: bool,
-) -> Vec<Value> {
+pub fn apply_youtube_ws_signal_posix(targets: &[Value], ws_mode: &str, posix: bool) -> Vec<Value> {
     let ws_active = youtube_ws_effective(ws_mode, posix);
     let mut prepared: Vec<Value> = Vec::with_capacity(targets.len() + 1);
     let mut has_probe_target = false;
@@ -1558,11 +1550,18 @@ mod tests {
     fn catalog_targets_are_appended_once_for_selected_services() {
         let catalog = ServiceCatalog::embedded();
         let mut targets = Vec::new();
-        append_catalog_test_targets(&mut targets, &catalog, &["discord".into(), "discord".into()]);
+        append_catalog_test_targets(
+            &mut targets,
+            &catalog,
+            &["discord".into(), "discord".into()],
+        );
         assert!(!targets.is_empty());
         let before = targets.len();
         append_catalog_test_targets(&mut targets, &catalog, &["discord".into()]);
-        assert_eq!(targets.len(), before, "duplicate append must not grow the list");
+        assert_eq!(
+            targets.len(),
+            before,
+            "duplicate append must not grow the list"
+        );
     }
-
 }

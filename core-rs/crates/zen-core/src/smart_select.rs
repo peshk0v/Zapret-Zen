@@ -309,10 +309,7 @@ fn compare_f64(left: f64, right: f64) -> Ordering {
 
 /// Stability proxy from already-measured latencies: spread across targets.
 /// Lower variance is more stable; unmeasured candidates sort after measured.
-fn stability_key(
-    domains: &[String],
-    latencies: &Map<String, Value>,
-) -> (u8, f64) {
+fn stability_key(domains: &[String], latencies: &Map<String, Value>) -> (u8, f64) {
     let values: Vec<f64> = domains
         .iter()
         .filter_map(|domain| valid_latency(latencies.get(domain)))
@@ -332,10 +329,9 @@ fn stability_key(
     (0, variance)
 }
 
-fn compare_candidates(
-    left: &(u8, usize, (u8, f64), (u8, f64), i64, String),
-    right: &(u8, usize, (u8, f64), (u8, f64), i64, String),
-) -> Ordering {
+type CandidateKey = (u8, usize, (u8, f64), (u8, f64), i64, String);
+
+fn compare_candidates(left: &CandidateKey, right: &CandidateKey) -> Ordering {
     // Clean strategies first, then coverage desc, then latency/order/id.
     left.0
         .cmp(&right.0)
@@ -475,7 +471,7 @@ pub fn select_smart(
     let mut rules: Vec<SmartRoute> = Vec::new();
     while !remaining.is_empty() {
         let mut chosen: Option<(&StrategyScan, Vec<String>)> = None;
-        let mut chosen_key: Option<(u8, usize, (u8, f64), (u8, f64), i64, String)> = None;
+        let mut chosen_key: Option<CandidateKey> = None;
         for (scan, hit) in &pool {
             let contributed: Vec<String> = hit
                 .iter()
@@ -1076,7 +1072,10 @@ mod tests {
     #[test]
     fn routing_domain_collapses_service_subdomains() {
         assert_eq!(routing_domain("www.youtube.com"), "youtube.com");
-        assert_eq!(routing_domain("redirector.googlevideo.com"), "googlevideo.com");
+        assert_eq!(
+            routing_domain("redirector.googlevideo.com"),
+            "googlevideo.com"
+        );
         assert_eq!(routing_domain("updates.discord.com"), "discord.com");
         assert_eq!(routing_domain("gateway.discord.media"), "discord.media");
         assert_eq!(routing_domain("www.ovhcloud.com"), "www.ovhcloud.com");

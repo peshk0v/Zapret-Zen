@@ -580,8 +580,7 @@ impl Supervisor {
         let base = Self::repo_file_base(&client, &commit).ok_or_else(|| {
             ActionError::new(format!("Zapret-Mods sources are unreachable ({mod_id})"))
         })?;
-        let files: Vec<String> = if let Some(items) =
-            catalog.get("files").and_then(Value::as_array)
+        let files: Vec<String> = if let Some(items) = catalog.get("files").and_then(Value::as_array)
         {
             let mut pinned: Vec<String> = items
                 .iter()
@@ -612,8 +611,9 @@ impl Supervisor {
             match client.download(&format!("{base}/{folder}/{relative}"), &destination) {
                 Ok(()) => {
                     if let Some(expected) = expected_hashes.get(relative) {
-                        let verified = zen_core::install::verify_sha256_file(&destination, expected)
-                            .unwrap_or(false);
+                        let verified =
+                            zen_core::install::verify_sha256_file(&destination, expected)
+                                .unwrap_or(false);
                         if !verified {
                             let _ = std::fs::remove_file(&destination);
                             let _ = std::fs::remove_dir_all(&target);

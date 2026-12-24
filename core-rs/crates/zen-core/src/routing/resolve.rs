@@ -1016,11 +1016,13 @@ mod tests {
         let resolved = resolve(&config, Some(&strategies()), Some(&catalog));
         assert_eq!(resolved.routes.len(), 1);
         assert_eq!(resolved.routes[0].domains, vec!["one.example"]);
-        assert!(resolved
-            .report
-            .warnings
-            .iter()
-            .any(|issue| issue.code == "override-ignored"));
+        assert!(
+            resolved
+                .report
+                .warnings
+                .iter()
+                .any(|issue| issue.code == "override-ignored")
+        );
     }
 
     #[test]

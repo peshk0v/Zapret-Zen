@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use zen_api::*;
@@ -942,7 +942,6 @@ pub struct RoutingService {
     pending_recheck: Arc<AtomicBool>,
 }
 
-
 impl RoutingService {
     pub fn new(supervisor: Arc<Mutex<Supervisor>>, event_sink: Option<EventSink>) -> Self {
         let paths = {
@@ -1016,7 +1015,10 @@ impl RoutingService {
             .ok()
             .and_then(|store| store.history().last_stable.clone());
         let (last_check_at_unix_ms, degraded) = {
-            let state = self.stability.lock().unwrap_or_else(|error| error.into_inner());
+            let state = self
+                .stability
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             (state.last_check_at_unix_ms, state.degraded)
         };
         Ok(RoutingState {
@@ -1211,7 +1213,10 @@ impl RoutingService {
         guard.take()
     }
 
-    fn apply_auto_request(&mut self, request: AutoApplyRequest) -> Result<RoutingMutation, ApiError> {
+    fn apply_auto_request(
+        &mut self,
+        request: AutoApplyRequest,
+    ) -> Result<RoutingMutation, ApiError> {
         let rules = request.rules;
         let base = request.base_strategy_id;
         let count = rules.len();
@@ -1305,15 +1310,13 @@ impl RoutingService {
                 let mut guard = api_lock(&supervisor_arc)?;
                 let current = sync_config(&mut guard).ok();
                 let history_path = HistoryStore::path_in(&self.paths.data_dir);
-                let target = HistoryStore::open(&history_path)
-                    .ok()
-                    .and_then(|store| {
-                        store
-                            .history()
-                            .previous_stable
-                            .clone()
-                            .or_else(|| store.history().last_stable.clone())
-                    });
+                let target = HistoryStore::open(&history_path).ok().and_then(|store| {
+                    store
+                        .history()
+                        .previous_stable
+                        .clone()
+                        .or_else(|| store.history().last_stable.clone())
+                });
                 match (current, target) {
                     (Some(current), Some(target)) => target.config != current,
                     _ => false,
@@ -1349,13 +1352,11 @@ impl RoutingService {
                 return Ok(None);
             }
         }
-        if self.pending_recheck.load(Ordering::Relaxed) {
-            if !zapret_running {
-                self.background_operation = true;
-                let result = self.check_start(CheckParams::default());
-                self.background_operation = false;
-                return result.map(Some);
-            }
+        if self.pending_recheck.load(Ordering::Relaxed) && !zapret_running {
+            self.background_operation = true;
+            let result = self.check_start(CheckParams::default());
+            self.background_operation = false;
+            return result.map(Some);
         }
         let pending_degraded = {
             let mut stability = self
@@ -1882,8 +1883,7 @@ impl RoutingApi for RoutingService {
                     settings.routing_settings.auto_apply = auto_apply;
                 }
                 if let Some(periodic_optimization) = params.periodic_optimization_enabled {
-                    settings.routing_settings.periodic_optimization_enabled =
-                        periodic_optimization;
+                    settings.routing_settings.periodic_optimization_enabled = periodic_optimization;
                 }
                 if let Some(schedule) = &params.schedule {
                     settings.routing_settings.schedule = schedule.clone();
@@ -1912,7 +1912,11 @@ impl RoutingApi for RoutingService {
         let sections = params.sections.clone();
         if mode == ServiceRoutingMode::Own {
             let catalog = load_catalog(&self.paths);
-            if !catalog.services.iter().any(|service| service.id == service_id) {
+            if !catalog
+                .services
+                .iter()
+                .any(|service| service.id == service_id)
+            {
                 return Err(ApiError::new(
                     ApiErrorCode::NotFound,
                     format!("service {service_id:?} was not found"),
@@ -1940,51 +1944,51 @@ impl RoutingApi for RoutingService {
             details,
             move |config| {
                 match mode {
-                ServiceRoutingMode::Own => {
-                    config.service_modes.insert(
-                        sid.clone(),
-                        ServiceModeEntry {
-                            mode,
-                            strategy_id: strategy_id.clone(),
-                            sections: sections.clone(),
-                        },
-                    );
-                    let route = Route {
-                        id: route_id.clone(),
-                        enabled: true,
-                        target: RouteTarget::Service {
-                            service_id: sid.clone(),
-                        },
-                        strategy: RouteStrategy::zapret(strategy_id, sections),
-                        priority: 10,
-                        pinned: true,
-                        source: RouteSource::User,
-                        revision: 1,
-                    };
-                    if let Some(existing) =
-                        config.routes.iter_mut().find(|item| item.id == route_id)
-                    {
-                        let revision = existing.revision.saturating_add(1);
-                        *existing = Route { revision, ..route };
-                    } else {
-                        config.routes.push(route);
+                    ServiceRoutingMode::Own => {
+                        config.service_modes.insert(
+                            sid.clone(),
+                            ServiceModeEntry {
+                                mode,
+                                strategy_id: strategy_id.clone(),
+                                sections: sections.clone(),
+                            },
+                        );
+                        let route = Route {
+                            id: route_id.clone(),
+                            enabled: true,
+                            target: RouteTarget::Service {
+                                service_id: sid.clone(),
+                            },
+                            strategy: RouteStrategy::zapret(strategy_id, sections),
+                            priority: 10,
+                            pinned: true,
+                            source: RouteSource::User,
+                            revision: 1,
+                        };
+                        if let Some(existing) =
+                            config.routes.iter_mut().find(|item| item.id == route_id)
+                        {
+                            let revision = existing.revision.saturating_add(1);
+                            *existing = Route { revision, ..route };
+                        } else {
+                            config.routes.push(route);
+                        }
                     }
-                }
-                ServiceRoutingMode::General => {
-                    config.service_modes.insert(
-                        sid.clone(),
-                        ServiceModeEntry {
-                            mode,
-                            strategy_id: String::new(),
-                            sections: Vec::new(),
-                        },
-                    );
-                    config.routes.retain(|item| item.id != route_id);
-                }
-                ServiceRoutingMode::Auto => {
-                    config.service_modes.remove(&sid);
-                    config.routes.retain(|item| item.id != route_id);
-                }
+                    ServiceRoutingMode::General => {
+                        config.service_modes.insert(
+                            sid.clone(),
+                            ServiceModeEntry {
+                                mode,
+                                strategy_id: String::new(),
+                                sections: Vec::new(),
+                            },
+                        );
+                        config.routes.retain(|item| item.id != route_id);
+                    }
+                    ServiceRoutingMode::Auto => {
+                        config.service_modes.remove(&sid);
+                        config.routes.retain(|item| item.id != route_id);
+                    }
                 }
                 Ok(())
             },
@@ -3830,7 +3834,11 @@ mod tests {
         );
         assert!(rule.pinned);
         assert_eq!(
-            own.state.config.service_modes.get("discord").map(|mode| mode.mode),
+            own.state
+                .config
+                .service_modes
+                .get("discord")
+                .map(|mode| mode.mode),
             Some(ServiceRoutingMode::Own)
         );
 
@@ -3872,7 +3880,7 @@ mod tests {
                 sections: Vec::new(),
             })
             .expect("auto mode");
-        assert!(auto.state.config.service_modes.get("discord").is_none());
+        assert!(!auto.state.config.service_modes.contains_key("discord"));
     }
 
     #[test]
@@ -3965,5 +3973,4 @@ mod tests {
             RouteStrategy::zapret("base|general.bat", Vec::new())
         );
     }
-
 }

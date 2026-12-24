@@ -226,9 +226,7 @@ impl RoutingRule {
         Self {
             id: rule_id,
             hostlist: normalize_hosts(raw.get("hostlist").unwrap_or(&Value::Null)),
-            ips: normalize_rule_ips(
-                raw.get("ips").or_else(|| raw.get("ipset")),
-            ),
+            ips: normalize_rule_ips(raw.get("ips").or_else(|| raw.get("ipset"))),
             strategy_id: raw
                 .get("strategy_id")
                 .map(python_str)
@@ -253,8 +251,9 @@ fn normalize_rule_ips(raw: Option<&Value>) -> Vec<String> {
             let mut chunks = Vec::new();
             for item in items {
                 match item {
-                    Value::String(text) => chunks
-                        .extend(text.replace(',', "\n").split('\n').map(str::to_string)),
+                    Value::String(text) => {
+                        chunks.extend(text.replace(',', "\n").split('\n').map(str::to_string))
+                    }
                     Value::Null => {}
                     other => chunks.push(python_str(other)),
                 }
@@ -1349,16 +1348,21 @@ mod tests {
             "ips": ["10.0.0.0/24", "2001:db8::/32"],
             "strategy_id": "b|ip.bat", "sections": [],
         }]);
-        let strategies = strategy_map(&[(
-            "b|ip.bat",
-            &["--filter-udp=443", "--name=ip"],
-        )]);
+        let strategies = strategy_map(&[("b|ip.bat", &["--filter-udp=443", "--name=ip"])]);
         let result = compose_with_report(&base(), &rules, &strategies);
         assert!(result.applied.contains(&"voice".to_string()));
-        assert!(result.argv.iter().any(|argument| {
-            argument == "--ipset-ip=10.0.0.0/24,2001:db8::/32"
-        }));
-        assert!(!result.argv.iter().any(|argument| argument.starts_with("--hostlist-domains=")));
+        assert!(
+            result
+                .argv
+                .iter()
+                .any(|argument| { argument == "--ipset-ip=10.0.0.0/24,2001:db8::/32" })
+        );
+        assert!(
+            !result
+                .argv
+                .iter()
+                .any(|argument| argument.starts_with("--hostlist-domains="))
+        );
     }
 
     #[test]

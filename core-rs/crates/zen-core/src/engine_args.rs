@@ -94,7 +94,7 @@ pub fn maybe_launch_via_file(
                 "engine command line is too long for argv: {length} characters"
             )));
         }
-        return Ok(None);
+        Ok(None)
     }
     #[cfg(target_os = "windows")]
     {

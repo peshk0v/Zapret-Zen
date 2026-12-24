@@ -2861,10 +2861,8 @@ impl Supervisor {
             if strategies.contains_key(&rule.strategy_id) {
                 continue;
             }
-            let Some(original_script) = options_by_id
-                .get(&rule.strategy_id)
-                .cloned()
-                .or_else(|| {
+            let Some(original_script) =
+                options_by_id.get(&rule.strategy_id).cloned().or_else(|| {
                     legacy_linux_strategy_alias(&rule.strategy_id, dialect)
                         .and_then(|alias| options_by_id.get(&alias).cloned())
                 })
@@ -3134,11 +3132,7 @@ impl Supervisor {
 
     /// Windows-only arguments that get dropped when `option` is compiled for
     /// `nfqws2`. Empty means the strategy works as written on POSIX.
-    fn option_windows_only_losses(
-        &self,
-        option: &GeneralOption,
-        dialect: Dialect,
-    ) -> Vec<String> {
+    fn option_windows_only_losses(&self, option: &GeneralOption, dialect: Dialect) -> Vec<String> {
         if dialect != Dialect::Linux {
             return Vec::new();
         }
@@ -3204,7 +3198,10 @@ impl Supervisor {
         self.general_options()
             .into_iter()
             .filter(|candidate| candidate.id != selected.id)
-            .find(|candidate| self.option_windows_only_losses(candidate, dialect).is_empty())
+            .find(|candidate| {
+                self.option_windows_only_losses(candidate, dialect)
+                    .is_empty()
+            })
     }
 
     fn prepare_runtime_switches(&self, root: &Path) -> Result<(), ActionError> {
@@ -3972,7 +3969,11 @@ mod tests {
 
         let state = supervisor.start(ZAPRET).expect("start");
         assert_eq!(state.status, zen_core::components::STATUS_ERROR);
-        assert!(state.last_error.contains("Windows-only"), "{}", state.last_error);
+        assert!(
+            state.last_error.contains("Windows-only"),
+            "{}",
+            state.last_error
+        );
         assert!(fake.state.spawned.lock().unwrap().is_empty());
         let warning = supervisor.snapshot()["strategy_warning"]
             .as_str()
@@ -4006,11 +4007,8 @@ mod tests {
     #[test]
     fn legacy_netzapret_rule_maps_to_linux_bundle() {
         assert_eq!(
-            legacy_linux_strategy_alias(
-                "netzapret|Default v3 (game filter).bat",
-                Dialect::Linux
-            )
-            .as_deref(),
+            legacy_linux_strategy_alias("netzapret|Default v3 (game filter).bat", Dialect::Linux)
+                .as_deref(),
             Some("netzapret-linux|Default v3 (game filter).bat")
         );
         assert_eq!(
@@ -4551,12 +4549,16 @@ mod tests {
             spawned[0]
                 .args
                 .iter()
-                .any(|arg| arg.starts_with("--hostlist-domains=")
-                    && arg.contains("d0.example")),
+                .any(|arg| arg.starts_with("--hostlist-domains=") && arg.contains("d0.example")),
             "missing routing hostlist: {:?}",
             spawned[0].args
         );
-        assert!(spawned[0].args.iter().any(|arg| arg == "--name=routing:big"));
+        assert!(
+            spawned[0]
+                .args
+                .iter()
+                .any(|arg| arg == "--name=routing:big")
+        );
     }
 
     #[test]

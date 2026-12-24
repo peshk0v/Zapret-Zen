@@ -400,10 +400,7 @@ impl Supervisor {
             .collect();
         let aggregate = diagnostics::evaluate_target_results_measured(&entries);
         Some(diagnostics::build_result_posix(
-            &aggregate,
-            &prepared,
-            &ws_mode,
-            posix,
+            &aggregate, &prepared, &ws_mode, posix,
         ))
     }
 
@@ -988,8 +985,7 @@ impl Supervisor {
     ) -> (Vec<Value>, Vec<String>) {
         let ws_active = diagnostics::youtube_ws_effective(ws_mode, posix);
         let mut chosen: Vec<(String, Value)> = Vec::new();
-        let mut index: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut domains = Vec::new();
         for target in targets {
             if target.get("informational").is_some_and(python_truthy) {
@@ -1191,10 +1187,7 @@ impl Supervisor {
         // The real video probe is only relevant when YouTube targets are in
         // the set; otherwise staging under an active WS mode would add an
         // unrelated `googlevideo.com` domain to the matrix.
-        let staged_targets = if targets
-            .iter()
-            .any(diagnostics::is_youtube_related_target)
-        {
+        let staged_targets = if targets.iter().any(diagnostics::is_youtube_related_target) {
             diagnostics::apply_youtube_ws_signal_posix(&targets, &ws_mode, posix)
         } else {
             targets.clone()
@@ -1676,8 +1669,7 @@ mod tests {
         assert_eq!(domains_posix, vec!["googlevideo.com", "discord.com"]);
         assert_eq!(chosen_posix[0]["host"], "googlevideo.com");
         // On Windows the active WS mode still skips the informational redirect.
-        let (_, domains_win) =
-            Supervisor::smart_domain_targets(&targets, "ws-disorder", false);
+        let (_, domains_win) = Supervisor::smart_domain_targets(&targets, "ws-disorder", false);
         assert_eq!(domains_win, vec!["discord.com"]);
     }
 
@@ -1696,8 +1688,7 @@ mod tests {
                 "url": "https://redirector.googlevideo.com/report_mapping",
             }),
         ];
-        let (chosen, domains) =
-            Supervisor::smart_domain_targets(&targets, "disabled", true);
+        let (chosen, domains) = Supervisor::smart_domain_targets(&targets, "disabled", true);
         assert_eq!(domains, vec!["googlevideo.com"]);
         assert_eq!(chosen.len(), 1);
         assert_eq!(chosen[0]["type"], "ws-probe");
@@ -1719,8 +1710,7 @@ mod tests {
             ]
         });
         let domains = vec!["a.example".to_string(), "b.example".to_string()];
-        let (scan, row) =
-            Supervisor::smart_scan_from_outcome(&option, &outcome, &domains, 0);
+        let (scan, row) = Supervisor::smart_scan_from_outcome(&option, &outcome, &domains, 0);
         assert_eq!(scan.status, "degraded");
         assert_eq!(row["status"], "degraded");
         assert_eq!(row["degraded"], json!(true));

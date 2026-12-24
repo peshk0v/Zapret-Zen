@@ -193,7 +193,9 @@ impl HistoryStore {
     /// previous snapshot is retained for explicit rollback.
     pub fn set_last_stable(&mut self, snapshot: StableSnapshot) -> Result<()> {
         if let Some(current) = self.history.last_stable.take() {
-            if current.config != snapshot.config || current.engine_config_hash != snapshot.engine_config_hash {
+            if current.config != snapshot.config
+                || current.engine_config_hash != snapshot.engine_config_hash
+            {
                 self.history.previous_stable = Some(current);
             }
         }
