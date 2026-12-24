@@ -78,6 +78,8 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedLayout,
     QStackedWidget,
+    QStyle,
+    QStyleOptionButton,
     QSystemTrayIcon,
     QTableWidget,
     QTableWidgetItem,
@@ -793,6 +795,60 @@ class LoadingActionButton(QPushButton):
 
     def set_text_for_loading(self, text: str) -> None:
         self._restore_text = text
+
+
+class PulsingButton(QPushButton):
+    """Кнопка с пульсацией прозрачности без QGraphicsEffect.
+
+    Вложенный QGraphicsOpacityEffect внутри эффекта родительской страницы
+    ломает отрисовку (QPainter: paint device can only be painted by one
+    painter at a time), поэтому прозрачность применяется напрямую в paintEvent.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pulse_opacity = 1.0
+        self._pulse_animation: QPropertyAnimation | None = None
+
+    def _get_pulse_opacity(self) -> float:
+        return self._pulse_opacity
+
+    def _set_pulse_opacity(self, value: float) -> None:
+        self._pulse_opacity = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    pulseOpacity = Property(float, _get_pulse_opacity, _set_pulse_opacity)
+
+    def start_pulse(self) -> None:
+        if self._pulse_animation is None:
+            animation = QPropertyAnimation(self, b"pulseOpacity", self)
+            animation.setDuration(850)
+            animation.setKeyValueAt(0.0, 1.0)
+            animation.setKeyValueAt(0.5, 0.45)
+            animation.setKeyValueAt(1.0, 1.0)
+            animation.setLoopCount(-1)
+            animation.setEasingCurve(QEasingCurve.Type.InOutSine)
+            self._pulse_animation = animation
+        self._pulse_animation.stop()
+        self._set_pulse_opacity(1.0)
+        self._pulse_animation.start()
+
+    def stop_pulse(self) -> None:
+        if self._pulse_animation is not None:
+            self._pulse_animation.stop()
+        self._set_pulse_opacity(1.0)
+
+    def paintEvent(self, event) -> None:
+        if self._pulse_opacity >= 0.999:
+            super().paintEvent(event)
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setOpacity(self._pulse_opacity)
+        self.style().drawControl(QStyle.ControlElement.CE_PushButton, option, painter, self)
+        painter.end()
 
 
 class ServiceCardFrame(BaseServiceCard):
@@ -6635,6 +6691,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._optimistic_selected_service_ids: list[str] | None = None
         self._services_selection_revision = 0
         self._services_selection_acked_revision = 0
+        # Выбор сервисов в главном окне применяется пакетно по кнопке
+        # «Сохранить», чтобы не перезапускать движок на каждый клик.
+        self._services_draft_service_ids: list[str] | None = None
+        self._services_save_btn: QPushButton | None = None
         self._sidebar_widget: QWidget | None = None
         self._settings_diag_dialog: AppDialog | None = None
         self._settings_diag_status_label: QLabel | None = None
@@ -7960,6 +8020,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._reposition_loading_overlay()
         self._reposition_page_transition_overlay()
         self._position_onboarding_service_action()
+        self._position_services_save_button()
         self._apply_content_surface_mask()
         self._position_resize_handles()
         self._relayout_onboarding_content()
@@ -9579,9 +9640,38 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._layout_category_cards()
         services_root.addWidget(scroll, 1)
 
+        self._services_page_widget = page
+        self._services_content_widget = services_content
+        save_btn = PulsingButton(page)
+        save_btn.setText(self._t("Сохранить", "Save"))
+        save_btn.setObjectName("ServicesSaveButton")
+        save_btn.setProperty("class", "primary")
+        save_btn.setMinimumHeight(44)
+        save_btn.setMinimumWidth(160)
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.clicked.connect(self._save_pending_service_selection)
+        self._attach_button_animations(save_btn)
+        save_btn.hide()
+        self._services_save_btn = save_btn
+        save_btn.raise_()
+
         root.addWidget(services_content, 1)
         QTimer.singleShot(0, self._fit_category_cards)
+        QTimer.singleShot(0, self._position_services_save_button)
         return page
+
+    def _position_services_save_button(self) -> None:
+        button = getattr(self, "_services_save_btn", None)
+        page = getattr(self, "_services_page_widget", None)
+        if button is None or page is None:
+            return
+        button.adjustSize()
+        margin_right = 22
+        margin_bottom = 26
+        x = max(12, page.width() - button.width() - margin_right)
+        y = max(12, page.height() - button.height() - margin_bottom)
+        button.move(x, y)
+        button.raise_()
 
     def _on_services_mode_tab_changed(self, index: int) -> None:
         stack = getattr(self, "_services_stack", None)
@@ -13830,8 +13920,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 return True
         return super().eventFilter(watched, event)
 
+    def _clear_deferred_services_draft(self) -> None:
+        if getattr(self, "_services_draft_service_ids", None) is None:
+            return
+        previous = set(self._selected_service_ids())
+        self._services_draft_service_ids = None
+        self._refresh_category_cards_for_changes(
+            previous | set(self._saved_selected_service_ids())
+        )
+        self._update_service_selection_summary()
+        self._update_services_save_button()
+
     def _switch_page(self, index: int) -> None:
         current_index = self.pages.currentIndex()
+        if current_index == 1 and index != 1:
+            self._clear_deferred_services_draft()
         try:
             if self._active_emoji_popup is not None:
                 try:
@@ -13853,6 +13956,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 if self._services_scroll is not None:
                     QTimer.singleShot(0, self._fit_category_cards)
                     QTimer.singleShot(0, lambda: self._services_scroll.verticalScrollBar().setValue(0))
+                QTimer.singleShot(0, self._position_services_save_button)
                 self._sync_mod_services_from_mods()
                 self._request_page_refresh("mods")
             elif index == 0:
@@ -19531,10 +19635,53 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         overlay._finish_fade_animation = anim  # type: ignore[attr-defined]
         anim.start()
 
-    def _selected_service_ids(self) -> list[str]:
+    def _saved_selected_service_ids(self) -> list[str]:
         selected = list(self.context.settings.get().selected_service_ids or [])
         valid = {preset.id for preset in self._all_service_presets()}
         return [item for item in selected if item in valid]
+
+    def _selected_service_ids(self) -> list[str]:
+        draft = getattr(self, "_services_draft_service_ids", None)
+        if draft is not None:
+            return self._normalize_service_ids(draft)
+        return self._saved_selected_service_ids()
+
+    def _services_selection_is_deferred(self) -> bool:
+        return not bool(getattr(self, "_onboarding_active", False))
+
+    def _update_services_save_button(self) -> None:
+        button = getattr(self, "_services_save_btn", None)
+        if button is None:
+            return
+        saved = self._normalize_service_ids(self._saved_selected_service_ids())
+        draft = getattr(self, "_services_draft_service_ids", None)
+        current = saved if draft is None else self._normalize_service_ids(draft)
+        dirty = current != saved
+        button.setVisible(dirty)
+        if dirty:
+            self._position_services_save_button()
+            if isinstance(button, PulsingButton):
+                button.start_pulse()
+        elif isinstance(button, PulsingButton):
+            button.stop_pulse()
+
+    def _stage_service_selection(self, normalized: list[str]) -> None:
+        previous = set(self._selected_service_ids())
+        saved = self._normalize_service_ids(self._saved_selected_service_ids())
+        self._services_draft_service_ids = None if normalized == saved else list(normalized)
+        self._refresh_category_cards_for_changes(previous.symmetric_difference(normalized))
+        self._update_service_selection_summary()
+        self._update_services_save_button()
+
+    def _save_pending_service_selection(self) -> None:
+        draft = getattr(self, "_services_draft_service_ids", None)
+        if draft is None:
+            self._update_services_save_button()
+            return
+        normalized = self._normalize_service_ids(draft)
+        self._services_draft_service_ids = None
+        self._apply_selected_service_ids(normalized)
+        self._update_services_save_button()
 
     def _normalize_service_ids(self, service_ids: list[str] | tuple[str, ...] | set[str]) -> list[str]:
         raw = {str(item).strip() for item in service_ids if str(item).strip()}
@@ -19627,22 +19774,63 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._show_error(self._t("Services"), str(error))
 
     def _set_selected_service_ids(self, service_ids: list[str] | tuple[str, ...] | set[str]) -> None:
-        current = self._selected_service_ids()
         normalized = self._normalize_service_ids(service_ids)
+        if self._services_selection_is_deferred():
+            self._stage_service_selection(normalized)
+            return
+        self._services_draft_service_ids = None
+        self._apply_selected_service_ids(normalized)
+        self._update_services_save_button()
+
+    def _apply_selected_service_ids(self, normalized: list[str]) -> None:
+        current = self._saved_selected_service_ids()
         if normalized != current:
             self._services_selection_revision += 1
             revision = self._services_selection_revision
             self.context.settings.update(selected_service_ids=normalized)
             if "fortnite" in normalized:
                 self._apply_fortnite_service_preferences_locally()
-            newly_added = set(normalized) - set(current)
             self._update_profile_carousel()
-            self._refresh_category_cards()
+            self._refresh_category_cards_for_changes(set(current).symmetric_difference(normalized))
             self._update_service_selection_summary()
             self._refresh_dashboard_favorites()
             self._schedule_selected_services_backend_sync(normalized, revision)
             return
         self._update_service_selection_summary()
+
+    def _refresh_category_cards_for_changes(self, changed_ids: set[str]) -> None:
+        selected = set(self._selected_service_ids())
+        preset_map = {preset.id: preset for preset in self._all_service_presets()}
+        for card in self._all_category_cards():
+            cat = card.category
+            category_changed = bool(changed_ids.intersection(cat.member_ids))
+            is_selected = any(sid in selected for sid in cat.member_ids)
+            try:
+                card.blockSignals(True)
+                if category_changed:
+                    card.set_icon_pixmap(
+                        self._category_card_icon_pixmap(cat, 28, selected=is_selected)
+                    )
+                    card.set_check_pixmap(self._service_check_pixmap(10))
+                    card.set_selected(is_selected)
+                changed_presets = [
+                    preset_map[sid]
+                    for sid in cat.member_ids
+                    if sid in preset_map and sid in changed_ids
+                ]
+                if changed_presets:
+                    pixmaps = {
+                        preset.id: self._service_icon_pixmap(
+                            preset, 24, selected=preset.id in selected
+                        )
+                        for preset in changed_presets
+                    }
+                    card.refresh_service_toggles(pixmaps, selected)
+            finally:
+                try:
+                    card.blockSignals(False)
+                except Exception:
+                    pass
 
     def _update_service_selection_summary(self) -> None:
         selected = set(self._selected_service_ids())
@@ -19685,6 +19873,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 text=self._t("Continue"),
             )
             self._position_onboarding_service_action()
+        self._update_services_save_button()
 
     def _all_category_cards(self) -> list[ServiceCategoryCard]:
         seen: set[int] = set()
@@ -19742,6 +19931,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         selected = set(self._selected_service_ids())
         cards = self._all_category_cards()
         preset_map = {preset.id: preset for preset in self._all_service_presets()}
+        changed_ids = set(selected)
+        changed_ids.update(self._saved_selected_service_ids())
         for card in cards:
             cat = card.category
             is_selected = any(sid in selected for sid in cat.member_ids)
@@ -19753,6 +19944,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 cat_presets = [preset_map[sid] for sid in cat.member_ids if sid in preset_map]
                 pixmaps: dict[str, QPixmap] = {}
                 for preset in cat_presets:
+                    if changed_ids and preset.id not in changed_ids:
+                        continue
                     pixmaps[preset.id] = self._service_icon_pixmap(preset, 24, selected=preset.id in selected)
                 card.refresh_service_toggles(pixmaps, selected)
             finally:
