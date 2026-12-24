@@ -5,6 +5,8 @@
 //! process to exit, replaces the install directory and relaunches the app.
 
 use std::path::Path;
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
 
 const APPLY_TEMPLATE: &str = r##"$ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = {{PID}}
@@ -334,20 +336,41 @@ pub fn render_rollback(
     )
 }
 
+#[cfg(any(windows, test))]
+fn script_artifact_paths(root: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let script_name = if name.to_ascii_lowercase().ends_with(".ps1") {
+        name.to_string()
+    } else {
+        format!("{name}.ps1")
+    };
+    let script_path = root.join(&script_name);
+    let stem = script_path
+        .file_stem()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or(script_name);
+    let launcher_path = root.join(format!("{stem}.cmd"));
+    (script_path, launcher_path)
+}
+
 #[cfg(windows)]
 fn launch_windows_script(name: &str, script: &str, cwd: &Path) -> Result<u32, String> {
     let root = zen_platform::process::update_temp_dir();
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let script_path = root.join(name);
+    let (script_path, launcher_path) = script_artifact_paths(&root, name);
     std::fs::write(&script_path, script).map_err(|error| error.to_string())?;
-    let launcher_path = root.join(format!("{name}.cmd"));
     let launcher = format!(
-        "@echo off\r\nstart \"\" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"\r\nexit /b 0\r\n",
+        "@echo off\r\nstart \"\" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"\r\nexit /b 0\r\n",
         script_path.display()
     );
     std::fs::write(&launcher_path, launcher).map_err(|error| error.to_string())?;
-    zen_platform::process::spawn_detached_cmd(&launcher_path, cwd)
-        .map_err(|error| error.to_string())
+    match zen_platform::process::spawn_detached_cmd(&launcher_path, cwd) {
+        Ok(pid) => Ok(pid),
+        Err(error) => {
+            let _ = std::fs::remove_file(&script_path);
+            let _ = std::fs::remove_file(&launcher_path);
+            Err(error.to_string())
+        }
+    }
 }
 
 /// Spawn the PowerShell updater for a prepared Windows payload.
@@ -373,7 +396,7 @@ pub fn spawn_apply(
         &log_path,
         &script_path,
     );
-    let name = format!("apply_update_{stamp}");
+    let name = format!("apply_update_{stamp}.ps1");
     launch_windows_script(&name, &script, install_root)
 }
 
@@ -398,7 +421,7 @@ pub fn spawn_rollback(
         state_path,
         &script_path,
     );
-    let name = format!("rollback_{stamp}");
+    let name = format!("rollback_{stamp}.ps1");
     launch_windows_script(&name, &script, install_root)
 }
 
@@ -442,6 +465,17 @@ mod tests {
         ));
         assert!(script.contains("$pidToWait = 7"));
         assert!(script.contains("'C:/app/zapret_zen.exe'"));
+    }
+
+    #[test]
+    fn script_artifacts_use_ps1_and_matching_launcher() {
+        let root = Path::new("C:/tmp");
+        let (script_path, launcher_path) = script_artifact_paths(root, "apply_update_123");
+        assert_eq!(script_path, root.join("apply_update_123.ps1"));
+        assert_eq!(launcher_path, root.join("apply_update_123.cmd"));
+        let (script_path, launcher_path) = script_artifact_paths(root, "rollback_456.ps1");
+        assert_eq!(script_path, root.join("rollback_456.ps1"));
+        assert_eq!(launcher_path, root.join("rollback_456.cmd"));
     }
 
     #[test]

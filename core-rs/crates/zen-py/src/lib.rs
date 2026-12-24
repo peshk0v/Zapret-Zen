@@ -723,6 +723,7 @@ fn app_update_context_json(
 #[pyfunction]
 #[pyo3(signature = (paths_json, current_version, method, arch, update_branch="", force=false))]
 fn check_app_update_json(
+    py: Python<'_>,
     paths_json: &str,
     current_version: &str,
     method: &str,
@@ -731,21 +732,26 @@ fn check_app_update_json(
     force: bool,
 ) -> PyResult<String> {
     let paths = paths_from_json(paths_json)?;
-    let request = zen_supervisor::app_update::CheckRequest {
-        current_version,
-        update_branch,
-        force,
-        method: parse_method(method),
-        arch: TargetArch::parse(arch).unwrap_or(TargetArch::X86_64),
-    };
-    let mut emit = |_stage: &str, _detail: &str| {};
-    let result = zen_supervisor::app_update::check_app_update(&paths, &request, &mut emit);
+    let parsed_method = parse_method(method);
+    let parsed_arch = TargetArch::parse(arch).unwrap_or(TargetArch::X86_64);
+    let result = py.detach(|| {
+        let request = zen_supervisor::app_update::CheckRequest {
+            current_version,
+            update_branch,
+            force,
+            method: parsed_method,
+            arch: parsed_arch,
+        };
+        let mut emit = |_stage: &str, _detail: &str| {};
+        zen_supervisor::app_update::check_app_update(&paths, &request, &mut emit)
+    });
     serde_json::to_string(&result).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 /// `prepare_update`: download, verify and unpack a release asset.
 #[pyfunction]
 fn prepare_app_update_json(
+    py: Python<'_>,
     paths_json: &str,
     release_json: &str,
     method: &str,
@@ -754,31 +760,37 @@ fn prepare_app_update_json(
     let paths = paths_from_json(paths_json)?;
     let release: Value = serde_json::from_str(release_json.trim_start_matches('\u{feff}'))
         .map_err(|error| PyValueError::new_err(format!("invalid release JSON: {error}")))?;
-    let mut emit = |_stage: &str, _detail: &str| {};
-    let prepared = zen_supervisor::app_update::prepare_app_update(
-        &paths,
-        &release,
-        parse_method(method),
-        TargetArch::parse(arch).unwrap_or(TargetArch::X86_64),
-        &mut emit,
-    )
-    .map_err(PyValueError::new_err)?;
+    let parsed_method = parse_method(method);
+    let parsed_arch = TargetArch::parse(arch).unwrap_or(TargetArch::X86_64);
+    let prepared = py
+        .detach(|| {
+            let mut emit = |_stage: &str, _detail: &str| {};
+            zen_supervisor::app_update::prepare_app_update(
+                &paths,
+                &release,
+                parsed_method,
+                parsed_arch,
+                &mut emit,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
     serde_json::to_string(&prepared).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 /// `prepare_local_update`: validate a user-selected package.
 #[pyfunction]
 fn prepare_local_update_json(
+    py: Python<'_>,
     paths_json: &str,
     update_path: &str,
     method: &str,
 ) -> PyResult<String> {
     let _paths = paths_from_json(paths_json)?;
-    let prepared = zen_supervisor::app_update::prepare_local_update(
-        Path::new(update_path),
-        parse_method(method),
-    )
-    .map_err(PyValueError::new_err)?;
+    let update_path = PathBuf::from(update_path);
+    let parsed_method = parse_method(method);
+    let prepared = py
+        .detach(|| zen_supervisor::app_update::prepare_local_update(&update_path, parsed_method))
+        .map_err(PyValueError::new_err)?;
     serde_json::to_string(&prepared).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
@@ -833,6 +845,7 @@ fn discard_staged_update(paths_json: &str) -> PyResult<()> {
 #[pyfunction]
 #[pyo3(signature = (paths_json, prepared_json, parent_pid, launch_exe, elevated))]
 fn launch_app_update_json(
+    py: Python<'_>,
     paths_json: &str,
     prepared_json: &str,
     parent_pid: u32,
@@ -842,14 +855,18 @@ fn launch_app_update_json(
     let paths = paths_from_json(paths_json)?;
     let prepared: Value = serde_json::from_str(prepared_json.trim_start_matches('\u{feff}'))
         .map_err(|error| PyValueError::new_err(format!("invalid prepared JSON: {error}")))?;
-    let result = zen_supervisor::app_update::launch_app_update(
-        &paths,
-        &prepared,
-        parent_pid,
-        Path::new(launch_exe),
-        elevated,
-    )
-    .map_err(PyValueError::new_err)?;
+    let launch_exe = PathBuf::from(launch_exe);
+    let result = py
+        .detach(|| {
+            zen_supervisor::app_update::launch_app_update(
+                &paths,
+                &prepared,
+                parent_pid,
+                &launch_exe,
+                elevated,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
     serde_json::to_string(&result).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 

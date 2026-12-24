@@ -296,10 +296,13 @@ class UpdatePromptMarkdownTests(unittest.TestCase):
 
 
 class CmdLaunchQuotingTests(unittest.TestCase):
-    """cmd.exe /c treats `(` in paths as grouping - quotes are mandatory."""
+    """The launcher is passed as a separate argv item to cmd.exe."""
 
-    def test_rust_launcher_quotes_the_cmd_path(self) -> None:
+    def test_rust_launcher_passes_cmd_path_as_argument(self) -> None:
         root = Path(__file__).resolve().parents[1]
         source = (root / "core-rs" / "crates" / "zen-platform" / "src" / "process.rs").read_text(encoding="utf-8")
-        self.assertIn("cmd.exe /c", source)
-        self.assertIn("launcher.display()", source)
+        self.assertIn('Command::new("cmd.exe")', source)
+        self.assertIn('.arg("/d")', source)
+        self.assertIn('.arg("/c")', source)
+        self.assertIn(".arg(launcher)", source)
+        self.assertNotIn('format!("cmd.exe /c', source)

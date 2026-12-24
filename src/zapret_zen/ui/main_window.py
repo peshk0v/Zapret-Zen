@@ -6748,6 +6748,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._mods_add_btn: QPushButton | None = None
         self.power_aura: PowerAuraWidget | None = None
         self._editor_title_label: QLabel | None = None
+        self._logs_page: QWidget | None = None
+        self.logs_text: QTextEdit | None = None
         self._logs_title_label: QLabel | None = None
         self._logs_refresh_btn: QPushButton | None = None
         self._logs_source_combo: QComboBox | None = None
@@ -6817,6 +6819,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._file_mode_stack: QStackedWidget | None = None
         self._file_home_page: QWidget | None = None
         self._files_home_scroll: QScrollArea | None = None
+        self._files_home_host: QWidget | None = None
+        self._files_home_card: QFrame | None = None
         self._file_tags_page: QWidget | None = None
         self._file_advanced_page: QWidget | None = None
         self._file_tag_title: QLabel | None = None
@@ -15911,6 +15915,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             QTimer.singleShot(delay, self._prepare_files_page_geometry)
 
     def _prepare_files_page_geometry(self) -> None:
+        if self._file_mode_stack is None and self._files_home_host is None and self._files_home_card is None:
+            return
         if self._file_mode_stack is not None and self._file_mode_stack.layout() is not None:
             self._file_mode_stack.layout().activate()
         if self._files_home_host is not None and self._files_home_host.layout() is not None:
@@ -17863,7 +17869,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         В dev-режиме бэкап не создаётся (git-репо), фаза пишется без backup_id.
         """
         from zapret_zen import __version__ as _cur_version
-        from zapret_zen.services.update_guard import write_update_state
+        from zapret_zen.services.update_guard import clear_update_state, write_update_state
 
         if not sys.platform.startswith("win"):
             self.context.updates.launch_update(prepared)
@@ -17879,13 +17885,20 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         except Exception as backup_error:
             self.context.logging.log("warning", "Update backup creation failed", error=str(backup_error))
 
+        try:
+            self.context.updates.launch_update(prepared)
+        except Exception:
+            try:
+                clear_update_state()
+            except Exception:
+                pass
+            raise
         write_update_state(
             phase="installed",
             backup_id=backup_id,
             version=str(prepared.get("version", "")),
             attempts=0,
         )
-        self.context.updates.launch_update(prepared)
 
     def _run_diagnostics_popup(self) -> None:
         def shown(payload: dict) -> None:
@@ -18394,7 +18407,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:
                 self.context.logging.log("error", "logs_read_failed", error=str(error))
                 self._page_refresh_in_progress.discard("logs")
-                self.refresh_logs({"source": self._current_log_source, "lines": [str(error)]})
+                if self.logs_text is not None:
+                    self.refresh_logs({"source": self._current_log_source, "lines": [str(error)]})
                 return
         if section == "files":
             self._files_refresh_token += 1
@@ -22613,6 +22627,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._request_page_refresh("logs")
 
     def refresh_logs(self, payload: object | None = None) -> None:
+        if self.logs_text is None:
+            return
         if payload is None:
             self._logs_force_scroll_top = True
             if self._logs_stack is not None:

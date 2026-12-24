@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from zapret_zen import __version__
 from zapret_zen.runtime_env import is_packaged_runtime
-from zapret_zen.services.update_guard import read_update_state, write_update_state
+from zapret_zen.services.update_guard import (
+    clear_update_state,
+    read_update_state,
+    write_update_state,
+)
 from zapret_zen.services.updates import UpdatesManager
 
 # Ранний apply-хук фонового авто-апдейта.
@@ -75,12 +79,25 @@ def apply_pending_staged_update(context) -> bool:
     except Exception as backup_error:
         context.logging.log("warning", "Staged update backup failed", error=str(backup_error))
 
+    try:
+        context.updates.launch_update(prepared)
+    except Exception as error:
+        context.logging.log("error", "Staged update launch failed", error=str(error))
+        try:
+            context.updates.discard_staged_update()
+        except Exception:
+            pass
+        try:
+            clear_update_state()
+        except Exception:
+            pass
+        return False
+
     write_update_state(
         phase="installed",
         backup_id=backup_id,
         version=staged_version,
         attempts=0,
     )
-    context.updates.launch_update(prepared)
     context.logging.log("info", "Staged update applying", version=staged_version, backup_id=backup_id)
     return True
