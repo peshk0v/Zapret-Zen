@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable
 
@@ -167,17 +168,25 @@ class AdvancedSettingsWindow(QDialog):
 
         self.sidebar = QListWidget(self.frame)
         self.sidebar.setObjectName("AdvancedSettingsSidebar")
-        self.sidebar.setFixedWidth(240)
+        self.sidebar.setFixedWidth(188)
         self.sidebar.setStyleSheet(
-            "QListWidget { border: none; padding: 8px; background: transparent; }"
-            "QListWidget::item { padding: 10px 12px; border-radius: 8px; }"
+            "QListWidget { border: none; padding: 6px; background: transparent; }"
+            "QListWidget::item { padding: 10px 8px; border-radius: 8px; }"
             "QListWidget::item:selected { background: rgba(115, 128, 255, 0.18); }"
         )
         body_layout.addWidget(self.sidebar)
 
-        self.stack = QStackedWidget(self.frame)
+        self.content_surface = QFrame(self.frame)
+        self.content_surface.setObjectName("AdvancedSettingsContentSurface")
+        self.content_surface.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        content_layout = QVBoxLayout(self.content_surface)
+        content_layout.setContentsMargins(12, 12, 12, 12)
+        content_layout.setSpacing(0)
+        body_layout.addWidget(self.content_surface, 1)
+
+        self.stack = QStackedWidget(self.content_surface)
         self.stack.setObjectName("AdvancedSettingsStack")
-        body_layout.addWidget(self.stack, 1)
+        content_layout.addWidget(self.stack, 1)
 
         for key, label, widget in pages:
             self._keys.append(key)
@@ -185,6 +194,7 @@ class AdvancedSettingsWindow(QDialog):
             self._pages[key] = widget
             self.sidebar.addItem(QListWidgetItem(label))
             self.stack.addWidget(widget)
+        self._fit_sidebar_width()
 
         self.save_button = QPushButton(self._t_save(), self)
         self.save_button.setObjectName("AdvancedSettingsSaveButton")
@@ -428,6 +438,27 @@ class AdvancedSettingsWindow(QDialog):
                 item = self.sidebar.item(index)
                 if item is not None:
                     item.setText(label)
+        self._fit_sidebar_width()
+
+    def _fit_sidebar_width(self) -> None:
+        """Подгоняет ширину навигации под самую длинную подпись.
+
+        sizeHintForColumn возвращает ширину пункта, а viewport списка уже
+        внутреннего отступа/рамки; без их учёта обводка активного пункта
+        выходит за пределы sidebar и обрезается.
+        """
+        try:
+            needed = int(self.sidebar.sizeHintForColumn(0))
+        except Exception:
+            return
+        try:
+            inset = max(0, self.sidebar.width() - self.sidebar.viewport().width())
+        except Exception:
+            inset = 0
+        if inset <= 0:
+            inset = self.sidebar.frameWidth() * 2
+        target = needed + inset + 4
+        self.sidebar.setFixedWidth(max(150, min(230, target)))
 
     def apply_appearance(self, *, theme: str, accent_color: str, stylesheet: str = "") -> None:
         """Apply the main application's theme, accent and language-neutral styling."""
@@ -445,10 +476,10 @@ class AdvancedSettingsWindow(QDialog):
         self._app_stylesheet = str(stylesheet or "")
         self.sidebar.setStyleSheet(
             "QListWidget#AdvancedSettingsSidebar {"
-            " border: none; padding: 8px; background: transparent; outline: none; }"
+            " border: none; padding: 6px; background: transparent; outline: none; }"
             f"QListWidget#AdvancedSettingsSidebar::item {{"
             f" background: transparent; border: 1px solid transparent; color: {text};"
-            " padding: 10px 12px; border-radius: 8px; }"
+            " padding: 10px 8px; border-radius: 8px; }"
             f"QListWidget#AdvancedSettingsSidebar::item:hover {{"
             f" background: rgba({r}, {g}, {b}, 0.10);"
             f" border: 1px solid rgba({r}, {g}, {b}, 0.35); }}"
@@ -474,6 +505,7 @@ class AdvancedSettingsWindow(QDialog):
             self._theme_border = "#2e333b"
         self._update_window_icons(light)
         self._rebuild_stylesheet()
+        self._fit_sidebar_width()
 
     @staticmethod
     def _mix_color(base: QColor, tint: QColor, amount: float) -> QColor:
@@ -484,38 +516,75 @@ class AdvancedSettingsWindow(QDialog):
             int(round(base.blue() * (1.0 - amount) + tint.blue() * amount)),
         )
 
-    def _frame_background(self) -> str:
-        if self._theme_oled:
-            return "#000000"
-        base = QColor(self._theme_background)
-        accent = QColor(*self._theme_accent)
-        if not base.isValid() or not accent.isValid():
-            return self._theme_background
-        if self._theme_light:
-            center_amount, middle_amount = 0.18, 0.07
-        elif self._theme_oled:
-            center_amount, middle_amount = 0.14, 0.05
-        else:
-            center_amount, middle_amount = 0.22, 0.09
-        center = self._mix_color(base, accent, center_amount).name()
-        middle = self._mix_color(base, accent, middle_amount).name()
-        edge = base.name()
-        return (
-            "qradialgradient(cx:0.5, cy:0.5, radius:0.78, fx:0.5, fy:0.5, "
-            f"stop:0 {center}, stop:0.55 {middle}, stop:1 {edge})"
+    def _css_declarations(self, selector: str) -> dict[str, str]:
+        """Последние объявления селектора из стиля main window (для совпадения тем)."""
+        css = self._app_stylesheet
+        if not css:
+            return {}
+        pattern = re.compile(
+            r"(?m)^\s*" + re.escape(selector) + r"\s*\{([^}]*)\}"
         )
+        declarations: dict[str, str] = {}
+        for match in pattern.finditer(css):
+            for chunk in match.group(1).split(";"):
+                if ":" not in chunk:
+                    continue
+                key, value = chunk.split(":", 1)
+                key = key.strip().lower()
+                value = value.strip()
+                if key and value:
+                    declarations[key] = value
+        return declarations
+
+    def _main_css_value(self, selector: str, prop: str, fallback: str) -> str:
+        return self._css_declarations(selector).get(prop, fallback)
+
+    def _content_surface_css(self) -> str:
+        declarations = self._css_declarations("#ContentSurface")
+        wanted = (
+            "background",
+            "border-top",
+            "border-left",
+            "border-top-left-radius",
+            "border-top-right-radius",
+            "border-bottom-left-radius",
+            "border-bottom-right-radius",
+        )
+        parts = [f"{key}: {declarations[key]}" for key in wanted if key in declarations]
+        if not parts:
+            parts = [
+                f"background: {self._theme_background}",
+                f"border-top: 1px solid {self._theme_border}",
+                f"border-left: 1px solid {self._theme_border}",
+                "border-top-left-radius: 18px",
+                "border-top-right-radius: 0px",
+                "border-bottom-left-radius: 0px",
+                "border-bottom-right-radius: 16px",
+            ]
+        return "; ".join(parts)
 
     def _rebuild_stylesheet(self) -> None:
         radius = 0 if (self.isMaximized() or self.isFullScreen()) else self._corner_radius
-        frame_background = self._frame_background()
+        frame_background = self._main_css_value(
+            "#RootFrame", "background", self._theme_background
+        )
+        title_background = self._main_css_value(
+            "#TitleBar", "background", frame_background
+        )
+        sidebar_background = self._main_css_value(
+            "#Sidebar", "background", frame_background
+        )
+        content_surface_css = self._content_surface_css()
         css = (
             f"{self._app_stylesheet}\n"
             "QDialog#AdvancedSettingsWindow { background: transparent; border: none; }"
             f" QFrame#AdvancedSettingsFrame {{ background: {frame_background};"
             f" border: 1px solid {self._theme_border}; border-radius: {radius}px; }}"
-            f" QFrame#TitleBar {{ background: transparent; border: none;"
+            f" QFrame#TitleBar {{ background: {title_background}; border: none;"
             f" border-top-left-radius: {radius}px; border-top-right-radius: {radius}px; }}"
-            " QWidget#AdvancedSettingsSidebar { background: transparent; border: none; }"
+            f" QWidget#AdvancedSettingsSidebar {{ background: {sidebar_background};"
+            " border: none; }"
+            f" QFrame#AdvancedSettingsContentSurface {{ {content_surface_css}; }}"
             " QStackedWidget#AdvancedSettingsStack { background: transparent; border: none; }"
             f" QFrame#AdvancedSettingsFrame QWidget {{ color: {self._theme_text}; }}"
         )
