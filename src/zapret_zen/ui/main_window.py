@@ -11497,6 +11497,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         ctrl["discord_rpc"] = discord_rpc_cb
         app_section.addWidget(discord_rpc_cb)
 
+        telegram_connect_btn = QPushButton(
+            self._t("Подключить Telegram", "Connect Telegram")
+        )
+        telegram_connect_btn.setObjectName("TelegramConnectButton")
+        telegram_connect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        telegram_connect_btn.setMinimumHeight(36)
+        telegram_connect_btn.clicked.connect(self._prompt_tg_proxy_connect)
+        self._attach_button_animations(telegram_connect_btn)
+        app_section.addWidget(telegram_connect_btn)
+
         # Разделитель между «Основными» и «Обновлениями» — тот же,
         # что перед менеджером профилей.
         _divider()
