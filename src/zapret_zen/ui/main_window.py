@@ -6032,6 +6032,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._components_cards_layout: QHBoxLayout | None = None
         self._components_scroll: QScrollArea | None = None
         self._components_card_by_id: dict[str, QFrame] = {}
+        self._component_group_layouts: dict[str, QVBoxLayout] = {}
+        self._component_group_pages: dict[str, object] = {}
+        self._component_group_scrolls: dict[str, object] = {}
+        self._components_settings_ctrl_dict: dict = {}
         self._components_scroll_target_component_id = ""
         self._component_loading_buttons: dict[str, QPushButton] = {}
         self._component_loading_base_text: dict[str, str] = {}
@@ -9663,6 +9667,47 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         painter.end()
         return pixmap
 
+    def _build_components_group_page(self, component_id: str) -> tuple[QWidget, QWidget]:
+        wrapper = QWidget()
+        wrapper.setProperty("class", "pageRoot")
+        root = QVBoxLayout(wrapper)
+        root.setContentsMargins(1, 0, 1, 0)
+        root.setSpacing(0)
+        page = ComponentsPage(self)
+        page.setObjectName(f"ComponentsPage_{component_id}")
+        root.addWidget(page, 1)
+        self._component_group_pages[component_id] = page
+        self._component_group_layouts[component_id] = page._cards_layout
+        self._component_group_scrolls[component_id] = page._scroll
+        if component_id == "zapret" or self._components_cards_layout is None:
+            self._components_page = page
+            self._components_scroll = page._scroll
+            self._components_cards_root = page._cards_root
+            self._components_cards_layout = page._cards_layout
+            self._components_card_by_id = page._card_by_id
+            self._components_scroll_target_component_id = page._scroll_target_component_id
+        return wrapper, page
+
+    def _component_layout_mapping(self) -> dict[str, QVBoxLayout]:
+        mapping = getattr(self, "_component_group_layouts", None)
+        if isinstance(mapping, dict) and mapping:
+            return mapping
+        fallback = getattr(self, "_components_cards_layout", None)
+        if fallback is not None:
+            return {"zapret": fallback}
+        return {}
+
+    def _component_layouts(self) -> list[QVBoxLayout]:
+        return list(self._component_layout_mapping().values())
+
+    def _add_component_card(self, card: QWidget, component_id: str) -> None:
+        mapping = self._component_layout_mapping()
+        if not mapping:
+            return
+        key = {"zapret": "zapret", "dns-manager": "dns", "tg-ws-proxy": "proxy"}.get(component_id, "zapret")
+        layout = mapping.get(key) or next(iter(mapping.values()))
+        layout.addWidget(card)
+
     def _build_components_page(self) -> QWidget:
         self._components_page = ComponentsPage(self)
         self._components_scroll = self._components_page._scroll
@@ -10577,14 +10622,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.context.logging.log("error", "settings_save_failed", error=str(error))
 
     def _components_settings_ctrl(self) -> dict | None:
+        ctrl = getattr(self, "_components_settings_ctrl_dict", None)
+        if isinstance(ctrl, dict):
+            return ctrl
         pages = getattr(self, "_advanced_pages", None)
         if not isinstance(pages, dict):
             return None
-        entry = pages.get("components")
-        if not entry:
-            return None
-        ctrl = entry[1] if isinstance(entry, (list, tuple)) and len(entry) > 1 else None
-        return ctrl if isinstance(ctrl, dict) else None
+        for key in ("zapret", "dns", "proxy", "components"):
+            entry = pages.get(key)
+            if entry and isinstance(entry, (list, tuple)) and len(entry) > 1 and isinstance(entry[1], dict):
+                return entry[1]
+        return None
 
     def _build_zapret_card_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
         settings = self.context.settings.get()
@@ -10902,7 +10950,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _advanced_settings_labels(self) -> dict[str, str]:
         return {
-            "components": self._t("Движок, DNS и прокси", "Engine, DNS & Proxy"),
+            "zapret": self._t("Zapret", "Zapret"),
+            "dns": self._t("DNS", "DNS"),
+            "proxy": self._t("Proxy", "Proxy"),
             "routing": self._t("Маршрутизация и каталог", "Routing & Catalog"),
             "mods": self._t("Моды", "Mods"),
             "system": self._t("Система", "System"),
@@ -10916,12 +10966,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         labels = self._advanced_settings_labels()
         pages: list[tuple[str, str, QWidget]] = []
         self._advanced_pages: dict[str, tuple[QWidget, dict]] = {}
-        try:
-            components_page, components_ctrl = self._build_components_settings_page()
-            pages.append(("components", labels["components"], components_page))
-            self._advanced_pages["components"] = (components_page, components_ctrl if isinstance(components_ctrl, dict) else {})
-        except Exception as error:  # noqa: BLE001
-            self.context.logging.log("error", "advanced_components_page_failed", error=str(error))
+        self._component_group_layouts = {}
+        self._component_group_pages = {}
+        self._component_group_scrolls = {}
+        self._components_settings_ctrl_dict = {}
+        for key in ("zapret", "dns", "proxy"):
+            try:
+                group_page, _group_inner = self._build_components_group_page(key)
+                pages.append((key, labels[key], group_page))
+                self._advanced_pages[key] = (group_page, self._components_settings_ctrl_dict)
+            except Exception as error:  # noqa: BLE001
+                self.context.logging.log("error", "advanced_components_page_failed", key=key, error=str(error))
         try:
             routing_page, routing_ctrl = self._build_routing_settings_page()
             pages.append(("routing", labels["routing"], routing_page))
@@ -10981,7 +11036,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         window.show()
         window.raise_()
         window.activateWindow()
-        if window.current_key == "components":
+        if window.current_key in {"zapret", "dns", "proxy"}:
             try:
                 self._refresh_components_for_settings()
             except Exception:
@@ -11278,7 +11333,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if window is None:
             return False
         try:
-            return window.isVisible() and window.current_key == "components"
+            return window.isVisible() and window.current_key in {"zapret", "dns", "proxy"}
         except Exception:
             return False
 
@@ -17078,20 +17133,29 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _ensure_components_scroll_target_visible(self) -> None:
         target_id = self._components_scroll_target_component_id
-        if not target_id or self._components_scroll is None:
+        if not target_id:
             return
         target = self._components_card_by_id.get(target_id)
+        scrolls = list((getattr(self, "_component_group_scrolls", None) or {}).values())
+        if self._components_scroll is not None and self._components_scroll not in scrolls:
+            scrolls.insert(0, self._components_scroll)
+        if not scrolls:
+            return
         if target is not None and target.isVisible():
+            for scroll in scrolls:
+                try:
+                    scroll.ensureWidgetVisible(target, 18, 18)
+                    self._components_scroll_target_component_id = ""
+                    return
+                except Exception:
+                    continue
+        for scroll in scrolls:
             try:
-                self._components_scroll.ensureWidgetVisible(target, 18, 18)
-                self._components_scroll_target_component_id = ""
-                return
+                scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
             except Exception:
                 pass
-        if self._components_scroll is not None:
-            self._components_scroll.verticalScrollBar().setValue(self._components_scroll.verticalScrollBar().maximum())
-            if target is not None:
-                self._components_scroll_target_component_id = ""
+        if target is not None:
+            self._components_scroll_target_component_id = ""
 
     def _sync_onboarding_back_button_style(self) -> None:
         button = self._onboarding_back_btn
@@ -19185,28 +19249,30 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         components = sorted(components, key=lambda item: order.get(item.id, 99))
         self.components_list.clear()
         self._components_card_by_id = {}
+        layouts = self._component_layouts()
+        if not layouts:
+            return
         if not self._startup_snapshot_ready and not components:
-            if self._components_cards_layout is None:
-                return
-            while self._components_cards_layout.count():
-                layout_item = self._components_cards_layout.takeAt(0)
-                widget = layout_item.widget()
-                if widget is not None:
-                    widget.deleteLater()
-            loading, loading_layout = self._card()
-            loading_title = QLabel(self._t("Components are loading"))
-            loading_title.setProperty("class", "title")
-            loading_text = QLabel(
-                self._t(
-                    "Подождите немного: сначала приложение получает реальный snapshot состояния компонентов.",
-                    "Please wait a moment while the app gets the real component snapshot.",
+            for target_layout in layouts:
+                while target_layout.count():
+                    layout_item = target_layout.takeAt(0)
+                    widget = layout_item.widget()
+                    if widget is not None:
+                        widget.deleteLater()
+                loading, loading_layout = self._card()
+                loading_title = QLabel(self._t("Components are loading"))
+                loading_title.setProperty("class", "title")
+                loading_text = QLabel(
+                    self._t(
+                        "Подождите немного: сначала приложение получает реальный snapshot состояния компонентов.",
+                        "Please wait a moment while the app gets the real component snapshot.",
+                    )
                 )
-            )
-            loading_text.setProperty("class", "muted")
-            loading_text.setWordWrap(True)
-            loading_layout.addWidget(loading_title)
-            loading_layout.addWidget(loading_text)
-            self._components_cards_layout.addWidget(loading)
+                loading_text.setProperty("class", "muted")
+                loading_text.setWordWrap(True)
+                loading_layout.addWidget(loading_title)
+                loading_layout.addWidget(loading_text)
+                target_layout.addWidget(loading)
             return
         for component in components:
             state = states.get(component.id)
@@ -19218,30 +19284,32 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, component.id)
             item.setSizeHint(QSize(200, 70))
             self.components_list.addItem(item)
-        if self._components_cards_layout is None:
+        if not layouts:
             return
 
-        while self._components_cards_layout.count():
-            layout_item = self._components_cards_layout.takeAt(0)
-            widget = layout_item.widget()
-            if widget is not None:
-                widget.deleteLater()
+        for target_layout in layouts:
+            while target_layout.count():
+                layout_item = target_layout.takeAt(0)
+                widget = layout_item.widget()
+                if widget is not None:
+                    widget.deleteLater()
 
         if not components:
-            empty, empty_layout = self._card()
-            empty_title = QLabel(self._t("Components are currently unavailable"))
-            empty_title.setProperty("class", "title")
-            empty_text = QLabel(
-                self._t(
-                    "Данные ещё подгружаются. Попробуйте открыть вкладку ещё раз через секунду.",
-                    "Data is still loading. Try opening this tab again in a second.",
+            for target_layout in layouts:
+                empty, empty_layout = self._card()
+                empty_title = QLabel(self._t("Components are currently unavailable"))
+                empty_title.setProperty("class", "title")
+                empty_text = QLabel(
+                    self._t(
+                        "Данные ещё подгружаются. Попробуйте открыть вкладку ещё раз через секунду.",
+                        "Data is still loading. Try opening this tab again in a second.",
+                    )
                 )
-            )
-            empty_text.setProperty("class", "muted")
-            empty_text.setWordWrap(True)
-            empty_layout.addWidget(empty_title)
-            empty_layout.addWidget(empty_text)
-            self._components_cards_layout.addWidget(empty)
+                empty_text.setProperty("class", "muted")
+                empty_text.setWordWrap(True)
+                empty_layout.addWidget(empty_title)
+                empty_layout.addWidget(empty_text)
+                target_layout.addWidget(empty)
             return
 
         descriptions = {
@@ -19259,7 +19327,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             ),
         }
         component_cards: list[QFrame] = []
-        settings_ctrl: dict = self._components_settings_ctrl() or {}
+        settings_ctrl: dict = self._components_settings_ctrl()
+        if not isinstance(settings_ctrl, dict):
+            settings_ctrl = {}
+        self._components_settings_ctrl_dict = settings_ctrl
 
         for index, component in enumerate(components):
             state = states.get(component.id)
@@ -19464,7 +19535,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._attach_button_animations(toggle_btn)
             card_layout.addWidget(toggle_btn)
             component_cards.append(card)
-            self._components_cards_layout.addWidget(card)
+            self._add_component_card(card, component.id)
         self._sync_component_card_layout(component_cards)
         if self._components_scroll_target_component_id:
             QTimer.singleShot(0, self._ensure_components_scroll_target_visible)
@@ -19799,14 +19870,30 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             webbrowser.open(url)
 
     def _sync_component_card_layout(self, cards: list[QFrame] | None = None) -> None:
-        if self._components_cards_layout is None or self._components_scroll is None:
+        layouts = self._component_layouts()
+        if not layouts:
             return
-        try:
-            self._components_cards_layout.activate()
-        except Exception:
-            pass
-        self._components_cards_root.updateGeometry()
-        if self._components_scroll.viewport() is not None:
+        for layout in layouts:
+            try:
+                layout.activate()
+            except Exception:
+                pass
+        pages = getattr(self, "_component_group_pages", None)
+        if isinstance(pages, dict) and pages:
+            for page in pages.values():
+                try:
+                    root = getattr(page, "_cards_root", None)
+                    if root is not None:
+                        root.updateGeometry()
+                    scroll = getattr(page, "_scroll", None)
+                    if scroll is not None and scroll.viewport() is not None:
+                        scroll.viewport().update()
+                except Exception:
+                    continue
+            return
+        if self._components_cards_root is not None:
+            self._components_cards_root.updateGeometry()
+        if self._components_scroll is not None and self._components_scroll.viewport() is not None:
             self._components_scroll.viewport().update()
 
     def _sync_mod_card_layout(self) -> None:
