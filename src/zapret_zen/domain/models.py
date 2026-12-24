@@ -97,6 +97,7 @@ class AppSettings:
     dismissed_component_updates: dict[str, str] = field(default_factory=dict)
     discord_rpc_enabled: bool = True
     window_geometry: str = ""
+    advanced_window_geometry: str = ""
     # Domain → strategy routes (see ``zapret_zen.domain.routing``). Kept as plain
     # mappings so the Rust settings loader and this dataclass write one file;
     # ``normalize_rules`` turns them into ``RoutingRule`` objects at the point

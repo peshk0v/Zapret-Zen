@@ -120,6 +120,7 @@ pub struct AppSettings {
     pub dismissed_component_updates: BTreeMap<String, String>,
     pub discord_rpc_enabled: bool,
     pub window_geometry: String,
+    pub advanced_window_geometry: String,
     /// Domain → strategy routes. Opaque entries: Python owns the shape
     /// (`zapret_zen.domain.routing`), the core only has to keep the key in
     /// `known_keys()` so loading and saving never drops it.
@@ -193,6 +194,7 @@ impl Default for AppSettings {
             dismissed_component_updates: BTreeMap::new(),
             discord_rpc_enabled: true,
             window_geometry: String::new(),
+            advanced_window_geometry: String::new(),
             routing_rules: Vec::new(),
             routing_revision: 0,
             routing_config: Value::Null,

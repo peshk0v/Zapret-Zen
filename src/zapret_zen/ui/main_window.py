@@ -31,6 +31,7 @@ from zapret_zen.domain.routing import (
     normalize_rules,
     reorder_items,
 )
+from zapret_zen.ui.advanced_settings import AdvancedSettingsWindow
 from zapret_zen.services.service_catalog import (
     ALWAYS_APPLY_SERVICE_IDS,
     SERVICE_CATEGORIES,
@@ -4417,6 +4418,12 @@ class _SettingsTabBar(QWidget):
             btn._light_theme = light
             btn.update()
 
+    def select(self, index: int) -> None:
+        self._on_click(int(index))
+
+    def current_index(self) -> int:
+        return self._current
+
 
 class _RoutingTable(QTableWidget):
     """Settings table that reports a manual row reorder.
@@ -4699,7 +4706,9 @@ class _RoutingSettingsMixin:
                     changes["selected_service_ids"] = normalized_services
             if changes:
                 settings.update(**changes)
-        self._refresh_dashboard_favorites()
+        refresh_favorites = getattr(self, "_refresh_dashboard_favorites", None)
+        if callable(refresh_favorites):
+            refresh_favorites()
 
     def _on_routing_api_config(self, config) -> None:
         self._apply_api_routing_config(config)
@@ -6165,6 +6174,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._load_general_options_native()
         self._build_ui()
+        self._build_advanced_settings_window()
         self._restore_window_geometry()
         self._setup_frameless_resize_handles()
         self._install_linux_titlebar_drag_filter()
@@ -8840,22 +8850,27 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._catalog_services = normalized
         base_ids = {preset.id for preset in SERVICE_PRESETS}
         presets: dict[str, ServicePreset] = {}
+        icons_dir = getattr(self, "_service_icons_dir", None)
         for service in normalized:
             sid = str(service.get("id") or "").strip()
             if not sid or sid in base_ids:
                 continue
             name = str(service.get("name") or sid).strip() or sid
             icon = str(service.get("icon") or "").strip() or "document.svg"
-            if not (self._service_icons_dir / icon).exists():
-                icon = "document.svg" if (self._service_icons_dir / "document.svg").exists() else ""
+            if icons_dir is not None and not (icons_dir / icon).exists():
+                icon = "document.svg" if (icons_dir / "document.svg").exists() else ""
             desc_ru = self._t("Маршрутизация сервиса", "Service routing")
             presets[sid] = ServicePreset(
                 sid, name, name, desc_ru, desc_ru, icon, "#7380ff",
                 desc_ru, desc_ru,
             )
         self._catalog_presets = presets
-        self._rebuild_main_service_cards()
-        self._refresh_dashboard_favorites()
+        rebuild = getattr(self, "_rebuild_main_service_cards", None)
+        if callable(rebuild):
+            rebuild()
+        refresh_favorites = getattr(self, "_refresh_dashboard_favorites", None)
+        if callable(refresh_favorites):
+            refresh_favorites()
 
     def _rebuild_main_service_cards(self) -> None:
         layout = getattr(self, "_services_cards_layout", None)
@@ -10067,6 +10082,25 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._settings_profiles_grid_layout = None
         self._settings_profiles_grid = None
 
+        _divider()
+        advanced_section = _section(self._t("Расширенные настройки", "Advanced Settings"))
+        advanced_hint = QLabel(
+            self._t(
+                "Технические настройки движка, DNS, прокси, каталога, модов, файлов и логов открываются в отдельном окне.",
+                "Technical settings for engine, DNS, proxy, catalog, mods, files, and logs open in a separate window.",
+            )
+        )
+        advanced_hint.setProperty("class", "muted")
+        advanced_hint.setWordWrap(True)
+        advanced_section.addWidget(advanced_hint)
+        advanced_btn = QPushButton(self._t("Открыть расширенные настройки", "Open Advanced Settings"))
+        advanced_btn.setObjectName("AdvancedModeButton")
+        advanced_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        advanced_btn.setMinimumHeight(36)
+        advanced_btn.clicked.connect(self._open_advanced_settings_window)
+        self._advanced_mode_btn = advanced_btn
+        advanced_section.addWidget(advanced_btn)
+
         layout.addStretch(1)
         return page, ctrl
 
@@ -10299,12 +10333,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.context.logging.log("error", "settings_save_failed", error=str(error))
 
     def _components_settings_ctrl(self) -> dict | None:
-        if not hasattr(self, "pages"):
+        pages = getattr(self, "_advanced_pages", None)
+        if not isinstance(pages, dict):
             return None
-        page = self.pages.widget(2) if self.pages.count() > 2 else None
-        if page is None:
+        entry = pages.get("components")
+        if not entry:
             return None
-        ctrl = getattr(page, "_settings_ctrl", None)
+        ctrl = entry[1] if isinstance(entry, (list, tuple)) and len(entry) > 1 else None
         return ctrl if isinstance(ctrl, dict) else None
 
     def _build_zapret_card_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
@@ -10619,18 +10654,218 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         layout.addStretch(1)
         return page, ctrl
 
+    # ── Advanced Settings window ──────────────────────────────────────────────
+
+    def _advanced_settings_labels(self) -> dict[str, str]:
+        return {
+            "components": self._t("Движок, DNS и прокси", "Engine, DNS & Proxy"),
+            "routing": self._t("Маршрутизация и каталог", "Routing & Catalog"),
+            "mods": self._t("Моды", "Mods"),
+            "system": self._t("Система", "System"),
+            "updates": self._t("Обновления и бэкапы", "Updates & Backups"),
+            "diagnostics": self._t("Диагностика", "Diagnostics"),
+            "files": self._t("Файлы и hosts", "Files & Hosts"),
+            "logs": self._t("Логи", "Logs"),
+        }
+
+    def _build_advanced_settings_window(self) -> None:
+        labels = self._advanced_settings_labels()
+        pages: list[tuple[str, str, QWidget]] = []
+        self._advanced_pages: dict[str, tuple[QWidget, dict]] = {}
+        try:
+            components_page, components_ctrl = self._build_components_settings_page()
+            pages.append(("components", labels["components"], components_page))
+            self._advanced_pages["components"] = (components_page, components_ctrl if isinstance(components_ctrl, dict) else {})
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_components_page_failed", error=str(error))
+        try:
+            routing_page, routing_ctrl = self._build_routing_settings_page()
+            pages.append(("routing", labels["routing"], routing_page))
+            self._advanced_pages["routing"] = (routing_page, routing_ctrl if isinstance(routing_ctrl, dict) else {})
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_routing_page_failed", error=str(error))
+        try:
+            pages.append(("mods", labels["mods"], self._build_advanced_mods_page()))
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_mods_page_failed", error=str(error))
+        try:
+            pages.append(("system", labels["system"], self._build_advanced_system_page()))
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_system_page_failed", error=str(error))
+        try:
+            pages.append(("updates", labels["updates"], self._build_advanced_updates_page()))
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_updates_page_failed", error=str(error))
+        try:
+            pages.append(("diagnostics", labels["diagnostics"], self._build_advanced_diagnostics_page()))
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_diagnostics_page_failed", error=str(error))
+        try:
+            files_page, files_ctrl = self._build_files_settings_page()
+            pages.append(("files", labels["files"], files_page))
+            self._advanced_pages["files"] = (files_page, files_ctrl if isinstance(files_ctrl, dict) else {})
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_files_page_failed", error=str(error))
+        try:
+            logs_page, logs_ctrl = self._build_logs_settings_page()
+            pages.append(("logs", labels["logs"], logs_page))
+            self._advanced_pages["logs"] = (logs_page, logs_ctrl if isinstance(logs_ctrl, dict) else {})
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_logs_page_failed", error=str(error))
+        title = self._t("Расширенные настройки — Zapret Zen", "Advanced Settings — Zapret Zen")
+        self._advanced_settings_window = AdvancedSettingsWindow(
+            self,
+            title,
+            pages,
+            on_close=self._save_advanced_window_geometry,
+        )
+        self._advanced_settings_window.hide()
+
+    def _open_advanced_settings_window(self) -> None:
+        window = getattr(self, "_advanced_settings_window", None)
+        if window is None:
+            self._build_advanced_settings_window()
+            window = getattr(self, "_advanced_settings_window", None)
+        if window is None:
+            return
+        try:
+            raw = str(self.context.settings.get().advanced_window_geometry or "")
+            if raw:
+                window.restoreGeometry(QByteArray.fromBase64(raw.encode("ascii")))
+        except Exception:
+            pass
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        if window.current_key == "components":
+            try:
+                self._refresh_components_for_settings()
+            except Exception:
+                pass
+
+    def _save_advanced_window_geometry(self) -> None:
+        window = getattr(self, "_advanced_settings_window", None)
+        if window is None:
+            return
+        try:
+            data = bytes(window.saveGeometry().toBase64()).decode("ascii")
+            if data and data != str(self.context.settings.get().advanced_window_geometry or ""):
+                self.context.settings.update(advanced_window_geometry=data)
+        except Exception:
+            pass
+
+    def _advanced_page_shell(self, title_text: str) -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(24, 24, 24, 24)
+        root.setSpacing(12)
+        title = QLabel(title_text)
+        title.setProperty("class", "title")
+        root.addWidget(title)
+        return page, root
+
+    def _advanced_tool_button(self, layout: QVBoxLayout, text: str, slot) -> QPushButton:
+        btn = QPushButton(text)
+        btn.setMinimumHeight(34)
+        btn.clicked.connect(slot)
+        layout.addWidget(btn)
+        return btn
+
+    def _build_advanced_mods_page(self) -> QWidget:
+        page, layout = self._advanced_page_shell(self._t("Моды сообщества", "Community Mods"))
+        hint = QLabel(
+            self._t(
+                "Установка и маршрутизация модов находятся в разделе Services → Community Mods. Здесь — источник каталога.",
+                "Installing and routing mods live in Services → Community Mods. This page configures the catalog source.",
+            )
+        )
+        hint.setProperty("class", "muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addWidget(QLabel(self._t("Источник каталога модов (URL):", "Mods catalog source URL:")))
+        url_edit = QLineEdit()
+        url_edit.setText(str(getattr(self.context.settings.get(), "mods_index_url", "") or ""))
+        self._advanced_mods_url_edit = url_edit
+        layout.addWidget(url_edit)
+        status = QLabel("")
+        status.setProperty("class", "muted")
+        save_btn = QPushButton(self._t("Сохранить", "Save"))
+        save_btn.setProperty("class", "primary")
+
+        def _save() -> None:
+            self.context.settings.update(mods_index_url=url_edit.text().strip())
+            status.setText(self._t("Сохранено", "Saved"))
+            self._mark_dirty("mods")
+
+        save_btn.clicked.connect(_save)
+        layout.addWidget(save_btn)
+        open_btn = QPushButton(self._t("Открыть моды в Сервисах", "Open mods in Services"))
+
+        def _open() -> None:
+            window = getattr(self, "_advanced_settings_window", None)
+            if window is not None:
+                self._save_advanced_window_geometry()
+                window.hide()
+            self._switch_page(1)
+            mode_bar = getattr(self, "_services_mode_bar", None)
+            if mode_bar is not None:
+                try:
+                    mode_bar.select(1)
+                except Exception:
+                    pass
+
+        open_btn.clicked.connect(_open)
+        layout.addWidget(open_btn)
+        layout.addWidget(status)
+        layout.addStretch(1)
+        return page
+
+    def _build_advanced_diagnostics_page(self) -> QWidget:
+        page, layout = self._advanced_page_shell(self._t("Диагностика", "Diagnostics"))
+        self._advanced_tool_button(layout, self._t("Find best configuration"), self._run_general_tests_popup)
+        self._advanced_tool_button(layout, self._t("Умный автоподбор", "Smart auto-select"), self._run_smart_autoselect_popup)
+        self._advanced_tool_button(layout, self._t("Find best settings"), self._run_settings_diagnostics_popup)
+        self._advanced_tool_button(layout, self._t("Run diagnostics"), self._run_diagnostics_popup)
+        layout.addStretch(1)
+        return page
+
+    def _build_advanced_updates_page(self) -> QWidget:
+        page, layout = self._advanced_page_shell(self._t("Обновления и бэкапы", "Updates & Backups"))
+        self._advanced_tool_button(layout, self._t("Check updates"), self._check_updates_popup)
+        self._advanced_tool_button(layout, self._t("Install from file"), self._update_from_file)
+        self._advanced_tool_button(layout, self._t("Откат к бэкапу", "Rollback to backup"), self._show_rollback_backup_dialog)
+        self._advanced_tool_button(layout, self._t("Менеджер обновлений", "Update Manager"), self._show_update_manager)
+        layout.addStretch(1)
+        return page
+
+    def _build_advanced_system_page(self) -> QWidget:
+        page, layout = self._advanced_page_shell(self._t("Система", "System"))
+        self._advanced_tool_button(layout, self._t("Rebuild merged"), self._rebuild_runtime)
+        self._advanced_tool_button(layout, self._t("Refresh all"), self.refresh_all)
+        self._advanced_tool_button(layout, self._t("Вернуть стандартный размер окна", "Reset window size"), self._reset_window_size)
+        restart_btn = QPushButton(self._t("Configure again"))
+        restart_btn.setObjectName("RestartOnboardingButton")
+        restart_btn.setMinimumHeight(38)
+        restart_btn.clicked.connect(self._restart_onboarding_from_settings)
+        layout.addWidget(restart_btn)
+        self._advanced_tool_button(layout, self._t("Exit"), self._exit_application)
+        credits = QLabel(
+            self._t(
+                "Данное приложения является fork версией Zapret-Hub от goshkow.",
+                "This application is a fork version of Zapret-Hub by goshkow.",
+            )
+        )
+        credits.setProperty("class", "muted")
+        credits.setWordWrap(True)
+        layout.addWidget(credits)
+        layout.addStretch(1)
+        return page
+
     # ── Main settings page builder ─────────────────────────────────────────────
 
 
     def _settings_tab_labels(self) -> list[str]:
-        return [
-            self._t("Приложение", "Application"),
-            self._t("Компоненты", "Components"),
-            self._t("Маршрутизация", "Routing"),
-            self._t("Инструменты", "Tools"),
-            self._t("Файлы", "Files"),
-            self._t("Логи", "Logs"),
-        ]
+        return [self._t("Приложение", "Application")]
 
     def _build_settings_page(self) -> QWidget:
         page = QWidget()
@@ -10655,23 +10890,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._settings_stack.setFrameShape(QFrame.Shape.NoFrame)
         root.addWidget(self._settings_stack, 1)
 
-        builders = [
-            self._build_app_settings_page,
-            self._build_components_settings_page,
-            self._build_routing_settings_page,
-            self._build_tools_settings_page,
-            self._build_files_settings_page,
-            self._build_logs_settings_page,
-        ]
+        builders = [self._build_app_settings_page]
         for builder in builders:
             sub_page, sub_ctrl = builder()
             all_ctrl.update(sub_ctrl)
             self._settings_stack.addWidget(sub_page)
 
         page._settings_ctrl = all_ctrl
-        self._components_settings_index = builders.index(self._build_components_settings_page)
-        self._routing_settings_index = builders.index(self._build_routing_settings_page)
-        self._files_settings_index = builders.index(self._build_files_settings_page)
+        self._components_settings_index = -1
+        self._routing_settings_index = -1
+        self._files_settings_index = -1
 
         def _on_settings_tab_changed(index: int) -> None:
             self._flush_routing_save()
@@ -10802,10 +11030,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return self._build_components_page(), {}
 
     def _showing_components_settings_tab(self) -> bool:
-        stack = getattr(self, "_settings_stack", None)
-        if stack is None:
+        window = getattr(self, "_advanced_settings_window", None)
+        if window is None:
             return False
-        return stack.currentIndex() == int(getattr(self, "_components_settings_index", -1))
+        try:
+            return window.isVisible() and window.current_key == "components"
+        except Exception:
+            return False
 
     def _refresh_components_for_settings(self) -> None:
         try:
