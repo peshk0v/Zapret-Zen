@@ -178,9 +178,12 @@ fn group_for(service_id: &str) -> &'static str {
         "epic-games" | "battle-net" | "league-of-legends" | "riot-games" | "roblox" | "dnd" => {
             "gaming"
         }
-        "discord" | "youtube" | "telegram-desktop" | "tiktok" | "instagram" | "spotify"
-        | "reddit" | "x-twitter" | "netflix" | "facebook" | "wplace" | "facetime" => "socials",
-        "github" | "figma" | "ai" => "workplace",
+        "discord" | "telegram-desktop" | "tiktok" | "instagram" | "reddit" | "x-twitter"
+        | "facebook" | "wplace" | "facetime" => "socials",
+        "youtube" | "spotify" | "netflix" => "media",
+        "github" => "dev",
+        "figma" => "workplace",
+        "ai" => "ai",
         "cloudflare" | "clouds" => "platform",
         _ => "general",
     }
@@ -224,18 +227,38 @@ fn default_groups() -> Vec<ServiceGroup> {
         },
         ServiceGroup {
             id: "socials".into(),
-            name: "Socials".into(),
+            name: "Social & Messaging".into(),
             order: 20,
+        },
+        ServiceGroup {
+            id: "media".into(),
+            name: "Media & Streaming".into(),
+            order: 30,
+        },
+        ServiceGroup {
+            id: "ai".into(),
+            name: "AI".into(),
+            order: 40,
+        },
+        ServiceGroup {
+            id: "dev".into(),
+            name: "Development".into(),
+            order: 50,
         },
         ServiceGroup {
             id: "workplace".into(),
             name: "Workplace".into(),
-            order: 30,
+            order: 60,
+        },
+        ServiceGroup {
+            id: "files".into(),
+            name: "Files & Torrents".into(),
+            order: 70,
         },
         ServiceGroup {
             id: "platform".into(),
-            name: "Platform".into(),
-            order: 40,
+            name: "Platforms".into(),
+            order: 80,
         },
         ServiceGroup {
             id: "general".into(),
@@ -697,7 +720,10 @@ impl ServiceCatalog {
         }
         let mut known_groups: std::collections::HashSet<String> =
             self.groups.iter().map(|group| group.id.clone()).collect();
-        for group in ["gaming", "socials", "workplace", "platform", "general"] {
+        for group in [
+            "gaming", "socials", "media", "ai", "dev", "workplace", "files", "platform",
+            "general",
+        ] {
             known_groups.insert(group.to_string());
         }
         let mut ids = std::collections::HashSet::new();
@@ -1111,7 +1137,7 @@ mod tests {
         assert_eq!(supplement.source.license, "MIT");
 
         let twitch = catalog.find_service("twitch").expect("imported twitch");
-        assert_eq!(twitch.group, "socials");
+        assert_eq!(twitch.group, "media");
         assert!(!twitch.parts.is_empty());
         let provenance = twitch.parts[0].provenance.as_ref().expect("provenance");
         assert!(provenance.source_file.starts_with("config/lists/"));

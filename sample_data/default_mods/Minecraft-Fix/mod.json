@@ -1,0 +1,21 @@
+{
+  "schema": "zapret-zen-mod-v2",
+  "core": "zapret2",
+  "min_app_version": "2.0.0",
+  "id": "minecraft-fix_hub-20260818124553",
+  "name": "Minecraft Fix",
+  "description": "Обход блокировок Minecraft-сервисов и серверов",
+  "author": "peshk0v",
+  "version": "2.1.0",
+  "category": "gaming",
+  "source_url": "https://github.com/peshk0v/Zapret-Mods",
+  "source_type": "zapret_bundle",
+  "emoji": "🌍",
+  "isolated_profile": true,
+  "settings": {
+    "ipset_mode": "any",
+    "game_mode": "tcpudp",
+    "youtube_ws_mode": "ws-disorder"
+  },
+  "welcome": "# Minecraft Fix\n\nДля работы мода создан изолированный профиль **Minecraft Fix**.\n\nПри первом входе в профиль автоматически будет запущена проверка стратегий.\nВыберите профиль в списке профилей на главной странице."
+}

@@ -17,18 +17,38 @@
     },
     {
       "id": "socials",
-      "name": "Socials",
+      "name": "Social & Messaging",
       "order": 20
+    },
+    {
+      "id": "media",
+      "name": "Media & Streaming",
+      "order": 30
+    },
+    {
+      "id": "ai",
+      "name": "AI",
+      "order": 40
+    },
+    {
+      "id": "dev",
+      "name": "Development",
+      "order": 50
     },
     {
       "id": "workplace",
       "name": "Workplace",
-      "order": 30
+      "order": 60
+    },
+    {
+      "id": "files",
+      "name": "Files & Torrents",
+      "order": 70
     },
     {
       "id": "platform",
-      "name": "Platform",
-      "order": 40
+      "name": "Platforms",
+      "order": 80
     },
     {
       "id": "general",
@@ -40,7 +60,7 @@
     {
       "id": "aion-2",
       "name": "Aion 2 и NCSoft Purple",
-      "group": "general",
+      "group": "gaming",
       "icon": "aion-2.svg",
       "always_apply": false,
       "parts": [
@@ -344,7 +364,7 @@
     {
       "id": "archive-org",
       "name": "Интернет-архив",
-      "group": "workplace",
+      "group": "files",
       "icon": "archive-org.svg",
       "always_apply": false,
       "parts": [
@@ -386,7 +406,7 @@
     {
       "id": "arknights",
       "name": "Arknights и Yostar",
-      "group": "general",
+      "group": "gaming",
       "icon": "arknights.svg",
       "always_apply": false,
       "parts": [
@@ -737,7 +757,7 @@
     {
       "id": "chatgpt",
       "name": "ChatGPT",
-      "group": "workplace",
+      "group": "ai",
       "icon": "chatgpt.svg",
       "always_apply": false,
       "parts": [
@@ -787,7 +807,7 @@
     {
       "id": "claude",
       "name": "Claude",
-      "group": "workplace",
+      "group": "ai",
       "icon": "claude.svg",
       "always_apply": false,
       "parts": [
@@ -944,7 +964,7 @@
     {
       "id": "crunchyroll",
       "name": "Crunchyroll",
-      "group": "socials",
+      "group": "media",
       "icon": "crunchyroll.svg",
       "always_apply": false,
       "parts": [
@@ -987,7 +1007,7 @@
     {
       "id": "dead-by-daylight",
       "name": "Dead by Daylight",
-      "group": "general",
+      "group": "gaming",
       "icon": "dead-by-daylight.svg",
       "always_apply": false,
       "parts": [
@@ -1030,7 +1050,7 @@
     {
       "id": "deepseek",
       "name": "DeepSeek",
-      "group": "workplace",
+      "group": "ai",
       "icon": "deepseek.svg",
       "always_apply": false,
       "parts": [
@@ -1379,7 +1399,7 @@
     {
       "id": "docker",
       "name": "Docker Hub",
-      "group": "workplace",
+      "group": "dev",
       "icon": "docker.svg",
       "always_apply": false,
       "parts": [
@@ -1424,7 +1444,7 @@
     {
       "id": "donationalerts",
       "name": "DonationAlerts",
-      "group": "socials",
+      "group": "media",
       "icon": "donationalerts.svg",
       "always_apply": false,
       "parts": [
@@ -1468,7 +1488,7 @@
     {
       "id": "dropbox",
       "name": "Dropbox",
-      "group": "workplace",
+      "group": "files",
       "icon": "dropbox.svg",
       "always_apply": false,
       "parts": [
@@ -1512,7 +1532,7 @@
     {
       "id": "ea-origin",
       "name": "EA и Origin",
-      "group": "general",
+      "group": "gaming",
       "icon": "ea-origin.svg",
       "always_apply": false,
       "parts": [
@@ -1561,7 +1581,7 @@
     {
       "id": "easy-anti-cheat",
       "name": "Easy Anti-Cheat",
-      "group": "general",
+      "group": "gaming",
       "icon": "easy-anti-cheat.svg",
       "always_apply": false,
       "parts": [
@@ -1782,7 +1802,7 @@
     {
       "id": "gemini",
       "name": "Gemini и Antigravity",
-      "group": "workplace",
+      "group": "ai",
       "icon": "gemini.svg",
       "always_apply": false,
       "parts": [
@@ -1880,7 +1900,7 @@
     {
       "id": "github",
       "name": "GitHub",
-      "group": "workplace",
+      "group": "dev",
       "icon": "github.svg",
       "always_apply": false,
       "parts": [
@@ -1929,7 +1949,7 @@
     {
       "id": "gog",
       "name": "GOG",
-      "group": "general",
+      "group": "gaming",
       "icon": "gog.svg",
       "always_apply": false,
       "parts": [
@@ -2020,7 +2040,7 @@
     {
       "id": "goose-goose-duck",
       "name": "Goose Goose Duck",
-      "group": "general",
+      "group": "gaming",
       "icon": "goose-goose-duck.svg",
       "always_apply": false,
       "parts": [
@@ -2062,7 +2082,7 @@
     {
       "id": "grok",
       "name": "Grok",
-      "group": "workplace",
+      "group": "ai",
       "icon": "grok.svg",
       "always_apply": false,
       "parts": [
@@ -2105,7 +2125,7 @@
     {
       "id": "hoyoverse",
       "name": "HoYoverse: Genshin и Honkai",
-      "group": "general",
+      "group": "gaming",
       "icon": "hoyoverse.svg",
       "always_apply": false,
       "parts": [
@@ -2148,7 +2168,7 @@
     {
       "id": "huggingface",
       "name": "Hugging Face",
-      "group": "workplace",
+      "group": "ai",
       "icon": "huggingface.svg",
       "always_apply": false,
       "parts": [
@@ -2278,7 +2298,7 @@
     {
       "id": "jetbrains",
       "name": "JetBrains",
-      "group": "workplace",
+      "group": "dev",
       "icon": "jetbrains.svg",
       "always_apply": false,
       "parts": [
@@ -2323,7 +2343,7 @@
     {
       "id": "kick",
       "name": "Kick",
-      "group": "socials",
+      "group": "media",
       "icon": "kick.svg",
       "always_apply": false,
       "parts": [
@@ -2391,7 +2411,7 @@
     {
       "id": "linkedin",
       "name": "LinkedIn",
-      "group": "general",
+      "group": "socials",
       "icon": "linkedin.svg",
       "always_apply": false,
       "parts": [
@@ -2518,7 +2538,7 @@
     {
       "id": "minecraft",
       "name": "Minecraft",
-      "group": "general",
+      "group": "gaming",
       "icon": "minecraft.svg",
       "always_apply": false,
       "parts": [
@@ -2606,7 +2626,7 @@
     {
       "id": "mistral",
       "name": "Mistral",
-      "group": "workplace",
+      "group": "ai",
       "icon": "mistral.svg",
       "always_apply": false,
       "parts": [
@@ -2648,7 +2668,7 @@
     {
       "id": "mtg-arena",
       "name": "MTG Arena",
-      "group": "general",
+      "group": "gaming",
       "icon": "mtg-arena.svg",
       "always_apply": false,
       "parts": [
@@ -2691,7 +2711,7 @@
     {
       "id": "netflix",
       "name": "Netflix",
-      "group": "socials",
+      "group": "media",
       "icon": "netflix.svg",
       "always_apply": false,
       "parts": [
@@ -2737,7 +2757,7 @@
     {
       "id": "nexon",
       "name": "Nexon и Blue Archive",
-      "group": "general",
+      "group": "gaming",
       "icon": "nexon.svg",
       "always_apply": false,
       "parts": [
@@ -2780,7 +2800,7 @@
     {
       "id": "nintendo",
       "name": "Nintendo",
-      "group": "general",
+      "group": "gaming",
       "icon": "nintendo.svg",
       "always_apply": false,
       "parts": [
@@ -2867,7 +2887,7 @@
     {
       "id": "npm",
       "name": "npm",
-      "group": "workplace",
+      "group": "dev",
       "icon": "npm.svg",
       "always_apply": false,
       "parts": [
@@ -2952,7 +2972,7 @@
     {
       "id": "perplexity",
       "name": "Perplexity",
-      "group": "workplace",
+      "group": "ai",
       "icon": "perplexity.svg",
       "always_apply": false,
       "parts": [
@@ -3147,7 +3167,7 @@
     {
       "id": "playstation-network",
       "name": "PlayStation Network",
-      "group": "general",
+      "group": "gaming",
       "icon": "playstation-network.svg",
       "always_apply": false,
       "parts": [
@@ -3191,7 +3211,7 @@
     {
       "id": "proton",
       "name": "Proton: почта и диск",
-      "group": "workplace",
+      "group": "files",
       "icon": "proton.svg",
       "always_apply": false,
       "parts": [
@@ -3236,7 +3256,7 @@
     {
       "id": "pypi",
       "name": "PyPI и python.org",
-      "group": "workplace",
+      "group": "dev",
       "icon": "pypi.svg",
       "always_apply": false,
       "parts": [
@@ -3581,7 +3601,7 @@
     {
       "id": "rutor",
       "name": "Rutor",
-      "group": "general",
+      "group": "files",
       "icon": "rutor.svg",
       "always_apply": false,
       "parts": [
@@ -3623,7 +3643,7 @@
     {
       "id": "rutracker",
       "name": "RuTracker",
-      "group": "general",
+      "group": "files",
       "icon": "rutracker.svg",
       "always_apply": false,
       "parts": [
@@ -3665,7 +3685,7 @@
     {
       "id": "seriesgraph",
       "name": "SeriesGraph",
-      "group": "socials",
+      "group": "media",
       "icon": "seriesgraph.svg",
       "always_apply": false,
       "parts": [
@@ -3796,7 +3816,7 @@
     {
       "id": "soundcloud",
       "name": "SoundCloud",
-      "group": "socials",
+      "group": "media",
       "icon": "soundcloud.svg",
       "always_apply": false,
       "parts": [
@@ -3887,7 +3907,7 @@
     {
       "id": "spotify",
       "name": "Spotify",
-      "group": "general",
+      "group": "media",
       "icon": "spotify.svg",
       "always_apply": false,
       "parts": [
@@ -3961,7 +3981,7 @@
     {
       "id": "stackoverflow",
       "name": "Stack Overflow",
-      "group": "workplace",
+      "group": "dev",
       "icon": "stackoverflow.svg",
       "always_apply": false,
       "parts": [
@@ -4243,7 +4263,7 @@
     {
       "id": "tmdb",
       "name": "TMDB: постеры и описания",
-      "group": "socials",
+      "group": "media",
       "icon": "tmdb.svg",
       "always_apply": false,
       "parts": [
@@ -4288,7 +4308,7 @@
     {
       "id": "twitch",
       "name": "Twitch",
-      "group": "socials",
+      "group": "media",
       "icon": "twitch.svg",
       "always_apply": false,
       "parts": [
@@ -4522,7 +4542,7 @@
     {
       "id": "vimeo",
       "name": "Vimeo",
-      "group": "socials",
+      "group": "media",
       "icon": "vimeo.svg",
       "always_apply": false,
       "parts": [
@@ -4565,7 +4585,7 @@
     {
       "id": "virustotal",
       "name": "VirusTotal",
-      "group": "workplace",
+      "group": "platform",
       "icon": "virustotal.svg",
       "always_apply": false,
       "parts": [
@@ -4906,7 +4926,7 @@
     {
       "id": "xbox-live",
       "name": "Xbox Live",
-      "group": "general",
+      "group": "gaming",
       "icon": "xbox-live.svg",
       "always_apply": false,
       "parts": [
@@ -4952,7 +4972,7 @@
     {
       "id": "youtube",
       "name": "YouTube",
-      "group": "socials",
+      "group": "media",
       "icon": "youtube.svg",
       "always_apply": false,
       "parts": [

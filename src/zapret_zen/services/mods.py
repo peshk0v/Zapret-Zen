@@ -4,6 +4,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
+import hashlib
 import json
 import re
 import random
@@ -187,6 +188,9 @@ class ModsManager:
             self.storage.write_json(self._installed_path, [])
         self._cleanup_orphaned_installed()
         self._cleanup_installed_duplicate_generals()
+        # Все моды из каталога поставляются внутри приложения (sample_data/default_mods),
+        # поэтому первый запуск/обновление поставки раскладывает их в mods/ без сети.
+        self._seed_bundled_mods()
         # Подхватываем моды, уже лежащие в mods/ (например, после обновления или
         # ручного копирования), чтобы новая установка ничего не теряла. Раньше это
         # происходило при первом list_installed(), а тот теперь читает список без
@@ -478,6 +482,87 @@ class ModsManager:
         self._auto_register_mods()
         return self._read_installed()
 
+    def _bundled_mods_root(self) -> Path | None:
+        candidates = (
+            self.storage.paths.data_dir.parent / "sample_data" / "default_mods",
+            self.storage.paths.install_root / "sample_data" / "default_mods",
+        )
+        for candidate in candidates:
+            if candidate.is_dir():
+                return candidate
+        return None
+
+    def _bundled_mods_signature(self, root: Path) -> str:
+        digest = hashlib.sha256()
+        for folder in sorted(path for path in root.iterdir() if path.is_dir()):
+            if not (folder / self.METADATA_FILENAME).is_file():
+                continue
+            for path in sorted(entry for entry in folder.rglob("*") if entry.is_file()):
+                digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(path.read_bytes())
+                digest.update(b"\0")
+        return digest.hexdigest()
+
+    def _seed_bundled_mods(self) -> None:
+        """Install all mods shipped inside the app into the writable mods dir.
+
+        The bundled tree is the source of truth (the online catalog is not
+        refreshed); a marker keyed by the bundle contents avoids resurrecting
+        a mod the user removed during the same app version.
+        """
+        root = self._bundled_mods_root()
+        if root is None:
+            return
+        marker_path = self.storage.paths.data_dir / "bundled_mods_seeded.json"
+        try:
+            signature = self._bundled_mods_signature(root)
+            marker = self.storage.read_json(marker_path, default={}) or {}
+        except Exception:
+            return
+        if isinstance(marker, dict) and marker.get("signature") == signature:
+            return
+        mods_dir = self.storage.paths.mods_dir
+        try:
+            mods_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        seeded: list[str] = []
+        for folder in sorted(path for path in root.iterdir() if path.is_dir()):
+            meta_path = folder / self.METADATA_FILENAME
+            if not meta_path.is_file():
+                continue
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+            except Exception:
+                continue
+            if not isinstance(meta, dict):
+                continue
+            mod_id = str(meta.get("id") or folder.name).strip() or folder.name
+            if _is_excluded_mod(folder.name, mod_id, str(meta.get("name", "") or "")):
+                continue
+            core = str(meta.get("core", "zapret2") or "zapret2").strip().lower()
+            if core not in self.SUPPORTED_MOD_CORES:
+                continue
+            target = mods_dir / mod_id
+            try:
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.copytree(folder, target)
+            except Exception as error:
+                self.logging.log("warning", "Bundled mod seed failed", mod_id=mod_id, error=str(error))
+                continue
+            seeded.append(mod_id)
+        try:
+            self.storage.write_json(
+                marker_path,
+                {"signature": signature, "mods": sorted(seeded)},
+            )
+        except Exception:
+            pass
+        if seeded:
+            self.logging.log("info", "Bundled mods seeded", mods=sorted(seeded))
+
     def _auto_register_mods(self) -> None:
         mods_dir = self.storage.paths.mods_dir
         if not mods_dir.exists():
@@ -490,17 +575,19 @@ class ModsManager:
         for mod_dir in sorted(mods_dir.iterdir()):
             if not mod_dir.is_dir():
                 continue
-            mod_id = mod_dir.name
-            if mod_id in registered_ids:
-                continue
             meta_path = mod_dir / self.METADATA_FILENAME
             if not meta_path.is_file():
                 continue
             try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
             except Exception:
                 continue
             if not isinstance(meta, dict):
+                continue
+            mod_id = str(meta.get("id") or mod_dir.name).strip() or mod_dir.name
+            if mod_id in registered_ids:
+                continue
+            if _is_excluded_mod(mod_dir.name, mod_id, str(meta.get("name", "") or "")):
                 continue
             if str(meta.get("core", "zapret2") or "").strip().lower() not in self.SUPPORTED_MOD_CORES:
                 self.logging.log(
@@ -516,6 +603,7 @@ class ModsManager:
             lists_exist = (mod_dir / "lists").is_dir() and any((mod_dir / "lists").iterdir())
             if not general_scripts and not lists_exist:
                 continue
+            emoji = str(meta.get("emoji", "") or "").strip()
             entry = InstalledMod(
                 id=mod_id,
                 version=str(meta.get("version", datetime.utcnow().strftime("%Y.%m.%d"))),
@@ -527,7 +615,7 @@ class ModsManager:
                 enabled=False,
                 source_type="zapret_bundle",
                 general_scripts=general_scripts,
-                emoji=random.choice(self._EMOJI_CHOICES),
+                emoji=emoji or random.choice(self._EMOJI_CHOICES),
             )
             installed.append(asdict(entry))
             changed = True

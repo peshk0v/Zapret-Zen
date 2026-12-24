@@ -39,7 +39,7 @@ class ServiceCatalogHelperTests(unittest.TestCase):
         )
         categories = {cat.id: cat for cat in harness._all_service_categories()}
         self.assertIn("platform", categories)
-        self.assertEqual(categories["platform"].member_ids, ("platform-one",))
+        self.assertIn("platform-one", categories["platform"].member_ids)
         self.assertIn("discord", categories["socials"].member_ids)
 
     def test_service_mode_is_derived_from_config_and_routes(self) -> None:

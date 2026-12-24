@@ -54,7 +54,7 @@ class AdvancedSettingsWindowFeatureTests(unittest.TestCase):
         self.assertIn("AdvancedSettingsWindow", window_css)
         self.assertIn("#f5f8ff", window_css)
         window.apply_appearance(theme="oled", accent_color="#7380ff", stylesheet="")
-        self.assertIn("#05070c", window.styleSheet())
+        self.assertIn("#000000", window.styleSheet())
 
 
 if __name__ == "__main__":

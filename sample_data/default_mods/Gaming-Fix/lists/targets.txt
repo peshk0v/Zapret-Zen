@@ -1,0 +1,5 @@
+ea.com
+origin.com
+accounts.ea.com
+signin.ea.com
+help.ea.com

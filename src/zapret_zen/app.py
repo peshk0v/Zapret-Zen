@@ -14,7 +14,7 @@ from pathlib import Path
 if sys.platform.startswith("win"):
     import winreg
 
-from PySide6.QtCore import QObject, QTimer, Qt, Slot
+from PySide6.QtCore import QLoggingCategory, QObject, QTimer, Qt, Slot
 from PySide6.QtGui import QCloseEvent, QIcon, QImage, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -386,8 +386,22 @@ def _run_uninstall(install_dir_arg: str, silent: bool = False) -> int:
     return 0
 
 
+def _configure_qt_logging() -> None:
+    """Silence Qt platform diagnostics that come from the host environment.
+
+    The xdg-desktop-portal registration warning originates in the Qt portal
+    bridge when the desktop session already owns the connection/app ID; the app
+    cannot fix or recover it, so keep the console clean.
+    """
+    try:
+        QLoggingCategory.setFilterRules("qt.qpa.services.warning=false")
+    except Exception:
+        pass
+
+
 def run(argv: list[str] | None = None) -> int:
     multiprocessing.freeze_support()
+    _configure_qt_logging()
     _startup_trace("run: freeze_support passed")
     _install_exception_hooks()
     try:

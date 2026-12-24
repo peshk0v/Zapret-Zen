@@ -534,8 +534,9 @@ def _build_base_css() -> tuple[str, str]:
         color: #ffffff;
         border-color: __ACCENT__ !important;
     }
-    QLineEdit, QComboBox, QTextEdit, QTableWidget {
+    QLineEdit, QComboBox, QSpinBox, QTextEdit, QTableWidget {
         background: #111a2b;
+        color: #e6eefc;
         border: 1px solid #2f4468;
         border-radius: 10px;
         padding: 6px;
@@ -1151,8 +1152,9 @@ def _build_base_css() -> tuple[str, str]:
     QToolButton[class="power"][state="off"]:hover {
         background: #edf3fb;
     }
-    QLineEdit, QComboBox, QTextEdit, QTableWidget {
+    QLineEdit, QComboBox, QSpinBox, QTextEdit, QTableWidget {
         background: #ffffff;
+        color: #142033;
         border: 1px solid #cedbea;
         border-radius: 10px;
         padding: 6px;

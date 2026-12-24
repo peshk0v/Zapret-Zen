@@ -146,38 +146,62 @@ NAME_TO_ID = {
     "Nexon и Blue Archive": "nexon",
 }
 
-GAMING_NAMES = {
-    "Steam", "Valheim", "Riot и Valorant", "Photon: R.E.P.O. и другие",
-    "ARC Raiders", "Albion Online", "Epic Games и Fortnite", "Ubisoft",
-    "Wardogs", "itch.io", "Battle.net и Blizzard", "Roblox", "Rockstar", "Xbox",
+SERVICE_GROUP_BY_ID = {
+    "gaming": {
+        "aion-2", "albion-online", "arc-raiders", "arknights", "battle-net",
+        "dead-by-daylight", "dnd", "ea-origin", "easy-anti-cheat", "epic-games",
+        "gog", "goose-goose-duck", "hoyoverse", "itch-io", "league-of-legends",
+        "minecraft", "mtg-arena", "nexon", "nintendo", "photon",
+        "playstation-network", "riot-games", "roblox", "rockstar", "steam",
+        "ubisoft", "valheim", "wardogs", "xbox-live",
+    },
+    "socials": {
+        "discord", "telegram-desktop", "signal", "viber", "whatsapp",
+        "facetime", "facebook", "instagram", "tiktok", "x-twitter",
+        "reddit", "bluesky", "pinterest", "linkedin", "wplace",
+    },
+    "media": {
+        "youtube", "twitch", "kick", "netflix", "crunchyroll",
+        "vimeo", "spotify", "soundcloud", "tmdb", "seriesgraph",
+        "donationalerts",
+    },
+    "ai": {
+        "ai", "chatgpt", "claude", "deepseek", "gemini",
+        "grok", "huggingface", "mistral", "perplexity",
+    },
+    "dev": {
+        "github", "jetbrains", "stackoverflow", "npm", "pypi",
+        "docker",
+    },
+    "workplace": {
+        "figma", "notion", "obsidian", "miro", "atlassian",
+        "slack", "zoom", "medium", "wikipedia", "fandom",
+    },
+    "files": {
+        "dropbox", "proton", "archive-org", "rutor", "rutracker",
+    },
+    "platform": {
+        "amazon", "apple", "google", "microsoft-store", "cloudflare",
+        "cloudfront", "speedtest", "captcha", "virustotal",
+    },
 }
-SOCIAL_NAMES = {
-    "Discord", "YouTube", "Telegram", "Instagram", "Facebook", "Twitch", "Kick",
-    "DonationAlerts", "TikTok", "SoundCloud", "WhatsApp", "Reddit", "Twitter / X",
-    "Bluesky", "Pinterest", "Signal", "Viber", "Netflix", "Vimeo", "Crunchyroll",
-    "TMDB: постеры и описания", "SeriesGraph",
-}
-WORK_NAMES = {
-    "GitHub", "Figma", "ChatGPT", "DeepSeek", "Perplexity", "Grok", "Mistral",
-    "Hugging Face", "Gemini и Antigravity", "Claude", "Notion", "Obsidian",
-    "Fandom", "Miro", "Slack", "Zoom", "Atlassian: Jira, Confluence, Trello",
-    "Dropbox", "Proton: почта и диск", "Stack Overflow", "npm",
-    "PyPI и python.org", "Docker Hub", "JetBrains", "Википедия",
-    "Интернет-архив", "Medium", "VirusTotal",
-}
-PLATFORM_NAMES = {
-    "Cloudflare", "CloudFront", "Amazon", "Apple", "Microsoft Store", "Google",
-    "Speedtest", "Капчи",
+GROUP_BY_SERVICE_ID = {
+    service_id: group_id
+    for group_id, service_ids in SERVICE_GROUP_BY_ID.items()
+    for service_id in service_ids
 }
 
 GROUPS = [
     {"id": "gaming", "name": "Gaming", "order": 10},
-    {"id": "socials", "name": "Socials", "order": 20},
-    {"id": "workplace", "name": "Workplace", "order": 30},
-    {"id": "platform", "name": "Platform", "order": 40},
+    {"id": "socials", "name": "Social & Messaging", "order": 20},
+    {"id": "media", "name": "Media & Streaming", "order": 30},
+    {"id": "ai", "name": "AI", "order": 40},
+    {"id": "dev", "name": "Development", "order": 50},
+    {"id": "workplace", "name": "Workplace", "order": 60},
+    {"id": "files", "name": "Files & Torrents", "order": 70},
+    {"id": "platform", "name": "Platforms", "order": 80},
     {"id": "general", "name": "General", "order": 100},
 ]
-
 
 def fail(message: str) -> None:
     raise SystemExit(f"import_netzapret_catalog: {message}")
@@ -198,15 +222,7 @@ def service_id_for(name: str) -> str:
 
 
 def group_for(name: str) -> str:
-    if name in GAMING_NAMES:
-        return "gaming"
-    if name in SOCIAL_NAMES:
-        return "socials"
-    if name in WORK_NAMES:
-        return "workplace"
-    if name in PLATFORM_NAMES:
-        return "platform"
-    return "general"
+    return GROUP_BY_SERVICE_ID.get(service_id_for(name), "general")
 
 
 def strip_comments(text: str) -> str:

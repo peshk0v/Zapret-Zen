@@ -148,7 +148,7 @@ build_rust() {
     exit 1
   }
   if [[ "$force" != 1 ]] && rust_ready; then
-    if [[ -n "$(find "$CORE_ROOT/crates" -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -newer "$SIDECAR" -print -quit 2>/dev/null)" ]]; then
+    if [[ -n "$(find "$CORE_ROOT/crates" "$CORE_ROOT/data" -type f \( -name '*.rs' -o -name 'Cargo.toml' -o -name '*.json' \) -newer "$SIDECAR" -print -quit 2>/dev/null)" ]]; then
       say_step "Rust sources changed — rebuilding the core"
     else
       say_dim "Rust core already built"
@@ -187,6 +187,39 @@ export_runtime_env() {
   # Dev run must resolve ui_assets from the checkout, never from an installed
   # system package that may still carry older icons.
   unset ZAPRET_ZEN_INSTALLED ZAPRET_ZEN_APP_ROOT ZAPRET_ZEN_PACKAGE_FORMAT ZAPRET_ZEN_AUR_INSTALL
+}
+
+sync_dev_desktop_icons() {
+  # On Wayland/GNOME the taskbar icon comes from the desktop entry's Icon= name
+  # resolved through the icon theme, not from QIcon.setWindowIcon(). An older
+  # system install keeps its own copy in /usr/share/icons, so mirror the
+  # checkout's hicolor tree into the user icon theme (which has higher
+  # priority) to keep the dev window from showing the stale package icon.
+  local src="$ROOT/ui_assets/icons/hicolor"
+  [[ -d "$src" ]] || return 0
+  local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local dst="$data_home/icons/hicolor"
+  local updated=0 file rel target
+  while IFS= read -r -d '' file; do
+    rel="${file#"$src/"}"
+    target="$dst/$rel"
+    if [[ ! -f "$target" ]] || ! cmp -s "$file" "$target"; then
+      mkdir -p "$(dirname "$target")"
+      cp -f "$file" "$target"
+      updated=$((updated + 1))
+    fi
+  done < <(find "$src" -type f -print0)
+  if [[ ! -f "$dst/index.theme" && -f /usr/share/icons/hicolor/index.theme ]]; then
+    mkdir -p "$dst"
+    cp -f /usr/share/icons/hicolor/index.theme "$dst/index.theme"
+    updated=$((updated + 1))
+  fi
+  if [[ "$updated" -gt 0 ]]; then
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -q -f -t "$dst" >/dev/null 2>&1 || true
+    fi
+    say_ok "synced $updated desktop icon file(s) for dev run"
+  fi
 }
 
 copy_strategy_blobs() {
@@ -237,6 +270,7 @@ run_components() {
 
 run_app() {
   export_runtime_env
+  sync_dev_desktop_icons
   say_dim "Core: Rust (PyO3 + sidecar)"
   say_step "Starting Zapret-Zen (Ctrl+C stops it)"
   exec "$VENV_PY" -m zapret_zen.main "${APP_ARGS[@]}"

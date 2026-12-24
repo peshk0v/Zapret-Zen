@@ -1,0 +1,21 @@
+{
+  "schema": "zapret-zen-mod-v2",
+  "core": "zapret2",
+  "min_app_version": "2.0.0",
+  "id": "dota-2",
+  "name": "Dota 2",
+  "description": "Обход блокировки Dota 2 в России.",
+  "author": "peshk0v",
+  "version": "1.0.0",
+  "category": "gaming",
+  "source_url": "https://github.com/peshk0v/Zapret-Mods",
+  "source_type": "zapret_bundle",
+  "emoji": "🎵",
+  "isolated_profile": true,
+  "settings": {
+    "ipset_mode": "any",
+    "game_mode": "tcpudp",
+    "youtube_ws_mode": "ws-disorder"
+  },
+  "welcome": "# Dota 2\n\nДля работы мода создан изолированный профиль **Dota 2**.\n\nПри первом входе в профиль автоматически будет запущена проверка стратегий.\nВыберите профиль в списке профилей на главной странице."
+}
