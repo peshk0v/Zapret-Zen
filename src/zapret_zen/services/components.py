@@ -44,6 +44,7 @@ from zapret_zen.services.github_recovery import GitHubRecovery
 from zapret_zen.services.tg_proxy_manager import TelegramProxyManager
 from zapret_zen.services.runtime_diagnostics import RuntimeDiagnostics
 from zapret_zen.services.runtime_updates import RuntimeUpdateManager
+from zapret_zen.services.engine_warnings import windows_only_losses
 from zapret_zen.services.zapret_probes import (
     apply_youtube_ws_signal,
     build_result,
@@ -63,6 +64,7 @@ from zapret_zen.services.zapret_v2_state import (
     read_youtube_ws_mode,
     resolve_youtube_ws_args,
     youtube_ws_active,
+    youtube_ws_effective,
 )
 
 # Windows path fragments that must be translated for nfqws2 on Linux.
@@ -254,6 +256,11 @@ class ProcessManager:
         self._diagnostic_runtime_override = False
         self._diagnostic_youtube_ws_mode = ""
         self._youtube_ws_mode_explicit = False
+        # Предупреждения компилятора последней команды движка и последнего
+        # запуска: нужны оценке стратегий (потеря Windows-only аргументов).
+        self._last_command_warnings: list[str] = []
+        self._last_start_warnings: list[str] = []
+        self._last_strategy_warning: str | None = None
         self._job = _WindowsJob() if sys.platform.startswith("win") else None
         self.github = GitHubNetworkClient(logging, recovery_runner=self.with_github_connectivity_recovery)
         self._popen_kwargs = platform.popen_platform_kwargs()
@@ -694,11 +701,61 @@ class ProcessManager:
     def _start_zapret(self, component_id: str) -> ComponentState:
         # всегда перезапускаем, чтобы не было конфликтов со сторонними процессами
         self.stop_component(component_id)
+        self._last_command_warnings = []
+        self._last_start_warnings = []
+        self._last_strategy_warning = None
         selected_option = self._resolve_selected_general_option()
         if selected_option is None:
             state = ComponentState(component_id=component_id, status="error", last_error="No general script found.")
             self._states[component_id] = state
             return state
+
+        if platform.IS_POSIX and not self._diagnostic_runtime_override:
+            losses = self._option_windows_only_losses(selected_option)
+            if losses:
+                fallback = next(
+                    (
+                        candidate
+                        for candidate in self.list_zapret_generals()
+                        if candidate.get("id") != selected_option.get("id")
+                        and not self._option_windows_only_losses(candidate)
+                    ),
+                    None,
+                )
+                if fallback is not None:
+                    message = (
+                        f"Стратегия '{selected_option.get('name', '')}' содержит Windows-only аргументы "
+                        f"({'; '.join(losses)}); на Linux она не запускается. Автоматически выбрана "
+                        f"'{fallback.get('name', '')}'."
+                    )
+                    self._last_strategy_warning = message
+                    self.logging.log(
+                        "warning",
+                        "Degraded strategy skipped on Linux",
+                        strategy=str(selected_option.get("id", "")),
+                        fallback=str(fallback.get("id", "")),
+                        warnings=list(losses),
+                    )
+                    self.settings.update(selected_zapret_general=str(fallback.get("id", "")))
+                    selected_option = fallback
+                else:
+                    message = (
+                        f"Стратегия '{selected_option.get('name', '')}' содержит Windows-only аргументы "
+                        f"({'; '.join(losses)}); на Linux она не может работать, а чистой Linux-стратегии "
+                        "не найдено. Запустите умный подбор."
+                    )
+                    self._last_strategy_warning = message
+                    state = ComponentState(
+                        component_id=component_id, status="error", last_error=message
+                    )
+                    self._states[component_id] = state
+                    self.logging.log(
+                        "error",
+                        "Degraded strategy refused on Linux",
+                        strategy=str(selected_option.get("id", "")),
+                        warnings=list(losses),
+                    )
+                    return state
 
         selected_script = Path(selected_option["path"])
         selected_bundle_root = Path(selected_script).parent
@@ -722,6 +779,7 @@ class ProcessManager:
             if not (bin_dir / WINWS2_EXE).exists():
                 raise FileNotFoundError(f"{WINWS2_EXE} was not materialized: {bin_dir / WINWS2_EXE}")
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
+            self._last_start_warnings = list(self._last_command_warnings)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_routing_rules(
@@ -885,6 +943,7 @@ class ProcessManager:
             if not (bin_dir / WINWS2_EXE).exists():
                 raise FileNotFoundError(f"{WINWS2_EXE} was not materialized: {bin_dir / WINWS2_EXE}")
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
+            self._last_start_warnings = list(self._last_command_warnings)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_vpn_priority_to_command(zapret2_command, lists_dir=lists_dir)
             zapret2_command = self._apply_routing_rules(
@@ -975,7 +1034,7 @@ class ProcessManager:
         if platform.IS_LINUX:
             if not self._linux_capture_tcp and not self._linux_capture_udp:
                 self._capture_from_engine_args(command)
-        if args_root is not None:
+        if args_root is not None and platform.IS_WINDOWS:
             launch, args_path = engine_args.launch_via_file(command, Path(args_root))
             self.logging.log(
                 "info",
@@ -1092,7 +1151,9 @@ class ProcessManager:
     def _looks_like_windows_path(arg: str) -> bool:
         return _WINDOWS_PATH_HINT.search(arg) is not None
 
-    def _linuxify_engine_args(self, argv: list[str]) -> list[str]:
+    def _linuxify_engine_args(
+        self, argv: list[str], warnings: list[str] | None = None
+    ) -> list[str]:
         """Перевести winws2-флаги в nfqws2, когда Rust-ядро недоступно."""
         if not platform.IS_LINUX:
             return list(argv)
@@ -1107,6 +1168,16 @@ class ProcessManager:
                 continue
             if lowered.startswith("--wf-"):
                 # WinDivert-специфичные фильтры nfqws2 не понимает.
+                if warnings is not None:
+                    if lowered.startswith("--wf-raw-part"):
+                        warnings.append(
+                            "--wf-raw-part is Windows-only and cannot be reduced to ports: "
+                            f"{arg}"
+                        )
+                    else:
+                        warnings.append(
+                            f"Windows-only argument dropped for nfqws2: {arg}"
+                        )
                 continue
             # Only path-like arguments lose their backslashes: desync values
             # may legitimately contain regex escapes such as ``\d``.
@@ -1117,6 +1188,7 @@ class ProcessManager:
         return result
 
     def _extract_zapret2_command(self, script_path: Path, bin_dir: Path, lists_dir: Path) -> list[str]:
+        self._last_command_warnings = []
         options = {
             "script_path": str(script_path),
             "bin_dir": str(bin_dir),
@@ -1138,6 +1210,9 @@ class ProcessManager:
             options=options,
         )
         if plan is not None and plan.get("argv"):
+            self._last_command_warnings = [
+                str(warning) for warning in (plan.get("warnings") or [])
+            ]
             self._remember_linux_capture(plan.get("capture"))
             executable = Path(str(plan.get("executable", "")))
             if executable.exists():
@@ -1150,7 +1225,9 @@ class ProcessManager:
         executable = bin_dir / WINWS2_EXE
         if not executable.exists():
             return []
-        fallback_argv = self._linuxify_engine_args(strategy.argv)
+        fallback_warnings: list[str] = []
+        fallback_argv = self._linuxify_engine_args(strategy.argv, fallback_warnings)
+        self._last_command_warnings = fallback_warnings
         if platform.IS_LINUX:
             self._capture_from_engine_args(fallback_argv)
             if not any(arg.startswith("--qnum=") for arg in fallback_argv):
@@ -1584,6 +1661,10 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return self._diagnostic_youtube_ws_mode
         return normalize_youtube_ws_mode(self.settings.get().youtube_ws_mode)
 
+    def youtube_ws_effective_active(self) -> bool:
+        """Активен ли WS-профиль GooglevideoWS на текущей платформе."""
+        return youtube_ws_effective(self.youtube_ws_mode(), posix=platform.IS_POSIX)
+
     def begin_youtube_ws_session(self, mode: str | None = None) -> str:
         """Зафиксировать режим WS на весь прогон диагностики/автовыбора.
 
@@ -1827,14 +1908,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False
 
     def _start_dns_manager(self, component_id: str) -> ComponentState:
-        if not platform.IS_WINDOWS:
+        if not platform.IS_WINDOWS and not platform.IS_LINUX:
             state = ComponentState(
                 component_id=component_id,
                 status="error",
-                last_error=(
-                    "DNS Manager использует Windows DNS API. На Linux настройте "
-                    "systemd-resolved (resolvectl) вручную."
-                ),
+                last_error="DNS Manager is not supported on this platform.",
             )
             self._states[component_id] = state
             return state
@@ -1879,13 +1957,13 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     adapters = state.get("previous_adapters")
                     if adapters:
                         try:
-                            dns.restore_windows_dns(adapters)
+                            dns.restore_system_dns(adapters)
                         except RuntimeError:
                             pass
                 except Exception:
                     pass
                 try:
-                    dns.reset_windows_dns()
+                    dns.reset_system_dns()
                 except RuntimeError:
                     pass
                 try:
@@ -1912,11 +1990,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                     if resolved6:
                         ipv6 = resolved6
 
-            adapters = dns.snapshot_windows_dns()
+            adapters = dns.snapshot_system_dns()
             if not adapters:
-                raise RuntimeError("No active network adapters found for DNS snapshot")
+                raise RuntimeError("No active network adapters/links found for DNS snapshot")
 
-            dns.apply_windows_dns(adapters, ipv4, ipv6, doh=doh_url)
+            dns.apply_system_dns(adapters, ipv4, ipv6, doh=doh_url)
             dns.write_state(state_file, {
                 "active": True,
                 "servers": {"ipv4": list(ipv4), "ipv6": list(ipv6), "source": source, "doh": doh_url},
@@ -1942,7 +2020,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _stop_dns_manager(self, component_id: str) -> ComponentState:
         state = ComponentState(component_id=component_id, status="stopped")
-        if not platform.IS_WINDOWS:
+        if not platform.IS_WINDOWS and not platform.IS_LINUX:
             self._states[component_id] = state
             return state
         try:
@@ -1953,11 +2031,11 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             adapters = s.get("previous_adapters")
             if adapters:
                 try:
-                    dns.restore_windows_dns(adapters)
+                    dns.restore_system_dns(adapters)
                 except RuntimeError as error:
                     self.logging.log("warning", "DNS Manager restore had issues", error=str(error))
             try:
-                dns.reset_windows_dns()
+                dns.reset_system_dns()
             except RuntimeError as error:
                 state.last_error = str(error)
                 self.logging.log("warning", "DNS Manager reset had issues", error=str(error))
@@ -2070,6 +2148,39 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         if picked is None:
             picked = options[0]
         return picked
+
+    def _option_windows_only_losses(self, option: dict[str, str]) -> tuple[str, ...]:
+        """Windows-only аргументы, которые будут потеряны при переводе на nfqws2."""
+        if not platform.IS_POSIX:
+            return ()
+        raw_path = str(option.get("path", "") or "").strip()
+        if not raw_path:
+            return ()
+        script = Path(raw_path)
+        if not script.is_file():
+            return ()
+        root = script.parent
+        runtime_root = self.storage.paths.runtime_dir / platform.RUNTIME_PACK
+
+        def pick(name: str) -> Path:
+            in_bundle = root / name
+            return in_bundle if in_bundle.is_dir() else runtime_root / name
+
+        options = {
+            "script_path": str(script),
+            "bin_dir": str(pick("bin")),
+            "lists_dir": str(pick("lists")),
+            "lua_dir": str(pick("lua")),
+            "include_service_extensions": False,
+            "apply_vpn_priority": False,
+            "check_paths": False,
+        }
+        plan = self._rust_command_plan(script_name=script.name, options=options)
+        if plan is None:
+            return ()
+        return windows_only_losses(
+            [str(warning) for warning in (plan.get("warnings") or [])]
+        )
 
     def _prepare_active_zapret_runtime(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:
         return self.runtime_builder.prepare_active_zapret_runtime(selected_bundle_root, selected_bundle_id, selected_script_name)
@@ -2545,8 +2656,10 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         None при отмене.
         """
         ws_mode = self.youtube_ws_mode()
-        ws_active = youtube_ws_active(ws_mode)
-        prepared = apply_youtube_ws_signal(targets, ws_mode=ws_mode)
+        ws_active = youtube_ws_effective(ws_mode, posix=platform.IS_POSIX)
+        prepared = apply_youtube_ws_signal(
+            targets, ws_mode=ws_mode, posix=platform.IS_POSIX
+        )
         ws_probe = lambda: youtube_ws_probe_status(run_quiet=self._run_quiet)  # noqa: E731
         total = len(prepared)
         results: dict[int, tuple[str, float | None]] = {}
@@ -2579,7 +2692,12 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             for index in range(len(prepared))
         ]
         aggregated = evaluate_target_results(entries)
-        return build_result(aggregated, all_targets=prepared, ws_mode=ws_mode)
+        return build_result(
+            aggregated,
+            all_targets=prepared,
+            ws_mode=ws_mode,
+            posix=platform.IS_POSIX,
+        )
 
     def _run_general_connectivity_check(
         self,
@@ -2590,6 +2708,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     ) -> dict[str, object]:
         self.settings.update(selected_zapret_general=general_id)
         state = self._start_zapret("zapret")
+        engine_warnings = list(self._last_start_warnings)
         if state.status != "running":
             return {
                 "status": "error",
@@ -2601,7 +2720,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "skipped_targets": [],
                 "informational_targets": [],
                 "youtube_ws_mode": self.youtube_ws_mode(),
-                "youtube_ws_active": youtube_ws_active(self.youtube_ws_mode()),
+                "youtube_ws_active": self.youtube_ws_effective_active(),
+                "engine_warnings": engine_warnings,
             }
 
         targets = list(targets or self._load_standard_test_targets())
@@ -2615,7 +2735,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "blocked_targets": [],
                 "informational_targets": [],
                 "youtube_ws_mode": self.youtube_ws_mode(),
-                "youtube_ws_active": youtube_ws_active(self.youtube_ws_mode()),
+                "youtube_ws_active": self.youtube_ws_effective_active(),
+                "engine_warnings": engine_warnings,
             }
         if stop_callback is not None and stop_callback():
             return {
@@ -2625,6 +2746,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "total_targets": len(targets),
                 "failed_targets": [str(target.get("name", "")) for target in targets],
                 "blocked_targets": [],
+                "engine_warnings": engine_warnings,
             }
         outcome = self._evaluate_connectivity_targets(
             targets,
@@ -2639,7 +2761,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "total_targets": len(targets),
                 "failed_targets": [str(target.get("name", "")) for target in targets],
                 "blocked_targets": [],
+                "engine_warnings": engine_warnings,
             }
+        outcome["engine_warnings"] = engine_warnings
         return outcome
 
     def _run_batch_connectivity_check(
@@ -2663,6 +2787,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             ipset_mode=ipset_mode,
             game_mode=game_mode,
         )
+        engine_warnings = list(self._last_start_warnings)
         if state.status != "running":
             return {
                 "status": "error",
@@ -2674,7 +2799,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "skipped_targets": [],
                 "informational_targets": [],
                 "youtube_ws_mode": self.youtube_ws_mode(),
-                "youtube_ws_active": youtube_ws_active(self.youtube_ws_mode()),
+                "youtube_ws_active": self.youtube_ws_effective_active(),
+                "engine_warnings": engine_warnings,
             }
         targets = list(targets or self._load_standard_test_targets())
         if not targets:
@@ -2687,7 +2813,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "blocked_targets": [],
                 "informational_targets": [],
                 "youtube_ws_mode": self.youtube_ws_mode(),
-                "youtube_ws_active": youtube_ws_active(self.youtube_ws_mode()),
+                "youtube_ws_active": self.youtube_ws_effective_active(),
+                "engine_warnings": engine_warnings,
             }
         if stop_callback is not None and stop_callback():
             return {
@@ -2696,6 +2823,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "passed_targets": 0,
                 "total_targets": len(targets),
                 "failed_targets": [str(t.get("name", "")) for t in targets],
+                "engine_warnings": engine_warnings,
             }
         outcome = self._evaluate_connectivity_targets(
             targets, stop_callback=stop_callback, measure=measure
@@ -2707,7 +2835,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "passed_targets": 0,
                 "total_targets": len(targets),
                 "failed_targets": [str(t.get("name", "")) for t in targets],
+                "engine_warnings": engine_warnings,
             }
+        outcome["engine_warnings"] = engine_warnings
         return outcome
 
     def _reset_batch_state(self) -> None:

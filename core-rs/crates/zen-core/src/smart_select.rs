@@ -220,6 +220,43 @@ pub fn is_routable_domain(value: &str) -> bool {
     !normalize_domain(value).is_empty()
 }
 
+/// Canonical service domains that smart routing must be able to route
+/// explicitly. Subdomains collapse to the service domain: a rule with
+/// `--hostlist-domains=googlevideo.com` covers `redirector.` and all
+/// `rrN---sn-*.googlevideo.com`, whereas an exact host rule does not.
+const ROUTING_CANONICAL_DOMAINS: [(&str, &str); 4] = [
+    ("googlevideo.com", "googlevideo.com"),
+    ("youtube.com", "youtube.com"),
+    ("discord.media", "discord.media"),
+    ("discord.com", "discord.com"),
+];
+
+/// `routing_domain`: domain to store in a routing rule (canonical for services).
+pub fn routing_domain(value: &str) -> String {
+    let domain = normalize_domain(value);
+    if domain.is_empty() {
+        return domain;
+    }
+    for (suffix, canonical) in ROUTING_CANONICAL_DOMAINS {
+        if domain == suffix || domain.ends_with(&format!(".{suffix}")) {
+            return canonical.to_string();
+        }
+    }
+    domain
+}
+
+/// Rank of a working scan: `ok` (0) beats `degraded` (1); anything else is not
+/// usable. A degraded strategy started and covered some domains, but lost
+/// Windows-only arguments when translated for the engine, so it is only a
+/// fallback and never beats a clean strategy.
+fn status_rank(status: &str) -> Option<u8> {
+    match status {
+        "ok" => Some(0),
+        "degraded" => Some(1),
+        _ => None,
+    }
+}
+
 /// Python `_valid_latency`: bool, non-number, NaN, infinity and negatives are
 /// ignored.
 fn valid_latency(value: Option<&Value>) -> Option<f64> {
@@ -270,17 +307,41 @@ fn compare_f64(left: f64, right: f64) -> Ordering {
     left.partial_cmp(&right).unwrap_or(Ordering::Equal)
 }
 
-fn compare_candidates(
-    left: &(usize, (u8, f64), i64, String),
-    right: &(usize, (u8, f64), i64, String),
-) -> Ordering {
-    right
-        .0
-        .cmp(&left.0)
-        .then_with(|| left.1.0.cmp(&right.1.0))
-        .then_with(|| compare_f64(left.1.1, right.1.1))
-        .then_with(|| left.2.cmp(&right.2))
-        .then_with(|| left.3.cmp(&right.3))
+/// Stability proxy from already-measured latencies: spread across targets.
+/// Lower variance is more stable; unmeasured candidates sort after measured.
+fn stability_key(domains: &[String], latencies: &Map<String, Value>) -> (u8, f64) {
+    let values: Vec<f64> = domains
+        .iter()
+        .filter_map(|domain| valid_latency(latencies.get(domain)))
+        .collect();
+    if values.is_empty() {
+        return (1, 0.0);
+    }
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let variance = values
+        .iter()
+        .map(|value| {
+            let delta = value - mean;
+            delta * delta
+        })
+        .sum::<f64>()
+        / values.len() as f64;
+    (0, variance)
+}
+
+type CandidateKey = (u8, usize, (u8, f64), (u8, f64), i64, String);
+
+fn compare_candidates(left: &CandidateKey, right: &CandidateKey) -> Ordering {
+    // Clean strategies first, then coverage desc, then latency/order/id.
+    left.0
+        .cmp(&right.0)
+        .then_with(|| right.1.cmp(&left.1))
+        .then_with(|| left.2.0.cmp(&right.2.0))
+        .then_with(|| compare_f64(left.2.1, right.2.1))
+        .then_with(|| left.3.0.cmp(&right.3.0))
+        .then_with(|| compare_f64(left.3.1, right.3.1))
+        .then_with(|| left.4.cmp(&right.4))
+        .then_with(|| left.5.cmp(&right.5))
 }
 
 /// Deduplicate the normalized domains, preserving input order.
@@ -339,11 +400,11 @@ pub fn select_smart(
         .map(|scan| scan.strategy_id.clone())
         .collect();
 
-    // `(scan, hit)` pairs whose status is `ok` and that cover at least one
-    // requested domain.
+    // `(scan, hit)` pairs whose status is `ok` or `degraded` and that cover at
+    // least one requested domain.
     let mut working: Vec<(&StrategyScan, Vec<String>)> = Vec::new();
     for scan in &normalized {
-        if scan.status != "ok" {
+        if status_rank(&scan.status).is_none() {
             continue;
         }
         let hit: Vec<String> = scan
@@ -363,13 +424,17 @@ pub fn select_smart(
             None => base = Some((entry.0, &entry.1)),
             Some((current_scan, current_hit)) => {
                 let candidate = (
+                    status_rank(&entry.0.status).unwrap_or(u8::MAX),
                     entry.1.len(),
+                    stability_key(&entry.1, &entry.0.latencies),
                     latency_key(average(&entry.1, &entry.0.latencies)),
                     entry.0.order,
                     entry.0.strategy_id.clone(),
                 );
                 let incumbent = (
+                    status_rank(&current_scan.status).unwrap_or(u8::MAX),
                     current_hit.len(),
+                    stability_key(current_hit, &current_scan.latencies),
                     latency_key(average(current_hit, &current_scan.latencies)),
                     current_scan.order,
                     current_scan.strategy_id.clone(),
@@ -406,7 +471,7 @@ pub fn select_smart(
     let mut rules: Vec<SmartRoute> = Vec::new();
     while !remaining.is_empty() {
         let mut chosen: Option<(&StrategyScan, Vec<String>)> = None;
-        let mut chosen_key: Option<(usize, (u8, f64), i64, String)> = None;
+        let mut chosen_key: Option<CandidateKey> = None;
         for (scan, hit) in &pool {
             let contributed: Vec<String> = hit
                 .iter()
@@ -417,7 +482,9 @@ pub fn select_smart(
                 continue;
             }
             let key = (
+                status_rank(&scan.status).unwrap_or(u8::MAX),
                 contributed.len(),
+                stability_key(&contributed, &scan.latencies),
                 latency_key(average(&contributed, &scan.latencies)),
                 scan.order,
                 scan.strategy_id.clone(),
@@ -663,6 +730,29 @@ mod tests {
             false,
         );
         assert_eq!(result.base_strategy_id.as_deref(), Some("tight"));
+    }
+
+    #[test]
+    fn stable_candidate_beats_unstable_with_same_average_latency() {
+        let result = select_smart(
+            &[
+                scan(
+                    "unstable",
+                    0,
+                    &["a.example", "b.example"],
+                    &[("a.example", 10.0), ("b.example", 190.0)],
+                ),
+                scan(
+                    "stable",
+                    1,
+                    &["a.example", "b.example"],
+                    &[("a.example", 100.0), ("b.example", 100.0)],
+                ),
+            ],
+            &domains(&ALL),
+            false,
+        );
+        assert_eq!(result.base_strategy_id.as_deref(), Some("stable"));
     }
 
     #[test]
@@ -977,6 +1067,34 @@ mod tests {
             value["routing_rules"][0]["hostlist"],
             json!(["c.example", "d.example"])
         );
+    }
+
+    #[test]
+    fn routing_domain_collapses_service_subdomains() {
+        assert_eq!(routing_domain("www.youtube.com"), "youtube.com");
+        assert_eq!(
+            routing_domain("redirector.googlevideo.com"),
+            "googlevideo.com"
+        );
+        assert_eq!(routing_domain("updates.discord.com"), "discord.com");
+        assert_eq!(routing_domain("gateway.discord.media"), "discord.media");
+        assert_eq!(routing_domain("www.ovhcloud.com"), "www.ovhcloud.com");
+        assert_eq!(routing_domain("1.1.1.1"), "");
+    }
+
+    #[test]
+    fn clean_strategy_beats_degraded_even_with_less_coverage() {
+        let mut degraded = scan("degraded", 0, &["a.example", "b.example"], &[]);
+        degraded.status = "degraded".to_string();
+        let result = select_smart(
+            &[degraded, scan("clean", 1, &["a.example"], &[])],
+            &domains(&["a.example", "b.example"]),
+            false,
+        );
+        assert_eq!(result.base_strategy_id.as_deref(), Some("clean"));
+        assert_eq!(result.rules.len(), 1);
+        assert_eq!(result.rules[0].strategy_id, "degraded");
+        assert_eq!(result.rules[0].domains, vec!["b.example"]);
     }
 
     #[test]

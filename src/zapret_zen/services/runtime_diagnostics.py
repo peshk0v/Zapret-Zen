@@ -7,12 +7,23 @@ from typing import Any, Callable
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.settings import SettingsManager
-from zapret_zen.services.smart_autoselect import StrategyScan, normalize_domain, select_smart
+from zapret_zen.services.engine_warnings import windows_only_losses
+from zapret_zen.services.smart_autoselect import (
+    StrategyScan,
+    normalize_domain,
+    routing_domain,
+    select_smart,
+)
 from zapret_zen.services.strategy_parser import parse_strategy_text
+from zapret_zen.services.zapret_probes import (
+    apply_youtube_ws_signal,
+    is_youtube_related_target,
+)
 from zapret_zen.services.zapret_v2_state import (
     is_youtube_redirect_target,
     normalize_youtube_ws_mode,
     youtube_ws_active,
+    youtube_ws_effective,
 )
 
 
@@ -100,13 +111,15 @@ class RuntimeDiagnostics:
     def apply_youtube_ws_metadata(self, result: dict[str, object]) -> dict[str, object]:
         mode = self.current_youtube_ws_mode()
         result.setdefault("youtube_ws_mode", mode)
-        result.setdefault("youtube_ws_active", youtube_ws_active(mode))
+        result.setdefault("youtube_ws_active", youtube_ws_effective(mode, posix=platform.IS_POSIX))
         result.setdefault("skipped_targets", list(result.get("skipped_targets", []) or []))
         result.setdefault("informational_targets", list(result.get("informational_targets", []) or []))
         return result
 
     def is_youtube_ws_active(self) -> bool:
-        return youtube_ws_active(self.current_youtube_ws_mode())
+        return youtube_ws_effective(
+            self.current_youtube_ws_mode(), posix=platform.IS_POSIX
+        )
 
     def _set_runtime_override(self, value: bool) -> None:
         self._diagnostic_runtime_override = value
@@ -188,11 +201,17 @@ class RuntimeDiagnostics:
     def _smart_domain_targets(
         self, targets: list[dict[str, str]]
     ) -> tuple[list[dict[str, str]], list[str]]:
-        """One target per routable domain; IP/ping-only targets are dropped.
+        """One target per routable routing domain; IP/ping-only targets dropped.
 
         Smart routing works with ``--hostlist-domains``, so a target without a
         DNS name cannot become a route. The base strategy is scored on the same
         domain set to keep the matrix and the rules consistent.
+
+        Поддомены YouTube/Discord сводятся к каноническим доменам сервиса
+        (``youtube.com``, ``googlevideo.com``, ``discord.com``,
+        ``discord.media``). Если на один домен есть и короткий HTTP-таргет, и
+        реальная видеопроба (``ws-probe``), выбирается видеопроба: короткий
+        ответ страницы не доказывает, что поток идёт.
         """
         chosen: dict[str, dict[str, str]] = {}
         ws_active = self.is_youtube_ws_active()
@@ -204,12 +223,18 @@ class RuntimeDiagnostics:
                 str(target.get("name") or ""), host
             ):
                 continue
-            domain = normalize_domain(host)
-            if not domain or domain in chosen:
+            domain = routing_domain(host)
+            if not domain:
                 continue
             copy = dict(target)
             copy["host"] = domain
-            chosen[domain] = copy
+            existing = chosen.get(domain)
+            if existing is None:
+                chosen[domain] = copy
+            elif str(copy.get("type", "")) == "ws-probe" and str(
+                existing.get("type", "")
+            ) != "ws-probe":
+                chosen[domain] = copy
         return list(chosen.values()), list(chosen)
 
     def _smart_scan_from_outcome(
@@ -230,7 +255,7 @@ class RuntimeDiagnostics:
         for item in target_results:
             if not isinstance(item, dict) or str(item.get("status", "")) != "ok":
                 continue
-            domain = normalize_domain(str(item.get("host") or ""))
+            domain = routing_domain(str(item.get("host") or ""))
             if domain not in domain_set:
                 continue
             covered.add(domain)
@@ -241,14 +266,23 @@ class RuntimeDiagnostics:
                 and float(latency) >= 0
             ):
                 latencies[domain] = float(latency)
+        window_losses = windows_only_losses(outcome.get("engine_warnings"))
+        # Partial failures are per-domain facts; only a scan that produced no
+        # target results at all (engine did not start) is unusable. A strategy
+        # that lost Windows-only arguments started and covered some domains but
+        # is not fully working, so it is ranked as degraded.
+        if not target_results:
+            status = "error"
+        elif window_losses:
+            status = "degraded"
+        else:
+            status = "ok"
         scan = StrategyScan(
             strategy_id=str(option.get("id", "")),
             order=order,
             covered=frozenset(covered),
             latencies=latencies,
-            # Partial failures are per-domain facts; only a scan that produced
-            # no target results at all (engine did not start) is unusable.
-            status="ok" if target_results else "error",
+            status=status,
             error=str(outcome.get("error", "") or ""),
         )
         covered_ordered = [domain for domain in domains if domain in covered]
@@ -257,7 +291,9 @@ class RuntimeDiagnostics:
             "id": str(option.get("id", "")),
             "name": str(option.get("name", "") or ""),
             "bundle": str(option.get("bundle", "") or ""),
-            "status": str(outcome.get("status", "") or ""),
+            "status": "degraded" if status == "degraded" else str(outcome.get("status", "") or ""),
+            "degraded": status == "degraded",
+            "warnings": list(window_losses),
             "error": str(outcome.get("error", "") or ""),
             "covered": covered_ordered,
             "covered_count": len(covered_ordered),
@@ -287,7 +323,18 @@ class RuntimeDiagnostics:
         ipset_mode = str(ipset_mode or settings.zapret_ipset_mode or "loaded")
         game_mode = str(game_mode or settings.zapret_game_filter_mode or "tcpudp")
         targets = self._load_standard_test_targets()
-        domain_targets, domains = self._smart_domain_targets(targets)
+        ws_mode = self.current_youtube_ws_mode()
+        # Видеопроба добавляется к YouTube-целям (и настоящая, а не короткий
+        # HTTP) ещё до выбора доменов, чтобы game filter не считался
+        # покрывающим YouTube по generate_204. Без YouTube-целей лишний домен
+        # googlevideo.com в матрицу не попадает.
+        if any(is_youtube_related_target(target) for target in targets):
+            staged_targets = apply_youtube_ws_signal(
+                targets, ws_mode=ws_mode, posix=platform.IS_POSIX
+            )
+        else:
+            staged_targets = targets
+        domain_targets, domains = self._smart_domain_targets(staged_targets)
         if not options:
             return {
                 "status": "error",

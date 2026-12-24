@@ -110,13 +110,6 @@ def main() -> int:
         f"- **AUR:** https://aur.archlinux.org/packages/{aur_package}"
     )
     parts.append("")
-    parts.append("```bash")
-    parts.append("# Arch Linux / AUR")
-    parts.append(f"yay -S {aur_package}")
-    parts.append("# или")
-    parts.append(f"paru -S {aur_package}")
-    parts.append("```")
-    parts.append("")
 
     # --- Build & attestation --------------------------------------------
     parts.append("---")

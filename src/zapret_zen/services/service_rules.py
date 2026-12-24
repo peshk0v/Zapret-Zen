@@ -63,6 +63,7 @@ SERVICE_RULES: dict[str, ServiceRule] = {
             ("Discord Gateway", "https://gateway.discord.gg"),
             ("Discord CDN", "https://cdn.discordapp.com"),
             ("Discord Media", "https://media.discordapp.net"),
+            ("Discord Voice Media", "https://discord.media"),
             ("Discord Images", "https://images-ext-1.discordapp.net"),
             ("Discord Updates", "https://updates.discord.com"),
         ),

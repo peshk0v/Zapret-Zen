@@ -16,7 +16,8 @@ class ThemeDefinition:
 
 def _default_routing_settings() -> dict[str, Any]:
     return {
-        "auto_apply": False,
+        "auto_apply": True,
+        "periodic_optimization_enabled": True,
         "schedule": {
             "run_on_startup": True,
             "periodic_enabled": True,
@@ -79,6 +80,7 @@ class AppSettings:
     favorite_zapret_generals: list[str] = field(default_factory=list)
     general_autotest_done: bool = False
     selected_service_ids: list[str] = field(default_factory=list)
+    favorite_service_ids: list[str] = field(default_factory=list)
     selected_runtime_mode: str = "zapret"
     zapret_ipset_mode: str = "loaded"
     zapret_game_filter_mode: str = "disabled"
@@ -96,6 +98,7 @@ class AppSettings:
     dismissed_component_updates: dict[str, str] = field(default_factory=dict)
     discord_rpc_enabled: bool = True
     window_geometry: str = ""
+    advanced_window_geometry: str = ""
     # Domain → strategy routes (see ``zapret_zen.domain.routing``). Kept as plain
     # mappings so the Rust settings loader and this dataclass write one file;
     # ``normalize_rules`` turns them into ``RoutingRule`` objects at the point

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
+    QHBoxLayout,
     QLabel,
     QListView,
+    QPushButton,
     QStackedWidget,
     QTextEdit,
     QVBoxLayout,
@@ -13,27 +15,6 @@ from PySide6.QtWidgets import (
 
 from zapret_zen.ui.pages.base import BasePage, PageHost
 from zapret_zen.ui.theme import is_light_theme
-
-
-class _FloatingComboOverlay(QObject):
-    def __init__(self, combo: QComboBox, host: QWidget) -> None:
-        super().__init__(host)
-        self._combo = combo
-        self._host = host
-        host.installEventFilter(self)
-        self.snap()
-
-    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if obj is self._host and event.type() == QEvent.Type.Resize:
-            self.snap()
-        return False
-
-    def snap(self) -> None:
-        self._combo.adjustSize()
-        width = self._host.width()
-        x = max(0, width - self._combo.width() - 12)
-        self._combo.move(x, 10)
-        self._combo.raise_()
 
 
 class LogsPage(BasePage):
@@ -46,11 +27,40 @@ class LogsPage(BasePage):
         self._pending_logs_payload: dict[str, object] | None = None
         self._logs_force_scroll_top = True
         self._title_label: QLabel | None = None
-        self._float_overlay: _FloatingComboOverlay | None = None
+        self._source_label: QLabel | None = None
+        self.export_button: QPushButton | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 18, 16, 18)
         root.setSpacing(10)
+
+        toolbar = QHBoxLayout()
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(10)
+
+        source_label = QLabel(self._t("Источник:", "Source:"))
+        source_label.setProperty("class", "muted")
+        self._source_label = source_label
+        toolbar.addWidget(source_label)
+
+        self._source_combo = QComboBox()
+        self._source_combo.setObjectName("LogsSourceCombo")
+        self._source_combo.setView(QListView())
+        self._source_combo.setMinimumWidth(180)
+        self._source_combo.currentIndexChanged.connect(self._on_source_changed)
+        self._apply_combo_plate_style()
+        self._rebuild_source_combo()
+        toolbar.addWidget(self._source_combo, 0)
+        toolbar.addStretch(1)
+
+        export_btn = QPushButton(self._t("Экспортировать логи", "Export logs"))
+        export_btn.setObjectName("LogsExportButton")
+        export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        export_btn.setMinimumHeight(32)
+        export_btn.clicked.connect(self._on_export_clicked)
+        self.export_button = export_btn
+        toolbar.addWidget(export_btn, 0)
+        root.addLayout(toolbar)
 
         self._logs_text = QTextEdit()
         self._logs_text.setReadOnly(True)
@@ -65,17 +75,7 @@ class LogsPage(BasePage):
         self._loading_label = logs_loading
         self._logs_stack.addWidget(logs_loading)
         self._logs_stack.addWidget(self._logs_text)
-        root.addWidget(self._logs_stack)
-
-        self._source_combo = QComboBox()
-        self._source_combo.setObjectName("LogsSourceCombo")
-        self._source_combo.setView(QListView())
-        self._source_combo.currentIndexChanged.connect(self._on_source_changed)
-        self._apply_combo_plate_style()
-        self._rebuild_source_combo()
-        self._source_combo.setParent(self._logs_stack)
-        self._source_combo.show()
-        self._float_overlay = _FloatingComboOverlay(self._source_combo, self._logs_stack)
+        root.addWidget(self._logs_stack, 1)
 
     @property
     def logs_text(self) -> QTextEdit:
@@ -94,7 +94,7 @@ class LogsPage(BasePage):
             ("all", self._t("Все", "All")),
             ("app", "App"),
             ("zapret", "Zapret"),
-            ("tg", "TG Proxy"),
+            ("tg-ws-proxy", "TG WS Proxy"),
         ]
         self._source_combo.blockSignals(True)
         self._source_combo.clear()
@@ -106,6 +106,11 @@ class LogsPage(BasePage):
         data = self._source_combo.currentData()
         if data:
             self._current_log_source = str(data)
+
+    def _on_export_clicked(self) -> None:
+        handler = getattr(self._host, "_export_logs_json", None)
+        if callable(handler):
+            handler()
 
     def _apply_combo_plate_style(self) -> None:
         theme = ""

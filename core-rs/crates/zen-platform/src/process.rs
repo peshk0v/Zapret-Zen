@@ -153,9 +153,11 @@ pub fn spawn_shell_script(name: &str, body: &str) -> io::Result<(u32, PathBuf)> 
 pub fn spawn_detached_cmd(launcher: &Path, cwd: &Path) -> io::Result<u32> {
     use std::os::windows::process::CommandExt;
 
-    let line = format!("cmd.exe /c \"\"{}\"\"", launcher.display());
-    let mut command = Command::new(&line);
+    let mut command = Command::new("cmd.exe");
     command
+        .arg("/d")
+        .arg("/c")
+        .arg(launcher)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .creation_flags(0x0800_0000 | 0x0000_0008 | 0x0000_0200);

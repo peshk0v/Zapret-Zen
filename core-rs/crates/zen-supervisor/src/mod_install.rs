@@ -19,10 +19,10 @@ use crate::supervisor::Supervisor;
 
 const METADATA_FILENAME: &str = "mod.json";
 const UNKNOWN_AUTHOR: &str = "неизвестен";
-const RAW_BASE: &str = "https://raw.githubusercontent.com/peshk0v/Zapret-Mods/master";
-const MIRROR_BASE: &str = "https://cdn.jsdelivr.net/gh/peshk0v/Zapret-Mods@master";
+const RAW_BASE: &str = "https://raw.githubusercontent.com/peshk0v/Zapret-Mods/main";
+const MIRROR_BASE: &str = "https://cdn.jsdelivr.net/gh/peshk0v/Zapret-Mods@main";
 const CONTENTS_API: &str = "https://api.github.com/repos/peshk0v/Zapret-Mods/contents";
-const TREE_API: &str = "https://data.jsdelivr.com/v1/packages/gh/peshk0v/Zapret-Mods@master";
+const TREE_API: &str = "https://data.jsdelivr.com/v1/packages/gh/peshk0v/Zapret-Mods@main";
 const CATALOG_FILE: &str = "mods_catalog.json";
 
 #[derive(Default)]
@@ -489,17 +489,31 @@ impl Supervisor {
     }
 
     fn repo_catalog_entry(&self, mod_id: &str) -> Value {
-        read_json_value(
+        let entry = read_json_value(
             &self.paths.cache_dir.join(CATALOG_FILE),
             Value::Object(Default::default()),
         )
         .get(mod_id)
         .cloned()
-        .unwrap_or(Value::Null)
+        .unwrap_or(Value::Null);
+        if entry.is_null() {
+            mods::embedded_catalog_entry(mod_id)
+        } else {
+            entry
+        }
     }
 
-    fn repo_file_base(client: &HttpClient) -> Option<&'static str> {
-        for base in [RAW_BASE, MIRROR_BASE] {
+    fn repo_file_base(client: &HttpClient, commit: &str) -> Option<String> {
+        let bases: Vec<String> = if commit.trim().is_empty() {
+            vec![RAW_BASE.to_string(), MIRROR_BASE.to_string()]
+        } else {
+            let commit = commit.trim();
+            vec![
+                format!("https://raw.githubusercontent.com/peshk0v/Zapret-Mods/{commit}"),
+                format!("https://cdn.jsdelivr.net/gh/peshk0v/Zapret-Mods@{commit}"),
+            ]
+        };
+        for base in bases {
             if client.get_text(&format!("{base}/README.md")).is_ok() {
                 return Some(base);
             }
@@ -533,19 +547,56 @@ impl Supervisor {
     /// `_install_repo_mod`: download the folder's files from Zapret-Mods.
     fn install_repo_mod(&mut self, item: &Value) -> Result<Value, ActionError> {
         let mod_id = string_field(item, "id");
-        let catalog = self.repo_catalog_entry(&mod_id);
+        let embedded = mods::embedded_mod_entry(&mod_id);
+        let catalog = if embedded.is_null() {
+            self.repo_catalog_entry(&mod_id)
+        } else {
+            embedded.clone()
+        };
+        if mods::is_excluded_mod(
+            &string_field(&catalog, "dir"),
+            &mod_id,
+            &string_field(item, "name"),
+        ) {
+            return Err(ActionError::new("Shizapret is not supported"));
+        }
         let folder = {
-            let dir = string_field(&catalog, "dir").trim().to_string();
+            let from_embedded = string_field(&catalog, "folder");
+            let from_catalog = string_field(&catalog, "dir");
+            let dir = if !from_embedded.trim().is_empty() {
+                from_embedded.trim().to_string()
+            } else {
+                from_catalog.trim().to_string()
+            };
             if dir.is_empty() { mod_id.clone() } else { dir }
         };
+        let expected_hashes = mods::embedded_file_hashes(&catalog);
+        let commit = if embedded.is_null() {
+            String::new()
+        } else {
+            mods::embedded_source_commit()
+        };
         let client = HttpClient::system().map_err(|error| ActionError::new(error.to_string()))?;
-        let base = Self::repo_file_base(&client).ok_or_else(|| {
+        let base = Self::repo_file_base(&client, &commit).ok_or_else(|| {
             ActionError::new(format!("Zapret-Mods sources are unreachable ({mod_id})"))
         })?;
-        let files: Vec<String> = Self::repo_folder_files(&client, &folder)
-            .into_iter()
-            .filter(|file| file != METADATA_FILENAME)
-            .collect();
+        let files: Vec<String> = if let Some(items) = catalog.get("files").and_then(Value::as_array)
+        {
+            let mut pinned: Vec<String> = items
+                .iter()
+                .filter_map(|file| file.get("path").and_then(Value::as_str))
+                .map(str::to_string)
+                .filter(|path| mods::is_supported_mod_path(path) && path != METADATA_FILENAME)
+                .collect();
+            pinned.sort();
+            pinned.dedup();
+            pinned
+        } else {
+            Self::repo_folder_files(&client, &folder)
+                .into_iter()
+                .filter(|file| file != METADATA_FILENAME)
+                .collect()
+        };
         let target = self.paths.mods_dir.join(&mod_id);
         if target.exists() {
             let _ = std::fs::remove_dir_all(&target);
@@ -558,13 +609,28 @@ impl Supervisor {
                 let _ = std::fs::create_dir_all(parent);
             }
             match client.download(&format!("{base}/{folder}/{relative}"), &destination) {
-                Ok(()) => downloaded += 1,
+                Ok(()) => {
+                    if let Some(expected) = expected_hashes.get(relative) {
+                        let verified =
+                            zen_core::install::verify_sha256_file(&destination, expected)
+                                .unwrap_or(false);
+                        if !verified {
+                            let _ = std::fs::remove_file(&destination);
+                            let _ = std::fs::remove_dir_all(&target);
+                            return Err(ActionError::new(format!(
+                                "SHA-256 mismatch for mod file {relative}"
+                            )));
+                        }
+                    }
+                    downloaded += 1;
+                }
                 Err(_) => {
                     let _ = std::fs::remove_file(&destination);
                 }
             }
         }
         if downloaded == 0 {
+            let _ = std::fs::remove_dir_all(&target);
             return Err(ActionError::new("No mod files could be downloaded"));
         }
         let meta_path = target.join(METADATA_FILENAME);

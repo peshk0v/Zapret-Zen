@@ -4,6 +4,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
+import hashlib
 import json
 import re
 import random
@@ -29,7 +30,7 @@ from zapret_zen.services.zapret_v2_state import (
 
 _MODS_REPO_OWNER = "peshk0v"
 _MODS_REPO = "Zapret-Mods"
-_MODS_REPO_BRANCH = "master"
+_MODS_REPO_BRANCH = "main"
 _MODS_REPO_URL = f"https://github.com/{_MODS_REPO_OWNER}/{_MODS_REPO}"
 _MODS_RAW_BASE = f"https://raw.githubusercontent.com/{_MODS_REPO_OWNER}/{_MODS_REPO}/{_MODS_REPO_BRANCH}"
 _MODS_MIRROR_BASE = f"https://cdn.jsdelivr.net/gh/{_MODS_REPO_OWNER}/{_MODS_REPO}@{_MODS_REPO_BRANCH}"
@@ -39,6 +40,14 @@ _MODS_CATALOG_FILE = "mods_catalog.json"
 _MODS_SKIP_DIRS = {".github", ".git"}
 _MODS_REPO_FILE_SUFFIXES = {".bat", ".conf", ".txt", ".ps1", ".json", ".enabled", ".lua"}
 _REPO_CATALOG_TTL_SECONDS = 6 * 3600
+_EXCLUDED_MOD_FOLDERS = {"shizapret-mod"}
+_LINUX_DEFAULT_MODS_MARKER = "linux_default_mods.json"
+_LINUX_FIX_MOD_ID = "linux_hub-20260818130000"
+
+
+def _is_excluded_mod(folder: str = "", mod_id: str = "", name: str = "") -> bool:
+    text = f"{folder} {mod_id} {name}".lower()
+    return "shizapret" in text or str(folder).strip().lower() in _EXCLUDED_MOD_FOLDERS
 
 _GENERAL_SUFFIXES = (".bat", ".conf")
 
@@ -181,12 +190,17 @@ class ModsManager:
             self.storage.write_json(self._installed_path, [])
         self._cleanup_orphaned_installed()
         self._cleanup_installed_duplicate_generals()
+        # Все моды из каталога поставляются внутри приложения (sample_data/default_mods),
+        # поэтому первый запуск/обновление поставки раскладывает их в mods/ без сети.
+        self._seed_bundled_mods()
         # Подхватываем моды, уже лежащие в mods/ (например, после обновления или
         # ручного копирования), чтобы новая установка ничего не теряла. Раньше это
         # происходило при первом list_installed(), а тот теперь читает список без
         # авторегистрации, иначе list_installed() ↔ _auto_register_mods() уходили
         # в бесконечную рекурсию при любой неорфанной записи в installed_mods.json.
         self._auto_register_mods()
+        self._apply_linux_default_mods()
+        self._migrate_legacy_isolated_profiles()
 
     _STALE_INDEX_IDS = {"unified-by-peshk0v"}
 
@@ -195,6 +209,50 @@ class ModsManager:
     # (например, "zapret" — v1) означает v1-стратегии и в runtime zapret2 не
     # допускается: иначе --dpi-desync попал бы в winws2.
     SUPPORTED_MOD_CORES = frozenset({"zapret2"})
+
+    def _seed_embedded_catalog(self) -> bool:
+        """Seed caches from the pinned catalog embedded in the Rust core."""
+        try:
+            from zapret_zen.services import core_bridge
+
+            payload = core_bridge.mods_catalog_json()
+            data = json.loads(payload) if isinstance(payload, str) and payload.strip() else payload
+        except Exception:
+            return False
+        if not isinstance(data, dict) or not isinstance(data.get("mods"), list):
+            return False
+        index: list[dict[str, object]] = []
+        catalog_data: dict[str, dict[str, str]] = {}
+        for mod in data.get("mods") or []:
+            if not isinstance(mod, dict):
+                continue
+            folder = str(mod.get("folder") or "").strip()
+            mod_id = str(mod.get("id") or "").strip()
+            name = str(mod.get("name") or mod_id).strip()
+            if not mod_id or _is_excluded_mod(folder, mod_id, name):
+                continue
+            index.append(
+                {
+                    "id": mod_id,
+                    "name": name or mod_id,
+                    "description": str(mod.get("description") or ""),
+                    "author": str(mod.get("author") or "") or self.UNKNOWN_AUTHOR,
+                    "version": str(mod.get("version") or ""),
+                    "source_url": str(mod.get("source_url") or "") or _MODS_REPO_URL,
+                    "category": str(mod.get("category") or "").strip().lower() or "general",
+                    "changelog": str(mod.get("changelog") or ""),
+                }
+            )
+            catalog_data[mod_id] = {
+                "dir": folder or mod_id,
+                "emoji": str(mod.get("emoji") or "").strip(),
+            }
+        if not index:
+            return False
+        self.storage.write_json(self.storage.paths.cache_dir / "mods_index.json", index)
+        self.storage.write_json(self.storage.paths.cache_dir / _MODS_CATALOG_FILE, catalog_data)
+        self._repo_catalog = catalog_data
+        return True
 
     def fetch_index(self, *, refresh_remote: bool = False) -> list[ModIndexItem]:
         settings = self.settings.get()
@@ -216,8 +274,17 @@ class ModsManager:
             except Exception as error:
                 self.logging.log("warning", "Failed to discover Zapret-Mods catalog", error=str(error))
         raw = self.storage.read_json(cache_path, default=[]) or []
+        if not raw and not settings.mods_index_url:
+            if self._seed_embedded_catalog():
+                raw = self.storage.read_json(cache_path, default=[]) or []
         if isinstance(raw, list):
-            raw = [item for item in raw if isinstance(item, dict) and item.get("id") not in self._STALE_INDEX_IDS]
+            raw = [
+                item
+                for item in raw
+                if isinstance(item, dict)
+                and item.get("id") not in self._STALE_INDEX_IDS
+                and not _is_excluded_mod("", str(item.get("id", "")), str(item.get("name", "")))
+            ]
         return [ModIndexItem(**item) for item in raw]
 
     def discover_repo_catalog(self) -> bool:
@@ -239,6 +306,8 @@ class ModsManager:
                 self.logging.log("warning", "Zapret-Mods catalog metadata read failed", folder=folder, error=str(error))
                 continue
             if not isinstance(meta, dict):
+                continue
+            if _is_excluded_mod(folder, str(meta.get("id", "") or ""), str(meta.get("name", "") or "")):
                 continue
             mod_id = str(meta.get("id", "") or "").strip()
             if not mod_id or mod_id in seen_ids:
@@ -308,7 +377,7 @@ class ModsManager:
                     if str(entry.get("type", "") or "").lower() not in {"dir", "directory"}:
                         continue
                     name = str(entry.get("name", "") or "").strip()
-                    if name and name not in _MODS_SKIP_DIRS:
+                    if name and name not in _MODS_SKIP_DIRS and not _is_excluded_mod(name):
                         folders.append(name)
         except Exception:
             folders = []
@@ -320,7 +389,7 @@ class ModsManager:
             if str(node.get("type", "") or "").lower() not in {"dir", "directory"}:
                 continue
             name = str(node.get("name", "") or "").strip()
-            if name and name not in _MODS_SKIP_DIRS:
+            if name and name not in _MODS_SKIP_DIRS and not _is_excluded_mod(name):
                 folders.append(name)
         return sorted(folders)
 
@@ -416,6 +485,87 @@ class ModsManager:
         self._auto_register_mods()
         return self._read_installed()
 
+    def _bundled_mods_root(self) -> Path | None:
+        candidates = (
+            self.storage.paths.data_dir.parent / "sample_data" / "default_mods",
+            self.storage.paths.install_root / "sample_data" / "default_mods",
+        )
+        for candidate in candidates:
+            if candidate.is_dir():
+                return candidate
+        return None
+
+    def _bundled_mods_signature(self, root: Path) -> str:
+        digest = hashlib.sha256()
+        for folder in sorted(path for path in root.iterdir() if path.is_dir()):
+            if not (folder / self.METADATA_FILENAME).is_file():
+                continue
+            for path in sorted(entry for entry in folder.rglob("*") if entry.is_file()):
+                digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(path.read_bytes())
+                digest.update(b"\0")
+        return digest.hexdigest()
+
+    def _seed_bundled_mods(self) -> None:
+        """Install all mods shipped inside the app into the writable mods dir.
+
+        The bundled tree is the source of truth (the online catalog is not
+        refreshed); a marker keyed by the bundle contents avoids resurrecting
+        a mod the user removed during the same app version.
+        """
+        root = self._bundled_mods_root()
+        if root is None:
+            return
+        marker_path = self.storage.paths.data_dir / "bundled_mods_seeded.json"
+        try:
+            signature = self._bundled_mods_signature(root)
+            marker = self.storage.read_json(marker_path, default={}) or {}
+        except Exception:
+            return
+        if isinstance(marker, dict) and marker.get("signature") == signature:
+            return
+        mods_dir = self.storage.paths.mods_dir
+        try:
+            mods_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        seeded: list[str] = []
+        for folder in sorted(path for path in root.iterdir() if path.is_dir()):
+            meta_path = folder / self.METADATA_FILENAME
+            if not meta_path.is_file():
+                continue
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+            except Exception:
+                continue
+            if not isinstance(meta, dict):
+                continue
+            mod_id = str(meta.get("id") or folder.name).strip() or folder.name
+            if _is_excluded_mod(folder.name, mod_id, str(meta.get("name", "") or "")):
+                continue
+            core = str(meta.get("core", "zapret2") or "zapret2").strip().lower()
+            if core not in self.SUPPORTED_MOD_CORES:
+                continue
+            target = mods_dir / mod_id
+            try:
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.copytree(folder, target)
+            except Exception as error:
+                self.logging.log("warning", "Bundled mod seed failed", mod_id=mod_id, error=str(error))
+                continue
+            seeded.append(mod_id)
+        try:
+            self.storage.write_json(
+                marker_path,
+                {"signature": signature, "mods": sorted(seeded)},
+            )
+        except Exception:
+            pass
+        if seeded:
+            self.logging.log("info", "Bundled mods seeded", mods=sorted(seeded))
+
     def _auto_register_mods(self) -> None:
         mods_dir = self.storage.paths.mods_dir
         if not mods_dir.exists():
@@ -428,17 +578,19 @@ class ModsManager:
         for mod_dir in sorted(mods_dir.iterdir()):
             if not mod_dir.is_dir():
                 continue
-            mod_id = mod_dir.name
-            if mod_id in registered_ids:
-                continue
             meta_path = mod_dir / self.METADATA_FILENAME
             if not meta_path.is_file():
                 continue
             try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
             except Exception:
                 continue
             if not isinstance(meta, dict):
+                continue
+            mod_id = str(meta.get("id") or mod_dir.name).strip() or mod_dir.name
+            if mod_id in registered_ids:
+                continue
+            if _is_excluded_mod(mod_dir.name, mod_id, str(meta.get("name", "") or "")):
                 continue
             if str(meta.get("core", "zapret2") or "").strip().lower() not in self.SUPPORTED_MOD_CORES:
                 self.logging.log(
@@ -454,6 +606,7 @@ class ModsManager:
             lists_exist = (mod_dir / "lists").is_dir() and any((mod_dir / "lists").iterdir())
             if not general_scripts and not lists_exist:
                 continue
+            emoji = str(meta.get("emoji", "") or "").strip()
             entry = InstalledMod(
                 id=mod_id,
                 version=str(meta.get("version", datetime.utcnow().strftime("%Y.%m.%d"))),
@@ -465,7 +618,7 @@ class ModsManager:
                 enabled=False,
                 source_type="zapret_bundle",
                 general_scripts=general_scripts,
-                emoji=random.choice(self._EMOJI_CHOICES),
+                emoji=emoji or random.choice(self._EMOJI_CHOICES),
             )
             installed.append(asdict(entry))
             changed = True
@@ -473,6 +626,53 @@ class ModsManager:
             self.logging.log("info", "Auto-registered mod from disk", mod_id=mod_id, path=str(mod_dir))
         if changed:
             self.storage.write_json(self._installed_path, installed)
+
+    @staticmethod
+    def _is_linux_fix_mod(item: InstalledMod) -> bool:
+        mod_id = str(getattr(item, "id", "") or "").strip().lower()
+        name = str(getattr(item, "name", "") or "").strip().lower()
+        folder = Path(str(getattr(item, "path", "") or "")).name.lower()
+        return (
+            mod_id == _LINUX_FIX_MOD_ID
+            or mod_id.startswith("linux_hub")
+            or name == "linux fix"
+            or folder in {"linux-fix", "linux fix"}
+            or folder.startswith("linux_hub")
+        )
+
+    def _apply_linux_default_mods(self) -> None:
+        """Enable Linux Fix once on Linux, preserving a later manual opt-out."""
+        if not platform.IS_LINUX:
+            return
+        marker_path = self.storage.paths.data_dir / _LINUX_DEFAULT_MODS_MARKER
+        try:
+            marker = self.storage.read_json(marker_path, default={}) or {}
+        except Exception:
+            marker = {}
+        try:
+            applied_version = int(marker.get("version", 0) or 0) if isinstance(marker, dict) else 0
+        except (TypeError, ValueError):
+            applied_version = 0
+        if applied_version >= 1:
+            return
+        installed = self.list_installed()
+        target = next((item for item in installed if self._is_linux_fix_mod(item)), None)
+        if target is None:
+            return
+        if not target.enabled:
+            self.set_enabled(target.id, True)
+            self.logging.log("info", "Enabled default Linux mod", mod_id=target.id)
+        else:
+            enabled_ids = sorted(item.id for item in installed if item.enabled)
+            if list(self.settings.get().enabled_mod_ids or []) != enabled_ids:
+                self.settings.update(enabled_mod_ids=enabled_ids)
+        try:
+            self.storage.write_json(
+                marker_path,
+                {"version": 1, "mod_id": str(target.id)},
+            )
+        except Exception:
+            pass
 
     def move(self, mod_id: str, direction: int) -> list[InstalledMod]:
         installed = self.list_installed()
@@ -570,6 +770,8 @@ class ModsManager:
         self.merge.rebuild()
 
     def install(self, mod_id: str) -> InstalledMod:
+        if _is_excluded_mod("", str(mod_id)):
+            raise RuntimeError("Shizapret is not supported")
         item = next(entry for entry in self.fetch_index() if entry.id == mod_id)
         if self._is_repo_mod_item(item):
             return self._install_repo_mod(item)
@@ -713,35 +915,112 @@ class ModsManager:
             result[key] = normalized
         return result
 
+    def _migrate_legacy_isolated_profiles(self) -> None:
+        """Migrate old profile-scoped mod settings into ``mod_settings.json``.
+
+        Legacy versions created a profile per mod from ``mod.json`` with
+        ``isolated_profile: true`` and stored the mod settings inside
+        ``profiles.json``. Keep ``profiles.json`` intact (with a backup), but
+        move the isolated values into the mod-scoped store so routing/settings
+        no longer depend on the removed profile system.
+        """
+        profiles_path = self.storage.paths.data_dir / "profiles.json"
+        if not profiles_path.is_file():
+            return
+        profiles = self.storage.read_json(profiles_path, default=[]) or []
+        if not isinstance(profiles, list):
+            return
+        mod_by_name: dict[str, str] = {}
+        for mod in self.list_installed():
+            mod_id = str(mod.id)
+            name = str(getattr(mod, "name", "") or mod_id).strip()
+            mod_by_name[name] = mod_id
+            meta_path = Path(mod.path) / self.METADATA_FILENAME
+            if not meta_path.is_file():
+                continue
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(meta, dict) and meta.get("isolated_profile"):
+                meta_name = str(meta.get("name", mod_id) or mod_id).strip()
+                if meta_name:
+                    mod_by_name[meta_name] = mod_id
+        migrated: dict[str, dict[str, object]] = {}
+        for profile in profiles:
+            if not isinstance(profile, dict):
+                continue
+            name = str(profile.get("name", "") or "").strip()
+            mod_id = mod_by_name.get(name) or str(profile.get("mod_id", "") or "").strip()
+            if not mod_id:
+                continue
+            snapshot = profile.get("settings_snapshot")
+            if not isinstance(snapshot, dict):
+                continue
+            values: dict[str, object] = {}
+            for key in ("zapret_ipset_mode", "zapret_game_filter_mode", "zapret_udp_exclude_ports"):
+                if key in snapshot:
+                    normalized = _normalize_mod_setting(key, snapshot.get(key))
+                    if normalized is not None:
+                        values[key] = normalized
+            if values:
+                migrated.setdefault(mod_id, {}).update(values)
+        if not migrated:
+            return
+        store_path = self._mod_settings_path()
+        store = self.storage.read_json(store_path, default={}) or {}
+        if not isinstance(store, dict):
+            store = {}
+        changed = False
+        for mod_id, values in migrated.items():
+            existing = store.get(mod_id) if isinstance(store.get(mod_id), dict) else {}
+            merged = dict(existing)
+            merged.update(values)
+            if merged != existing:
+                store[mod_id] = merged
+                changed = True
+        if changed:
+            self.storage.write_json(store_path, store)
+            try:
+                self.storage.create_backup(profiles_path, "legacy-mod-profiles")
+            except Exception:
+                pass
+            self.logging.log(
+                "info",
+                "Migrated legacy isolated mod profiles",
+                mods=sorted(migrated),
+            )
+
+    def _mod_settings_path(self) -> Path:
+        return self.storage.paths.data_dir / "mod_settings.json"
+
     def apply_declared_settings(self, mod_id: str) -> bool:
         overrides = self.read_declared_settings(mod_id)
         if not overrides:
             return False
-        self._write_overrides_into_default_profile(overrides)
-        active_id = str(self.settings.get().active_profile_id or "default").strip()
-        if active_id == "default":
-            self.settings.update(**overrides)
-        self.logging.log("info", "Mod settings applied to default profile", mod_id=mod_id, keys=sorted(overrides))
+        path = self._mod_settings_path()
+        data = self.storage.read_json(path, default={}) or {}
+        if not isinstance(data, dict):
+            data = {}
+        data[str(mod_id)] = dict(overrides)
+        self.storage.write_json(path, data)
+        self.logging.log(
+            "info",
+            "Mod settings stored in isolated scope",
+            mod_id=mod_id,
+            keys=sorted(overrides),
+        )
         return True
-
-    def _write_overrides_into_default_profile(self, overrides: dict[str, object]) -> None:
-        profiles_path = self.storage.paths.data_dir / "profiles.json"
-        profiles = self.storage.read_json(profiles_path, default=[]) or []
-        if not isinstance(profiles, list):
-            return
-        for item in profiles:
-            if isinstance(item, dict) and item.get("id") == "default":
-                snapshot = item.get("settings_snapshot")
-                if not isinstance(snapshot, dict):
-                    snapshot = {}
-                snapshot.update(overrides)
-                item["settings_snapshot"] = snapshot
-                self.storage.write_json(profiles_path, profiles)
-                return
 
     def remove(self, mod_id: str) -> None:
         installed = [item for item in self.list_installed() if item.id != mod_id]
         self.storage.write_json(self._installed_path, [asdict(item) for item in installed])
+        settings_path = self._mod_settings_path()
+        if settings_path.exists():
+            data = self.storage.read_json(settings_path, default={}) or {}
+            if isinstance(data, dict) and mod_id in data:
+                data.pop(mod_id, None)
+                self.storage.write_json(settings_path, data)
         target_dir = self.storage.paths.mods_dir / mod_id
         if target_dir.exists():
             self.storage.create_backup(target_dir, "pre-remove-mod")

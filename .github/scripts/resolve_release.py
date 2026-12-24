@@ -7,7 +7,7 @@ following GitHub Actions outputs:
   tag          final release tag, e.g. ``3.1`` or ``3.1b6``
   version      version embedded in artifacts / AUR pkgver, e.g. ``3.1`` or ``3.1b6``
   aur_version  same as ``version`` (kept explicit for the AUR job)
-  name         GitHub release title
+  name         GitHub release title, e.g. ``3.1`` or ``3.1 BETA 14``
   prerelease   ``true`` / ``false``
   channel      ``stable`` / ``beta``
   aur_package  ``zapret-zen-bin`` / ``zapret-zen-beta-bin``
@@ -219,7 +219,11 @@ def main() -> None:
 
     channel = "beta" if is_beta else "stable"
     aur_package = "zapret-zen-beta-bin" if is_beta else "zapret-zen-bin"
-    name = f"Zapret-Zen {version}"
+    version_match = STABLE_OR_BETA.fullmatch(version)
+    if version_match and version_match.group("beta") is not None:
+        name = f"{version_match.group('base')} BETA {int(version_match.group('beta'))}"
+    else:
+        name = version
 
     # Previous tag: commit right before the tagged one, as requested. A stable
     # changelog must not start at the previous beta tag.

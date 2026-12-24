@@ -75,6 +75,14 @@ pub struct StabilityState {
     /// Set when degradation is first detected; the scheduler consumes it to
     /// start a single proposal without changing configuration.
     pub pending_degraded_proposal: bool,
+    /// Post-apply verification lifecycle: every applied configuration is
+    /// checked functionally; repeated failures request automatic rollback.
+    #[serde(default)]
+    pub post_apply_verification: bool,
+    #[serde(default)]
+    pub post_apply_failures: u32,
+    #[serde(default)]
+    pub pending_rollback: bool,
     pub candidate_signature: Option<String>,
     pub candidate_observations: u32,
     pub last_ready_proposal_at_unix_ms: Option<u64>,
@@ -90,6 +98,9 @@ impl Default for StabilityState {
             consecutive_successes: 0,
             degraded: false,
             pending_degraded_proposal: false,
+            post_apply_verification: false,
+            post_apply_failures: 0,
+            pending_rollback: false,
             candidate_signature: None,
             candidate_observations: 0,
             last_ready_proposal_at_unix_ms: None,
@@ -137,17 +148,34 @@ impl StabilityState {
             self.consecutive_successes = self.consecutive_successes.saturating_add(1);
             self.degraded = false;
             self.pending_degraded_proposal = false;
+            if self.post_apply_verification {
+                self.post_apply_verification = false;
+                self.post_apply_failures = 0;
+            }
             return false;
         }
         self.consecutive_successes = 0;
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         let threshold = policy.failure_threshold.max(1);
+        if self.post_apply_verification {
+            self.post_apply_failures = self.post_apply_failures.saturating_add(1);
+            if self.post_apply_failures >= threshold {
+                self.post_apply_verification = false;
+                self.pending_rollback = true;
+            }
+        }
         let newly_degraded = !self.degraded && self.consecutive_failures >= threshold;
         if newly_degraded {
             self.degraded = true;
             self.pending_degraded_proposal = true;
         }
         newly_degraded
+    }
+
+    pub fn take_pending_rollback(&mut self) -> bool {
+        let pending = self.pending_rollback;
+        self.pending_rollback = false;
+        pending
     }
 
     /// Compare a candidate configuration with the currently effective one.
@@ -252,6 +280,9 @@ impl StabilityState {
         self.consecutive_failures = 0;
         self.degraded = false;
         self.pending_degraded_proposal = false;
+        self.post_apply_verification = true;
+        self.post_apply_failures = 0;
+        self.pending_rollback = false;
     }
 
     /// Consume the pending degraded flag; returns `true` when a proposal was
@@ -277,6 +308,26 @@ mod tests {
             total_count: total,
             average_latency_ms: latency,
         }
+    }
+
+    #[test]
+    fn failed_post_apply_verification_requests_rollback() {
+        let mut state = StabilityState::default();
+        let policy = policy();
+        state.record_applied(1);
+        assert!(state.post_apply_verification);
+        assert!(!state.record_check(&policy, false, 2));
+        assert!(!state.record_check(&policy, false, 3));
+        assert!(state.record_check(&policy, false, 4));
+        assert!(state.pending_rollback);
+        assert!(state.take_pending_rollback());
+        assert!(!state.take_pending_rollback());
+
+        let mut ok_state = StabilityState::default();
+        ok_state.record_applied(1);
+        assert!(!ok_state.record_check(&policy, true, 2));
+        assert!(!ok_state.post_apply_verification);
+        assert!(!ok_state.pending_rollback);
     }
 
     #[test]

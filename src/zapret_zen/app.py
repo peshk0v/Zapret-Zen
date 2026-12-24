@@ -14,7 +14,7 @@ from pathlib import Path
 if sys.platform.startswith("win"):
     import winreg
 
-from PySide6.QtCore import QObject, QTimer, Qt, Slot
+from PySide6.QtCore import QLoggingCategory, QObject, QTimer, Qt, Slot
 from PySide6.QtGui import QCloseEvent, QIcon, QImage, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -250,30 +250,30 @@ def _create_single_instance_server(server_name: str) -> QLocalServer | None:
     return None
 
 
+def _icon_names_for_platform() -> tuple[str, ...]:
+    # Linux panels/AppIndicator need an icon with explicit pixmap sizes, so
+    # prefer the multi-size PNG over an SVG-only QIcon. Windows uses the
+    # embedded ICO or PNG fallback.
+    if sys.platform.startswith("linux"):
+        return ("app.png", "app.svg", "app.ico")
+    if sys.platform.startswith("win"):
+        return ("app.ico", "app.png")
+    return ("app.png", "app.ico")
+
+
 def _resolve_app_icon_path() -> Path | None:
-    candidates: list[Path] = []
+    names = _icon_names_for_platform()
+    roots: list[Path] = []
     if is_packaged_runtime():
-        install_root = packaged_install_root()
-        resource_root = packaged_resource_root()
-        candidates.extend(
-            [
-                install_root / "ui_assets" / "icons" / "app.png",
-                install_root / "ui_assets" / "icons" / "app.ico",
-                resource_root / "ui_assets" / "icons" / "app.png",
-                resource_root / "ui_assets" / "icons" / "app.ico",
-            ]
-        )
+        roots.extend([packaged_install_root(), packaged_resource_root()])
     else:
-        install_root = development_install_root(__file__)
-        candidates.extend(
-            [
-                install_root / "ui_assets" / "icons" / "app.png",
-                install_root / "ui_assets" / "icons" / "app.ico",
-            ]
-        )
-    for path in candidates:
-        if path.exists():
-            return path
+        roots.append(development_install_root(__file__))
+    for root in roots:
+        icons_dir = root / "ui_assets" / "icons"
+        for name in names:
+            path = icons_dir / name
+            if path.exists():
+                return path
     return None
 
 
@@ -386,8 +386,22 @@ def _run_uninstall(install_dir_arg: str, silent: bool = False) -> int:
     return 0
 
 
+def _configure_qt_logging() -> None:
+    """Silence Qt platform diagnostics that come from the host environment.
+
+    The xdg-desktop-portal registration warning originates in the Qt portal
+    bridge when the desktop session already owns the connection/app ID; the app
+    cannot fix or recover it, so keep the console clean.
+    """
+    try:
+        QLoggingCategory.setFilterRules("qt.qpa.services.warning=false")
+    except Exception:
+        pass
+
+
 def run(argv: list[str] | None = None) -> int:
     multiprocessing.freeze_support()
+    _configure_qt_logging()
     _startup_trace("run: freeze_support passed")
     _install_exception_hooks()
     try:

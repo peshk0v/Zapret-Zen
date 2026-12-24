@@ -1,0 +1,18 @@
+{
+  "schema": "zapret-zen-mod-v2",
+  "core": "zapret2",
+  "min_app_version": "2.0.0",
+  "id": "canva_hub-20260818130000",
+  "name": "Canva Fix",
+  "description": "Обход блокировок Canva и Affinity",
+  "author": "peshk0v",
+  "version": "1.0.0",
+  "category": "workplace",
+  "source_url": "https://github.com/peshk0v/Zapret-Mods",
+  "source_type": "zapret_bundle",
+  "emoji": "🎨",
+  "settings": {
+    "ipset_mode": "none",
+    "game_mode": "disabled"
+  }
+}

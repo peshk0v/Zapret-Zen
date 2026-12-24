@@ -18,6 +18,9 @@ from pathlib import Path
 IS_WINDOWS = sys.platform.startswith("win")
 IS_LINUX = sys.platform.startswith("linux")
 IS_MACOS = sys.platform == "darwin"
+# POSIX-движок (nfqws2) не поддерживает WinDivert-профили, поэтому платформенные
+# проверки не должны считать их применёнными (см. youtube_ws_effective).
+IS_POSIX = not IS_WINDOWS
 
 APP_DIR_NAME = "Zapret-Zen"
 # Linux-профиль: один скрытый каталог в home, как %APPDATA%\Zapret-Zen на

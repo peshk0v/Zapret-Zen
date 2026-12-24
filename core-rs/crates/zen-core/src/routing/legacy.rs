@@ -56,6 +56,7 @@ pub fn config_from_settings_values(values: &Map<String, Value>) -> RoutingConfig
         routes,
         overrides: Vec::new(),
         selected_service_ids,
+        service_modes: Default::default(),
     }
 }
 
@@ -123,6 +124,7 @@ pub fn legacy_rules(config: &RoutingConfig) -> Vec<RoutingRule> {
             Some(RoutingRule {
                 id: route.id.clone(),
                 hostlist: hostlist.clone(),
+                ips: Vec::new(),
                 strategy_id: strategy_id.clone(),
                 sections: sections.clone(),
                 enabled: route.enabled,

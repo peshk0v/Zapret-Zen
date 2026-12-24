@@ -75,10 +75,30 @@ jobs:
 
       - name: Push mirror to Codeberg
         run: |
+          set -u
           if [ -z "$CB_TOKEN" ]; then
             echo "::warning::CODERBERG_ACCESS_TOKEN secret is not set, skipping Codeberg mirror"
             exit 0
           fi
+          retry() {
+            local attempts="$1"
+            shift
+            local delay=5
+            local attempt=1
+            while [ "$attempt" -le "$attempts" ]; do
+              if "$@"; then
+                return 0
+              fi
+              echo "::warning::Codeberg command failed (attempt ${attempt}/${attempts}): $*"
+              if [ "$attempt" -lt "$attempts" ]; then
+                sleep "$delay"
+                delay=$((delay * 2))
+              fi
+              attempt=$((attempt + 1))
+            done
+            return 1
+          }
+          export GIT_TERMINAL_PROMPT=0
           git config --global credential.helper '!f() { echo "username=$CODERBERG_USER"; echo "password=$CB_TOKEN"; }; f'
           cd mirror.git
           git remote add codeberg "https://codeberg.org/${CODERBERG_REPO}.git"
@@ -86,21 +106,32 @@ jobs:
           # creates its tag from the default branch. Such a tag cannot be
           # force-pushed, so remove mismatched remote tags first.
           CB_API="https://codeberg.org/api/v1/repos/${CODERBERG_REPO}"
+          remote_tags=""
+          if ! remote_tags="$(timeout 120 git ls-remote --tags --refs codeberg "refs/tags/*")"; then
+            echo "::warning::Unable to list Codeberg tags; skipping conflicting-tag cleanup"
+            remote_tags=""
+          fi
           while read -r remote_sha remote_ref; do
             [ -n "$remote_ref" ] || continue
             tag="${remote_ref#refs/tags/}"
             local_sha=$(git rev-parse "refs/tags/$tag" 2>/dev/null || true)
             if [ -n "$local_sha" ] && [ "$local_sha" != "$remote_sha" ]; then
               echo "Replacing conflicting Codeberg tag $tag ($remote_sha -> $local_sha)"
-              curl -sS -f -X DELETE -H "Authorization: token ${CB_TOKEN}" \
-                "$CB_API/tags/$tag" >/dev/null || git push codeberg ":refs/tags/$tag"
+              curl -sS -f --retry 3 --retry-delay 5 -X DELETE -H "Authorization: token ${CB_TOKEN}" \
+                "$CB_API/tags/$tag" >/dev/null \
+                || retry 2 timeout 60 git push codeberg ":refs/tags/$tag" \
+                || true
             fi
-          done < <(git ls-remote --tags --refs codeberg "refs/tags/*")
+          done <<< "$remote_tags"
           # Mirror only the release branches + tags; the rest are dev branches
-          # that do not belong on a mirror hub.
-          git push --force --prune codeberg "refs/heads/main:refs/heads/main" "refs/tags/*:refs/tags/*"
+          # that do not belong on a mirror hub. A transient Codeberg outage
+          # must not block the release upload job or the SourceForge mirror.
+          if ! retry 3 timeout 120 git push --force --prune codeberg \
+            "refs/heads/main:refs/heads/main" "refs/tags/*:refs/tags/*"; then
+            echo "::warning::Codeberg main/tags mirror failed after retries"
+          fi
           if git show-ref --verify --quiet refs/heads/beta; then
-            git push --force codeberg "refs/heads/beta:refs/heads/beta" \
+            retry 3 timeout 120 git push --force codeberg "refs/heads/beta:refs/heads/beta" \
               || echo "::warning::Codeberg rejected the beta branch push (code mirror of main/tags is unaffected)"
           fi
           echo "Reason: mirroring main, beta + tags to Codeberg"

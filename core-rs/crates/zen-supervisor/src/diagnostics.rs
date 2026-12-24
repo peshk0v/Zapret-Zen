@@ -18,6 +18,7 @@ use zen_core::components::ZAPRET;
 use zen_core::diagnostics::{self, DiagnosticSettingsSnapshot, RawStatus};
 use zen_core::jsonio::python_truthy;
 use zen_core::routing;
+use zen_core::routing::catalog::ServiceCatalog;
 use zen_core::service_rules;
 use zen_core::smart_select::{self, StrategyScan};
 use zen_core::strategy;
@@ -140,7 +141,7 @@ fn probe_one(
     }
 }
 
-fn cancelled_result(targets: &[Value], ws_mode: &str) -> Value {
+fn cancelled_result(targets: &[Value], ws_mode: &str, posix: bool) -> Value {
     json!({
         "status": "cancelled",
         "error": "cancelled",
@@ -154,11 +155,11 @@ fn cancelled_result(targets: &[Value], ws_mode: &str) -> Value {
         "skipped_targets": [],
         "informational_targets": [],
         "youtube_ws_mode": ws_mode,
-        "youtube_ws_active": diagnostics::youtube_ws_active(ws_mode),
+        "youtube_ws_active": diagnostics::youtube_ws_effective(ws_mode, posix),
     })
 }
 
-fn start_error_result(error: &str, ws_mode: &str) -> Value {
+fn start_error_result(error: &str, ws_mode: &str, posix: bool) -> Value {
     json!({
         "status": "error",
         "error": if error.is_empty() { "failed to start" } else { error },
@@ -169,11 +170,11 @@ fn start_error_result(error: &str, ws_mode: &str) -> Value {
         "skipped_targets": [],
         "informational_targets": [],
         "youtube_ws_mode": ws_mode,
-        "youtube_ws_active": diagnostics::youtube_ws_active(ws_mode),
+        "youtube_ws_active": diagnostics::youtube_ws_effective(ws_mode, posix),
     })
 }
 
-fn empty_ok_result(ws_mode: &str) -> Value {
+fn empty_ok_result(ws_mode: &str, posix: bool) -> Value {
     json!({
         "status": "ok",
         "error": "",
@@ -184,8 +185,16 @@ fn empty_ok_result(ws_mode: &str) -> Value {
         "skipped_targets": [],
         "informational_targets": [],
         "youtube_ws_mode": ws_mode,
-        "youtube_ws_active": diagnostics::youtube_ws_active(ws_mode),
+        "youtube_ws_active": diagnostics::youtube_ws_effective(ws_mode, posix),
     })
+}
+
+/// Attach the last engine compilation warnings to a diagnostic outcome.
+fn attach_engine_warnings(mut outcome: Value, warnings: &[String]) -> Value {
+    if let Some(object) = outcome.as_object_mut() {
+        object.insert("engine_warnings".into(), json!(warnings));
+    }
+    outcome
 }
 
 fn text_field(payload: &Value, key: &str, default: &str) -> String {
@@ -199,6 +208,11 @@ fn text_field(payload: &Value, key: &str, default: &str) -> String {
 }
 
 impl Supervisor {
+    /// True when the engine is `nfqws2` (POSIX capture), not `winws2`.
+    fn posix_engine(&self) -> bool {
+        self.platform.capabilities().capture != "windivert"
+    }
+
     /// `_resolve_test_targets_file` + `_load_standard_test_targets`: the active
     /// runtime's `utils/targets.txt`, then the pack, then the merged runtime.
     pub fn diagnostic_targets(&self) -> Vec<Value> {
@@ -224,11 +238,21 @@ impl Supervisor {
             .iter()
             .find_map(|path| std::fs::read(path).ok())
             .map(|bytes| String::from_utf8_lossy(bytes.as_slice()).into_owned());
-        diagnostics::standard_test_targets(
+        let selected = self.settings.get().selected_service_ids.clone();
+        let mut targets = diagnostics::standard_test_targets(
             text.as_deref(),
-            &self.settings.get().selected_service_ids,
+            &selected,
             service_rules::load_rules(),
-        )
+        );
+        let base = ServiceCatalog::embedded();
+        let user_path = ServiceCatalog::user_layer_path(&self.paths.data_dir);
+        let mut catalog = match ServiceCatalog::load_user_layer(&user_path) {
+            Ok(user) => ServiceCatalog::merge_with_user_layer(&base, &user),
+            Err(_) => base,
+        };
+        zen_core::routing::catalog::merge_installed_mod_services(&mut catalog, &self.paths);
+        diagnostics::append_catalog_test_targets(&mut targets, &catalog, &selected);
+        targets
     }
 
     fn diagnostic_snapshot(&self) -> DiagnosticSettingsSnapshot {
@@ -303,10 +327,11 @@ impl Supervisor {
         measure: bool,
     ) -> Option<Value> {
         let ws_mode = self.youtube_ws_mode();
-        let prepared = diagnostics::apply_youtube_ws_signal(targets, &ws_mode);
+        let posix = self.posix_engine();
+        let prepared = diagnostics::apply_youtube_ws_signal_posix(targets, &ws_mode, posix);
         let total = prepared.len();
         if total == 0 {
-            return Some(empty_ok_result(&ws_mode));
+            return Some(empty_ok_result(&ws_mode, posix));
         }
 
         let runner = self.probe_runner();
@@ -374,7 +399,9 @@ impl Supervisor {
             })
             .collect();
         let aggregate = diagnostics::evaluate_target_results_measured(&entries);
-        Some(diagnostics::build_result(&aggregate, &prepared, &ws_mode))
+        Some(diagnostics::build_result_posix(
+            &aggregate, &prepared, &ws_mode, posix,
+        ))
     }
 
     /// `_run_batch_connectivity_check`: apply ipset/game mode, start the engine
@@ -389,20 +416,32 @@ impl Supervisor {
         measure: bool,
     ) -> Result<Value, ActionError> {
         let ws_mode = self.youtube_ws_mode();
+        let posix = self.posix_engine();
         self.update_modes(Some(general_id), Some(modes.ipset), Some(modes.game))?;
         let state = self.start(ZAPRET)?;
+        let engine_warnings = self.last_engine_warnings.clone();
         if !state.is_running() {
-            return Ok(start_error_result(&state.last_error, &ws_mode));
+            return Ok(attach_engine_warnings(
+                start_error_result(&state.last_error, &ws_mode, posix),
+                &engine_warnings,
+            ));
         }
         if targets.is_empty() {
-            return Ok(empty_ok_result(&ws_mode));
+            return Ok(attach_engine_warnings(
+                empty_ok_result(&ws_mode, posix),
+                &engine_warnings,
+            ));
         }
         if cancelled(stop) {
-            return Ok(cancelled_result(targets, &ws_mode));
+            return Ok(attach_engine_warnings(
+                cancelled_result(targets, &ws_mode, posix),
+                &engine_warnings,
+            ));
         }
-        Ok(self
+        let outcome = self
             .evaluate_connectivity_targets(targets, stop, progress, measure)
-            .unwrap_or_else(|| cancelled_result(targets, &ws_mode)))
+            .unwrap_or_else(|| cancelled_result(targets, &ws_mode, posix));
+        Ok(attach_engine_warnings(outcome, &engine_warnings))
     }
 
     /// `_run_general_connectivity_check`.
@@ -414,20 +453,32 @@ impl Supervisor {
         progress: Option<&mut dyn FnMut(usize, usize, String)>,
     ) -> Result<Value, ActionError> {
         let ws_mode = self.youtube_ws_mode();
+        let posix = self.posix_engine();
         self.update_modes(Some(general_id), None, None)?;
         let state = self.start(ZAPRET)?;
+        let engine_warnings = self.last_engine_warnings.clone();
         if !state.is_running() {
-            return Ok(start_error_result(&state.last_error, &ws_mode));
+            return Ok(attach_engine_warnings(
+                start_error_result(&state.last_error, &ws_mode, posix),
+                &engine_warnings,
+            ));
         }
         if targets.is_empty() {
-            return Ok(empty_ok_result(&ws_mode));
+            return Ok(attach_engine_warnings(
+                empty_ok_result(&ws_mode, posix),
+                &engine_warnings,
+            ));
         }
         if cancelled(stop) {
-            return Ok(cancelled_result(targets, &ws_mode));
+            return Ok(attach_engine_warnings(
+                cancelled_result(targets, &ws_mode, posix),
+                &engine_warnings,
+            ));
         }
-        Ok(self
+        let outcome = self
             .evaluate_connectivity_targets(targets, stop, progress, false)
-            .unwrap_or_else(|| cancelled_result(targets, &ws_mode)))
+            .unwrap_or_else(|| cancelled_result(targets, &ws_mode, posix));
+        Ok(attach_engine_warnings(outcome, &engine_warnings))
     }
 
     fn option_by_id(&self, general_id: &str) -> Option<Value> {
@@ -490,6 +541,7 @@ impl Supervisor {
 
         let snapshot = self.diagnostic_snapshot();
         self.set_diagnostic_override(true);
+        self.set_diagnostic_apply_routing(true);
         self.begin_youtube_ws_session(None)?;
         let original_running =
             self.prepare_diagnostic_runtime(&general_id, &ipset_mode, &game_mode)?;
@@ -513,18 +565,23 @@ impl Supervisor {
             let _ = self.stop(ZAPRET);
             self.restore_snapshot(&snapshot)?;
             self.set_diagnostic_override(false);
+            self.set_diagnostic_apply_routing(false);
             self.end_youtube_ws_session();
             self.restart_after_diagnostic(original_running, &snapshot)
         })();
         let outcome = outcome?;
         cleanup?;
-        Ok(diagnostics::general_result(
+        let mut result = diagnostics::general_result(
             &option,
             &outcome,
             &ipset_mode,
             &game_mode,
             &self.youtube_ws_mode(),
-        ))
+        );
+        if let Some(object) = result.as_object_mut() {
+            object.insert("effective_route".into(), Value::Bool(true));
+        }
+        Ok(result)
     }
 
     /// `run_single_general_diagnostic`.
@@ -774,7 +831,7 @@ impl Supervisor {
                 "skipped_targets": outcome.get("skipped_targets").cloned().unwrap_or_else(|| json!([])),
                 "informational_targets": outcome.get("informational_targets").cloned().unwrap_or_else(|| json!([])),
                 "youtube_ws_mode": outcome.get("youtube_ws_mode").cloned().unwrap_or_else(|| json!(self.youtube_ws_mode())),
-                "youtube_ws_active": outcome.get("youtube_ws_active").cloned().unwrap_or(Value::Bool(diagnostics::youtube_ws_active(&self.youtube_ws_mode()))),
+                "youtube_ws_active": outcome.get("youtube_ws_active").cloned().unwrap_or(Value::Bool(diagnostics::youtube_ws_effective(&self.youtube_ws_mode(), self.posix_engine()))),
                 "ipset_mode": ipset_mode,
                 "game_mode": game_mode,
             }));
@@ -888,7 +945,7 @@ impl Supervisor {
                 "skipped_targets": outcome.get("skipped_targets").cloned().unwrap_or_else(|| json!([])),
                 "informational_targets": outcome.get("informational_targets").cloned().unwrap_or_else(|| json!([])),
                 "youtube_ws_mode": outcome.get("youtube_ws_mode").cloned().unwrap_or_else(|| json!(self.youtube_ws_mode())),
-                "youtube_ws_active": outcome.get("youtube_ws_active").cloned().unwrap_or(Value::Bool(diagnostics::youtube_ws_active(&self.youtube_ws_mode()))),
+                "youtube_ws_active": outcome.get("youtube_ws_active").cloned().unwrap_or(Value::Bool(diagnostics::youtube_ws_effective(&self.youtube_ws_mode(), self.posix_engine()))),
             }));
                 let _ = self.stop(ZAPRET);
             }
@@ -909,7 +966,7 @@ impl Supervisor {
             "best": best,
             "status": status,
             "youtube_ws_mode": ws_mode,
-            "youtube_ws_active": diagnostics::youtube_ws_active(&ws_mode),
+            "youtube_ws_active": diagnostics::youtube_ws_effective(&ws_mode, self.posix_engine()),
             "skipped_targets": [],
             "informational_targets": [],
             "routing": self.routing_summary(),
@@ -921,10 +978,14 @@ impl Supervisor {
     /// Targets that are informational under the active YouTube WS mode (the
     /// `YouTubeVideoRedirect` host, which probing marks informational) are not
     /// required domains and must not end up in `uncovered`.
-    fn smart_domain_targets(targets: &[Value], ws_mode: &str) -> (Vec<Value>, Vec<String>) {
-        let ws_active = diagnostics::youtube_ws_active(ws_mode);
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut chosen = Vec::new();
+    fn smart_domain_targets(
+        targets: &[Value],
+        ws_mode: &str,
+        posix: bool,
+    ) -> (Vec<Value>, Vec<String>) {
+        let ws_active = diagnostics::youtube_ws_effective(ws_mode, posix);
+        let mut chosen: Vec<(String, Value)> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut domains = Vec::new();
         for target in targets {
             if target.get("informational").is_some_and(python_truthy) {
@@ -938,18 +999,36 @@ impl Supervisor {
                 .map(zen_core::jsonio::python_str)
                 .or_else(|| target.get("url").map(zen_core::jsonio::python_str))
                 .unwrap_or_default();
-            let domain = smart_select::normalize_domain(&host);
-            if domain.is_empty() || !seen.insert(domain.clone()) {
+            let domain = smart_select::routing_domain(&host);
+            if domain.is_empty() {
                 continue;
             }
             let mut copy = target.clone();
             if let Some(object) = copy.as_object_mut() {
                 object.insert("host".into(), json!(domain));
             }
-            chosen.push(copy);
-            domains.push(domain);
+            let is_probe = diagnostics::target_type(target) == "ws-probe";
+            match index.get(&domain).copied() {
+                None => {
+                    index.insert(domain.clone(), chosen.len());
+                    domains.push(domain.clone());
+                    chosen.push((domain, copy));
+                }
+                Some(existing) => {
+                    // Prefer the real video probe over a short HTTP target for
+                    // the same routing domain.
+                    let existing_is_probe =
+                        diagnostics::target_type(&chosen[existing].1) == "ws-probe";
+                    if is_probe && !existing_is_probe {
+                        chosen[existing].1 = copy;
+                    }
+                }
+            }
         }
-        (chosen, domains)
+        (
+            chosen.into_iter().map(|(_, target)| target).collect(),
+            domains,
+        )
     }
 
     /// `_smart_scan_from_outcome`: matrix row + `StrategyScan` for one option.
@@ -971,7 +1050,7 @@ impl Supervisor {
             if item.get("status").and_then(Value::as_str) != Some("ok") {
                 continue;
             }
-            let domain = smart_select::normalize_domain(
+            let domain = smart_select::routing_domain(
                 &item
                     .get("host")
                     .map(zen_core::jsonio::python_str)
@@ -986,6 +1065,24 @@ impl Supervisor {
                 latencies.insert(domain, json!(latency));
             }
         }
+        let engine_warnings: Vec<String> = outcome
+            .get("engine_warnings")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(zen_core::jsonio::python_str)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let window_losses = diagnostics::windows_only_losses(&engine_warnings);
+        let status = if target_results.is_empty() {
+            "error"
+        } else if !window_losses.is_empty() {
+            "degraded"
+        } else {
+            "ok"
+        };
         let covered_ordered: Vec<String> = domains
             .iter()
             .filter(|domain| covered.contains(*domain))
@@ -1012,7 +1109,13 @@ impl Supervisor {
             "id": option.get("id").cloned().unwrap_or(Value::Null),
             "name": option.get("name").map(zen_core::jsonio::python_str).unwrap_or_default(),
             "bundle": option.get("bundle").map(zen_core::jsonio::python_str).unwrap_or_default(),
-            "status": outcome.get("status").map(zen_core::jsonio::python_str).unwrap_or_default(),
+            "status": if status == "degraded" {
+                "degraded".to_string()
+            } else {
+                outcome.get("status").map(zen_core::jsonio::python_str).unwrap_or_default()
+            },
+            "degraded": status == "degraded",
+            "warnings": window_losses,
             "error": outcome.get("error").map(zen_core::jsonio::python_str).unwrap_or_default(),
             "covered": covered_ordered,
             "covered_count": covered_ordered.len(),
@@ -1027,11 +1130,7 @@ impl Supervisor {
             order,
             covered: covered_ordered,
             latencies,
-            status: if target_results.is_empty() {
-                "error".to_string()
-            } else {
-                "ok".to_string()
-            },
+            status: status.to_string(),
             error: outcome
                 .get("error")
                 .map(zen_core::jsonio::python_str)
@@ -1084,7 +1183,17 @@ impl Supervisor {
             .map(<[Value]>::to_vec)
             .unwrap_or_else(|| self.diagnostic_targets());
         let ws_mode = self.youtube_ws_mode();
-        let (domain_targets, domains) = Self::smart_domain_targets(&targets, &ws_mode);
+        let posix = self.posix_engine();
+        // The real video probe is only relevant when YouTube targets are in
+        // the set; otherwise staging under an active WS mode would add an
+        // unrelated `googlevideo.com` domain to the matrix.
+        let staged_targets = if targets.iter().any(diagnostics::is_youtube_related_target) {
+            diagnostics::apply_youtube_ws_signal_posix(&targets, &ws_mode, posix)
+        } else {
+            targets.clone()
+        };
+        let (domain_targets, domains) =
+            Self::smart_domain_targets(&staged_targets, &ws_mode, posix);
         if options.is_empty() {
             return Ok(json!({
                 "status": "error",
@@ -1537,5 +1646,77 @@ mod tests {
                     .contains("missing, unparsable or has no profile")
             );
         }
+    }
+
+    #[test]
+    fn smart_domain_targets_canonicalizes_and_keeps_posix_redirect() {
+        let targets = vec![
+            json!({
+                "name": "YouTubeVideoRedirect",
+                "type": "url",
+                "host": "redirector.googlevideo.com",
+                "url": "https://redirector.googlevideo.com/generate_204",
+            }),
+            json!({
+                "name": "Discord",
+                "type": "url",
+                "host": "discord.com",
+                "url": "https://discord.com",
+            }),
+        ];
+        let (chosen_posix, domains_posix) =
+            Supervisor::smart_domain_targets(&targets, "ws-disorder", true);
+        assert_eq!(domains_posix, vec!["googlevideo.com", "discord.com"]);
+        assert_eq!(chosen_posix[0]["host"], "googlevideo.com");
+        // On Windows the active WS mode still skips the informational redirect.
+        let (_, domains_win) = Supervisor::smart_domain_targets(&targets, "ws-disorder", false);
+        assert_eq!(domains_win, vec!["discord.com"]);
+    }
+
+    #[test]
+    fn smart_domain_targets_prefers_real_video_probe() {
+        let targets = vec![
+            json!({
+                "name": "YouTubeVideoRedirect",
+                "type": "url",
+                "host": "redirector.googlevideo.com",
+                "url": "https://redirector.googlevideo.com/generate_204",
+            }),
+            json!({
+                "name": "YouTubeVideoLoad",
+                "type": "ws-probe",
+                "url": "https://redirector.googlevideo.com/report_mapping",
+            }),
+        ];
+        let (chosen, domains) = Supervisor::smart_domain_targets(&targets, "disabled", true);
+        assert_eq!(domains, vec!["googlevideo.com"]);
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen[0]["type"], "ws-probe");
+        assert_eq!(chosen[0]["host"], "googlevideo.com");
+    }
+
+    #[test]
+    fn smart_scan_from_outcome_marks_windows_only_loss_degraded() {
+        let option = json!({"id": "s1|a.bat", "name": "a.bat", "bundle": ""});
+        let outcome = json!({
+            "status": "ok",
+            "error": "",
+            "target_results": [
+                {"name": "A", "host": "a.example", "type": "url", "status": "ok", "latency_ms": 12.0},
+                {"name": "B", "host": "b.example", "type": "url", "status": "failed", "latency_ms": null}
+            ],
+            "engine_warnings": [
+                "Windows-only argument dropped for nfqws2: --wf-tcp-empty=1"
+            ]
+        });
+        let domains = vec!["a.example".to_string(), "b.example".to_string()];
+        let (scan, row) = Supervisor::smart_scan_from_outcome(&option, &outcome, &domains, 0);
+        assert_eq!(scan.status, "degraded");
+        assert_eq!(row["status"], "degraded");
+        assert_eq!(row["degraded"], json!(true));
+        assert_eq!(
+            row["warnings"][0],
+            json!("Windows-only argument dropped for nfqws2: --wf-tcp-empty=1")
+        );
     }
 }

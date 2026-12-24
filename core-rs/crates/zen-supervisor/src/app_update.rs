@@ -1273,7 +1273,11 @@ pub fn launch_app_update(
         &paths.install_root,
         &launch,
         &temp_root,
-    )?;
+    )
+    .map_err(|error| {
+        let _ = std::fs::remove_dir_all(&temp_root);
+        error
+    })?;
     Ok(json!({
         "mode": "detached",
         "helper": "powershell",

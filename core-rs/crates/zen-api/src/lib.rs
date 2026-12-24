@@ -17,7 +17,8 @@ pub use zen_core::routing::catalog::{
 pub use zen_core::routing::history::{HistoryAction, RoutingHistoryEntry, StableSnapshot};
 pub use zen_core::routing::model::{
     AntiFlapPolicy, CheckSchedule, GlobalRoute, HistoryRetention, Route, RouteSource,
-    RouteStrategy, RouteTarget, RoutingConfig, RoutingSettings,
+    RouteStrategy, RouteTarget, RoutingConfig, RoutingSettings, ServiceModeEntry,
+    ServiceRoutingMode,
 };
 
 pub const API_VERSION: u32 = 1;
@@ -255,11 +256,13 @@ pub struct StrategyView {
     pub available: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteRuleView {
     pub id: String,
     pub enabled: bool,
     pub hostlist: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub service_id: String,
     pub strategy: RouteStrategy,
     pub priority: i32,
     pub pinned: bool,
@@ -304,6 +307,8 @@ pub struct RoutingConfigView {
     pub global: GlobalRouteView,
     pub rules: Vec<RouteRuleView>,
     pub selected_service_ids: Vec<String>,
+    #[serde(default)]
+    pub service_modes: BTreeMap<String, ServiceModeEntry>,
     pub settings: RoutingSettings,
 }
 
@@ -325,6 +330,10 @@ pub struct RoutingState {
     pub applied_revision: Option<u64>,
     pub last_applied_at_unix_ms: Option<u64>,
     pub last_stable_revision: Option<u64>,
+    #[serde(default)]
+    pub last_check_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub degraded: bool,
     pub active_operation: Option<OperationHandle>,
     pub uncovered: Vec<UncoveredService>,
 }
@@ -350,6 +359,24 @@ pub struct UpsertRuleParams {
     #[serde(default)]
     pub expected_revision: Option<u64>,
     pub rule: RouteRuleView,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetServiceModeParams {
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    pub service_id: String,
+    pub mode: ServiceRoutingMode,
+    #[serde(default)]
+    pub strategy_id: String,
+    #[serde(default)]
+    pub sections: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RollbackLastStableParams {
+    pub expected_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -388,6 +415,7 @@ pub struct ReplaceRulesParams {
 pub struct SetSettingsParams {
     pub expected_revision: Option<u64>,
     pub auto_apply: Option<bool>,
+    pub periodic_optimization_enabled: Option<bool>,
     pub schedule: Option<CheckSchedule>,
     pub policy: Option<AntiFlapPolicy>,
     pub history: Option<HistoryRetention>,
@@ -499,6 +527,10 @@ pub struct CheckResult {
     pub failed_targets: Vec<String>,
     pub blocked_targets: Vec<String>,
     pub skipped_targets: Vec<String>,
+    #[serde(default)]
+    pub effective_route: bool,
+    #[serde(default)]
+    pub checked_at_unix_ms: Option<u64>,
     pub issues: Vec<RoutingIssue>,
 }
 
@@ -695,6 +727,14 @@ pub trait RoutingApi {
     fn reorder_rules(&mut self, params: ReorderRulesParams) -> Result<RoutingMutation, ApiError>;
     fn replace_rules(&mut self, params: ReplaceRulesParams) -> Result<RoutingMutation, ApiError>;
     fn set_settings(&mut self, params: SetSettingsParams) -> Result<RoutingSettings, ApiError>;
+    fn set_service_mode(
+        &mut self,
+        params: SetServiceModeParams,
+    ) -> Result<RoutingMutation, ApiError>;
+    fn rollback_last_stable(
+        &mut self,
+        params: RollbackLastStableParams,
+    ) -> Result<RoutingMutation, ApiError>;
 
     fn check_start(&mut self, params: CheckParams) -> Result<OperationHandle, ApiError>;
     fn autoselect_start(&mut self, params: AutoselectParams) -> Result<OperationHandle, ApiError>;
@@ -737,6 +777,8 @@ pub const METHODS: &[&str] = &[
     "routing.reorder_rules",
     "routing.replace_rules",
     "routing.set_settings",
+    "routing.set_service_mode",
+    "routing.rollback_last_stable",
     "check.start",
     "autoselect.start",
     "autoselect.apply",

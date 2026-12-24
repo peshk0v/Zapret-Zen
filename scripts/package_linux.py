@@ -196,13 +196,20 @@ def stage_payload(bundle: Path, stage: Path, version: str, package_format: str =
     desktop.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(PACKAGING / f"{APP_NAME}.desktop", desktop)
 
-    icon_source = bundle / "ui_assets" / "icons" / "app.png"
-    if not icon_source.is_file():
-        icon_source = ROOT / "ui_assets" / "icons" / "app.png"
-    icon = stage / "usr" / "share" / "icons" / "hicolor" / "256x256" / "apps" / f"{APP_NAME}.png"
-    icon.parent.mkdir(parents=True, exist_ok=True)
-    if icon_source.is_file():
-        shutil.copy2(icon_source, icon)
+    hicolor_source = bundle / "ui_assets" / "icons" / "hicolor"
+    if not hicolor_source.is_dir():
+        hicolor_source = ROOT / "ui_assets" / "icons" / "hicolor"
+    hicolor_target = stage / "usr" / "share" / "icons" / "hicolor"
+    if hicolor_source.is_dir():
+        copy_tree(hicolor_source, hicolor_target)
+    else:
+        icon_source = bundle / "ui_assets" / "icons" / "app.png"
+        if not icon_source.is_file():
+            icon_source = ROOT / "ui_assets" / "icons" / "app.png"
+        icon = hicolor_target / "256x256" / "apps" / f"{APP_NAME}.png"
+        icon.parent.mkdir(parents=True, exist_ok=True)
+        if icon_source.is_file():
+            shutil.copy2(icon_source, icon)
 
     helper = stage / "usr" / "libexec" / APP_NAME / f"{APP_NAME}-privileged"
     helper.parent.mkdir(parents=True, exist_ok=True)

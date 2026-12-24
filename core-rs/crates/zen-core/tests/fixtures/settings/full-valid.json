@@ -55,6 +55,9 @@
     "discord",
     "youtube"
   ],
+  "favorite_service_ids": [
+    "youtube"
+  ],
   "selected_runtime_mode": "zapret",
   "zapret_ipset_mode": "none",
   "zapret_game_filter_mode": "tcpudp",
@@ -71,6 +74,7 @@
   },
   "discord_rpc_enabled": false,
   "window_geometry": "1280x720+10+10",
+  "advanced_window_geometry": "",
   "routing_rules": [
     {
       "id": "youtube",

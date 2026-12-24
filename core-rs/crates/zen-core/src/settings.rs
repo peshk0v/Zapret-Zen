@@ -105,6 +105,7 @@ pub struct AppSettings {
     pub favorite_zapret_generals: Vec<String>,
     pub general_autotest_done: bool,
     pub selected_service_ids: Vec<String>,
+    pub favorite_service_ids: Vec<String>,
     pub selected_runtime_mode: String,
     pub zapret_ipset_mode: String,
     pub zapret_game_filter_mode: String,
@@ -119,6 +120,7 @@ pub struct AppSettings {
     pub dismissed_component_updates: BTreeMap<String, String>,
     pub discord_rpc_enabled: bool,
     pub window_geometry: String,
+    pub advanced_window_geometry: String,
     /// Domain → strategy routes. Opaque entries: Python owns the shape
     /// (`zapret_zen.domain.routing`), the core only has to keep the key in
     /// `known_keys()` so loading and saving never drops it.
@@ -177,6 +179,7 @@ impl Default for AppSettings {
             favorite_zapret_generals: Vec::new(),
             general_autotest_done: false,
             selected_service_ids: Vec::new(),
+            favorite_service_ids: Vec::new(),
             selected_runtime_mode: "zapret".into(),
             zapret_ipset_mode: "loaded".into(),
             zapret_game_filter_mode: "disabled".into(),
@@ -191,6 +194,7 @@ impl Default for AppSettings {
             dismissed_component_updates: BTreeMap::new(),
             discord_rpc_enabled: true,
             window_geometry: String::new(),
+            advanced_window_geometry: String::new(),
             routing_rules: Vec::new(),
             routing_revision: 0,
             routing_config: Value::Null,
@@ -301,12 +305,13 @@ impl AppSettings {
             changed = true;
         }
 
-        let service_ids: Vec<String> = self
-            .selected_service_ids
-            .iter()
-            .map(|item| item.trim().to_string())
-            .filter(|item| SERVICE_PRESET_IDS.contains(&item.as_str()))
-            .collect();
+        let mut service_ids: Vec<String> = Vec::new();
+        for item in &self.selected_service_ids {
+            let value = item.trim().to_string();
+            if !value.is_empty() && !service_ids.contains(&value) {
+                service_ids.push(value);
+            }
+        }
         if service_ids != self.selected_service_ids {
             self.selected_service_ids = service_ids;
             changed = true;
@@ -460,21 +465,24 @@ fn normalize_youtube_ws_mode(raw: &Value) -> String {
     }
 }
 
-/// `steam â†’ clouds`, `twitch â†’ fortnite`, then keep only known preset ids.
-///
-/// The catalog behind `SERVICE_PRESET_IDS` does not list `clouds`/`fortnite`
-/// today, so those entries are filtered out just like in Python; the mapping and
-/// the fortnite mode rules below stay for when the catalog grows.
+/// `steam â†’ clouds`, `twitch â†’ fortnite`; all non-empty ids from the
+/// extended catalog are preserved (deduplicated, original order kept).
 fn migrate_service_ids(items: &[Value]) -> Vec<String> {
     let mut migrated = Vec::new();
     for item in items {
-        let text = py_str(item).trim().to_string();
+        let Some(raw) = item.as_str() else {
+            continue;
+        };
+        let text = raw.trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
         let mapped = match text.as_str() {
             "steam" => "clouds".to_string(),
             "twitch" => "fortnite".to_string(),
             _ => text,
         };
-        if SERVICE_PRESET_IDS.contains(&mapped.as_str()) {
+        if !migrated.contains(&mapped) {
             migrated.push(mapped);
         }
     }
@@ -572,8 +580,10 @@ pub fn load_settings_json(path: &Path) -> Result<String> {
 
 /// Filter an already serialized settings object to known keys and write it.
 ///
-/// Returns warnings for dropped unknown keys and for defaults filled in for
-/// missing ones. Invalid JSON is an [`CoreError::InvalidInput`].
+/// Unknown keys already present in the on-disk file are preserved, so a newer
+/// version of the app (or a rollback) does not lose settings it does not know
+/// about yet. Returns warnings for defaults filled in for missing keys. Invalid
+/// JSON is a [`CoreError::InvalidInput`].
 pub fn save_settings_json(path: &Path, payload: &str) -> Result<Vec<String>> {
     let value: Value =
         serde_json::from_str(payload.trim_start_matches('\u{feff}')).map_err(|error| {
@@ -588,11 +598,6 @@ pub fn save_settings_json(path: &Path, payload: &str) -> Result<Vec<String>> {
     let known = AppSettings::known_keys();
     let defaults = AppSettings::to_values(&AppSettings::default()).unwrap_or_default();
     let mut warnings = Vec::new();
-
-    let unknown: Vec<&String> = object.keys().filter(|key| !known.contains(key)).collect();
-    if !unknown.is_empty() {
-        warnings.push(format!("dropped unknown settings keys: {unknown:?}"));
-    }
     let missing: Vec<&String> = known
         .iter()
         .filter(|key| !object.contains_key(*key))
@@ -601,7 +606,22 @@ pub fn save_settings_json(path: &Path, payload: &str) -> Result<Vec<String>> {
         warnings.push(format!("filled default settings keys: {missing:?}"));
     }
 
+    let _lock = SettingsFileLock::acquire(path)?;
+    let existing = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok())
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        });
     let mut values = Map::new();
+    if let Some(existing) = existing {
+        for (key, value) in existing {
+            if !known.contains(&key) {
+                values.insert(key, value);
+            }
+        }
+    }
     for key in &known {
         let value = object
             .get(key)
@@ -654,6 +674,21 @@ fn read_settings_text(path: &Path) -> Option<String> {
             .trim_start_matches('\u{feff}')
             .to_string(),
     )
+}
+
+/// Unknown keys currently on disk (preserved across saves/updates).
+fn read_unknown_values(path: &Path) -> Map<String, Value> {
+    let Some(text) = read_settings_text(path) else {
+        return Map::new();
+    };
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&text) else {
+        return Map::new();
+    };
+    let known = AppSettings::known_keys();
+    object
+        .into_iter()
+        .filter(|(key, _)| !known.contains(key))
+        .collect()
 }
 
 fn apply_migrations(
@@ -885,6 +920,53 @@ fn read_component_defaults(settings_path: &Path) -> Option<Vec<Value>> {
 }
 
 // ---------------------------------------------------------------------------
+// Cross-process file lock
+// ---------------------------------------------------------------------------
+
+/// Advisory lock next to `settings.json`. Both the Python bridge and the Rust
+/// supervisor write through the core, so a shared lock prevents a
+/// read-modify-write race from losing a concurrent update.
+struct SettingsFileLock {
+    path: PathBuf,
+}
+
+impl SettingsFileLock {
+    fn acquire(settings_path: &Path) -> Result<Self> {
+        let file_name = settings_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("settings.json");
+        let lock_path = settings_path.with_file_name(format!("{file_name}.lock"));
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| CoreError::io(parent, error))?;
+        }
+        for _ in 0..200 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Ok(Self { path: lock_path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => return Err(CoreError::io(&lock_path, error)),
+            }
+        }
+        Err(CoreError::Other(format!(
+            "timed out waiting for settings lock {}",
+            lock_path.display()
+        )))
+    }
+}
+
+impl Drop for SettingsFileLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
 
@@ -894,6 +976,7 @@ pub struct SettingsStore {
     path: PathBuf,
     settings: AppSettings,
     values: Map<String, Value>,
+    unknown: Map<String, Value>,
     warnings: Vec<String>,
 }
 
@@ -902,10 +985,12 @@ impl SettingsStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let loaded = analyze_settings(&path)?;
+        let unknown = read_unknown_values(&path);
         Ok(Self {
             path,
             settings: AppSettings::from_values(&loaded.values),
             values: loaded.values,
+            unknown,
             warnings: loaded.warnings,
         })
     }
@@ -931,27 +1016,39 @@ impl SettingsStore {
         let loaded = analyze_settings(&self.path)?;
         self.settings = AppSettings::from_values(&loaded.values);
         self.values = loaded.values;
+        self.unknown = read_unknown_values(&self.path);
         self.warnings = loaded.warnings;
         Ok(())
     }
 
     /// Merge a change into the on-disk settings.
     ///
-    /// The file is reloaded first so another writer (the Python UI via PyO3)
-    /// cannot be overwritten with a stale in-memory copy.
+    /// The file is locked and reloaded first so another writer (the Python UI
+    /// via PyO3 or a second supervisor) cannot be overwritten with a stale
+    /// in-memory copy. Unknown keys from newer/older app versions are kept.
     pub fn update<F: FnOnce(&mut AppSettings)>(&mut self, change: F) -> Result<&AppSettings> {
+        let _lock = SettingsFileLock::acquire(&self.path)?;
         self.reload()?;
         change(&mut self.settings);
         self.settings.normalize();
-        self.values = self.settings.to_values().unwrap_or_default();
+        let mut values = self.settings.to_values().unwrap_or_default();
+        for (key, value) in &self.unknown {
+            values.insert(key.clone(), value.clone());
+        }
+        self.values = values;
         self.save()?;
         Ok(&self.settings)
     }
 
     /// Save with the same "temp file + replace, fall back to in-place" strategy
     /// as `StorageManager.write_json`, so a locked file never loses settings.
+    /// Unknown keys from newer/older app versions stay in the file.
     pub fn save(&self) -> Result<()> {
-        write_settings_file(&self.path, &self.values)
+        let mut values = self.values.clone();
+        for (key, value) in &self.unknown {
+            values.insert(key.clone(), value.clone());
+        }
+        write_settings_file(&self.path, &values)
     }
 }
 
@@ -1084,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_keeps_known_keys_only() {
+    fn roundtrip_preserves_unknown_keys() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("settings.json");
         std::fs::write(
@@ -1099,7 +1196,7 @@ mod tests {
         store.save().unwrap();
 
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(saved.get("unknown_key").is_none());
+        assert_eq!(saved.get("unknown_key").unwrap(), &Value::from(42));
         assert_eq!(saved.get("theme").unwrap(), "dark");
     }
 
@@ -1173,27 +1270,32 @@ mod tests {
     }
 
     #[test]
-    fn steam_and_twitch_follow_the_catalog_filter() {
+    fn steam_and_twitch_are_migrated_and_unknown_catalog_ids_survive() {
         let items = vec![
             Value::String("steam".into()),
             Value::String("twitch".into()),
             Value::String("youtube".into()),
             Value::String(" bogus ".into()),
             Value::String(" discord ".into()),
+            Value::String("discord".into()),
             Value::Number(5.into()),
         ];
-        assert_eq!(migrate_service_ids(&items), vec!["youtube", "discord"]);
+        assert_eq!(
+            migrate_service_ids(&items),
+            vec!["clouds", "fortnite", "youtube", "bogus", "discord"]
+        );
     }
 
     #[test]
-    fn save_drops_unknown_keys_and_fills_missing_ones() {
+    fn save_preserves_unknown_keys_and_fills_missing_ones() {
         let dir = temp_dir("save");
         let path = dir.join("settings.json");
-        let warnings = save_settings_json(&path, r#"{"theme":"dark","extra":1}"#).unwrap();
-        assert!(warnings.iter().any(|item| item.contains("extra")));
+        std::fs::write(&path, r#"{"theme":"light","extra":1}"#).unwrap();
+        let warnings = save_settings_json(&path, r#"{"theme":"dark"}"#).unwrap();
+        assert!(warnings.iter().any(|item| item.contains("tg_proxy_port")));
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.get("theme").unwrap(), "dark");
-        assert!(saved.get("extra").is_none());
+        assert_eq!(saved.get("extra").unwrap(), &Value::from(1));
         assert_eq!(saved.get("tg_proxy_port").unwrap(), &Value::from(1443u64));
     }
 

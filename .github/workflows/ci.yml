@@ -79,8 +79,10 @@ jobs:
         run: bash scripts/build_nfqws2.sh
 
   core-macos:
-    # macos-latest is arm64 and can sit in the hosted-runner queue until the run
-    # is cancelled; the Intel image is usually acquired immediately.
+    # macOS is a secondary target: hosted Intel runners can occasionally
+    # fail to be acquired and cancel the job. Keep the checks visible but
+    # non-blocking so Linux/Windows CI stays authoritative.
+    continue-on-error: true
     runs-on: macos-15-intel
     steps:
       - name: Checkout

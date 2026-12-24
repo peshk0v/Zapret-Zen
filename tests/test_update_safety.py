@@ -281,11 +281,28 @@ class VersionKeyTests(unittest.TestCase):
         self.assertGreater(key("3.1d"), key("3.0"))
 
 
-class CmdLaunchQuotingTests(unittest.TestCase):
-    """cmd.exe /c treats `(` in paths as grouping - quotes are mandatory."""
+class UpdatePromptMarkdownTests(unittest.TestCase):
+    def test_strip_markdown_images_is_a_staticmethod(self) -> None:
+        import inspect
 
-    def test_rust_launcher_quotes_the_cmd_path(self) -> None:
+        from zapret_zen.ui.main_window import MainWindow
+
+        descriptor = inspect.getattr_static(MainWindow, "_strip_markdown_images")
+        self.assertIsInstance(descriptor, staticmethod)
+        cleaned = descriptor.__func__(
+            "v3.1b14\n<img src='x'>![logo](https://example.com/logo.png)\nBody"
+        )
+        self.assertEqual(cleaned, "v3.1b14\n\nBody")
+
+
+class CmdLaunchQuotingTests(unittest.TestCase):
+    """The launcher is passed as a separate argv item to cmd.exe."""
+
+    def test_rust_launcher_passes_cmd_path_as_argument(self) -> None:
         root = Path(__file__).resolve().parents[1]
         source = (root / "core-rs" / "crates" / "zen-platform" / "src" / "process.rs").read_text(encoding="utf-8")
-        self.assertIn("cmd.exe /c", source)
-        self.assertIn("launcher.display()", source)
+        self.assertIn('Command::new("cmd.exe")', source)
+        self.assertIn('.arg("/d")', source)
+        self.assertIn('.arg("/c")', source)
+        self.assertIn(".arg(launcher)", source)
+        self.assertNotIn('format!("cmd.exe /c', source)
