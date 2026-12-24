@@ -75,3 +75,5 @@ runtime/tg-ws-proxy-rs.exe
 
 # agent working docs (tracked here only for review, emitted separately)
 .agent-work/
+
+AGENTS.md
