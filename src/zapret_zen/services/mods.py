@@ -41,6 +41,8 @@ _MODS_SKIP_DIRS = {".github", ".git"}
 _MODS_REPO_FILE_SUFFIXES = {".bat", ".conf", ".txt", ".ps1", ".json", ".enabled", ".lua"}
 _REPO_CATALOG_TTL_SECONDS = 6 * 3600
 _EXCLUDED_MOD_FOLDERS = {"shizapret-mod"}
+_LINUX_DEFAULT_MODS_MARKER = "linux_default_mods.json"
+_LINUX_FIX_MOD_ID = "linux_hub-20260818130000"
 
 
 def _is_excluded_mod(folder: str = "", mod_id: str = "", name: str = "") -> bool:
@@ -197,6 +199,7 @@ class ModsManager:
         # авторегистрации, иначе list_installed() ↔ _auto_register_mods() уходили
         # в бесконечную рекурсию при любой неорфанной записи в installed_mods.json.
         self._auto_register_mods()
+        self._apply_linux_default_mods()
         self._migrate_legacy_isolated_profiles()
 
     _STALE_INDEX_IDS = {"unified-by-peshk0v"}
@@ -623,6 +626,53 @@ class ModsManager:
             self.logging.log("info", "Auto-registered mod from disk", mod_id=mod_id, path=str(mod_dir))
         if changed:
             self.storage.write_json(self._installed_path, installed)
+
+    @staticmethod
+    def _is_linux_fix_mod(item: InstalledMod) -> bool:
+        mod_id = str(getattr(item, "id", "") or "").strip().lower()
+        name = str(getattr(item, "name", "") or "").strip().lower()
+        folder = Path(str(getattr(item, "path", "") or "")).name.lower()
+        return (
+            mod_id == _LINUX_FIX_MOD_ID
+            or mod_id.startswith("linux_hub")
+            or name == "linux fix"
+            or folder in {"linux-fix", "linux fix"}
+            or folder.startswith("linux_hub")
+        )
+
+    def _apply_linux_default_mods(self) -> None:
+        """Enable Linux Fix once on Linux, preserving a later manual opt-out."""
+        if not platform.IS_LINUX:
+            return
+        marker_path = self.storage.paths.data_dir / _LINUX_DEFAULT_MODS_MARKER
+        try:
+            marker = self.storage.read_json(marker_path, default={}) or {}
+        except Exception:
+            marker = {}
+        try:
+            applied_version = int(marker.get("version", 0) or 0) if isinstance(marker, dict) else 0
+        except (TypeError, ValueError):
+            applied_version = 0
+        if applied_version >= 1:
+            return
+        installed = self.list_installed()
+        target = next((item for item in installed if self._is_linux_fix_mod(item)), None)
+        if target is None:
+            return
+        if not target.enabled:
+            self.set_enabled(target.id, True)
+            self.logging.log("info", "Enabled default Linux mod", mod_id=target.id)
+        else:
+            enabled_ids = sorted(item.id for item in installed if item.enabled)
+            if list(self.settings.get().enabled_mod_ids or []) != enabled_ids:
+                self.settings.update(enabled_mod_ids=enabled_ids)
+        try:
+            self.storage.write_json(
+                marker_path,
+                {"version": 1, "mod_id": str(target.id)},
+            )
+        except Exception:
+            pass
 
     def move(self, mod_id: str, direction: int) -> list[InstalledMod]:
         installed = self.list_installed()
