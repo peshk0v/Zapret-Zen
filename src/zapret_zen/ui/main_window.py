@@ -8082,6 +8082,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 chrome_h += max(34, desc_rect.height() + 2)
             available = max(0, page_height - btn_reserved - chrome_h - 6)
             scroll_height = max(240, min(400, available))
+            self._layout_onboarding_category_cards(content_width)
             self._onboarding_services_panel.setFixedSize(content_width, scroll_height)
         if getattr(self, "_onboarding_back_btn", None) is not None:
             self._onboarding_back_btn.move(18, 16)
@@ -9612,18 +9613,70 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._onboarding_services_count_label = count
         layout.addWidget(count)
 
+        scroll = QScrollArea()
+        scroll.setObjectName("OnboardingServicesScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setStyleSheet(
+            "QScrollArea#OnboardingServicesScroll, "
+            "QScrollArea#OnboardingServicesScroll > QWidget#qt_scrollarea_viewport, "
+            "QWidget#OnboardingServicesCanvas { background: transparent; border: none; }"
+        )
+        canvas = QWidget()
+        canvas.setObjectName("OnboardingServicesCanvas")
+        canvas.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        canvas_layout = QVBoxLayout(canvas)
+        canvas_layout.setContentsMargins(0, 0, 8, 0)
+        canvas_layout.setSpacing(0)
         cards_layout = QGridLayout()
         cards_layout.setContentsMargins(0, 0, 0, 0)
         cards_layout.setHorizontalSpacing(16)
         cards_layout.setVerticalSpacing(16)
+        self._onboarding_services_scroll = scroll
+        self._onboarding_services_canvas = canvas
         self._onboarding_cards_layout = cards_layout
         self._onboarding_category_cards = self._create_category_cards(scope="onboarding")
-        for index, card in enumerate(self._onboarding_category_cards):
+        for card in self._onboarding_category_cards:
             card.setMinimumWidth(250)
             card.setFixedHeight(240)
-            cards_layout.addWidget(card, index // 3, index % 3)
-        layout.addLayout(cards_layout, 1)
+        self._onboarding_cards_columns = 0
+        self._layout_onboarding_category_cards(3 * 250 + 2 * 16)
+        canvas_layout.addLayout(cards_layout)
+        canvas_layout.addStretch(1)
+        scroll.setWidget(canvas)
+        layout.addWidget(scroll, 1)
         return panel
+
+    def _layout_onboarding_category_cards(self, available_width: int) -> None:
+        layout = getattr(self, "_onboarding_cards_layout", None)
+        cards = list(getattr(self, "_onboarding_category_cards", []) or [])
+        if not isinstance(layout, QGridLayout) or not cards:
+            return
+        if available_width >= 3 * 250 + 2 * 16:
+            columns = 3
+        elif available_width >= 2 * 250 + 16:
+            columns = 2
+        else:
+            columns = 1
+        columns = max(1, min(columns, len(cards)))
+        if (
+            getattr(self, "_onboarding_cards_columns", None) == columns
+            and layout.count() == len(cards)
+        ):
+            return
+        while layout.count():
+            layout.takeAt(0)
+        for row in range(16):
+            layout.setRowStretch(row, 0)
+        for col in range(4):
+            layout.setColumnStretch(col, 0)
+        for index, card in enumerate(cards):
+            layout.addWidget(card, index // columns, index % columns)
+        for col in range(columns):
+            layout.setColumnStretch(col, 1)
+        self._onboarding_cards_columns = columns
 
     @staticmethod
     def _obj_field(obj: object, name: str, default: object = "") -> object:
