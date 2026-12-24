@@ -19,10 +19,10 @@ use crate::supervisor::Supervisor;
 
 const METADATA_FILENAME: &str = "mod.json";
 const UNKNOWN_AUTHOR: &str = "неизвестен";
-const RAW_BASE: &str = "https://raw.githubusercontent.com/peshk0v/Zapret-Mods/master";
-const MIRROR_BASE: &str = "https://cdn.jsdelivr.net/gh/peshk0v/Zapret-Mods@master";
+const RAW_BASE: &str = "https://raw.githubusercontent.com/peshk0v/Zapret-Mods/main";
+const MIRROR_BASE: &str = "https://cdn.jsdelivr.net/gh/peshk0v/Zapret-Mods@main";
 const CONTENTS_API: &str = "https://api.github.com/repos/peshk0v/Zapret-Mods/contents";
-const TREE_API: &str = "https://data.jsdelivr.com/v1/packages/gh/peshk0v/Zapret-Mods@master";
+const TREE_API: &str = "https://data.jsdelivr.com/v1/packages/gh/peshk0v/Zapret-Mods@main";
 const CATALOG_FILE: &str = "mods_catalog.json";
 
 #[derive(Default)]
@@ -489,13 +489,18 @@ impl Supervisor {
     }
 
     fn repo_catalog_entry(&self, mod_id: &str) -> Value {
-        read_json_value(
+        let entry = read_json_value(
             &self.paths.cache_dir.join(CATALOG_FILE),
             Value::Object(Default::default()),
         )
         .get(mod_id)
         .cloned()
-        .unwrap_or(Value::Null)
+        .unwrap_or(Value::Null);
+        if entry.is_null() {
+            mods::embedded_catalog_entry(mod_id)
+        } else {
+            entry
+        }
     }
 
     fn repo_file_base(client: &HttpClient) -> Option<&'static str> {
@@ -534,6 +539,13 @@ impl Supervisor {
     fn install_repo_mod(&mut self, item: &Value) -> Result<Value, ActionError> {
         let mod_id = string_field(item, "id");
         let catalog = self.repo_catalog_entry(&mod_id);
+        if mods::is_excluded_mod(
+            &string_field(&catalog, "dir"),
+            &mod_id,
+            &string_field(item, "name"),
+        ) {
+            return Err(ActionError::new("Shizapret is not supported"));
+        }
         let folder = {
             let dir = string_field(&catalog, "dir").trim().to_string();
             if dir.is_empty() { mod_id.clone() } else { dir }

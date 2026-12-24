@@ -29,7 +29,7 @@ from zapret_zen.services.zapret_v2_state import (
 
 _MODS_REPO_OWNER = "peshk0v"
 _MODS_REPO = "Zapret-Mods"
-_MODS_REPO_BRANCH = "master"
+_MODS_REPO_BRANCH = "main"
 _MODS_REPO_URL = f"https://github.com/{_MODS_REPO_OWNER}/{_MODS_REPO}"
 _MODS_RAW_BASE = f"https://raw.githubusercontent.com/{_MODS_REPO_OWNER}/{_MODS_REPO}/{_MODS_REPO_BRANCH}"
 _MODS_MIRROR_BASE = f"https://cdn.jsdelivr.net/gh/{_MODS_REPO_OWNER}/{_MODS_REPO}@{_MODS_REPO_BRANCH}"
@@ -39,6 +39,12 @@ _MODS_CATALOG_FILE = "mods_catalog.json"
 _MODS_SKIP_DIRS = {".github", ".git"}
 _MODS_REPO_FILE_SUFFIXES = {".bat", ".conf", ".txt", ".ps1", ".json", ".enabled", ".lua"}
 _REPO_CATALOG_TTL_SECONDS = 6 * 3600
+_EXCLUDED_MOD_FOLDERS = {"shizapret-mod"}
+
+
+def _is_excluded_mod(folder: str = "", mod_id: str = "", name: str = "") -> bool:
+    text = f"{folder} {mod_id} {name}".lower()
+    return "shizapret" in text or str(folder).strip().lower() in _EXCLUDED_MOD_FOLDERS
 
 _GENERAL_SUFFIXES = (".bat", ".conf")
 
@@ -196,6 +202,50 @@ class ModsManager:
     # допускается: иначе --dpi-desync попал бы в winws2.
     SUPPORTED_MOD_CORES = frozenset({"zapret2"})
 
+    def _seed_embedded_catalog(self) -> bool:
+        """Seed caches from the pinned catalog embedded in the Rust core."""
+        try:
+            from zapret_zen.services import core_bridge
+
+            payload = core_bridge.mods_catalog_json()
+            data = json.loads(payload) if isinstance(payload, str) and payload.strip() else payload
+        except Exception:
+            return False
+        if not isinstance(data, dict) or not isinstance(data.get("mods"), list):
+            return False
+        index: list[dict[str, object]] = []
+        catalog_data: dict[str, dict[str, str]] = {}
+        for mod in data.get("mods") or []:
+            if not isinstance(mod, dict):
+                continue
+            folder = str(mod.get("folder") or "").strip()
+            mod_id = str(mod.get("id") or "").strip()
+            name = str(mod.get("name") or mod_id).strip()
+            if not mod_id or _is_excluded_mod(folder, mod_id, name):
+                continue
+            index.append(
+                {
+                    "id": mod_id,
+                    "name": name or mod_id,
+                    "description": str(mod.get("description") or ""),
+                    "author": str(mod.get("author") or "") or self.UNKNOWN_AUTHOR,
+                    "version": str(mod.get("version") or ""),
+                    "source_url": str(mod.get("source_url") or "") or _MODS_REPO_URL,
+                    "category": str(mod.get("category") or "").strip().lower() or "general",
+                    "changelog": str(mod.get("changelog") or ""),
+                }
+            )
+            catalog_data[mod_id] = {
+                "dir": folder or mod_id,
+                "emoji": str(mod.get("emoji") or "").strip(),
+            }
+        if not index:
+            return False
+        self.storage.write_json(self.storage.paths.cache_dir / "mods_index.json", index)
+        self.storage.write_json(self.storage.paths.cache_dir / _MODS_CATALOG_FILE, catalog_data)
+        self._repo_catalog = catalog_data
+        return True
+
     def fetch_index(self, *, refresh_remote: bool = False) -> list[ModIndexItem]:
         settings = self.settings.get()
         cache_path = self.storage.paths.cache_dir / "mods_index.json"
@@ -216,8 +266,17 @@ class ModsManager:
             except Exception as error:
                 self.logging.log("warning", "Failed to discover Zapret-Mods catalog", error=str(error))
         raw = self.storage.read_json(cache_path, default=[]) or []
+        if not raw and not settings.mods_index_url:
+            if self._seed_embedded_catalog():
+                raw = self.storage.read_json(cache_path, default=[]) or []
         if isinstance(raw, list):
-            raw = [item for item in raw if isinstance(item, dict) and item.get("id") not in self._STALE_INDEX_IDS]
+            raw = [
+                item
+                for item in raw
+                if isinstance(item, dict)
+                and item.get("id") not in self._STALE_INDEX_IDS
+                and not _is_excluded_mod("", str(item.get("id", "")), str(item.get("name", "")))
+            ]
         return [ModIndexItem(**item) for item in raw]
 
     def discover_repo_catalog(self) -> bool:
@@ -239,6 +298,8 @@ class ModsManager:
                 self.logging.log("warning", "Zapret-Mods catalog metadata read failed", folder=folder, error=str(error))
                 continue
             if not isinstance(meta, dict):
+                continue
+            if _is_excluded_mod(folder, str(meta.get("id", "") or ""), str(meta.get("name", "") or "")):
                 continue
             mod_id = str(meta.get("id", "") or "").strip()
             if not mod_id or mod_id in seen_ids:
@@ -308,7 +369,7 @@ class ModsManager:
                     if str(entry.get("type", "") or "").lower() not in {"dir", "directory"}:
                         continue
                     name = str(entry.get("name", "") or "").strip()
-                    if name and name not in _MODS_SKIP_DIRS:
+                    if name and name not in _MODS_SKIP_DIRS and not _is_excluded_mod(name):
                         folders.append(name)
         except Exception:
             folders = []
@@ -320,7 +381,7 @@ class ModsManager:
             if str(node.get("type", "") or "").lower() not in {"dir", "directory"}:
                 continue
             name = str(node.get("name", "") or "").strip()
-            if name and name not in _MODS_SKIP_DIRS:
+            if name and name not in _MODS_SKIP_DIRS and not _is_excluded_mod(name):
                 folders.append(name)
         return sorted(folders)
 
@@ -570,6 +631,8 @@ class ModsManager:
         self.merge.rebuild()
 
     def install(self, mod_id: str) -> InstalledMod:
+        if _is_excluded_mod("", str(mod_id)):
+            raise RuntimeError("Shizapret is not supported")
         item = next(entry for entry in self.fetch_index() if entry.id == mod_id)
         if self._is_repo_mod_item(item):
             return self._install_repo_mod(item)

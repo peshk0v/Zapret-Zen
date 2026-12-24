@@ -613,6 +613,12 @@ def mods_normalize_index_json(
     return _invoke("mods_normalize_index_json", (str(raw_json),), fallback)
 
 
+def mods_catalog_json() -> str:
+    """Pinned Zapret-Mods catalog embedded in the Rust core (JSON)."""
+    value = _invoke("mods_catalog_json", (), None)
+    return str(value or "")
+
+
 def mods_validate_relative_path(
     relative_path: str,
     *,

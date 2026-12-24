@@ -426,6 +426,12 @@ fn mods_normalize_index_json(raw_json: &str) -> PyResult<String> {
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
+/// Pinned Zapret-Mods catalog embedded in the core (JSON).
+#[pyfunction]
+fn mods_catalog_json() -> String {
+    mods::EMBEDDED_CATALOG_JSON.to_string()
+}
+
 /// Validate a mod-relative path and return the Python-facing error text.
 #[pyfunction]
 fn mods_validate_relative_path(relative_path: &str) -> PyResult<()> {
@@ -1029,6 +1035,7 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(compare_versions, module)?)?;
     module.add_function(wrap_pyfunction!(autotune_decide_json, module)?)?;
     module.add_function(wrap_pyfunction!(mods_normalize_index_json, module)?)?;
+    module.add_function(wrap_pyfunction!(mods_catalog_json, module)?)?;
     module.add_function(wrap_pyfunction!(mods_validate_relative_path, module)?)?;
     module.add_function(wrap_pyfunction!(update_version_key, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_release_entries_json, module)?)?;

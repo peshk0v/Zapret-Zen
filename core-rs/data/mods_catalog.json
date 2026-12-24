@@ -1,0 +1,560 @@
+{
+  "schema_version": 1,
+  "source": {
+    "name": "peshk0v/Zapret-Mods",
+    "url": "https://github.com/peshk0v/Zapret-Mods",
+    "branch": "main",
+    "commit": "7f865a2ca332bbb90e481d350788e21f29be6135",
+    "license": "",
+    "retrieved_at": ""
+  },
+  "excluded": [
+    "Shizapret-Mod"
+  ],
+  "mods": [
+    {
+      "id": "canva_hub-20260818130000",
+      "folder": "Canva",
+      "name": "Canva Fix",
+      "version": "1.0.0",
+      "description": "Обход блокировок Canva и Affinity",
+      "author": "peshk0v",
+      "core": "zapret2",
+      "schema": "zapret-zen-mod-v2",
+      "min_app_version": "2.0.0",
+      "settings": {
+        "ipset_mode": "none",
+        "game_mode": "disabled"
+      },
+      "source_url": "https://github.com/peshk0v/Zapret-Mods",
+      "category": "workplace",
+      "emoji": "🎨",
+      "changelog": "",
+      "files": [
+        {
+          "path": "README.md",
+          "size": 242,
+          "sha256": "565ec47db85a184497e5e19559ecd231a6f522d27de608e27e8e5025248aba98"
+        },
+        {
+          "path": "lists/list-general.txt",
+          "size": 260,
+          "sha256": "6f6b16610780423e382d7fde9f1fbabc31138090502c51546a92777d8652acb5"
+        },
+        {
+          "path": "lists/targets.txt",
+          "size": 44,
+          "sha256": "20206dad8cb2f7782e6de11f077cba942db6b2e5f7c01907861fa6715b70df3d"
+        },
+        {
+          "path": "mod.json",
+          "size": 474,
+          "sha256": "984521edb03b539396bf396c0445b3e2445a9bc15574c732f016c538e7c1f4a4"
+        },
+        {
+          "path": "zapret-hub-mod.json",
+          "size": 190,
+          "sha256": "6ffb2735077a20b5fbe8fa1d56795cb45cc955557ed8acb7b1c1498d4275981a"
+        }
+      ]
+    },
+    {
+      "id": "dota-2",
+      "folder": "Dota-2",
+      "name": "Dota 2",
+      "version": "1.0.0",
+      "description": "Обход блокировки Dota 2 в России.",
+      "author": "peshk0v",
+      "core": "zapret2",
+      "schema": "zapret-zen-mod-v2",
+      "min_app_version": "2.0.0",
+      "settings": {
+        "ipset_mode": "any",
+        "game_mode": "tcpudp",
+        "youtube_ws_mode": "ws-disorder"
+      },
+      "source_url": "https://github.com/peshk0v/Zapret-Mods",
+      "category": "gaming",
+      "emoji": "🎵",
+      "changelog": "",
+      "files": [
+        {
+          "path": "Dota (Alt 2).bat",
+          "size": 3210,
+          "sha256": "7b31a38725864630a9ee3e523124133c54b9bc91f1f6b599c059c21fe8fd061d"
+        },
+        {
+          "path": "Dota (Alt 3).bat",
+          "size": 3013,
+          "sha256": "e90a0cd707739fb0cdf050c72485018344d359abbff12df24b468f198e8fbe7d"
+        },
+        {
+          "path": "Dota (Alt 4).bat",
+          "size": 3580,
+          "sha256": "708fc636fcc503b1383c8b2197d763b3882849ff2b64c2a1c1a876ef0f815400"
+        },
+        {
+          "path": "Dota (Alt 5).bat",
+          "size": 3384,
+          "sha256": "d56035ff7bdd6794742b5090a069cef6053a07eb5592a6c6ca7bedf8b01d96db"
+        },
+        {
+          "path": "Dota (Alt 6).bat",
+          "size": 4137,
+          "sha256": "8d001593e5a579fe4fcab093f4f1e1a0e503864282b63aa86f5e0327f0ef8b90"
+        },
+        {
+          "path": "Dota (Alt).bat",
+          "size": 3042,
+          "sha256": "293330d7cfd3d8ebdb44115fd3d05f870f46c6a8f82ccdb601a3fce141a62a3b"
+        },
+        {
+          "path": "Dota.bat",
+          "size": 4591,
+          "sha256": "b6fd8c6be8f0782142c8b851893913ea33fc21daffd669b3abc064c513079efb"
+        },
+        {
+          "path": "README.md",
+          "size": 302,
+          "sha256": "efd77fd0e539e113ea8d12493c856bb44ed2f299fa56dbafcd6aa087171b2064"
+        },
+        {
+          "path": "lists/list-general.txt",
+          "size": 1022,
+          "sha256": "a9558fedf39459a0cbc53a44636d9b0005406261f23e7cde6e4e47279a543691"
+        },
+        {
+          "path": "lists/targets.txt",
+          "size": 93,
+          "sha256": "4f7eb086f053e504f66ab3d659834739d3ada9bfc4a0c80255178232074213d9"
+        },
+        {
+          "path": "mod.json",
+          "size": 891,
+          "sha256": "d761fb5d51139e1912000772429944c4e9c566f68719f741a40c8cd5c1b81d2f"
+        },
+        {
+          "path": "zapret-hub-mod.json",
+          "size": 188,
+          "sha256": "f9730b5bea7428e9d11ce6357fc05ad2803358336ee3604116a6afc337efedc0"
+        }
+      ]
+    },
+    {
+      "id": "dungeons-and-dragons_hub-20260818130000",
+      "folder": "Dungeons-And-Dragons",
+      "name": "Dungeons & Dragons",
+      "version": "1.0.0",
+      "description": "Обход блокировок ресурсов D&D",
+      "author": "peshk0v",
+      "core": "zapret2",
+      "schema": "zapret-zen-mod-v2",
+      "min_app_version": "2.0.0",
+      "settings": {
+        "ipset_mode": "none",
+        "game_mode": "disabled"
+      },
+      "source_url": "https://github.com/peshk0v/Zapret-Mods",
+      "category": "gaming",
+      "emoji": "🐉",
+      "changelog": "",
+      "files": [
+        {
+          "path": "README.md",
+          "size": 1870,
+          "sha256": "2c783f79338c61abb7092c6cb4892925f7e1501c0d14743b5bf6a7328dcca963"
+        },
+        {
+          "path": "lists/list-general.txt",
+          "size": 1006,
+          "sha256": "05d841e2f4720f1d67a2ea4fed023fb22a41c763c6b9e49ef9bf8d6bf829d82b"
+        },
+        {
+          "path": "lists/targets.txt",
+          "size": 40,
+          "sha256": "64c048cb2cf5a359b38839c9ab39755d45b4af51e98e0d3299762616a38c4081"
+        },
+        {
+          "path": "mod.json",
+          "size": 498,
+          "sha256": "1458c41c2f920e01fcc278fcaf06de30c6f541b6e5cdd9be4b8de5b892f49eba"
+        },
+        {
+          "path": "zapret-hub-mod.json",
+          "size": 119,
+          "sha256": "bc95fa829d134d7db9afc3e9b40e749792f4e498c4b92f4b51fef3eb29ba0667"
+        }
+      ]
+    },
+    {
+      "id": "fortnite",
+      "folder": "Fortnite",
+      "name": "Fortnite",
+      "version": "1.0.0",
+      "description": "Обход блокировок Fortnite, Epic Games Store, лаунчера и сервисов Epic",
+      "author": "goshkow",
+      "core": "zapret2",
+      "schema": "zapret-zen-mod-v2",
+      "min_app_version": "2.0.0",
+      "settings": {
+        "ipset_mode": "any",
+        "game_mode": "tcpudp",
+        "youtube_ws_mode": "ws-disorder"
+      },
+      "source_url": "https://github.com/peshk0v/Zapret-Mods",
+      "category": "gaming",
+      "emoji": "🎮",
+      "changelog": "",
+      "files": [
+        {
+          "path": "README.md",
+          "size": 817,
+          "sha256": "87238230ad5a81db16b5149ce5f3fb65833092620212b2d96181036bae6b6d1d"
+        },
+        {
+          "path": "general (ALT9).bat",
+          "size": 2998,
+          "sha256": "6045cd125b8282675dd22558ab6f032e43c9bd98ced804b49562777aa3d34cb9"
+        },
+        {
+          "path": "general (ALT9.1).bat",
+          "size": 3222,
+          "sha256": "2f66d3b5ce8c6a13b16216f4d0a2cf75c66b901635c158146566457e472d8755"
+        },
+        {
+          "path": "general (ALT9.1.1).bat",
+          "size": 2946,
+          "sha256": "73663d84c87e9dc2d19bdb1fba0411567ab08a5e60c6e984b1d1631dc575af29"
+        },
+        {
+          "path": "lists/list-general.txt",
+          "size": 1160,
+          "sha256": "308c65dbe9f91e5583ea4a3660889f157e9cd46ce5229f862b773189dd600398"
+        },
+        {
+          "path": "lists/targets.txt",
+          "size": 127,
+          "sha256": "ff9c052eb24f29d83997cc25c1bdd8b5d9dcafcac9b683c67bee530f3637da24"
+        },
+        {
+          "path": "mod.json",
+          "size": 949,
+          "sha256": "5a8c642c541d8549f063b598bbae63284894ee692d0a69730b1078eeb93eaf5c"
+        },
+        {
+          "path": "utils/game_filter.enabled",
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "zapret-hub-mod.json",
+          "size": 97,
+          "sha256": "4263e11bc649be793817900f424266e404370f519f20e0f66c0ee4feae8f5cf1"
+        }
+      ]
+    },
+    {
+      "id": "ea_fix_hub-20260818130000",
+      "folder": "Gaming-Fix",
+      "name": "Multiplayer and EA",
+      "version": "1.2.1",
+      "description": "Обход блокировок игровых сервисов",
+      "author": "peshk0v",
+      "core": "zapret2",
+      "schema": "zapret-zen-mod-v2",
+      "min_app_version": "2.0.0",
+      "settings": {
+        "ipset_mode": "any",
+        "game_mode": "tcpudp",
+        "youtube_ws_mode": "ws-disorder"
+      },
+      "source_url": "https://github.com/peshk0v/Zapret-Mods",
+      "category": "gaming",
+      "emoji": "🎮",
+      "changelog": "",
+      "files": [
+        {
+          "path": "EA (ALT 2).bat",
+          "size": 3666,
+          "sha256": "f19eeeddbb32da7400bb369725ac196252d77d04789210403dfaf0191127a622"
+        },
+        {
+          "path": "EA (ALT 3).bat",
+          "size": 3461,
+          "sha256": "305ae4e144050c7a07f0e622652436aba1c07535c63438d60a04a116cc7dd47c"
+        },
+        {
+          "path": "EA (ALT).bat",
+          "size": 3421,
+          "sha256": "077de18ebe0ff4c58313f0a3d57a61e9cde5e2d76f0343433dfd5986d4733146"
+        },
+        {
+          "path": "EA.bat",
+          "size": 3571,
+          "sha256": "2e5f5b9111b1321fc4d47e48cfa2a0a46d087bd01ec025a05e797585df04f40c"
+        },
+        {
+          "path": "README.md",
+          "size": 405,
+          "sha256": "11f01680476f4ba40093110a050e0ccbff1d6481341ec53021cfebd6aca4ef34"
+        },
+        {
+          "path": "game_filter.enabled",
+          "size": 4,
+          "sha256": "722cdd399249d70c5dac1ff2b103a0b271d8fb9816fa52af6ce6b88eda1d389a"
+        },
+        {
+          "path": "lists/ipset-all.txt",
+          "size": 13,
+          "sha256": "fc433a826a40d63c664d7bcd72e02104325da526a06025d886171dbe0af9e358"
+        },
+        {
+          "path": "lists/list-exclude-user.txt",
+          "size": 690,
+          "sha256": "3d36b0eaa4a1f227811f06ec9bc1a6fe170cf3bb0a6fddfafea6e7b6d8eac9d0"
+        },
+        {
+          "path": "lists/list-exclude.txt",
+          "size": 690,
+          "sha256": "3d36b0eaa4a1f227811f06ec9bc1a6fe170cf3bb0a6fddfafea6e7b6d8eac9d0"
+        },
+        {
+          "path": "lists/list-general-user.txt",
+          "size": 509,
+          "sha256": "80ac60dd44566410c1dca5f88b4da7b88d679d86725f6336bef4436e844de762"
+        },
+        {
+          "path": "lists/list-general.txt",
+          "size": 630,
+          "sha256": "d824360cf8e2c9bd966785a4286e133442569d6bcb1836a25f5a1bb40ad27174"
+        },
+        {
+          "path": "lists/targets.txt",
+          "size": 60,
+          "sha256": "2b91a8b8f56ab744eef26a2b0a201c2aa40e91125aefd558c158f0460adebb6d"
+        },
+        {
+          "path": "mod.json",
+          "size": 962,
+          "sha256": "c29bf281c12c52576f6a8e28e3ff5bde92a938540b740c46dc3e0ffbc0140b14"
+        },
+        {
+          "path": "quic_initial_dbankcloud_ru.bin",
+          "size": 1250,
+          "sha256": "e065870cb0d13152e6132807bbf42218a9e7cd8d96f5602b61674cc540f3a56e"
+        },
+        {
+          "path": "zapret-hub-mod.json",
+          "size": 98,
+          "sha256": "093b1b7cb0e7ec66a9b15df773724ffd3d8cc436e312039f6f6ac8cef21f5879"
+        }
+      ]
+    },
+    {
+      "id": "linux_hub-20260818130000",
+      "folder": "Linux-Fix",
+      "name": "Linux Fix",
+      "version": "1.0.1",
+      "description": "Обход блокировок, связанных с Linux-сервисами",
+      "author": "peshk0v",
+      "core": "zapret2",
+      "schema": "zapret-zen-mod-v2",
+      "min_app_version": "2.0.0",
+      "settings": {
+        "ipset_mode": "none",
+        "game_mode": "disabled"
+      },
+      "source_url": "https://github.com/peshk0v/Zapret-Mods",
+      "category": "workplace",
+      "emoji": "🐧",
+      "changelog": "",
+      "files": [
+        {
+          "path": "README.md",
+          "size": 279,
+          "sha256": "a9eecdbd93eb451213dd5af71799c5bc30b83ec499734764b6458ff2dcd8b3b7"
+        },
+        {
+          "path": "lists/list-general.txt",
+          "size": 791,
+          "sha256": "810769b46617679a85d20abf2986dc2c8ad4c1406c1a8a52bbb620d7a63e5947"
+        },
+        {
+          "path": "lists/targets.txt",
+          "size": 34,
+          "sha256": "80bdb895a6473d454c7c28b856a8c1f7d3d7ca3628686423bfb1b720759de20c"
+        },
+        {
+          "path": "mod.json",
+          "size": 504,
+          "sha256": "bdae110ba1421c38fcccdec6ce672a59d86f5ba7b6a41a032c53303752888378"
+        },
+        {
+          "path": "zapret-hub-mod.json",
+          "size": 95,
+          "sha256": "d9b1026d68ee45cbc9d59d5a0ee92293979b273ad6f1b035bf4db149a1118810"
+        }
+      ]
+    },
+    {
+      "id": "minecraft-fix_hub-20260818124553",
+      "folder": "Minecraft-Fix",
+      "name": "Minecraft Fix",
+      "version": "2.1.0",
+      "description": "Обход блокировок Minecraft-сервисов и серверов",
+      "author": "peshk0v",
+      "core": "zapret2",
+      "schema": "zapret-zen-mod-v2",
+      "min_app_version": "2.0.0",
+      "settings": {
+        "ipset_mode": "any",
+        "game_mode": "tcpudp",
+        "youtube_ws_mode": "ws-disorder"
+      },
+      "source_url": "https://github.com/peshk0v/Zapret-Mods",
+      "category": "gaming",
+      "emoji": "🌍",
+      "changelog": "",
+      "files": [
+        {
+          "path": "Minecraft (ALT 2).bat",
+          "size": 3082,
+          "sha256": "0ff5515fb87fe17da60d9806a118fe39851b3ca4fb5e83fa8f0c5faef20bdca8"
+        },
+        {
+          "path": "Minecraft (ALT 3).bat",
+          "size": 3984,
+          "sha256": "f46a4df154a35a9a6697c4f284704385a8ac9d04c9a55bb60e675c4bbbb514bb"
+        },
+        {
+          "path": "Minecraft (ALT 4).bat",
+          "size": 3407,
+          "sha256": "b5b6385589301c3b985acbe76f0cc0894c838407e05622f457a52bf4af432f70"
+        },
+        {
+          "path": "Minecraft (ALT 5).bat",
+          "size": 4007,
+          "sha256": "7b6c85ef88c3fff12e03546b252d26cec2c1bc9b49383bf496fb948c4dfaf30f"
+        },
+        {
+          "path": "Minecraft (ALT 6).bat",
+          "size": 3070,
+          "sha256": "18bce31d3df355214a12b38faad318767f4b612c92bb9b09a792ef3ba0d1820e"
+        },
+        {
+          "path": "Minecraft (ALT 7).bat",
+          "size": 1124,
+          "sha256": "4565c50c465dba2dba9cfcec6ce5b01dd8a3173302e8ca03ab50151f76f24d91"
+        },
+        {
+          "path": "Minecraft (ALT 8).bat",
+          "size": 1574,
+          "sha256": "07986accf6e8a2e2464a73ee857d94076d7e816d7715e506629e9d79eac30141"
+        },
+        {
+          "path": "Minecraft (ALT).bat",
+          "size": 3210,
+          "sha256": "5c74c644048feaafe4061cb045e76391cc79e38cf4eb4534b0fd428eb4f07ecd"
+        },
+        {
+          "path": "Minecraft.bat",
+          "size": 2915,
+          "sha256": "7b7aba9ae51cf45f80229992a04055f9050ce207b7ac3d4eaf3612850c1c2871"
+        },
+        {
+          "path": "README.md",
+          "size": 4505,
+          "sha256": "07d9780492d522cf1dd77042579eb259bc1ae3b3fa0b3b1e1eb0c764bb88aa5d"
+        },
+        {
+          "path": "lists/ipset-all.txt",
+          "size": 72,
+          "sha256": "76bf0c92c802e9692fcf178993a381229aac0ce4b31e10ffbc19f29411cc7a20"
+        },
+        {
+          "path": "lists/list-exclude-user.txt",
+          "size": 78,
+          "sha256": "cbab8aab02b062da5910e3f6264c30551185dc255765a918663fa6ca82218e69"
+        },
+        {
+          "path": "lists/list-general-user.txt",
+          "size": 1461,
+          "sha256": "6e186d293c07ed6756117b87db4380b7b9ba00249bbf9b834708d582b94c554a"
+        },
+        {
+          "path": "lists/list-general.txt",
+          "size": 1491,
+          "sha256": "191c252b61b6580ce166ca62917ae7b0c7073f06ab087323696e536ad216086c"
+        },
+        {
+          "path": "lists/targets.txt",
+          "size": 71,
+          "sha256": "27e8d57017a7cf650b8610e2afe959646ddd82a8c1a9880874babbd8b9f2bdd9"
+        },
+        {
+          "path": "mod.json",
+          "size": 961,
+          "sha256": "18da43eb9a87866828b2c61da5331653464091e43fddc9d8c59c232893833b3e"
+        },
+        {
+          "path": "utils/game_filter.enabled",
+          "size": 4,
+          "sha256": "722cdd399249d70c5dac1ff2b103a0b271d8fb9816fa52af6ce6b88eda1d389a"
+        },
+        {
+          "path": "zapret-hub-mod.json",
+          "size": 108,
+          "sha256": "123b185d3356f68b8b068b71e295c9853a3c168291e7f087f7982978073524b0"
+        }
+      ]
+    },
+    {
+      "id": "sc-fix_hub-20260818130000",
+      "folder": "Streamings-Fix",
+      "name": "Spotify & SoundCloud",
+      "version": "1.2.0",
+      "description": "Обход блокировки SoundCloud и Spotify",
+      "author": "peshk0v",
+      "core": "zapret2",
+      "schema": "zapret-zen-mod-v2",
+      "min_app_version": "2.0.0",
+      "settings": {},
+      "source_url": "https://github.com/peshk0v/Zapret-Mods",
+      "category": "socials",
+      "emoji": "🎵",
+      "changelog": "",
+      "files": [
+        {
+          "path": "README.md",
+          "size": 259,
+          "sha256": "b69a22bd5b14d8496c88b7e621f20a725246e74057d645d6bcb2860b38108a8b"
+        },
+        {
+          "path": "lists/hosts",
+          "size": 1300,
+          "sha256": "f26e061b12eb8258d60e224321851a4f3cde1293210cb1d98d4072342b214b8b"
+        },
+        {
+          "path": "lists/list-general.txt",
+          "size": 2073,
+          "sha256": "3fbc5c628e59f3c613ee5c328fdb76b2e490e3d6c62e8d1157ab79ece19b854b"
+        },
+        {
+          "path": "lists/targets.txt",
+          "size": 31,
+          "sha256": "2ba52d1afc83e3073af18f1123fa3f114fd62b16188d3c7d0bc9e5602e5cd229"
+        },
+        {
+          "path": "mod.json",
+          "size": 413,
+          "sha256": "7bb8accfe5bdfa49d26ec57ac0de4a0ad69387a461759b2271b22351a439de2d"
+        },
+        {
+          "path": "zapret-hub-mod.json",
+          "size": 204,
+          "sha256": "4e788269ef5b2c804f8926bf3a8810d4ed52fef9954f058453a84c40ec7479d0"
+        }
+      ]
+    }
+  ]
+}
