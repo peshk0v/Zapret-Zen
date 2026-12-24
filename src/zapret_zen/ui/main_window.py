@@ -32,6 +32,7 @@ from zapret_zen.domain.routing import (
     reorder_items,
 )
 from zapret_zen.ui.advanced_settings import AdvancedSettingsWindow
+from zapret_zen.ui.smart_autoselect_chart import SmartAutoselectChart
 from zapret_zen.services.service_catalog import (
     ALWAYS_APPLY_SERVICE_IDS,
     SERVICE_CATEGORIES,
@@ -4059,6 +4060,16 @@ class FramelessResizeHandle(QWidget):
         super().mouseReleaseEvent(event)
 
 
+
+def _maybe_finish_onboarding_smart(host, *, success: bool, chosen_id: str = "", failed_targets=None) -> None:
+    """Finish onboarding smart selection only when it is actually active."""
+    if not getattr(host, "_smart_autoselect_embedded", False):
+        return
+    finish = getattr(host, "_finish_onboarding_smart_autoselect", None)
+    if callable(finish):
+        finish(success=success, chosen_id=chosen_id, failed_targets=failed_targets)
+
+
 class AppDialog(QDialog):
     def __init__(self, parent: QWidget, context: ApplicationContext, title: str) -> None:
         super().__init__(parent)
@@ -5494,6 +5505,7 @@ class _RoutingSettingsMixin:
             status.setText(text)
         self._pending_smart_autoselect_apply = None
         self._smart_autoselect_finish(enable_button=True, clear_pending=False)
+        _maybe_finish_onboarding_smart(self, success=False)
 
     def _on_smart_autoselect_api_cancelled(self, result: dict | None = None) -> None:
         status = getattr(self, "_smart_autoselect_status", None)
@@ -5505,6 +5517,7 @@ class _RoutingSettingsMixin:
                 )
             )
         self._smart_autoselect_finish(enable_button=True, clear_pending=True)
+        _maybe_finish_onboarding_smart(self, success=False)
 
     def _on_smart_autoselect_api_proposal(self, result: dict) -> None:
         state = str(result.get("status", "") or "error")
@@ -5522,11 +5535,13 @@ class _RoutingSettingsMixin:
                     )
                 )
             self._smart_autoselect_finish(enable_button=True, clear_pending=True)
+            _maybe_finish_onboarding_smart(self, success=False)
             return
         if state != "ok":
             if isinstance(status, QLabel):
                 status.setText(str(result.get("error", "") or self._t("Не удалось выполнить сканирование.", "The scan failed.")))
             self._smart_autoselect_finish(enable_button=True, clear_pending=True)
+            _maybe_finish_onboarding_smart(self, success=False)
             return
         proposal = result.get("proposal") if isinstance(result.get("proposal"), dict) else None
         if proposal is None:
@@ -5565,6 +5580,16 @@ class _RoutingSettingsMixin:
             )
         if isinstance(result_label, QLabel):
             result_label.setText(self._format_api_proposal_summary(result, proposal))
+        chart = getattr(self, "_smart_autoselect_chart", None)
+        if chart is not None and getattr(chart, "scans_count", 0) == 0:
+            for scan in result.get("scans") or result.get("matrix") or []:
+                try:
+                    chart.add_scan(scan)
+                except Exception:
+                    pass
+        if getattr(self, "_smart_autoselect_embedded", False):
+            self._apply_smart_autoselect_via_api()
+            return
 
     def _format_api_proposal_summary(self, result: dict, proposal: dict) -> str:
         base = proposal.get("base_strategy_id") or result.get("base_strategy_id") or ""
@@ -5679,6 +5704,8 @@ class _RoutingSettingsMixin:
         self.refresh_all()
         if getattr(self, "_routing_table", None) is not None:
             self._refresh_routing_page()
+        base_id = str(result.get("base_strategy_id", "") or "")
+        _maybe_finish_onboarding_smart(self, success=True, chosen_id=base_id)
 
     def _routing_default_strategy(self) -> str:
         options = getattr(self, "_routing_strategy_options", [])
@@ -6112,6 +6139,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._onboarding_progress_label: QLabel | None = None
         self._onboarding_progress_counter_label: QLabel | None = None
         self._onboarding_progress_bar: QProgressBar | None = None
+        self._onboarding_smart_chart: QWidget | None = None
+        self._smart_autoselect_chart: QWidget | None = None
+        self._smart_autoselect_embedded = False
         self._onboarding_result_card: QFrame | None = None
         self._onboarding_result_label: QLabel | None = None
         self._onboarding_found_label: QLabel | None = None
@@ -8588,6 +8618,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         progress.setTextVisible(False)
         self._onboarding_progress_bar = progress
         running_layout.addWidget(progress, 0, Qt.AlignmentFlag.AlignCenter)
+
+        smart_chart = SmartAutoselectChart(self, translator=self._t)
+        smart_chart.setMinimumWidth(360)
+        smart_chart.setMaximumWidth(520)
+        smart_chart.setFixedHeight(150)
+        smart_chart.set_theme(self.context.settings.get().theme)
+        self._onboarding_smart_chart = smart_chart
+        running_layout.addWidget(smart_chart, 0, Qt.AlignmentFlag.AlignCenter)
 
         progress_counter = QLabel("")
         progress_counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -17825,7 +17863,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             prepare_in=lambda _token: None,
             on_finished=lambda token: (
                 token == self._onboarding_transition_token
-                and self._run_general_tests_popup(auto_apply=True, embedded=True)
+                and self._run_onboarding_smart_autoselect()
             ),
         )
 
@@ -17835,28 +17873,91 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if token is not None and self._onboarding_back_btn is not None:
             self._onboarding_back_btn.hide()
         if self._onboarding_running_title_label is not None:
-            self._onboarding_running_title_label.setText(self._t("Selecting configuration"))
+            self._onboarding_running_title_label.setText(
+                self._t("Умный подбор стратегии", "Smart strategy selection")
+            )
         if self._onboarding_running_desc_label is not None:
             self._onboarding_running_desc_label.setText(
                 self._t(
-                    "Сейчас приложение проверит доступные конфигурации и автоматически выберет первую полностью рабочую.",
-                    "The app will now check available configurations and automatically choose the first fully working one.",
+                    "Сейчас приложение просканирует доступные стратегии по выбранным сервисам и подберёт лучшую конфигурацию.",
+                    "The app will scan available strategies for the selected services and pick the best configuration.",
                 )
             )
         if self._onboarding_progress_label is not None:
-            self._onboarding_progress_label.setText(self._t("Preparing..."))
+            self._onboarding_progress_label.setText(self._t("Подготовка…", "Preparing…"))
             self._onboarding_progress_label.show()
         if self._onboarding_progress_counter_label is not None:
             self._onboarding_progress_counter_label.setText("")
             self._onboarding_progress_counter_label.show()
         if self._onboarding_progress_bar is not None:
-            self._onboarding_progress_bar.setMaximum(100)
+            self._onboarding_progress_bar.setRange(0, 0)
             self._onboarding_progress_bar.setValue(0)
             self._onboarding_progress_bar.show()
+        chart = getattr(self, "_onboarding_smart_chart", None)
+        if chart is not None:
+            try:
+                chart.set_theme(self.context.settings.get().theme)
+                chart.clear()
+                chart.show()
+            except Exception:
+                pass
         if self._onboarding_actions_widget is not None:
             self._onboarding_actions_widget.hide()
         if self._onboarding_service_action_btn is not None:
             self._onboarding_service_action_btn.hide()
+
+    def _run_onboarding_smart_autoselect(self) -> None:
+        if self._onboarding_stage != "running":
+            return
+        self._smart_autoselect_embedded = True
+        self._smart_autoselect_pending_proposal = None
+        self._smart_autoselect_task_id = None
+        self._smart_autoselect_operation_id = None
+        self._smart_autoselect_cancelled = False
+        self._smart_autoselect_use_api = False
+        self._smart_autoselect_progress = self._onboarding_progress_bar
+        self._smart_autoselect_status = self._onboarding_progress_label
+        self._smart_autoselect_result = None
+        self._smart_autoselect_start = None
+        chart = getattr(self, "_onboarding_smart_chart", None)
+        self._smart_autoselect_chart = chart
+        if chart is not None:
+            try:
+                chart.set_theme(self.context.settings.get().theme)
+                chart.clear()
+            except Exception:
+                pass
+        if self._onboarding_progress_bar is not None:
+            self._onboarding_progress_bar.setRange(0, 0)
+            self._onboarding_progress_bar.setValue(0)
+        self._start_smart_autoselect()
+
+    def _finish_onboarding_smart_autoselect(
+        self,
+        *,
+        success: bool,
+        chosen_id: str = "",
+        failed_targets: list[object] | None = None,
+    ) -> None:
+        if not getattr(self, "_smart_autoselect_embedded", False):
+            return
+        self._smart_autoselect_embedded = False
+        self._onboarding_running = False
+        self._stop_onboarding_glow_orbit()
+        if self._onboarding_services_panel is not None:
+            self._onboarding_services_panel.hide()
+        self.context.settings.update(general_autotest_done=True)
+        self._mark_onboarding_seen()
+        self._submit_backend_task(
+            "set_general_autotest_done",
+            {"done": True},
+            action_id="__autotest_declined__",
+        )
+        self._show_onboarding_completion_stage(
+            success=success,
+            chosen_id=chosen_id,
+            best_failed_targets=list(failed_targets or []),
+        )
 
     def _show_onboarding_completion_stage(
         self,
@@ -18390,6 +18491,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         progress = QProgressBar()
         progress.setRange(0, 0)
         dialog.body_layout.addWidget(progress)
+        chart = SmartAutoselectChart(self, translator=self._t)
+        chart.set_theme(settings.theme)
+        dialog.body_layout.addWidget(chart)
         status = QLabel(self._t("Готово к сканированию.", "Ready to scan."))
         status.setWordWrap(True)
         dialog.body_layout.addWidget(status)
@@ -18410,6 +18514,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         self._smart_autoselect_dialog = dialog
         self._smart_autoselect_progress = progress
+        self._smart_autoselect_chart = chart
         self._smart_autoselect_status = status
         self._smart_autoselect_result = result_label
         self._smart_autoselect_start = start_btn
@@ -18442,6 +18547,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._smart_autoselect_cancelled = False
         self._smart_autoselect_rows = []
         self._smart_autoselect_pending_proposal = None
+        chart = getattr(self, "_smart_autoselect_chart", None)
+        if chart is not None:
+            try:
+                chart.set_theme(settings.theme)
+                chart.clear()
+            except Exception:
+                pass
         self._smart_autoselect_apply_button(False)
         client = self._get_routing_api()
         if client is not None:
@@ -18496,6 +18608,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 if isinstance(rows, list):
                     rows.append(row)
                 covered = int(row.get("covered_count", 0) or 0)
+                chart = getattr(self, "_smart_autoselect_chart", None)
+                if chart is not None:
+                    try:
+                        chart.add_scan(row)
+                    except Exception:
+                        pass
                 if isinstance(status, QLabel):
                     status.setText(
                         self._t(
@@ -18503,6 +18621,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                             f"Checked: {row.get('name', '')} — {covered} domain(s) covered.",
                         )
                     )
+                if getattr(self, "_smart_autoselect_embedded", False):
+                    counter = getattr(self, "_onboarding_progress_counter_label", None)
+                    if isinstance(counter, QLabel):
+                        count = len(rows) if isinstance(rows, list) else 0
+                        counter.setText(
+                            self._t(
+                                f"Проверено стратегий: {count}",
+                                f"Strategies checked: {count}",
+                            )
+                        )
             return
         total = max(1, int(payload.get("total", 1) or 1))
         current = max(0, min(total, int(payload.get("current", 0) or 0)))
@@ -18517,6 +18645,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     f"Scanning {current} of {total}: {name}",
                 )
             )
+        if getattr(self, "_smart_autoselect_embedded", False):
+            counter = getattr(self, "_onboarding_progress_counter_label", None)
+            if isinstance(counter, QLabel):
+                counter.setText(f"{current} / {total}")
 
     def _cancel_active_smart_autoselect(self) -> None:
         task_id = getattr(self, "_smart_autoselect_task_id", None)
@@ -18583,6 +18715,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                         "Scan cancelled. Settings were left unchanged.",
                     )
                 )
+            _maybe_finish_onboarding_smart(self, success=False)
             return
         if state == "no_working_strategy":
             if isinstance(status, QLabel):
@@ -18592,12 +18725,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                         "No strategy covers the target domains. Settings were left unchanged.",
                     )
                 )
+            _maybe_finish_onboarding_smart(self, success=False)
             return
         if state != "ok" or not payload.get("base_strategy_id"):
             if isinstance(status, QLabel):
                 status.setText(
                     str(payload.get("error", "") or self._t("Не удалось выполнить сканирование.", "The scan failed."))
                 )
+            _maybe_finish_onboarding_smart(self, success=False)
             return
 
         rules = payload.get("rules") if isinstance(payload.get("rules"), list) else []
@@ -18650,6 +18785,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.refresh_all()
         if getattr(self, "_routing_table", None) is not None:
             self._refresh_routing_page()
+        chart = getattr(self, "_smart_autoselect_chart", None)
+        if chart is not None and getattr(chart, "scans_count", 0) == 0:
+            for scan in payload.get("scans") or payload.get("matrix") or []:
+                try:
+                    chart.add_scan(scan)
+                except Exception:
+                    pass
+        _maybe_finish_onboarding_smart(self, success=True, chosen_id=base_id)
 
     def _start_next_general_test(self) -> None:
         if self._general_test_cancelled:
