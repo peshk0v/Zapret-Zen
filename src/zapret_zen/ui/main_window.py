@@ -103,7 +103,10 @@ from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, Mod
 
 from zapret_zen.services import translation as _tr
 from zapret_zen.services.strategy_meta import general_option_label
-from zapret_zen.services.zapret_v2_state import settings_game_filter_mode, youtube_ws_active
+from zapret_zen.services.zapret_v2_state import (
+    settings_game_filter_mode,
+    youtube_ws_effective,
+)
 
 
 def _startup_trace(message: str) -> None:
@@ -8562,6 +8565,26 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _notify_component_errors_from_payload(self, payload: object) -> None:
         if not isinstance(payload, dict):
             return
+        if "strategy_warning" in payload:
+            warning = payload.get("strategy_warning")
+            if isinstance(warning, str) and warning.strip():
+                if getattr(self, "_last_strategy_warning_shown", None) != warning:
+                    self._last_strategy_warning_shown = warning
+                    try:
+                        self.context.logging.log(
+                            "warning",
+                            "Degraded strategy skipped",
+                            message=warning,
+                        )
+                    except Exception:
+                        pass
+                    self._toast_notification(
+                        "warning",
+                        self._t("Стратегия пропущена на Linux", "Strategy skipped on Linux"),
+                        warning,
+                    )
+            else:
+                self._last_strategy_warning_shown = None
         raw_states = payload.get("states", [])
         items = raw_states.values() if isinstance(raw_states, dict) else raw_states
         if not isinstance(items, list) and not hasattr(items, "__iter__"):
@@ -20563,7 +20586,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _ws_effectively_active(self, raw: dict) -> bool:
         if "youtube_ws_active" in raw:
             return bool(raw.get("youtube_ws_active"))
-        return youtube_ws_active(str(raw.get("youtube_ws_mode", "") or ""))
+        return youtube_ws_effective(
+            str(raw.get("youtube_ws_mode", "") or ""),
+            posix=platform_compat.IS_POSIX,
+        )
 
     def _format_ws_target_entry(self, entry: object, suffix_key: str) -> str:
         raw_name = entry.get("name") if isinstance(entry, dict) else entry

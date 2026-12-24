@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
@@ -259,7 +260,9 @@ class SmartAutoselectRunnerTests(unittest.TestCase):
         self.assertEqual(settings.values["selected_zapret_general"], "s0|a.bat")
         self.assertTrue(any("selected_zapret_general" in update for update in settings.updates))
 
-    def test_youtube_redirect_is_not_required_when_ws_is_active(self) -> None:
+    def test_youtube_redirect_is_not_required_when_ws_is_active_on_windows(self) -> None:
+        from zapret_zen.services import runtime_diagnostics
+
         targets = [
             {
                 "name": "YouTubeVideoRedirect",
@@ -278,9 +281,126 @@ class SmartAutoselectRunnerTests(unittest.TestCase):
             loaded_targets=targets
         )
         diagnostics._get_youtube_ws_mode = lambda: "ws-disorder"
-        chosen, domains = diagnostics._smart_domain_targets(targets)
+        with mock.patch.object(runtime_diagnostics.platform, "IS_POSIX", False):
+            chosen, domains = diagnostics._smart_domain_targets(targets)
         self.assertEqual(domains, ["a.example"])
         self.assertEqual([target["host"] for target in chosen], ["a.example"])
+
+    def test_youtube_redirect_stays_required_on_posix_where_ws_profile_is_dropped(self) -> None:
+        from zapret_zen.services import runtime_diagnostics
+
+        targets = [
+            {
+                "name": "YouTubeVideoRedirect",
+                "host": "redirector.googlevideo.com",
+                "type": "url",
+                "url": "https://redirector.googlevideo.com/generate_204",
+            },
+            {
+                "name": "A",
+                "host": "a.example",
+                "type": "url",
+                "url": "https://a.example",
+            },
+        ]
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(
+            loaded_targets=targets
+        )
+        diagnostics._get_youtube_ws_mode = lambda: "ws-disorder"
+        with mock.patch.object(runtime_diagnostics.platform, "IS_POSIX", True):
+            chosen, domains = diagnostics._smart_domain_targets(targets)
+        self.assertEqual(domains, ["googlevideo.com", "a.example"])
+        self.assertEqual(
+            [target["host"] for target in chosen], ["googlevideo.com", "a.example"]
+        )
+
+    def test_real_video_probe_is_preferred_over_short_http_target(self) -> None:
+        from zapret_zen.services.zapret_probes import apply_youtube_ws_signal
+
+        targets = [
+            {
+                "name": "YouTubeVideoRedirect",
+                "host": "redirector.googlevideo.com",
+                "type": "url",
+                "url": "https://redirector.googlevideo.com/generate_204",
+            },
+            {
+                "name": "A",
+                "host": "a.example",
+                "type": "url",
+                "url": "https://a.example",
+            },
+        ]
+        prepared = apply_youtube_ws_signal(targets, ws_mode="disabled", posix=False)
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics()
+        chosen, domains = diagnostics._smart_domain_targets(prepared)
+        by_domain = {target["host"]: target for target in chosen}
+        self.assertEqual(domains, ["googlevideo.com", "a.example"])
+        self.assertEqual(by_domain["googlevideo.com"]["type"], "ws-probe")
+
+    def test_canonical_service_domains_are_routed(self) -> None:
+        from zapret_zen.services.smart_autoselect import routing_domain
+
+        self.assertEqual(routing_domain("www.youtube.com"), "youtube.com")
+        self.assertEqual(routing_domain("redirector.googlevideo.com"), "googlevideo.com")
+        self.assertEqual(routing_domain("updates.discord.com"), "discord.com")
+        self.assertEqual(routing_domain("gateway.discord.media"), "discord.media")
+        self.assertEqual(routing_domain("www.ovhcloud.com"), "www.ovhcloud.com")
+        self.assertEqual(routing_domain("1.1.1.1"), "")
+
+    def test_windows_only_loss_marks_strategy_degraded_but_still_usable(self) -> None:
+        diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(
+            coverage={
+                "s0|a.bat": {"a.example": 10.0},
+                "s1|b.bat": {"a.example": 20.0, "b.example": 5.0},
+            }
+        )
+        base_check = diagnostics._run_batch_connectivity_check
+
+        def check_fn(general_id, **kwargs):
+            outcome = base_check(general_id, **kwargs)
+            if general_id == "s1|b.bat":
+                outcome["engine_warnings"] = [
+                    "Windows-only argument dropped for nfqws2: --wf-tcp-empty=1"
+                ]
+            return outcome
+
+        diagnostics._run_batch_connectivity_check = check_fn
+        report = diagnostics.run_smart_autoselect()
+        by_id = {row["id"]: row for row in report["matrix"]}
+        self.assertEqual(by_id["s1|b.bat"]["status"], "degraded")
+        self.assertTrue(by_id["s1|b.bat"]["degraded"])
+        self.assertIn("--wf-tcp-empty=1", by_id["s1|b.bat"]["warnings"][0])
+        # The clean strategy wins the base despite lower coverage; the degraded
+        # one is only used as a fallback route for the missing domain.
+        self.assertEqual(report["base_strategy_id"], "s0|a.bat")
+        self.assertEqual(
+            [rule["strategy_id"] for rule in report["rules"]], ["s1|b.bat"]
+        )
+        self.assertEqual(report["rules"][0]["hostlist"], ["b.example"])
+
+    def test_benign_ws_warning_does_not_degrade_a_strategy(self) -> None:
+        from zapret_zen.services.engine_warnings import windows_only_losses
+
+        self.assertEqual(
+            windows_only_losses(
+                ["youtube ws mode 'ws-disorder' is Windows-only and is not applied to nfqws2"]
+            ),
+            (),
+        )
+        self.assertEqual(
+            windows_only_losses(
+                [
+                    "--wf-raw-part is Windows-only and cannot be reduced to ports: --wf-raw-part=x",
+                    "Windows-only argument dropped for nfqws2: --wf-udp-empty=1",
+                    "unknown argument kept as is: --dpi-desync=split2",
+                ]
+            ),
+            (
+                "--wf-raw-part is Windows-only and cannot be reduced to ports: --wf-raw-part=x",
+                "Windows-only argument dropped for nfqws2: --wf-udp-empty=1",
+            ),
+        )
 
     def test_full_coverage_produces_no_rules(self) -> None:
         diagnostics, _settings, _stops, _starts, _checked, _stop = self._diagnostics(

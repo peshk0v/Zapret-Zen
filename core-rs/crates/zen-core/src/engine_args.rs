@@ -11,7 +11,15 @@ use crate::error::{CoreError, Result};
 
 pub const CONFIG_FILENAME: &str = "command.args";
 /// Conservative threshold below the Windows `CreateProcess` limit.
+#[cfg(target_os = "windows")]
 pub const COMMAND_LINE_LIMIT: usize = 28_000;
+/// POSIX passes argv directly (`ARG_MAX` is ~2 MiB). The engine's
+/// `@command.args` parser, however, reads at most `MAX_CONFIG_FILE_SIZE`
+/// (16 KiB in zapret2), so on Linux a long routing command must never be
+/// moved into a file: it would be truncated (`wordexp` fails or profiles are
+/// silently dropped). Keep a generous direct-argv cap instead.
+#[cfg(not(target_os = "windows"))]
+pub const COMMAND_LINE_LIMIT: usize = 1_000_000;
 
 fn is_safe_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || "_./:=+,@%-".contains(ch)
@@ -69,17 +77,34 @@ pub fn command_line_length(program: &Path, argv: &[String]) -> usize {
 
 /// When the command line is too long, write `root/command.args` and return the
 /// short `[exe, "@file"]` argv. Returns `None` when the argv fits as is.
+///
+/// On POSIX this never writes a file: argv handles long commands directly,
+/// while `nfqws2` reads only the first 16 KiB of `@command.args`.
 pub fn maybe_launch_via_file(
     root: &Path,
     executable: &Path,
     argv: &[String],
 ) -> Result<Option<(Vec<String>, PathBuf)>> {
-    if command_line_length(executable, argv) <= COMMAND_LINE_LIMIT {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let length = command_line_length(executable, argv);
+        let _ = root;
+        if length > COMMAND_LINE_LIMIT {
+            return Err(CoreError::InvalidInput(format!(
+                "engine command line is too long for argv: {length} characters"
+            )));
+        }
         return Ok(None);
     }
-    let args_path = write_args_file(&root.join(CONFIG_FILENAME), argv)?;
-    let launch = build_launch_command(&executable.to_string_lossy(), &args_path);
-    Ok(Some((launch, args_path)))
+    #[cfg(target_os = "windows")]
+    {
+        if command_line_length(executable, argv) <= COMMAND_LINE_LIMIT {
+            return Ok(None);
+        }
+        let args_path = write_args_file(&root.join(CONFIG_FILENAME), argv)?;
+        let launch = build_launch_command(&executable.to_string_lossy(), &args_path);
+        Ok(Some((launch, args_path)))
+    }
 }
 
 #[cfg(test)]
@@ -113,6 +138,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn long_command_is_switched_to_an_args_file() {
         let root = std::env::temp_dir().join(format!("zen-engine-args-{}", std::process::id()));
@@ -129,6 +155,22 @@ mod tests {
             std::fs::read_to_string(path).unwrap(),
             format_args_file(&argv)
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn long_command_stays_direct_on_posix() {
+        let root =
+            std::env::temp_dir().join(format!("zen-engine-args-posix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // The real routing command (two .bat presets + base) is ~32 KiB, well
+        // above the engine's 16 KiB @command.args limit but fine on argv.
+        let argv = vec!["x".repeat(40_000)];
+        let exe = Path::new("nfqws2");
+        let result = maybe_launch_via_file(&root, exe, &argv).unwrap();
+        assert!(result.is_none(), "POSIX must not write @command.args");
+        assert!(!root.join(CONFIG_FILENAME).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

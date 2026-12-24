@@ -25,8 +25,20 @@ __all__ = [
     "StrategyScan",
     "is_routable_domain",
     "normalize_domain",
+    "routing_domain",
     "select_smart",
 ]
+
+# Канонические домены сервисов, для которых умный подбор обязан уметь строить
+# маршрут явно. Поддомены сводятся к домену сервиса: правило
+# ``--hostlist-domains=googlevideo.com`` покрывает и ``redirector.``, и все
+# ``rrN---sn-*.googlevideo.com``, тогда как точный хост в маршруте — нет.
+_ROUTING_CANONICAL_DOMAINS = (
+    ("googlevideo.com", "googlevideo.com"),
+    ("youtube.com", "youtube.com"),
+    ("discord.media", "discord.media"),
+    ("discord.com", "discord.com"),
+)
 
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _IPV4_LIKE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
@@ -107,6 +119,22 @@ def normalize_domain(value: str) -> str:
 
 def is_routable_domain(value: str) -> bool:
     return bool(normalize_domain(value))
+
+
+def routing_domain(value: str) -> str:
+    """Домен для правила маршрутизации (канонический для сервисов-сервисов).
+
+    Возвращает ``""`` для нераутируемых значений. Для YouTube/Discord
+    поддомены сводятся к ``youtube.com``/``googlevideo.com``/``discord.com``/
+    ``discord.media``, чтобы маршрут покрывал весь поток, а не отдельный хост.
+    """
+    domain = normalize_domain(value)
+    if not domain:
+        return ""
+    for suffix, canonical in _ROUTING_CANONICAL_DOMAINS:
+        if domain == suffix or domain.endswith("." + suffix):
+            return canonical
+    return domain
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +227,20 @@ def _stability_key(domains: Iterable[str], latencies: Mapping[str, float]) -> tu
     mean = sum(values) / len(values)
     variance = sum((value - mean) ** 2 for value in values) / len(values)
     return (0, variance)
+
+
+def _status_rank(status: str) -> int | None:
+    """Ранг рабочей стратегии: ``ok`` лучше ``degraded``; прочее не работает.
+
+    ``degraded`` — стратегия запустилась и покрыла часть целей, но при переводе
+    команды потеряла Windows-only аргументы (например, ``--wf-raw-part``).
+    Она остаётся запасным вариантом и никогда не выигрывает у чистой.
+    """
+    if status == "ok":
+        return 0
+    if status == "degraded":
+        return 1
+    return None
 
 
 def _dedupe_domains(values: Iterable[str]) -> list[str]:
@@ -343,16 +385,18 @@ def _python_select_smart(
 
     working: list[tuple[StrategyScan, frozenset[str]]] = []
     for scan in normalized:
-        if scan.status != "ok":
+        if _status_rank(scan.status) is None:
             continue
         hit = scan.covered.intersection(domain_set)
         if hit:
             working.append((scan, hit))
 
-    # Coverage desc, then (latency, order, id). ``min`` keeps the first on ties.
+    # Clean before degraded, then coverage desc, then (latency, order, id).
+    # ``min`` keeps the first on ties.
     def base_key(entry: tuple[StrategyScan, frozenset[str]]) -> tuple:
         scan, hit = entry
         return (
+            _status_rank(scan.status),
             -len(hit),
             _stability_key(hit, scan.latencies),
             _latency_key(_average(hit, scan.latencies)),
@@ -381,6 +425,7 @@ def _python_select_smart(
             if not contributed:
                 continue
             key = (
+                _status_rank(scan.status),
                 -len(contributed),
                 _stability_key(contributed, scan.latencies),
                 _latency_key(_average(contributed, scan.latencies)),

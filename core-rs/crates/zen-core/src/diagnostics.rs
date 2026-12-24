@@ -36,6 +36,36 @@ pub fn youtube_ws_active(mode: &str) -> bool {
     normalize_youtube_ws_mode(mode) != "disabled"
 }
 
+/// `youtube_ws_effective(mode, posix)`: whether the `GooglevideoWS` profile is
+/// actually applied by the engine. `nfqws2` drops that Windows-only profile
+/// (it would pre-empt the strategy's TLS-desync for `*.googlevideo.com`), so on
+/// POSIX even an enabled mode leaves the meaningful target set unchanged — in
+/// particular, `redirector.googlevideo.com` must not be excluded.
+pub fn youtube_ws_effective(mode: &str, posix: bool) -> bool {
+    youtube_ws_active(mode) && !posix
+}
+
+/// True when a command-plan warning means the strategy lost a Windows-only
+/// part on translation. Benign POSIX WS-profile drops are not counted: otherwise
+/// every strategy on Linux with a WS mode would be degraded.
+pub fn is_windows_only_loss(warning: &str) -> bool {
+    let lowered = warning.to_ascii_lowercase();
+    if lowered.contains("youtube ws mode") {
+        return false;
+    }
+    warning.contains("--wf-raw-part")
+        || warning.contains("Windows-only argument dropped for nfqws2")
+}
+
+/// Filter command-plan warnings down to the significant Windows-only losses.
+pub fn windows_only_losses(warnings: &[String]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|warning| is_windows_only_loss(warning))
+        .cloned()
+        .collect()
+}
+
 /// `normalize_youtube_ws_mode(mode)` from `zapret_v2_state`.
 pub fn normalize_youtube_ws_mode(mode: &str) -> String {
     let normalized = mode.trim().to_ascii_lowercase();
@@ -381,6 +411,17 @@ pub fn evaluate_target_results_measured(
 
 /// Second step of `build_result`: add the strategy status fields.
 pub fn build_result(aggregated: &TargetAggregate, all_targets: &[Value], ws_mode: &str) -> Value {
+    build_result_posix(aggregated, all_targets, ws_mode, false)
+}
+
+/// Same as [`build_result`], but marks `youtube_ws_active` as effective for the
+/// platform: POSIX drops the Windows-only `GooglevideoWS` profile.
+pub fn build_result_posix(
+    aggregated: &TargetAggregate,
+    all_targets: &[Value],
+    ws_mode: &str,
+    posix: bool,
+) -> Value {
     let meaningful = all_targets
         .iter()
         .filter(|target| !target_truthy(target, "informational"))
@@ -412,7 +453,7 @@ pub fn build_result(aggregated: &TargetAggregate, all_targets: &[Value], ws_mode
         "informational_targets": aggregated.informational_targets,
         "target_results": aggregated.target_results,
         "youtube_ws_mode": ws_mode,
-        "youtube_ws_active": youtube_ws_active(ws_mode),
+        "youtube_ws_active": youtube_ws_effective(ws_mode, posix),
     })
 }
 
@@ -438,9 +479,53 @@ pub fn default_ws_probe_target() -> Value {
 /// `apply_youtube_ws_signal`: mark `YouTubeVideoRedirect` informational, force
 /// ws-probe targets to be meaningful and append the video probe if missing.
 pub fn apply_youtube_ws_signal(targets: &[Value], ws_mode: &str) -> Vec<Value> {
-    let ws_active = youtube_ws_active(ws_mode);
+    apply_youtube_ws_signal_posix(targets, ws_mode, false)
+}
+
+const YOUTUBE_HINT_SUFFIXES: [&str; 4] = [
+    "youtube.com",
+    "youtu.be",
+    "googlevideo.com",
+    "ytimg.com",
+];
+
+pub fn is_youtube_related_target(target: &Value) -> bool {
+    let name = target
+        .get("name")
+        .map(crate::jsonio::python_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let host = target
+        .get("host")
+        .map(crate::jsonio::python_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let host = host.trim_start_matches('.');
+    if name.contains("youtube") || name.contains("googlevideo") {
+        return true;
+    }
+    if is_youtube_redirect_target(&name, host) {
+        return true;
+    }
+    YOUTUBE_HINT_SUFFIXES.iter().any(|suffix| {
+        host == *suffix || host.ends_with(&format!(".{suffix}"))
+    })
+}
+
+/// Platform-aware [`apply_youtube_ws_signal`]. `posix` means the engine is
+/// `nfqws2`, which drops the Windows-only `GooglevideoWS` profile, so
+/// `YouTubeVideoRedirect` stays meaningful. The video probe is appended for any
+/// YouTube target regardless of mode: a short HTTP/204 on the page does not
+/// prove that the video stream actually loads.
+pub fn apply_youtube_ws_signal_posix(
+    targets: &[Value],
+    ws_mode: &str,
+    posix: bool,
+) -> Vec<Value> {
+    let ws_active = youtube_ws_effective(ws_mode, posix);
     let mut prepared: Vec<Value> = Vec::with_capacity(targets.len() + 1);
     let mut has_probe_target = false;
+    let mut has_youtube_target = false;
     for target in targets {
         let mut copy = target.clone();
         let is_redirect = is_youtube_redirect_target(
@@ -453,6 +538,9 @@ pub fn apply_youtube_ws_signal(targets: &[Value], ws_mode: &str) -> Vec<Value> {
                 .map(crate::jsonio::python_str)
                 .unwrap_or_default(),
         );
+        if is_youtube_related_target(target) {
+            has_youtube_target = true;
+        }
         if let Some(object) = copy.as_object_mut() {
             if ws_active && is_redirect {
                 object.insert("informational".into(), Value::Bool(true));
@@ -464,7 +552,7 @@ pub fn apply_youtube_ws_signal(targets: &[Value], ws_mode: &str) -> Vec<Value> {
         }
         prepared.push(copy);
     }
-    if ws_active && !has_probe_target {
+    if !has_probe_target && (ws_active || has_youtube_target) {
         prepared.push(default_ws_probe_target());
     }
     prepared
@@ -1256,9 +1344,68 @@ mod tests {
         assert_eq!(prepared[1]["informational"], true);
         assert_eq!(prepared[2]["type"], "ws-probe");
         assert_eq!(prepared[2]["informational"], false);
-        // With WS disabled nothing changes.
-        let unchanged = apply_youtube_ws_signal(&targets, "disabled");
-        assert_eq!(unchanged, targets);
+        // Without WS on Windows the redirect stays meaningful, but the video
+        // probe is still appended: a short HTTP 204 does not prove the video
+        // stream loads.
+        let disabled = apply_youtube_ws_signal(&targets, "disabled");
+        assert_eq!(disabled.len(), 3);
+        assert!(disabled[1].get("informational").is_none());
+        assert_eq!(disabled[2]["type"], "ws-probe");
+    }
+
+    #[test]
+    fn ws_signal_posix_keeps_redirect_and_does_not_treat_ws_as_active() {
+        let targets = vec![json!({
+            "name": "YouTubeVideoRedirect",
+            "type": "url",
+            "host": "redirector.googlevideo.com"
+        })];
+        let prepared = apply_youtube_ws_signal_posix(&targets, "ws-disorder", true);
+        assert_eq!(prepared.len(), 2);
+        assert!(prepared[0].get("informational").is_none());
+        assert_eq!(prepared[1]["type"], "ws-probe");
+        assert_eq!(
+            build_result_posix(
+                &TargetAggregate {
+                    passed_targets: 1,
+                    failed_targets: vec![],
+                    blocked_targets: vec![],
+                    skipped_targets: vec![],
+                    informational_targets: vec![],
+                    target_results: vec![],
+                },
+                &prepared,
+                "ws-disorder",
+                true,
+            )["youtube_ws_active"],
+            Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn non_youtube_targets_are_untouched_when_ws_is_disabled() {
+        let targets = vec![target("Google", "url", "www.google.com")];
+        assert_eq!(apply_youtube_ws_signal(&targets, "disabled"), targets);
+    }
+
+    #[test]
+    fn windows_only_warning_losses_ignore_benign_ws_drop() {
+        let warnings = vec![
+            "youtube ws mode 'ws-disorder' is Windows-only and is not applied to nfqws2"
+                .to_string(),
+            "--wf-raw-part is Windows-only and cannot be reduced to ports: --wf-raw-part=x"
+                .to_string(),
+            "Windows-only argument dropped for nfqws2: --wf-udp-empty=1".to_string(),
+            "unknown argument kept as is: --dpi-desync=split2".to_string(),
+        ];
+        assert_eq!(
+            windows_only_losses(&warnings),
+            vec![
+                "--wf-raw-part is Windows-only and cannot be reduced to ports: --wf-raw-part=x"
+                    .to_string(),
+                "Windows-only argument dropped for nfqws2: --wf-udp-empty=1".to_string(),
+            ]
+        );
     }
 
     #[test]

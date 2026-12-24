@@ -122,6 +122,13 @@ pub struct Supervisor {
     probe_tools: Option<ProbeTools>,
     ws_session_mode: Option<String>,
     last_routing_report: Value,
+    /// Warnings from the last `winws2`/`nfqws2` command compilation. Smart
+    /// diagnostics use them to detect lost Windows-only arguments.
+    pub(crate) last_engine_warnings: Vec<String>,
+    /// User-facing explanation when a degraded Windows strategy was skipped on
+    /// Linux and the supervisor auto-switched to a clean one (or refused to
+    /// start when none exists).
+    last_strategy_warning: Option<String>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     privileged_pid: Option<u32>,
 }
@@ -207,6 +214,8 @@ impl Supervisor {
                 "skipped": [],
                 "warnings": [],
             }),
+            last_engine_warnings: Vec::new(),
+            last_strategy_warning: None,
             privileged_pid: None,
         })
     }
@@ -303,6 +312,7 @@ impl Supervisor {
             "states": self.states(),
             "settings": settings.ui_snapshot(),
             "routing_report": self.last_routing_report,
+            "strategy_warning": self.last_strategy_warning,
             "core": {
                 "version": zen_core::CORE_VERSION,
                 "protocol": crate::PROTOCOL_VERSION,
@@ -2370,12 +2380,19 @@ impl Supervisor {
         // Always restart: the Python path does the same to avoid conflicts with
         // processes started outside the app.
         self.stop(component_id)?;
+        self.last_engine_warnings.clear();
+        self.last_strategy_warning = None;
         if let Err(error) = self.settings.reload() {
             return Ok(self.fail_zapret_start(component_id, None, error.to_string()));
         }
 
         let capabilities = self.platform.capabilities();
         let runtime_pack = capabilities.runtime_pack;
+        let dialect = if capabilities.capture == "netfilter" {
+            Dialect::Linux
+        } else {
+            Dialect::Windows
+        };
         let pack_root = self.paths.zapret_runtime(runtime_pack);
         if capabilities.capture == "netfilter" && !pack_root.is_dir() {
             return Ok(self.fail_zapret_start(
@@ -2387,7 +2404,7 @@ impl Supervisor {
                 ),
             ));
         }
-        let Some(option) = self.resolve_selected_general() else {
+        let Some(mut option) = self.resolve_selected_general() else {
             let state = ComponentState::error(component_id, "No general script found.");
             self.states.insert(component_id.to_string(), state.clone());
             return Ok(state);
@@ -2399,6 +2416,41 @@ impl Supervisor {
                 None,
                 format!("Runtime pack is missing: {}", pack_root.display()),
             ));
+        }
+
+        // On Linux a Windows `.bat` preset can still "start" after translation
+        // while `nfqws2` silently drops `--wf-raw-part` (Discord media/STUN/
+        // WireGuard) and other WinDivert-only arguments. Do not bring such a
+        // strategy up automatically: either switch to a clean one or refuse.
+        // Diagnostics intentionally scan degraded strategies to rank them, so
+        // the guard is disabled while `diagnostic_override` is set.
+        if dialect == Dialect::Linux && !self.diagnostic_override {
+            let losses = self.option_windows_only_losses(&option, dialect);
+            if !losses.is_empty() {
+                if let Some(fallback) = self.find_clean_general_fallback(&option, dialect) {
+                    let message = format!(
+                        "Стратегия '{}' содержит Windows-only аргументы ({}); на Linux она не запускается. Автоматически выбрана '{}'.",
+                        option.name,
+                        losses.join("; "),
+                        fallback.name
+                    );
+                    self.last_strategy_warning = Some(message);
+                    self.settings.update(|settings| {
+                        settings.selected_zapret_general = fallback.id.clone()
+                    })?;
+                    option = fallback;
+                } else {
+                    let message = format!(
+                        "Стратегия '{}' содержит Windows-only аргументы ({}); на Linux она не может работать, а чистой Linux-стратегии не найдено. Запустите умный подбор.",
+                        option.name,
+                        losses.join("; ")
+                    );
+                    self.last_strategy_warning = Some(message.clone());
+                    let state = ComponentState::error(component_id, message);
+                    self.states.insert(component_id.to_string(), state.clone());
+                    return Ok(state);
+                }
+            }
         }
 
         let selection = PrepareSelection {
@@ -2460,11 +2512,6 @@ impl Supervisor {
             ));
         }
 
-        let dialect = if capabilities.capture == "netfilter" {
-            Dialect::Linux
-        } else {
-            Dialect::Windows
-        };
         let nfqws2 = bin_dir.join(NFQWS2_IMAGE);
         if dialect == Dialect::Linux && !nfqws2.is_file() {
             return Ok(self.fail_zapret_start(
@@ -2574,6 +2621,7 @@ impl Supervisor {
         } else {
             command_plan
         };
+        self.last_engine_warnings = command_plan.warnings.clone();
         if command_plan.argv.is_empty() {
             return Ok(self.fail_zapret_start(
                 component_id,
@@ -2813,7 +2861,14 @@ impl Supervisor {
             if strategies.contains_key(&rule.strategy_id) {
                 continue;
             }
-            let Some(original_script) = options_by_id.get(&rule.strategy_id) else {
+            let Some(original_script) = options_by_id
+                .get(&rule.strategy_id)
+                .cloned()
+                .or_else(|| {
+                    legacy_linux_strategy_alias(&rule.strategy_id, dialect)
+                        .and_then(|alias| options_by_id.get(&alias).cloned())
+                })
+            else {
                 continue;
             };
             if !original_script.is_file() {
@@ -3027,7 +3082,11 @@ impl Supervisor {
     fn general_options(&self) -> Vec<GeneralOption> {
         let mut options = Vec::new();
         let runtime_pack = self.platform.capabilities().runtime_pack;
+        let linux = self.platform.capabilities().capture == "netfilter";
         for bundle in runtime::get_zapret_bundles_for_pack(&self.paths, runtime_pack, true) {
+            if is_foreign_strategy_bundle(&bundle.id, linux) {
+                continue;
+            }
             let Ok(entries) = std::fs::read_dir(&bundle.path) else {
                 continue;
             };
@@ -3071,6 +3130,81 @@ impl Supervisor {
             .find(|option| option.id == selected)
             .cloned()
             .or_else(|| options.into_iter().next())
+    }
+
+    /// Windows-only arguments that get dropped when `option` is compiled for
+    /// `nfqws2`. Empty means the strategy works as written on POSIX.
+    fn option_windows_only_losses(
+        &self,
+        option: &GeneralOption,
+        dialect: Dialect,
+    ) -> Vec<String> {
+        if dialect != Dialect::Linux {
+            return Vec::new();
+        }
+        let Ok(settings_json) = serde_json::to_string(self.settings.values()) else {
+            return Vec::new();
+        };
+        let settings = self.settings.get();
+        let runtime_pack = self.platform.capabilities().runtime_pack;
+        let runtime_root = self.paths.zapret_runtime(runtime_pack);
+        let bundle_root = option
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| runtime_root.clone());
+        let pick = |name: &str| {
+            let in_bundle = bundle_root.join(name);
+            if in_bundle.is_dir() {
+                in_bundle
+            } else {
+                runtime_root.join(name)
+            }
+        };
+        let bin_dir = pick("bin");
+        let lists_dir = pick("lists");
+        let lua_dir = pick("lua");
+        let options = CommandOptions {
+            script_path: Some(option.path.clone()),
+            script_dir: Some(bundle_root),
+            bin_dir: Some(bin_dir.clone()),
+            lists_dir: Some(lists_dir),
+            lua_dir: Some(lua_dir),
+            youtube_ws_mode: Some(self.youtube_ws_mode()),
+            game_filter_mode: Some(settings.zapret_game_filter_mode.clone()),
+            diagnostic_runtime_override: self.diagnostic_override,
+            check_paths: Some(false),
+            ..CommandOptions::default()
+        };
+        let Ok(plan) =
+            command::compile(&self.paths, &settings_json, &option.name, dialect, &options)
+        else {
+            return Vec::new();
+        };
+        let translated = dialect::translate(
+            plan,
+            dialect,
+            &DialectOptions {
+                qnum: Some(qnum::DEFAULT_QNUM),
+                nfqws2_path: Some(bin_dir.join(NFQWS2_IMAGE)),
+                base_dir: Some(bin_dir),
+                check_paths: false,
+            },
+        );
+        zen_core::diagnostics::windows_only_losses(&translated.warnings)
+    }
+
+    /// First enabled strategy that survives Linux translation without losing
+    /// Windows-only arguments. The selected option itself is skipped.
+    fn find_clean_general_fallback(
+        &self,
+        selected: &GeneralOption,
+        dialect: Dialect,
+    ) -> Option<GeneralOption> {
+        self.general_options()
+            .into_iter()
+            .filter(|candidate| candidate.id != selected.id)
+            .find(|candidate| self.option_windows_only_losses(candidate, dialect).is_empty())
     }
 
     fn prepare_runtime_switches(&self, root: &Path) -> Result<(), ActionError> {
@@ -3222,6 +3356,32 @@ impl Supervisor {
         }
         let _ = std::fs::remove_dir_all(active_root);
     }
+}
+
+/// Bundled strategy packs for the other platform must not appear in the list:
+/// on Linux the Windows `netzapret` copy duplicates `netzapret-linux` and
+/// would otherwise win ties in smart auto-select.
+fn is_foreign_strategy_bundle(bundle_id: &str, linux: bool) -> bool {
+    if linux {
+        matches!(bundle_id, "zapret" | "netzapret")
+    } else {
+        bundle_id.ends_with("-linux")
+    }
+}
+
+/// Old Linux settings may still point at `netzapret|X` (the Windows bundle ID)
+/// after the platform bundle filter. Resolve it to the Linux copy when it exists.
+fn legacy_linux_strategy_alias(strategy_id: &str, dialect: Dialect) -> Option<String> {
+    if dialect != Dialect::Linux {
+        return None;
+    }
+    if let Some(name) = strategy_id.strip_prefix("netzapret|") {
+        return Some(format!("netzapret-linux|{name}"));
+    }
+    if let Some(name) = strategy_id.strip_prefix("zapret|") {
+        return Some(format!("base|{name}"));
+    }
+    None
 }
 
 fn general_sort_key(option: &GeneralOption) -> (u8, i32, String) {
@@ -3745,6 +3905,143 @@ mod tests {
         (supervisor, fake)
     }
 
+    fn write_degraded_script(supervisor: &Supervisor) -> PathBuf {
+        let runtime = supervisor
+            .paths
+            .zapret_runtime(zen_core::paths::LINUX_RUNTIME_PACK);
+        let path = runtime.join("degraded.bat");
+        std::fs::write(
+            &path,
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80,443 --wf-raw-part=@discord.txt --filter-tcp=443 --name=bad\n",
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn degraded_linux_strategy_switches_to_clean_fallback() {
+        let (mut supervisor, fake) = supervisor_linux("degraded-fallback");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        queue_log_on_spawn(&fake, &supervisor);
+        write_degraded_script(&supervisor);
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.selected_zapret_general = "base|degraded.bat".into();
+            })
+            .unwrap();
+
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+        assert_eq!(
+            supervisor.settings.get().selected_zapret_general,
+            "base|general.bat"
+        );
+        let warning = supervisor.snapshot()["strategy_warning"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(warning.contains("degraded.bat"), "{warning}");
+        assert!(warning.contains("general.bat"), "{warning}");
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert_eq!(spawned.len(), 1);
+        assert!(
+            !spawned[0]
+                .args
+                .iter()
+                .any(|arg| arg.contains("--wf-raw-part")),
+            "degraded strategy must not be launched"
+        );
+        assert!(spawned[0].args.iter().any(|arg| arg == "--filter-tcp=443"));
+    }
+
+    #[test]
+    fn degraded_linux_strategy_without_clean_fallback_is_refused() {
+        let (mut supervisor, fake) = supervisor_linux("degraded-refuse");
+        let runtime = supervisor
+            .paths
+            .zapret_runtime(zen_core::paths::LINUX_RUNTIME_PACK);
+        std::fs::remove_file(runtime.join("general.bat")).unwrap();
+        write_degraded_script(&supervisor);
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.selected_zapret_general = "base|degraded.bat".into();
+            })
+            .unwrap();
+
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(state.last_error.contains("Windows-only"), "{}", state.last_error);
+        assert!(fake.state.spawned.lock().unwrap().is_empty());
+        let warning = supervisor.snapshot()["strategy_warning"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(warning.contains("degraded.bat"), "{warning}");
+    }
+
+    #[test]
+    fn linux_general_options_skip_windows_strategy_bundle() {
+        let (supervisor, _fake) = supervisor_linux("bundle-filter");
+        let strategies = supervisor.paths.strategies_dir();
+        for bundle in ["netzapret", "netzapret-linux"] {
+            let dir = strategies.join(bundle);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("general.bat"),
+                "\"%BIN%winws2.exe\" --filter-tcp=443 --new\n",
+            )
+            .unwrap();
+        }
+        let ids: Vec<String> = supervisor
+            .general_options()
+            .into_iter()
+            .map(|option| option.id)
+            .collect();
+        assert!(ids.iter().any(|id| id.starts_with("netzapret-linux|")));
+        assert!(!ids.iter().any(|id| id.starts_with("netzapret|")));
+    }
+
+    #[test]
+    fn legacy_netzapret_rule_maps_to_linux_bundle() {
+        assert_eq!(
+            legacy_linux_strategy_alias(
+                "netzapret|Default v3 (game filter).bat",
+                Dialect::Linux
+            )
+            .as_deref(),
+            Some("netzapret-linux|Default v3 (game filter).bat")
+        );
+        assert_eq!(
+            legacy_linux_strategy_alias("netzapret|X", Dialect::Windows),
+            None
+        );
+    }
+
+    #[test]
+    fn diagnostic_override_still_starts_degraded_linux_strategy() {
+        let (mut supervisor, fake) = supervisor_linux("degraded-diagnostic");
+        fake.state.ready_after_spawn.store(true, Ordering::SeqCst);
+        queue_log_on_spawn(&fake, &supervisor);
+        write_degraded_script(&supervisor);
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.selected_zapret_general = "base|degraded.bat".into();
+            })
+            .unwrap();
+        supervisor.set_diagnostic_override(true);
+
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, STATUS_RUNNING);
+        assert_eq!(
+            supervisor.settings.get().selected_zapret_general,
+            "base|degraded.bat"
+        );
+        assert!(supervisor.snapshot()["strategy_warning"].is_null());
+    }
+
     #[test]
     fn installed_mods_repairs_a_stale_legacy_path() {
         let (supervisor, _fake) = supervisor("legacy-mods");
@@ -4199,6 +4496,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn long_routing_command_uses_the_args_file() {
         let (mut supervisor, fake) = routing_supervisor("long-args");
@@ -4223,6 +4521,42 @@ mod tests {
         let text = std::fs::read_to_string(path).expect("@command.args");
         assert!(text.contains("--hostlist-domains=d0.example"));
         assert!(text.contains("--name=routing:big"));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn long_routing_command_stays_on_argv_on_posix() {
+        let (mut supervisor, fake) = routing_supervisor("long-args");
+        let domains: Vec<String> = (0..3000).map(|index| format!("d{index}.example")).collect();
+        supervisor
+            .settings
+            .update(|settings| {
+                settings.routing_rules = vec![json!({
+                    "id": "big",
+                    "enabled": true,
+                    "hostlist": domains,
+                    "strategy_id": "base|zapret-zen-youtube.bat",
+                    "sections": [],
+                })];
+            })
+            .unwrap();
+        let _ = supervisor.start(ZAPRET).expect("start");
+        let spawned = fake.state.spawned.lock().unwrap();
+        assert!(
+            !spawned[0].args.iter().any(|arg| arg.starts_with('@')),
+            "Linux must pass the long command directly: {:?}",
+            spawned[0].args
+        );
+        assert!(
+            spawned[0]
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("--hostlist-domains=")
+                    && arg.contains("d0.example")),
+            "missing routing hostlist: {:?}",
+            spawned[0].args
+        );
+        assert!(spawned[0].args.iter().any(|arg| arg == "--name=routing:big"));
     }
 
     #[test]

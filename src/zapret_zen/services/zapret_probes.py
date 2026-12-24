@@ -10,6 +10,7 @@ from zapret_zen.services.zapret_v2_state import (
     YOUTUBE_REDIRECT_TARGET_NAME,
     is_youtube_redirect_target as _is_redirect_host_or_name,
     youtube_ws_active,
+    youtube_ws_effective,
 )
 
 # ---------------------------------------------------------------------------
@@ -122,6 +123,7 @@ def build_result(
     *,
     all_targets: list[dict[str, Any]],
     ws_mode: str,
+    posix: bool = False,
 ) -> dict[str, Any]:
     """Дополнить агрегированные счётчики полями для статуса стратегии."""
     passed = int(aggregated.get("passed_targets", 0))
@@ -145,7 +147,7 @@ def build_result(
         "informational_targets": list(aggregated.get("informational_targets", []) or []),
         "target_results": list(aggregated.get("target_results", []) or []),
         "youtube_ws_mode": ws_mode,
-        "youtube_ws_active": youtube_ws_active(ws_mode),
+        "youtube_ws_active": youtube_ws_effective(ws_mode, posix=posix),
     }
 
 
@@ -200,25 +202,54 @@ def _default_run_quiet(cmd: list[str]) -> Any:
     return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10)
 
 
+_YOUTUBE_HINT_SUFFIXES = (
+    "youtube.com",
+    "youtu.be",
+    "googlevideo.com",
+    "ytimg.com",
+)
+
+
+def is_youtube_related_target(target: dict[str, Any]) -> bool:
+    """Таргет относится к YouTube/видео-CDN (по имени или хосту)."""
+    name = str(target.get("name", "") or "").lower()
+    host = str(target.get("host", "") or "").lower().lstrip(".")
+    if "youtube" in name or "googlevideo" in name:
+        return True
+    if is_youtube_redirect_target(target):
+        return True
+    return any(
+        host == suffix or host.endswith("." + suffix)
+        for suffix in _YOUTUBE_HINT_SUFFIXES
+    )
+
+
 def apply_youtube_ws_signal(
     targets: list[dict[str, Any]],
     *,
     ws_mode: str,
     probe: Callable[[], str] | None = None,
+    posix: bool = False,
 ) -> list[dict[str, Any]]:
     """Подготовить копию таргетов с признаком информационности и WS-сигналом.
 
-    При активном WS:
+    При реально активном GooglevideoWS (Windows и режим != disabled):
       * YouTubeVideoRedirect помечается informational=True (его результат
         влияет только на info, не на passed/failed);
       * видеопроба на googlevideo добавляется как самостоятельный таргет
         (YouTubeVideoLoad, type=ws-probe, informational=False) — именно он
         валит/пропускает стратегию по YouTube.
-    При выключенном WS: ничего не меняется.
+
+    Видеопроба добавляется и без WS: короткий HTTP/204 на странице YouTube не
+    доказывает, что реально грузится видео с googlevideo, поэтому стратегия
+    (например, game filter) не должна считаться покрывающей YouTube только по
+    короткому тесту. На POSIX GooglevideoWS всё равно отбрасывается, поэтому
+    ``YouTubeVideoRedirect`` остаётся значимым таргетом.
     """
     prepared: list[dict[str, Any]] = []
-    ws_active = youtube_ws_active(ws_mode)
+    ws_active = youtube_ws_effective(ws_mode, posix=posix)
     has_probe_target = False
+    has_youtube_target = False
     for target in targets:
         copy = dict(target)
         if ws_active and is_youtube_redirect_target(copy):
@@ -226,8 +257,10 @@ def apply_youtube_ws_signal(
         if str(copy.get("type", "")) == "ws-probe":
             has_probe_target = True
             copy["informational"] = False
+        if is_youtube_related_target(copy):
+            has_youtube_target = True
         prepared.append(copy)
-    if ws_active and not has_probe_target:
+    if not has_probe_target and (ws_active or has_youtube_target):
         prepared.append(
             {
                 "name": "YouTubeVideoLoad",

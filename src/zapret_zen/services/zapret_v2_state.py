@@ -229,6 +229,17 @@ def youtube_ws_active(mode: str | None) -> bool:
     return normalize_youtube_ws_mode(mode) != "disabled"
 
 
+def youtube_ws_effective(mode: str | None, *, posix: bool = False) -> bool:
+    """True, если профиль GooglevideoWS реально применяется движком.
+
+    ``nfqws2`` (POSIX) этот Windows-only профиль отбрасывает: он бы матчился
+    раньше стратегийного TLS-desync для ``*.googlevideo.com``. Поэтому на POSIX
+    даже включённый режим не меняет набор значимых таргетов — в частности,
+    ``redirector.googlevideo.com`` нельзя исключать из целей подбора.
+    """
+    return youtube_ws_active(mode) and not posix
+
+
 def ensure_youtube_ws_mode_file(path: Path, mode: str) -> bool:
     """Идемпотентно записать ``mode=<mode>`` в utils/youtube_ws.enabled.
 
