@@ -79,6 +79,7 @@ class AppSettings:
     favorite_zapret_generals: list[str] = field(default_factory=list)
     general_autotest_done: bool = False
     selected_service_ids: list[str] = field(default_factory=list)
+    favorite_service_ids: list[str] = field(default_factory=list)
     selected_runtime_mode: str = "zapret"
     zapret_ipset_mode: str = "loaded"
     zapret_game_filter_mode: str = "disabled"

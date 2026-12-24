@@ -55,6 +55,9 @@
     "discord",
     "youtube"
   ],
+  "favorite_service_ids": [
+    "youtube"
+  ],
   "selected_runtime_mode": "zapret",
   "zapret_ipset_mode": "none",
   "zapret_game_filter_mode": "tcpudp",
