@@ -28,7 +28,7 @@ use zen_core::routing::history::{
 use zen_core::routing::legacy::{config_from_settings_values, legacy_rules_value};
 use zen_core::routing::model::{
     AntiFlapPolicy, ROUTING_SCHEMA_VERSION, Route, RouteSource, RouteStrategy, RouteTarget,
-    RoutingConfig, RoutingSettings,
+    RoutingConfig, RoutingSettings, ServiceModeEntry, ServiceRoutingMode,
 };
 use zen_core::routing::policy::StabilityState;
 use zen_core::routing::proposal::{self, merge_smart_routes};
@@ -80,15 +80,20 @@ fn u32_field(value: &Value, key: &str) -> u32 {
 }
 
 fn route_to_view(route: &Route) -> RouteRuleView {
-    let hostlist = match &route.target {
-        RouteTarget::Domains { hostlist } => hostlist.clone(),
-        RouteTarget::ServiceWithExtra { extra_hosts, .. } => extra_hosts.clone(),
-        RouteTarget::Service { .. } | RouteTarget::Addresses { .. } => Vec::new(),
+    let (hostlist, service_id) = match &route.target {
+        RouteTarget::Domains { hostlist } => (hostlist.clone(), String::new()),
+        RouteTarget::ServiceWithExtra {
+            service_id,
+            extra_hosts,
+        } => (extra_hosts.clone(), service_id.clone()),
+        RouteTarget::Service { service_id } => (Vec::new(), service_id.clone()),
+        RouteTarget::Addresses { .. } => (Vec::new(), String::new()),
     };
     RouteRuleView {
         id: route.id.clone(),
         enabled: route.enabled,
         hostlist,
+        service_id,
         strategy: route.strategy.clone(),
         priority: route.priority,
         pinned: route.pinned,
@@ -97,12 +102,25 @@ fn route_to_view(route: &Route) -> RouteRuleView {
 }
 
 fn view_to_route(view: &RouteRuleView, revision: u32) -> Route {
+    let service_id = view.service_id.trim();
+    let target = if service_id.is_empty() {
+        RouteTarget::Domains {
+            hostlist: view.hostlist.clone(),
+        }
+    } else if view.hostlist.is_empty() {
+        RouteTarget::Service {
+            service_id: service_id.to_string(),
+        }
+    } else {
+        RouteTarget::ServiceWithExtra {
+            service_id: service_id.to_string(),
+            extra_hosts: view.hostlist.clone(),
+        }
+    };
     Route {
         id: view.id.clone(),
         enabled: view.enabled,
-        target: RouteTarget::Domains {
-            hostlist: view.hostlist.clone(),
-        },
+        target,
         strategy: view.strategy.clone(),
         priority: view.priority,
         pinned: view.pinned,
@@ -118,6 +136,7 @@ fn config_view(config: &RoutingConfig, settings: &RoutingSettings) -> RoutingCon
         global: GlobalRouteView::from(&config.global),
         rules: config.routes.iter().map(route_to_view).collect(),
         selected_service_ids: config.selected_service_ids.clone(),
+        service_modes: config.service_modes.clone(),
         settings: settings.clone(),
     }
 }
@@ -240,42 +259,38 @@ fn sync_config(supervisor: &mut Supervisor) -> Result<RoutingConfig, ApiError> {
     supervisor.reload_settings().map_err(map_error)?;
     let settings = supervisor.settings.get().clone();
     let values = supervisor.settings.values().clone();
-    let legacy_value = values
-        .get("routing_rules")
-        .cloned()
-        .unwrap_or_else(|| Value::Array(Vec::new()));
     let typed = values
         .get("routing_config")
         .filter(|value| !value.is_null())
         .and_then(|value| serde_json::from_value::<RoutingConfig>(value.clone()).ok());
     let mut config = match typed {
         Some(mut config) => {
-            if legacy_rules_value(&config) != legacy_value {
-                config_from_settings_values(&values)
-            } else {
-                if config.selected_service_ids != settings.selected_service_ids {
-                    config.selected_service_ids = settings.selected_service_ids.clone();
-                }
-                if !config.global.manual {
-                    let selected = settings.selected_zapret_general.trim();
-                    if !selected.is_empty() {
-                        let current = config.global.strategy.strategy_id().unwrap_or_default();
-                        if current != selected
-                            && !matches!(
-                                config.global.strategy,
-                                RouteStrategy::Direct | RouteStrategy::Vpn { .. }
-                            )
-                        {
-                            let sections = config.global.strategy.sections().to_vec();
-                            config.global.strategy = RouteStrategy::zapret(selected, sections);
-                        }
+            // The typed configuration is authoritative. Legacy `routing_rules`
+            // are only used for the initial migration when no typed config
+            // exists, so typed-only fields (service targets, overrides, pinned,
+            // priority, source, service modes) are never discarded.
+            if config.selected_service_ids != settings.selected_service_ids {
+                config.selected_service_ids = settings.selected_service_ids.clone();
+            }
+            if !config.global.manual {
+                let selected = settings.selected_zapret_general.trim();
+                if !selected.is_empty() {
+                    let current = config.global.strategy.strategy_id().unwrap_or_default();
+                    if current != selected
+                        && !matches!(
+                            config.global.strategy,
+                            RouteStrategy::Direct | RouteStrategy::Vpn { .. }
+                        )
+                    {
+                        let sections = config.global.strategy.sections().to_vec();
+                        config.global.strategy = RouteStrategy::zapret(selected, sections);
                     }
                 }
-                if settings.routing_revision > config.revision {
-                    config.revision = settings.routing_revision;
-                }
-                config
             }
+            if settings.routing_revision > config.revision {
+                config.revision = settings.routing_revision;
+            }
+            config
         }
         None => config_from_settings_values(&values),
     };
@@ -323,6 +338,12 @@ struct OperationEntry {
     cancel: Arc<AtomicBool>,
     background: bool,
     seq: u64,
+}
+
+#[derive(Debug, Clone)]
+struct AutoApplyRequest {
+    rules: Vec<RouteRuleView>,
+    base_strategy_id: Option<String>,
 }
 
 /// Thread-safe registry of async operations (status/cancel do not lock the
@@ -596,6 +617,7 @@ fn autoselect_result_from_json(value: &Value) -> AutoselectResult {
                         id,
                         enabled: item.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                         hostlist: string_vec(item.get("hostlist")),
+                        service_id: String::new(),
                         strategy: RouteStrategy::zapret(
                             strategy_id,
                             string_vec(item.get("sections")),
@@ -860,6 +882,8 @@ pub struct RoutingService {
     startup_checked: bool,
     last_check_ms: Option<u64>,
     background_operation: bool,
+    pending_auto_apply: Arc<Mutex<Option<AutoApplyRequest>>>,
+    pending_recheck: Arc<AtomicBool>,
 }
 
 impl RoutingService {
@@ -880,6 +904,8 @@ impl RoutingService {
             startup_checked: false,
             last_check_ms: None,
             background_operation: false,
+            pending_auto_apply: Arc::new(Mutex::new(None)),
+            pending_recheck: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -1038,6 +1064,9 @@ impl RoutingService {
             next.revision,
             details,
         )?;
+        // A changed routing configuration invalidates availability results;
+        // the scheduler will recheck once the engine is not running.
+        self.pending_recheck.store(true, Ordering::Relaxed);
         let state = self.state_from(supervisor, next, &catalog)?;
         self.emit(ApiEvent::new(
             "routing.changed",
@@ -1090,12 +1119,49 @@ impl RoutingService {
         )
     }
 
+    fn take_pending_auto_apply(&self) -> Option<AutoApplyRequest> {
+        let mut guard = self
+            .pending_auto_apply
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        guard.take()
+    }
+
+    fn apply_auto_request(&mut self, request: AutoApplyRequest) -> Result<RoutingMutation, ApiError> {
+        let rules = request.rules;
+        let base = request.base_strategy_id;
+        let count = rules.len();
+        self.mutate(
+            None,
+            HistoryAction::AutoselectApplied,
+            "safe routing improvements applied automatically",
+            json!({ "auto_applied": true, "rules": count }),
+            move |config| {
+                apply_autoselect_to_config(config, rules, base, true, false);
+                Ok(())
+            },
+        )
+    }
+
     /// One scheduler tick: startup check once, then periodic checks according
     /// to `routing_settings.schedule`.
     pub fn run_scheduled_checks(
         &mut self,
         now_unix_ms: u64,
     ) -> Result<Option<OperationHandle>, ApiError> {
+        if let Some(request) = self.take_pending_auto_apply() {
+            if let Err(error) = self.apply_auto_request(request) {
+                self.emit(ApiEvent::new(
+                    "routing.problems_detected",
+                    json!({
+                        "severity": "warning",
+                        "issues": [error.message],
+                        "auto_apply": true,
+                        "checked_at": now_ms(),
+                    }),
+                ));
+            }
+        }
         if self.operations.active().is_some() {
             return Ok(None);
         }
@@ -1111,6 +1177,14 @@ impl RoutingService {
         };
         if !configured {
             return Ok(None);
+        }
+        if self.pending_recheck.swap(false, Ordering::Relaxed) {
+            if !zapret_running {
+                self.background_operation = true;
+                let result = self.check_start(CheckParams::default());
+                self.background_operation = false;
+                return result.map(Some);
+            }
         }
         let pending_degraded = {
             let mut stability = self
@@ -1172,6 +1246,7 @@ impl RoutingService {
         &mut self,
         params: AutoselectParams,
     ) -> Result<OperationHandle, ApiError> {
+        self.pending_recheck.store(false, Ordering::Relaxed);
         let (snapshot, cancel) = self
             .operations
             .create_with_origin(OperationKind::Autoselect, self.background_operation);
@@ -1191,6 +1266,7 @@ impl RoutingService {
         let paths = self.paths.clone();
         let stability = Arc::clone(&self.stability);
         let stability_path = self.stability_path.clone();
+        let pending_auto_apply = Arc::clone(&self.pending_auto_apply);
         let targets_values = targets_from_params(params.targets.as_ref());
         thread::spawn(move || {
             let mut events = |event: DiagnosticEvent| match event {
@@ -1275,15 +1351,17 @@ impl RoutingService {
                     } else {
                         let config_and_policy = match supervisor.lock() {
                             Ok(mut guard) => {
-                                let policy = guard.settings.get().routing_settings.policy.clone();
+                                let settings = guard.settings.get().clone();
+                                let policy = settings.routing_settings.policy.clone();
+                                let auto_apply = settings.routing_settings.auto_apply;
                                 match sync_config(&mut guard) {
-                                    Ok(config) => (Some(config), policy),
-                                    Err(_) => (None, policy),
+                                    Ok(config) => (Some(config), policy, auto_apply),
+                                    Err(_) => (None, policy, auto_apply),
                                 }
                             }
-                            Err(_) => (None, AntiFlapPolicy::default()),
+                            Err(_) => (None, AntiFlapPolicy::default(), false),
                         };
-                        if let (Some(config), policy) = config_and_policy {
+                        if let (Some(config), policy, auto_apply) = config_and_policy {
                             let catalog = load_catalog(&paths);
                             let selection = selection_from_result(&result);
                             let core_scans = core_scans_from_views(&result.scans);
@@ -1304,6 +1382,15 @@ impl RoutingService {
                             };
                             result.reasons = core_proposal.reasons.clone();
                             let api_proposal = api_proposal_from_core(&core_proposal);
+                            if auto_apply && api_proposal.ready && result.status == "ok" {
+                                let mut slot = pending_auto_apply
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner());
+                                *slot = Some(AutoApplyRequest {
+                                    rules: result.rules.clone(),
+                                    base_strategy_id: result.base_strategy_id.clone(),
+                                });
+                            }
                             result.proposal = Some(Box::new(api_proposal.clone()));
                             if let Some(sink) = &sink {
                                 sink(ApiEvent::new(
@@ -1627,7 +1714,147 @@ impl RoutingApi for RoutingService {
         Ok(supervisor.settings.get().routing_settings.clone())
     }
 
+    fn set_service_mode(
+        &mut self,
+        params: SetServiceModeParams,
+    ) -> Result<RoutingMutation, ApiError> {
+        let service_id = params.service_id.trim().to_string();
+        if service_id.is_empty() {
+            return Err(ApiError::invalid_params("service_id is required"));
+        }
+        let mode = params.mode;
+        let strategy_id = params.strategy_id.trim().to_string();
+        let sections = params.sections.clone();
+        if mode == ServiceRoutingMode::Own {
+            let catalog = load_catalog(&self.paths);
+            if !catalog.services.iter().any(|service| service.id == service_id) {
+                return Err(ApiError::new(
+                    ApiErrorCode::NotFound,
+                    format!("service {service_id:?} was not found"),
+                ));
+            }
+            if strategy_id.is_empty() {
+                return Err(ApiError::invalid_params(
+                    "strategy_id is required when mode is own",
+                ));
+            }
+        }
+        let route_id = format!("service:{service_id}");
+        let sid = service_id.clone();
+        let summary = format!("service {service_id:?} mode {}", mode.as_str());
+        let details = json!({
+            "service_id": service_id,
+            "mode": mode.as_str(),
+            "strategy_id": strategy_id,
+            "sections": sections,
+        });
+        self.mutate(
+            params.expected_revision,
+            HistoryAction::RuleUpdated,
+            summary,
+            details,
+            move |config| {
+                match mode {
+                ServiceRoutingMode::Own => {
+                    config.service_modes.insert(
+                        sid.clone(),
+                        ServiceModeEntry {
+                            mode,
+                            strategy_id: strategy_id.clone(),
+                            sections: sections.clone(),
+                        },
+                    );
+                    let route = Route {
+                        id: route_id.clone(),
+                        enabled: true,
+                        target: RouteTarget::Service {
+                            service_id: sid.clone(),
+                        },
+                        strategy: RouteStrategy::zapret(strategy_id, sections),
+                        priority: 10,
+                        pinned: true,
+                        source: RouteSource::User,
+                        revision: 1,
+                    };
+                    if let Some(existing) =
+                        config.routes.iter_mut().find(|item| item.id == route_id)
+                    {
+                        let revision = existing.revision.saturating_add(1);
+                        *existing = Route { revision, ..route };
+                    } else {
+                        config.routes.push(route);
+                    }
+                }
+                ServiceRoutingMode::General => {
+                    config.service_modes.insert(
+                        sid.clone(),
+                        ServiceModeEntry {
+                            mode,
+                            strategy_id: String::new(),
+                            sections: Vec::new(),
+                        },
+                    );
+                    config.routes.retain(|item| item.id != route_id);
+                }
+                ServiceRoutingMode::Auto => {
+                    config.service_modes.remove(&sid);
+                    config.routes.retain(|item| item.id != route_id);
+                }
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn rollback_last_stable(
+        &mut self,
+        params: RollbackLastStableParams,
+    ) -> Result<RoutingMutation, ApiError> {
+        let supervisor_arc = Arc::clone(&self.supervisor);
+        let mut supervisor = api_lock(&supervisor_arc)?;
+        let before = sync_config(&mut supervisor)?;
+        if let Some(expected) = params.expected_revision {
+            if expected != before.revision {
+                return Err(ApiError::new(
+                    ApiErrorCode::RevisionConflict,
+                    "routing configuration revision changed",
+                )
+                .with_details(json!({ "current_revision": before.revision })));
+            }
+        }
+        let history_path = HistoryStore::path_in(&self.paths.data_dir);
+        let store = HistoryStore::open(&history_path).map_err(map_error)?;
+        let snapshot = store
+            .history()
+            .previous_stable
+            .clone()
+            .or_else(|| store.history().last_stable.clone())
+            .ok_or_else(|| {
+                ApiError::new(
+                    ApiErrorCode::NotFound,
+                    "no stable routing configuration has been saved yet",
+                )
+            })?;
+        let mut next = snapshot.config;
+        next.revision = before.revision.saturating_add(1);
+        next.schema_version = ROUTING_SCHEMA_VERSION;
+        self.commit_config_locked(
+            &mut supervisor,
+            &before,
+            &next,
+            None,
+            "user",
+            HistoryAction::Rollback,
+            "routing rolled back to last stable configuration",
+            json!({
+                "from_revision": before.revision,
+                "last_stable_revision": next.revision.saturating_sub(1),
+            }),
+        )
+    }
+
     fn check_start(&mut self, params: CheckParams) -> Result<OperationHandle, ApiError> {
+        self.pending_recheck.store(false, Ordering::Relaxed);
         let strategy_id = match params
             .strategy_id
             .as_deref()
@@ -2123,6 +2350,12 @@ impl RoutingService {
                 "routing.reorder_rules" => to_value(self.reorder_rules(parse_params(&params)?)?),
                 "routing.replace_rules" => to_value(self.replace_rules(parse_params(&params)?)?),
                 "routing.set_settings" => to_value(self.set_settings(parse_params(&params)?)?),
+                "routing.set_service_mode" => {
+                    to_value(self.set_service_mode(parse_params(&params)?)?)
+                }
+                "routing.rollback_last_stable" => {
+                    to_value(self.rollback_last_stable(parse_params(&params)?)?)
+                }
                 "check.start" => to_value(self.check_start(parse_params(&params)?)?),
                 "autoselect.start" => to_value(self.autoselect_start(parse_params(&params)?)?),
                 "autoselect.apply" => to_value(self.autoselect_apply(parse_params(&params)?)?),
@@ -2200,7 +2433,10 @@ mod tests {
     use crate::supervisor::ProbeTools;
     use crate::testing::{FakePlatform, FakeProbeRunner};
     use crate::{ActionRequest, Registry};
-    use zen_api::{CheckParams, CheckTarget, SetSettingsParams, UpsertRuleParams};
+    use zen_api::{
+        CheckParams, CheckTarget, RollbackLastStableParams, ServiceRoutingMode,
+        SetServiceModeParams, SetSettingsParams, UpsertRuleParams,
+    };
     use zen_core::paths::AppPaths;
     use zen_core::routing::catalog::{PartKind, Service, ServicePart};
 
@@ -2224,6 +2460,15 @@ mod tests {
         std::fs::write(
             path,
             r#"[{"id":"zapret","name":"Zapret","command":["cmd.exe","/c","general.bat"]}]"#,
+        )
+        .unwrap();
+    }
+
+    fn ensure_valid_general_strategy(h: &Harness) {
+        let base = h.service.paths.base_zapret_runtime();
+        std::fs::write(
+            base.join("general.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80 --filter-tcp=443 --name=general\n",
         )
         .unwrap();
     }
@@ -2282,6 +2527,7 @@ mod tests {
             id: id.into(),
             enabled: true,
             hostlist: vec![host.into()],
+            service_id: String::new(),
             strategy: RouteStrategy::Direct,
             priority: 100,
             pinned: false,
@@ -2424,10 +2670,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_roundtrip_and_defaults_keep_auto_apply_off() {
+    fn settings_roundtrip_and_defaults_enable_auto_apply() {
         let mut h = harness("settings");
         let config = h.service.get_config().expect("config");
-        assert!(!config.settings.auto_apply);
+        assert!(config.settings.auto_apply);
         assert_eq!(config.settings.schedule.interval_minutes, 60);
         assert_eq!(config.settings.history.max_entries, 1000);
         assert_eq!(config.settings.policy.failure_threshold, 3);
@@ -2911,6 +3157,7 @@ mod tests {
                     id: "smart-old".into(),
                     enabled: true,
                     hostlist: vec!["old.example".into()],
+                    service_id: String::new(),
                     strategy: RouteStrategy::Direct,
                     priority: 100,
                     pinned: false,
@@ -2923,6 +3170,7 @@ mod tests {
             id: String::new(),
             enabled: true,
             hostlist: vec!["user.example".into(), "fresh.example".into()],
+            service_id: String::new(),
             strategy: RouteStrategy::Direct,
             priority: 100,
             pinned: false,
@@ -3281,4 +3529,109 @@ mod tests {
         let after = h.service.get_config().expect("config after");
         assert_eq!(before, after);
     }
+    #[test]
+    fn service_modes_create_and_remove_individual_routes() {
+        let mut h = harness("service-modes");
+        ensure_valid_general_strategy(&h);
+        let own = h
+            .service
+            .set_service_mode(SetServiceModeParams {
+                expected_revision: None,
+                service_id: "discord".into(),
+                mode: ServiceRoutingMode::Own,
+                strategy_id: "base|general.bat".into(),
+                sections: Vec::new(),
+            })
+            .expect("own mode");
+        let rule = own
+            .state
+            .config
+            .rules
+            .iter()
+            .find(|rule| rule.id == "service:discord")
+            .expect("service route");
+        assert_eq!(rule.service_id, "discord");
+        assert_eq!(
+            rule.strategy,
+            RouteStrategy::zapret("base|general.bat", Vec::new())
+        );
+        assert!(rule.pinned);
+        assert_eq!(
+            own.state.config.service_modes.get("discord").map(|mode| mode.mode),
+            Some(ServiceRoutingMode::Own)
+        );
+
+        let general = h
+            .service
+            .set_service_mode(SetServiceModeParams {
+                expected_revision: None,
+                service_id: "discord".into(),
+                mode: ServiceRoutingMode::General,
+                strategy_id: String::new(),
+                sections: Vec::new(),
+            })
+            .expect("general mode");
+        assert!(
+            !general
+                .state
+                .config
+                .rules
+                .iter()
+                .any(|rule| rule.id == "service:discord")
+        );
+        assert_eq!(
+            general
+                .state
+                .config
+                .service_modes
+                .get("discord")
+                .map(|mode| mode.mode),
+            Some(ServiceRoutingMode::General)
+        );
+
+        let auto = h
+            .service
+            .set_service_mode(SetServiceModeParams {
+                expected_revision: None,
+                service_id: "discord".into(),
+                mode: ServiceRoutingMode::Auto,
+                strategy_id: String::new(),
+                sections: Vec::new(),
+            })
+            .expect("auto mode");
+        assert!(auto.state.config.service_modes.get("discord").is_none());
+    }
+
+    #[test]
+    fn rollback_restores_previous_stable_configuration() {
+        let mut h = harness("rollback");
+        ensure_valid_general_strategy(&h);
+        h.service
+            .set_global(SetGlobalParams {
+                expected_revision: None,
+                strategy: RouteStrategy::zapret("base|general.bat", Vec::new()),
+                manual: true,
+            })
+            .expect("first global");
+        h.service
+            .set_global(SetGlobalParams {
+                expected_revision: None,
+                strategy: RouteStrategy::Direct,
+                manual: true,
+            })
+            .expect("second global");
+        assert_eq!(
+            h.service.get_config().expect("config").global.strategy,
+            RouteStrategy::Direct
+        );
+        let rolled = h
+            .service
+            .rollback_last_stable(RollbackLastStableParams::default())
+            .expect("rollback");
+        assert_eq!(
+            rolled.state.config.global.strategy,
+            RouteStrategy::zapret("base|general.bat", Vec::new())
+        );
+    }
+
 }

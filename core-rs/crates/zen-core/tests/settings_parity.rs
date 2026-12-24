@@ -243,11 +243,11 @@ fn unknown_keys_are_dropped() {
     assert!(loaded.values.get("legacy_theme").is_none());
     assert_eq!(text(&loaded, "theme"), "oled");
     assert_eq!(text(&loaded, "zapret_ipset_mode"), "any");
-    assert_eq!(text(&loaded, "zapret_game_filter_mode"), "udp");
-    // steam/twitch map to clouds/fortnite and are then filtered by the catalog.
+    assert_eq!(text(&loaded, "zapret_game_filter_mode"), "tcpudp");
+    // steam/twitch map to clouds/fortnite; extended catalog ids survive.
     assert_eq!(
         get(&loaded, "selected_service_ids"),
-        &serde_json::json!(["youtube"])
+        &serde_json::json!(["youtube", "clouds", "fortnite", "bogus"])
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -270,10 +270,11 @@ fn service_migration_keeps_order_and_duplicates() {
 
     assert_eq!(
         get(&loaded, "selected_service_ids"),
-        &serde_json::json!(["youtube", "discord", "discord"])
+        &serde_json::json!(["clouds", "fortnite", "youtube", "discord"])
     );
-    assert_eq!(text(&loaded, "zapret_ipset_mode"), "loaded");
-    assert_eq!(text(&loaded, "zapret_game_filter_mode"), "disabled");
+    // fortnite is preserved now and forces the same modes as Python.
+    assert_eq!(text(&loaded, "zapret_ipset_mode"), "any");
+    assert_eq!(text(&loaded, "zapret_game_filter_mode"), "tcpudp");
     let _ = std::fs::remove_dir_all(&root);
 }
 

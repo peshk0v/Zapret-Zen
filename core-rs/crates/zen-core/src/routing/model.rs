@@ -4,6 +4,8 @@
 //! The legacy `routing_rules` array remains readable/writable through
 //! [`crate::routing::legacy`] until the UI migrates to the API.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::routing::RoutingRule;
@@ -203,6 +205,39 @@ impl Default for GlobalRoute {
     }
 }
 
+/// How a service selects its effective route in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServiceRoutingMode {
+    /// Automatic selection: the app picks a strategy and never overwrites
+    /// user/pinned routes.
+    #[default]
+    Auto,
+    /// Use the shared/general application route.
+    General,
+    /// Use an individual route with its own strategy.
+    Own,
+}
+
+impl ServiceRoutingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::General => "general",
+            Self::Own => "own",
+        }
+    }
+}
+
+/// Stored service routing selection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceModeEntry {
+    pub mode: ServiceRoutingMode,
+    pub strategy_id: String,
+    pub sections: Vec<String>,
+}
+
 /// User override for a service's domain/IP set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -227,6 +262,8 @@ pub struct RoutingConfig {
     pub routes: Vec<Route>,
     pub overrides: Vec<ServiceRuleOverride>,
     pub selected_service_ids: Vec<String>,
+    /// Per-service routing mode selections (Auto / General / Own).
+    pub service_modes: BTreeMap<String, ServiceModeEntry>,
 }
 
 impl Default for RoutingConfig {
@@ -238,6 +275,7 @@ impl Default for RoutingConfig {
             routes: Vec::new(),
             overrides: Vec::new(),
             selected_service_ids: Vec::new(),
+            service_modes: BTreeMap::new(),
         }
     }
 }
@@ -310,15 +348,26 @@ impl Default for HistoryRetention {
 }
 
 /// Centralised behaviour settings for routing.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoutingSettings {
-    /// Auto-apply is disabled by default: a proposal is shown and requires
-    /// explicit user confirmation.
+    /// Automatically apply safe proposal improvements (pinned/user rules are
+    /// never overwritten). Can be disabled in Advanced Settings.
     pub auto_apply: bool,
     pub schedule: CheckSchedule,
     pub policy: AntiFlapPolicy,
     pub history: HistoryRetention,
+}
+
+impl Default for RoutingSettings {
+    fn default() -> Self {
+        Self {
+            auto_apply: true,
+            schedule: CheckSchedule::default(),
+            policy: AntiFlapPolicy::default(),
+            history: HistoryRetention::default(),
+        }
+    }
 }
 
 /// Capabilities advertised to clients (VPN is reserved, not implemented).
@@ -412,7 +461,7 @@ mod tests {
     #[test]
     fn defaults_match_the_approved_policy() {
         let settings = RoutingSettings::default();
-        assert!(!settings.auto_apply);
+        assert!(settings.auto_apply);
         assert!(settings.schedule.run_on_startup);
         assert!(settings.schedule.periodic_enabled);
         assert_eq!(settings.schedule.interval_minutes, 60);

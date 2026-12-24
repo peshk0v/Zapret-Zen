@@ -56,6 +56,7 @@ pub fn config_from_settings_values(values: &Map<String, Value>) -> RoutingConfig
         routes,
         overrides: Vec::new(),
         selected_service_ids,
+        service_modes: Default::default(),
     }
 }
 

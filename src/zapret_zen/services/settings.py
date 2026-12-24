@@ -273,11 +273,17 @@ class SettingsManager:
             settings.selected_service_ids = []
             changed = True
         else:
-            migrated_service_ids = [
-                "clouds" if str(item).strip() == "steam" else "fortnite" if str(item).strip() == "twitch" else str(item).strip()
-                for item in selected_service_ids
-            ]
-            normalized_service_ids = [item for item in migrated_service_ids if item in SERVICE_PRESET_IDS]
+            migrated_service_ids: list[str] = []
+            for item in selected_service_ids:
+                if not isinstance(item, str):
+                    continue
+                text = item.strip()
+                if not text:
+                    continue
+                mapped = "clouds" if text == "steam" else "fortnite" if text == "twitch" else text
+                if mapped not in migrated_service_ids:
+                    migrated_service_ids.append(mapped)
+            normalized_service_ids = migrated_service_ids
             if normalized_service_ids != list(settings.selected_service_ids):
                 settings.selected_service_ids = normalized_service_ids
                 changed = True

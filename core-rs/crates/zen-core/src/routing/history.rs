@@ -78,6 +78,9 @@ pub struct RoutingHistory {
     pub entries: Vec<RoutingHistoryEntry>,
     /// Last successfully applied configuration. Never trimmed with history.
     pub last_stable: Option<StableSnapshot>,
+    /// Snapshot before `last_stable`, used for explicit rollback.
+    #[serde(default)]
+    pub previous_stable: Option<StableSnapshot>,
 }
 
 impl Default for RoutingHistory {
@@ -86,6 +89,7 @@ impl Default for RoutingHistory {
             schema_version: ROUTING_HISTORY_SCHEMA_VERSION,
             entries: Vec::new(),
             last_stable: None,
+            previous_stable: None,
         }
     }
 }
@@ -185,14 +189,21 @@ impl HistoryStore {
         Ok(id)
     }
 
-    /// Store the last stable configuration and persist atomically.
+    /// Store the last stable configuration and persist atomically. The
+    /// previous snapshot is retained for explicit rollback.
     pub fn set_last_stable(&mut self, snapshot: StableSnapshot) -> Result<()> {
+        if let Some(current) = self.history.last_stable.take() {
+            if current.config != snapshot.config || current.engine_config_hash != snapshot.engine_config_hash {
+                self.history.previous_stable = Some(current);
+            }
+        }
         self.history.last_stable = Some(snapshot);
         self.save()
     }
 
     pub fn clear_last_stable(&mut self) -> Result<()> {
         self.history.last_stable = None;
+        self.history.previous_stable = None;
         self.save()
     }
 

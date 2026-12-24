@@ -301,12 +301,13 @@ impl AppSettings {
             changed = true;
         }
 
-        let service_ids: Vec<String> = self
-            .selected_service_ids
-            .iter()
-            .map(|item| item.trim().to_string())
-            .filter(|item| SERVICE_PRESET_IDS.contains(&item.as_str()))
-            .collect();
+        let mut service_ids: Vec<String> = Vec::new();
+        for item in &self.selected_service_ids {
+            let value = item.trim().to_string();
+            if !value.is_empty() && !service_ids.contains(&value) {
+                service_ids.push(value);
+            }
+        }
         if service_ids != self.selected_service_ids {
             self.selected_service_ids = service_ids;
             changed = true;
@@ -460,21 +461,24 @@ fn normalize_youtube_ws_mode(raw: &Value) -> String {
     }
 }
 
-/// `steam â†’ clouds`, `twitch â†’ fortnite`, then keep only known preset ids.
-///
-/// The catalog behind `SERVICE_PRESET_IDS` does not list `clouds`/`fortnite`
-/// today, so those entries are filtered out just like in Python; the mapping and
-/// the fortnite mode rules below stay for when the catalog grows.
+/// `steam â†’ clouds`, `twitch â†’ fortnite`; all non-empty ids from the
+/// extended catalog are preserved (deduplicated, original order kept).
 fn migrate_service_ids(items: &[Value]) -> Vec<String> {
     let mut migrated = Vec::new();
     for item in items {
-        let text = py_str(item).trim().to_string();
+        let Some(raw) = item.as_str() else {
+            continue;
+        };
+        let text = raw.trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
         let mapped = match text.as_str() {
             "steam" => "clouds".to_string(),
             "twitch" => "fortnite".to_string(),
             _ => text,
         };
-        if SERVICE_PRESET_IDS.contains(&mapped.as_str()) {
+        if !migrated.contains(&mapped) {
             migrated.push(mapped);
         }
     }
@@ -1173,16 +1177,20 @@ mod tests {
     }
 
     #[test]
-    fn steam_and_twitch_follow_the_catalog_filter() {
+    fn steam_and_twitch_are_migrated_and_unknown_catalog_ids_survive() {
         let items = vec![
             Value::String("steam".into()),
             Value::String("twitch".into()),
             Value::String("youtube".into()),
             Value::String(" bogus ".into()),
             Value::String(" discord ".into()),
+            Value::String("discord".into()),
             Value::Number(5.into()),
         ];
-        assert_eq!(migrate_service_ids(&items), vec!["youtube", "discord"]);
+        assert_eq!(
+            migrate_service_ids(&items),
+            vec!["clouds", "fortnite", "youtube", "bogus", "discord"]
+        );
     }
 
     #[test]

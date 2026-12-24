@@ -9,6 +9,7 @@ to the legacy actions/settings path.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,6 +44,7 @@ class _Pending:
     method: str
     on_done: Callable[[Any], None] | None = None
     on_error: Callable[[ApiError], None] | None = None
+    created_at: float = field(default_factory=time.monotonic)
 
 
 class RoutingApiClient:
@@ -133,6 +135,31 @@ class RoutingApiClient:
 
     # -- request dispatch -------------------------------------------------
 
+    def expire_pending(self, max_age_sec: float = 60.0) -> int:
+        """Fail callbacks whose reply never arrived (e.g. lost sidecar line)."""
+        if max_age_sec <= 0:
+            return 0
+        now = time.monotonic()
+        expired = [
+            (task_id, pending)
+            for task_id, pending in self._pending.items()
+            if now - pending.created_at >= max_age_sec
+        ]
+        for task_id, pending in expired:
+            self._pending.pop(task_id, None)
+            if pending.on_error is not None:
+                try:
+                    pending.on_error(
+                        ApiError(
+                            code="timeout",
+                            message=f"no reply for `{pending.method}`",
+                            retryable=True,
+                        )
+                    )
+                except Exception:
+                    pass
+        return len(expired)
+
     def call(
         self,
         method: str,
@@ -141,6 +168,7 @@ class RoutingApiClient:
         on_done: Callable[[Any], None] | None = None,
         on_error: Callable[[ApiError], None] | None = None,
     ) -> str | None:
+        self.expire_pending()
         method = str(method)
         if not self.available or not self.supports(method):
             error = ApiError(
@@ -326,6 +354,37 @@ class RoutingApiClient:
 
     def set_settings(self, params: dict[str, Any], **callbacks: Any):
         return self._call_method("routing.set_settings", params, **callbacks)
+
+    def set_service_mode(
+        self,
+        service_id: str,
+        mode: str,
+        *,
+        strategy_id: str = "",
+        sections: list[str] | None = None,
+        expected_revision: int | None = None,
+        **callbacks: Any,
+    ):
+        params: dict[str, Any] = {
+            "service_id": str(service_id),
+            "mode": str(mode),
+            "strategy_id": str(strategy_id or ""),
+            "sections": [str(item) for item in (sections or [])],
+        }
+        if expected_revision is not None:
+            params["expected_revision"] = int(expected_revision)
+        return self._call_method("routing.set_service_mode", params, **callbacks)
+
+    def rollback_last_stable(
+        self,
+        *,
+        expected_revision: int | None = None,
+        **callbacks: Any,
+    ):
+        params: dict[str, Any] = {}
+        if expected_revision is not None:
+            params["expected_revision"] = int(expected_revision)
+        return self._call_method("routing.rollback_last_stable", params, **callbacks)
 
     def check_start(self, params: dict[str, Any] | None = None, **callbacks: Any):
         return self._call_method("check.start", params or {}, **callbacks)

@@ -277,6 +277,8 @@ class RoutingApiClientTests(unittest.TestCase):
                 "routing.reorder_rules",
                 "routing.replace_rules",
                 "routing.set_settings",
+                "routing.set_service_mode",
+                "routing.rollback_last_stable",
                 "check.start",
                 "autoselect.start",
                 "autoselect.apply",
@@ -297,6 +299,14 @@ class RoutingApiClientTests(unittest.TestCase):
         client.reorder_rules(["b", "a"], expected_revision=5)
         client.replace_rules([{"id": "a"}], overwrite_user_rules=True, expected_revision=6)
         client.set_settings({"auto_apply": False})
+        client.set_service_mode(
+            "discord",
+            "own",
+            strategy_id="base|general.bat",
+            sections=["tcp:443"],
+            expected_revision=7,
+        )
+        client.rollback_last_stable(expected_revision=9)
         client.check_start({"targets": []})
         client.autoselect_start({"ipset_mode": "loaded"})
         client.autoselect_apply({"operation_id": "op-9"})
@@ -316,11 +326,34 @@ class RoutingApiClientTests(unittest.TestCase):
         self.assertEqual(by_method["routing.set_rule_enabled"], {"rule_id": "r1", "enabled": False, "expected_revision": 4})
         self.assertEqual(by_method["routing.reorder_rules"], {"ordered_rule_ids": ["b", "a"], "expected_revision": 5})
         self.assertEqual(by_method["routing.replace_rules"]["overwrite_user_rules"], True)
+        self.assertEqual(
+            by_method["routing.set_service_mode"],
+            {
+                "service_id": "discord",
+                "mode": "own",
+                "strategy_id": "base|general.bat",
+                "sections": ["tcp:443"],
+                "expected_revision": 7,
+            },
+        )
+        self.assertEqual(by_method["routing.rollback_last_stable"], {"expected_revision": 9})
         self.assertEqual(by_method["routing.history"], {"limit": 10, "before_id": 7})
         self.assertEqual(by_method["routing.import_apply"]["overwrite_user_rules"], True)
         self.assertEqual(by_method["routing.import_apply"]["expected_revision"], 8)
         self.assertIn("routing.export_config", by_method)
         self.assertIn("catalog.import_apply", by_method)
+
+
+    def test_expire_pending_fails_lost_requests(self) -> None:
+        backend, client = self._client()
+        errors: list[ApiError] = []
+        task_id = client.get_config(on_done=lambda _value: None, on_error=errors.append)
+        self.assertIsNotNone(task_id)
+        pending = client._pending[task_id]
+        pending.created_at -= 120.0
+        self.assertEqual(client.expire_pending(), 1)
+        self.assertEqual(errors[-1].code, "timeout")
+        self.assertNotIn(task_id, client._pending)
 
 
 class BackendWorkerApiTests(unittest.TestCase):
