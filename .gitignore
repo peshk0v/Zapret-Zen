@@ -48,9 +48,6 @@ README.md
 .idea/
 .vscode/
 Zapret-Zen.wiki
-# tg-ws-proxy prebuilt binaries (AV false positives, unused: worker runs from source)
-runtime/tg-ws-proxy/*.exe
-runtime/tg-ws-proxy/bin/
 
 # zapret2 Linux engine: built locally by scripts/build_nfqws2.sh
 runtime/zapret2-linux/bin/nfqws2
