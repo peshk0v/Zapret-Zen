@@ -11,6 +11,7 @@ venv/
 # builds
 build/
 dist/
+/release/
 dist_*/
 dist_fresh*/
 dist_inst*/

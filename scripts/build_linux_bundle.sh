@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Build a standalone Linux bundle with Nuitka + maturin and package it as
-# tar.gz/deb/rpm. Intended for CI (Ubuntu) and local Arch Linux.
+# tar.gz/deb/rpm/AppImage. Intended for CI (Ubuntu) and local Fedora 43 /
+# Distrobox builds.
 #
 # Required: python3 >= 3.11 with project deps, rust/cargo, maturin, nuitka.
-# Optional: nfqws2 source build (scripts/build_nfqws2.sh), dpkg-deb, rpmbuild.
+# Optional: nfqws2 source build (scripts/build_nfqws2.sh), dpkg-deb, rpmbuild,
+# mksquashfs (squashfs-tools) and appimagetool (auto-downloaded by
+# scripts/package_linux.py when missing).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -158,7 +161,9 @@ HELPER="$ROOT/core-rs/target/release/zapret-zen-privileged"
 
 # --- Nuitka ----------------------------------------------------------------
 log "building Nuitka standalone bundle"
-rm -rf "$OUTPUT_DIR/zapret-zen.dist"
+# Remove every previous Nuitka tree: selecting the newest *.dist below must
+# never pick up a stale bundle from an earlier run.
+rm -rf "$OUTPUT_DIR"/*.dist
 NUITKA_ARGS=(
   --standalone
   --assume-yes-for-downloads
@@ -212,6 +217,20 @@ install -m 0755 "$HELPER" "$DIST/libexec/zapret-zen-privileged"
 install -m 0644 packaging/linux/org.zapretzen.policy "$DIST/org.zapretzen.policy"
 install -m 0644 packaging/linux/49-zapret-zen.rules "$DIST/49-zapret-zen.rules"
 install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
+[[ -x "$DIST/zapret-zen-core" ]] || {
+  echo "error: Rust core sidecar missing from the bundle: $DIST/zapret-zen-core" >&2
+  exit 1
+}
+[[ -x "$DIST/libexec/zapret-zen-privileged" ]] || {
+  echo "error: privileged helper missing from the bundle: $DIST/libexec/zapret-zen-privileged" >&2
+  exit 1
+}
+# The sidecar must actually run on the build host: a placeholder or an
+# executable built for another architecture must fail the release build.
+if ! "$DIST/zapret-zen-core" --self-test >/dev/null 2>&1; then
+  echo "error: bundled Rust core failed its self-test: $DIST/zapret-zen-core" >&2
+  exit 1
+fi
 
 # Nuitka's --include-data-dir cannot be trusted for the runtime pack:
 #
@@ -268,10 +287,19 @@ print(pathlib.Path(zapret_zen_core.__file__).resolve().parent)
 PY
 )"
 shopt -s nullglob
-for module in "$SITE_DIR"/zapret_zen_core*.so; do
+native_modules=("$SITE_DIR"/zapret_zen_core*.so)
+for module in "${native_modules[@]}"; do
   install -m 0755 "$module" "$DIST/$(basename "$module")"
 done
 shopt -u nullglob
+if (( ${#native_modules[@]} == 0 )); then
+  echo "error: Rust PyO3 module zapret_zen_core*.so was not built" >&2
+  exit 1
+fi
+if ! find "$DIST" -maxdepth 1 -name 'zapret_zen_core*.so' -type f | grep -q .; then
+  echo "error: Rust PyO3 module missing from the bundle: $DIST" >&2
+  exit 1
+fi
 
 [[ -x "$DIST/zapret-zen" ]] || {
   echo "error: bundle executable missing: $DIST/zapret-zen" >&2
@@ -297,9 +325,14 @@ if [[ "$PACKAGE_FORMATS" == "all" && "${ALLOW_MISSING_PACKAGERS:-0}" != "1" ]]; 
       exit 1
     }
   done
+  appimage="$RELEASE_DIR/Zapret-Zen-$ARCH.AppImage"
+  [[ -x "$appimage" ]] || {
+    echo "error: missing or non-executable AppImage: $appimage" >&2
+    exit 1
+  }
 fi
 
 log "done"
 find "$RELEASE_DIR" -maxdepth 1 -type f \
-  \( -name 'zapret-zen-*.tar.gz' -o -name 'zapret-zen-*.deb' -o -name 'zapret-zen-*.rpm' \) \
+  \( -name 'zapret-zen-*.tar.gz' -o -name 'zapret-zen-*.deb' -o -name 'zapret-zen-*.rpm' -o -name 'Zapret-Zen-*.AppImage' \) \
   -printf '  %p\n' | sort

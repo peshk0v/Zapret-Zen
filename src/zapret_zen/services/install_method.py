@@ -20,6 +20,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable, Mapping
 
+from zapret_zen.runtime_env import is_appimage
 from zapret_zen.services import core_bridge
 
 AUR_MARKER_NAME = ".aur-install"
@@ -127,7 +128,7 @@ class InstallContext:
 
     @property
     def self_update_allowed(self) -> bool:
-        if self.managed_by_package_manager:
+        if self.managed_by_package_manager or is_appimage():
             return False
         native = core_bridge.update_action_allowed(self.method.value)
         if native is False:
@@ -437,6 +438,11 @@ def detect_install_context(
         aur_package = native_package or _read_aur_package(root)
     elevation_tool = shutil.which("pkexec") or ""
     reason = ""
+    appimage_runtime = (
+        str(environment.get("ZAPRET_ZEN_APPIMAGE", "")).strip().lower() in _TRUTHY
+        or env_format.lower() == "appimage"
+        or (env is None and is_appimage())
+    )
     if method is InstallMethod.LINUX_AUR:
         reason = (
             f"Zapret-Zen is installed from the AUR ({aur_package or 'AUR package'}) and is "
@@ -446,6 +452,11 @@ def detect_install_context(
         reason = (
             "Installing the downloaded package requires polkit (`pkexec`), which was not found. "
             "Install polkit or update through the system package manager."
+        )
+    if appimage_runtime:
+        reason = (
+            "Zapret-Zen is running from an AppImage. Download the new AppImage "
+            "from the release page and replace the current file to update."
         )
     return InstallContext(
         method=method,

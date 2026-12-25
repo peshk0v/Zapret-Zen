@@ -250,13 +250,37 @@ jobs:
       - name: Install system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config patchelf rpm \
+          sudo apt-get install -y build-essential pkg-config patchelf rpm squashfs-tools desktop-file-utils libarchive-tools \
             libnetfilter-queue-dev libnfnetlink-dev libmnl-dev libcap-dev \
             libluajit-5.1-dev zlib1g-dev libpcap-dev python3-dev \
             libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 \
             libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-randr0 \
             libxcb-render-util0 libxcb-xinerama0 libxcb-xfixes0 \
             libsm6 libice6 libfontconfig1 libfreetype6 libdbus-1-3
+
+      - name: Install AppImage runtime libraries
+        run: |
+          set -euo pipefail
+          install_any() {
+            local installed=0 pkg
+            for pkg in "$@"; do
+              if sudo apt-get install -y --no-install-recommends "$pkg"; then
+                installed=1
+                break
+              fi
+            done
+            if [ "$installed" -ne 1 ]; then
+              echo "::error::cannot install any of: $*"
+              exit 1
+            fi
+          }
+          # Qt ships optional GTK theme and CUPS print plugins; package_linux.py
+          # bundles their runtime dependencies into the AppImage.
+          install_any libgtk-3-0t64 libgtk-3-0
+          install_any libcups2t64 libcups2
+          install_any libwayland-cursor0
+          install_any libwayland-egl1
+
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -290,16 +314,38 @@ jobs:
           test -x "$BUNDLE/zapret-zen"
           test -f "$BUNDLE/runtime/zapret2-linux/lib/libnetfilter_queue.so.1"
           test -f "$BUNDLE/runtime/zapret2-linux/bin/stun.bin"
+          test -x "$BUNDLE/zapret-zen-core"
+          test -x "$BUNDLE/libexec/zapret-zen-privileged"
+          find "$BUNDLE" -maxdepth 2 -name 'zapret_zen_core*.so' -type f | grep -q .
           test -f release/zapret-zen-v*-linux-x86_64.tar.gz
           test -f release/zapret-zen-v*-linux-x86_64.deb
           test -f release/zapret-zen-v*-linux-x86_64.rpm
+          test -x release/Zapret-Zen-x86_64.AppImage
           TAR="$(ls release/zapret-zen-v*-linux-x86_64.tar.gz)"
           # Listing goes to a file: `tar | grep -q` under pipefail fails with
           # "tar: stdout: write error" once grep exits on the first match.
           tar -tzf "$TAR" > "$RUNNER_TEMP/tar-list.txt"
           grep -q 'runtime/zapret2-linux/lib/libnetfilter_queue.so.1' "$RUNNER_TEMP/tar-list.txt"
           grep -q 'runtime/zapret2-linux/bin/stun.bin' "$RUNNER_TEMP/tar-list.txt"
+          grep -q '/zapret-zen-core$' "$RUNNER_TEMP/tar-list.txt"
+          grep -q 'zapret_zen_core.*\.so$' "$RUNNER_TEMP/tar-list.txt"
           grep -q '/LICENSE$' "$RUNNER_TEMP/tar-list.txt"
+          RPM="$(ls release/zapret-zen-v*-linux-x86_64.rpm)"
+          rpm -qpl "$RPM" > "$RUNNER_TEMP/rpm-list.txt"
+          grep -q '/usr/lib/zapret-zen/zapret-zen-core$' "$RUNNER_TEMP/rpm-list.txt"
+          grep -q '/usr/libexec/zapret-zen/zapret-zen-privileged$' "$RUNNER_TEMP/rpm-list.txt"
+          grep -q 'zapret_zen_core.*\.so$' "$RUNNER_TEMP/rpm-list.txt"
+          bsdtar -tf "$RPM" > "$RUNNER_TEMP/rpm-libarchive.txt"
+          grep -q 'usr/lib/zapret-zen/zapret-zen-core$' "$RUNNER_TEMP/rpm-libarchive.txt"
+          grep -q '^PAYLOADCOMPRESSOR=gzip$' <(rpm -qp --qf 'PAYLOADCOMPRESSOR=%{PAYLOADCOMPRESSOR}\n' "$RPM")
+          grep -q '^SIZE=[0-9]' <(rpm -qp --qf 'SIZE=%{SIZE}\n' "$RPM")
+          mkdir -p "$RUNNER_TEMP/appimage-extract"
+          (cd "$RUNNER_TEMP/appimage-extract" && "$GITHUB_WORKSPACE/release/Zapret-Zen-x86_64.AppImage" --appimage-extract >/dev/null)
+          test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/AppRun"
+          test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/zapret-zen/zapret-zen-core"
+          test -f "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2"
+          find "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/zapret-zen" -name 'zapret_zen_core*.so' -type f | grep -q .
+          grep -q '^Exec=AppRun' "$RUNNER_TEMP/appimage-extract/squashfs-root/zapret-zen.desktop"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v6
@@ -309,6 +355,7 @@ jobs:
             release/zapret-zen-v*-linux-x86_64.tar.gz
             release/zapret-zen-v*-linux-x86_64.deb
             release/zapret-zen-v*-linux-x86_64.rpm
+            release/Zapret-Zen-x86_64.AppImage
           if-no-files-found: error
 
       # Artifact storage can be very slow to download; the same files on a
@@ -331,4 +378,5 @@ jobs:
           gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
             release/zapret-zen-v*-linux-x86_64.tar.gz \
             release/zapret-zen-v*-linux-x86_64.deb \
-            release/zapret-zen-v*-linux-x86_64.rpm
+            release/zapret-zen-v*-linux-x86_64.rpm \
+            release/Zapret-Zen-x86_64.AppImage

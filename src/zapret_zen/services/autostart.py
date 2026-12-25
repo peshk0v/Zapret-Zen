@@ -8,6 +8,7 @@ from subprocess import CompletedProcess
 import subprocess
 import sys
 
+from zapret_zen.runtime_env import is_appimage
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 
@@ -69,6 +70,12 @@ class AutostartManager:
     # -- Linux: XDG autostart --------------------------------------------
 
     def _linux_command(self) -> str:
+        if platform.IS_LINUX and is_appimage():
+            appimage = os.environ.get("APPIMAGE", "").strip()
+            if appimage:
+                # An AppImage is a single file: autostart must launch the same
+                # image, not a "zapret-zen" command that is not on PATH.
+                return platform.desktop_exec_quote(appimage)
         if self._linux_is_installed():
             # Always go through /usr/bin/zapret-zen: the wrapper exports the
             # install marker that the updater and autostart rely on.
