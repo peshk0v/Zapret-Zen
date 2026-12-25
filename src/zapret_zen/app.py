@@ -15,7 +15,7 @@ if sys.platform.startswith("win"):
     import winreg
 
 from PySide6.QtCore import QLoggingCategory, QObject, QTimer, Qt, Slot
-from PySide6.QtGui import QCloseEvent, QIcon, QImage, QPixmap
+from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 

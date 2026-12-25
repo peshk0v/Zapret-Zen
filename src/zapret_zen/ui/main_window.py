@@ -15,7 +15,6 @@ import re
 import shutil
 import subprocess
 import time
-import sys
 import threading
 import webbrowser
 from collections.abc import Callable
@@ -24,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 from zapret_zen import __version__
-from zapret_zen.domain import ComponentDefinition, ComponentState, ConfigProfile, FileRecord
+from zapret_zen.domain import ComponentDefinition, ComponentState, ConfigProfile
 from zapret_zen.domain.routing import (
     RoutingRule,
     merge_smart_rules,
@@ -35,16 +34,13 @@ from zapret_zen.domain.routing import (
 from zapret_zen.ui.advanced_settings import AdvancedSettingsWindow
 from zapret_zen.ui.smart_autoselect_chart import SmartAutoselectChart
 from zapret_zen.services.service_catalog import (
-    ALWAYS_APPLY_SERVICE_IDS,
     SERVICE_CATEGORIES,
     SERVICE_PRESETS,
-    SERVICE_PRESET_IDS,
     ServiceCategory,
     ServicePreset,
-    service_ids_in_categories,
 )
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, Signal, QPropertyAnimation, QParallelAnimationGroup, Property, QByteArray, QVariantAnimation
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -66,7 +62,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListView,
     QMainWindow,
     QMenu,
     QPushButton,
@@ -88,8 +83,6 @@ from PySide6.QtWidgets import (
     QLayout,
     QProgressBar,
     QToolButton,
-    QTabWidget,
-    QTreeView,
     QVBoxLayout,
     QWidget,
     QWidgetItem,
@@ -98,17 +91,14 @@ from PySide6.QtWidgets import (
 from zapret_zen.bootstrap import ApplicationContext
 from zapret_zen.services import core_bridge, platform_compat
 from zapret_zen.services.routing_api import ApiError, RoutingApiClient
-from zapret_zen.ui.theme import ACCENT_PALETTE, _get_theme, build_stylesheet, generate_palette, is_light_theme, list_available_themes, load_theme_registry
+from zapret_zen.ui.theme import ACCENT_PALETTE, build_stylesheet, generate_palette, is_light_theme, load_theme_registry
 from zapret_zen.ui.window_corners import linux_corner_radius, linux_outer_shadow_margin
 from zapret_zen.ui.service_card_base import BaseServiceCard
-from zapret_zen.ui.pages import DashboardPage, ServicesPage, ComponentsPage, ModsPage, LogsPage
+from zapret_zen.ui.pages import ComponentsPage, LogsPage
 
 from zapret_zen.services import translation as _tr
 from zapret_zen.services.strategy_meta import general_option_label
-from zapret_zen.services.zapret_v2_state import (
-    settings_game_filter_mode,
-    youtube_ws_effective,
-)
+from zapret_zen.services.zapret_v2_state import youtube_ws_effective
 
 
 def _startup_trace(message: str) -> None:
@@ -249,25 +239,6 @@ class WindowsTaskbarIntegration:
                 0,
                 0,
             )
-            ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
-        except Exception:
-            pass
-
-    def clear_flash(self, hwnd: int) -> None:
-        if not self._available or not hwnd:
-            return
-
-        class FLASHWINFO(ctypes.Structure):
-            _fields_ = [
-                ("cbSize", ctypes.c_uint),
-                ("hwnd", ctypes.c_void_p),
-                ("dwFlags", ctypes.c_uint),
-                ("uCount", ctypes.c_uint),
-                ("dwTimeout", ctypes.c_uint),
-            ]
-
-        try:
-            info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), ctypes.c_void_p(hwnd), self.FLASHW_STOP, 0, 0)
             ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
         except Exception:
             pass
@@ -416,11 +387,6 @@ class AnimatedNavButton(QToolButton):
             color = QColor(color)
         self._accent_color = color
         self.update()
-
-    def _stop_anims(self) -> None:
-        for anim in self._anims:
-            anim.stop()
-        self._anims.clear()
 
     def _animate_property(self, name: bytes, start: float, end: float, duration: int) -> None:
         animation = QPropertyAnimation(self, name, self)
@@ -763,9 +729,6 @@ class LoadingActionButton(QPushButton):
             self.update()
         self.update()
 
-    def is_loading(self) -> bool:
-        return self._loading
-
     def _advance(self) -> None:
         self._angle = (self._angle + 16.0) % 360.0
         self.update()
@@ -850,152 +813,6 @@ class PulsingButton(QPushButton):
         self.style().drawControl(QStyle.ControlElement.CE_PushButton, option, painter, self)
         painter.end()
 
-
-class ServiceCardFrame(BaseServiceCard):
-    toggled = Signal(str, bool)
-
-    def __init__(self, preset: ServicePreset, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.preset = preset
-        self._icon_pixmap = QPixmap()
-        self._check_pixmap = QPixmap()
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(136)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(9)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(8)
-
-        self._icon_badge = QFrame()
-        self._icon_badge.setFixedSize(36, 36)
-        self._icon_badge.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        badge_layout = QVBoxLayout(self._icon_badge)
-        badge_layout.setContentsMargins(0, 0, 0, 0)
-        badge_layout.setSpacing(0)
-        self._icon_label = QLabel()
-        self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge_layout.addWidget(self._icon_label)
-        top.addWidget(self._icon_badge, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-
-        top.addStretch(1)
-
-        self._selected_label = QLabel()
-        self._selected_label.setFixedSize(20, 20)
-        self._selected_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        top.addWidget(self._selected_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-
-        root.addLayout(top)
-
-        self._title_label = QLabel()
-        self._title_label.setWordWrap(True)
-        self._title_label.setProperty("class", "title")
-        self._title_label.setMaximumHeight(48)
-        root.addWidget(self._title_label)
-
-        self._desc_label = QLabel()
-        self._desc_label.setWordWrap(True)
-        self._desc_label.setProperty("class", "muted")
-        self._desc_label.setMaximumHeight(62)
-        root.addWidget(self._desc_label)
-
-        root.addStretch(1)
-
-    def set_card_width(self, width: int) -> None:
-        self.setFixedWidth(max(132, width))
-
-    def set_visual_scope(self, scope: str) -> None:
-        self._visual_scope = "onboarding" if scope == "onboarding" else "main"
-        self.setFixedHeight(156 if self._visual_scope == "onboarding" else 138)
-        root = self.layout()
-        if isinstance(root, QVBoxLayout):
-            if self._visual_scope == "onboarding":
-                root.setContentsMargins(17, 15, 17, 15)
-                root.setSpacing(8)
-            else:
-                root.setContentsMargins(14, 12, 14, 12)
-                root.setSpacing(9)
-        self._sync_style()
-        self.updateGeometry()
-        self.update()
-
-    def set_theme(self, theme: str) -> None:
-        self._theme = theme
-        self._sync_style()
-        self.update()
-
-    def set_icon_pixmap(self, pixmap: QPixmap) -> None:
-        self._icon_pixmap = pixmap
-        self._icon_label.setPixmap(self._compose_slot_pixmap(pixmap, self._icon_badge.size(), 1.0))
-
-    def set_check_pixmap(self, pixmap: QPixmap) -> None:
-        self._check_pixmap = pixmap
-        if self._selected:
-            self._selected_label.setPixmap(self._compose_slot_pixmap(pixmap, self._selected_label.size(), 0.56))
-
-    def set_selected(self, selected: bool) -> None:
-        if self._selected == bool(selected):
-            return
-        self._selected = bool(selected)
-        self._sync_style()
-        self.update()
-
-    def _card_accent(self) -> QColor:
-        return QColor(self.preset.accent)
-
-    def _burst_origin_widget(self) -> QFrame:
-        return self._icon_badge
-
-    def set_texts(self, title: str, description: str) -> None:
-        self._title_label.setText(title)
-        self._desc_label.setText(description)
-
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        super().mouseReleaseEvent(event)
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._play_select_feedback()
-            self.toggled.emit(self.preset.id, not self._selected)
-
-    def _sync_style(self) -> None:
-        accent = QColor(self.preset.accent)
-        selected = bool(self._selected)
-        light = is_light_theme(self._theme)
-        text_color = "#142033" if light else ("#f2f6ff" if selected else "#d2d9e5")
-        muted_color = "#5f6f86" if light else ("#c0ccdc" if selected else "#8d99aa")
-        if self._selected:
-            muted_color = "#334154" if light else "#d5def0"
-        title_size = 15 if self._visual_scope == "onboarding" else 15
-        desc_size = 13 if self._visual_scope == "onboarding" else 13
-        self._title_label.setStyleSheet(f"color: {text_color}; background: transparent; font-size: {title_size}px; font-weight: 700;")
-        self._desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: {desc_size}px;")
-        badge_fill = QColor(0, 0, 0, 0)
-        self._icon_badge.setStyleSheet(
-            "QFrame {"
-            f"background: {badge_fill.name(QColor.NameFormat.HexArgb)};"
-            "border: none;"
-            "border-radius: 0px;"
-            "}"
-        )
-        if self._selected:
-            self._selected_label.setText("")
-            if not self._check_pixmap.isNull():
-                self._selected_label.setPixmap(
-                    self._compose_slot_pixmap(self._check_pixmap, self._selected_label.size(), 0.56)
-                )
-            self._selected_label.setStyleSheet(
-                f"background: {accent.name(QColor.NameFormat.HexArgb)};"
-                "border-radius: 10px;"
-                "padding: 0px;"
-                "margin: 0px;"
-            )
-        else:
-            self._selected_label.setText("")
-            self._selected_label.setPixmap(QPixmap())
-            self._selected_label.setStyleSheet("background: transparent;")
 
 
 class ProfileCardFrame(BaseServiceCard):
@@ -1814,100 +1631,6 @@ class ServiceCategoryCard(BaseServiceCard):
         self._sync_expand_button_style()
         self._sync_separator_style()
 
-
-class ServiceGridPanel(QWidget):
-    def __init__(
-        self,
-        *,
-        base_columns: int,
-        min_card_width: int,
-        offset_pattern: tuple[int, ...],
-        horizontal_spacing: int = 14,
-        vertical_spacing: int = 10,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._base_columns = max(1, base_columns)
-        self._min_card_width = max(96, min_card_width)
-        self._offset_pattern = offset_pattern or (0,)
-        self._cards: list[ServiceCardFrame] = []
-        self._wrappers: dict[ServiceCardFrame, QWidget] = {}
-        self._last_columns = self._base_columns
-        self._last_minimum_height = 0
-        self._grid = QGridLayout(self)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(max(6, horizontal_spacing))
-        self._grid.setVerticalSpacing(max(0, vertical_spacing))
-
-    def set_cards(self, cards: list[ServiceCardFrame]) -> None:
-        self._cards = list(cards)
-        self._relayout_cards()
-
-    def resizeEvent(self, event: QEvent) -> None:
-        super().resizeEvent(event)
-        self._relayout_cards()
-
-    def minimumSizeHint(self) -> QSize:
-        return QSize(self._min_card_width * min(self._base_columns, max(1, len(self._cards))), max(1, self._last_minimum_height))
-
-    def sizeHint(self) -> QSize:
-        columns = max(1, min(self._base_columns, max(1, len(self._cards))))
-        width = columns * self._min_card_width + (columns - 1) * self._grid.horizontalSpacing()
-        return QSize(width, max(1, self._last_minimum_height))
-
-    def _relayout_cards(self) -> None:
-        while self._grid.count():
-            item = self._grid.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-        if not self._cards:
-            return
-        available = max(320, self.width() - self._grid.contentsMargins().left() - self._grid.contentsMargins().right())
-        columns = max(1, min(self._base_columns, available // self._min_card_width))
-        columns = min(columns, len(self._cards))
-        if columns <= 0:
-            columns = 1
-        self._last_columns = columns
-        cell_width = int((available - self._grid.horizontalSpacing() * max(0, columns - 1)) / columns)
-        for column in range(max(self._base_columns, columns)):
-            self._grid.setColumnStretch(column, 1 if column < columns else 0)
-        for index, card in enumerate(self._cards):
-            card.set_card_width(cell_width)
-            wrapper = self._wrappers.get(card)
-            if wrapper is None:
-                wrapper = QWidget(self)
-                wrapper.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
-                wrapper.setStyleSheet("background: transparent; border: none;")
-                layout = QVBoxLayout(wrapper)
-                layout.setContentsMargins(0, 0, 0, 0)
-                layout.setSpacing(0)
-                layout.addWidget(card, 0, Qt.AlignmentFlag.AlignTop)
-                self._wrappers[card] = wrapper
-            offset = self._offset_pattern[index % len(self._offset_pattern)]
-            layout = wrapper.layout()
-            if isinstance(layout, QVBoxLayout):
-                layout.setContentsMargins(0, offset, 0, 0)
-            row = index // columns
-            col = index % columns
-            self._grid.addWidget(wrapper, row, col, Qt.AlignmentFlag.AlignTop)
-        rows = (len(self._cards) + columns - 1) // columns
-        card_height = max(
-            (max(card.height(), card.minimumHeight(), card.sizeHint().height()) for card in self._cards),
-            default=136,
-        )
-        max_offset = max((max(0, int(value)) for value in self._offset_pattern), default=0)
-        row_heights: list[int] = []
-        for row in range(rows):
-            row_offsets = [
-                max(0, int(self._offset_pattern[index % len(self._offset_pattern)]))
-                for index in range(row * columns, min(len(self._cards), (row + 1) * columns))
-            ]
-            row_heights.append(card_height + max(row_offsets, default=0))
-        self._last_minimum_height = sum(row_heights) + max(0, rows - 1) * self._grid.verticalSpacing()
-        self.setMinimumHeight(self._last_minimum_height)
-        self.updateGeometry()
-        self._grid.setRowStretch(rows, 1)
 
 class AnimatedPowerButton(QToolButton):
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -2754,10 +2477,6 @@ class ExpandableDescriptionLabel(QLabel):
         self.setProperty("class", "modBody")
         self._sync_text()
 
-    def set_full_text(self, text: str) -> None:
-        self._full_text = text
-        self._sync_text()
-
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._expanded = not self._expanded
@@ -2936,15 +2655,6 @@ class ScrollFadeOverlay(QWidget):
             except Exception:
                 pass
         self.update()
-
-    def set_fade_height(self, height: int) -> None:
-        self._fade_height = max(10, int(height))
-        self.update()
-
-    def set_edges(self, *, top: bool = True, bottom: bool = True) -> None:
-        self._paint_top = bool(top)
-        self._paint_bottom = bool(bottom)
-        self._sync_state()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self._scrollable.viewport() and event.type() in {QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Paint}:
@@ -3275,12 +2985,6 @@ def _onboarding_muted_color(theme: str) -> str:
     return "#4b5d78" if is_light_theme(theme) else "#9db2d8"
 
 
-def _theme_badge_name(theme_id: str, language: str = "en") -> str:
-    td = _get_theme(theme_id)
-    if td is not None:
-        return td.name.get(language, td.name.get("en", theme_id))
-    return theme_id.title()
-
 
 def _language_display_name(language: str, ui_language: str = "en") -> str:
     if language == "ru":
@@ -3289,12 +2993,6 @@ def _language_display_name(language: str, ui_language: str = "en") -> str:
         return "English"
     return language
 
-
-def _render_widget_snapshot(widget: QWidget) -> QPixmap:
-    size = widget.size()
-    if size.isEmpty():
-        return QPixmap()
-    return widget.grab()
 
 
 class PageTransitionOverlay(QWidget):
@@ -3315,14 +3013,6 @@ class PageTransitionOverlay(QWidget):
 
     def set_background_color(self, color: QColor) -> None:
         self._background_color = QColor(color)
-        self.update()
-
-    def set_old_pixmap(self, pixmap: QPixmap | None) -> None:
-        self._old_pixmap = QPixmap() if pixmap is None else QPixmap(pixmap)
-        self.update()
-
-    def set_new_pixmap(self, pixmap: QPixmap | None) -> None:
-        self._new_pixmap = QPixmap() if pixmap is None else QPixmap(pixmap)
         self.update()
 
     def clear_transition(self) -> None:
@@ -6689,7 +6379,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._onboarding_services_title_label: QLabel | None = None
         self._onboarding_services_hint_label: QLabel | None = None
         self._onboarding_services_count_label: QLabel | None = None
-        self._onboarding_services_grid: ServiceGridPanel | None = None
         self._onboarding_services_scroll: QScrollArea | None = None
         self._onboarding_services_fade: ScrollFadeOverlay | None = None
         self._onboarding_services_minimum = 1
@@ -6741,7 +6430,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._services_subtitle_label: QLabel | None = None
         self._services_hint_label: QLabel | None = None
         self._services_count_label: QLabel | None = None
-        self._services_grid: ServiceGridPanel | None = None
         self._services_scroll: QScrollArea | None = None
         self._mods_title_label: QLabel | None = None
         self._mods_subtitle_label: QLabel | None = None
@@ -6959,7 +6647,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._tray_theme_timer: QTimer | None = None
         self._service_icon_cache: dict[str, QPixmap] = {}
         self._service_check_cache: dict[str, QPixmap] = {}
-        self._service_cards_by_id: dict[str, list[ServiceCardFrame]] = {}
         self._catalog_services: list[dict] = []
         self._catalog_presets: dict[str, ServicePreset] = {}
         self._category_cards: list[ServiceCategoryCard] = []
@@ -7065,7 +6752,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._load_routing_api_snapshot()
 
     def _themed_icon_color(self, filename: str) -> QColor | None:
-        if filename not in {"power.svg", "share.svg", "trash.svg", "search.svg", "refresh.svg", "external.svg", "vpn.svg", "vpn.png"}:
+        if filename not in {"power.svg", "share.svg", "trash.svg", "search.svg"}:
             return None
         theme = self.context.settings.get().theme
         if is_light_theme(theme):
@@ -10783,15 +10470,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._service_icon_cache[cache_key] = pixmap
         return pixmap
 
-    def _category_card_members_text(self, category: ServiceCategory) -> str:
-        names: list[str] = []
-        selected = set(self._selected_service_ids())
-        for member_id in category.member_ids:
-            name = self._service_title_by_id(member_id)
-            name = name if name != member_id else member_id
-            names.append(name)
-        return ", ".join(names)
-
     def _on_category_card_toggled(self, category_id: str, selected: bool) -> None:
         cat = next((c for c in self._all_service_categories() if c.id == category_id), None)
         if cat is None:
@@ -11052,35 +10730,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         key = {"zapret": "zapret", "dns-manager": "dns", "tg-ws-proxy": "proxy"}.get(component_id, "zapret")
         layout = mapping.get(key) or next(iter(mapping.values()))
         layout.addWidget(card)
-
-    def _build_components_page(self) -> QWidget:
-        self._components_page = ComponentsPage(self)
-        self._components_scroll = self._components_page._scroll
-        self._components_cards_root = self._components_page._cards_root
-        self._components_cards_layout = self._components_page._cards_layout
-        self._components_card_by_id = self._components_page._card_by_id
-        self._components_scroll_target_component_id = self._components_page._scroll_target_component_id
-        self.components_list = QListWidget()
-        self.components_list.setObjectName("ComponentList")
-        self.components_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.components_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.components_list.setSpacing(8)
-        self.components_list.hide()
-        return self._components_page
-
-    def _build_mods_page(self) -> QWidget:
-        self._mods_page = ModsPage(self)
-        self._mods_title_label = self._mods_page._title_label
-        self._mods_subtitle_label = self._mods_page._subtitle_label
-        self._mods_add_btn = self._mods_page._add_btn
-        self._mods_add_btn.clicked.connect(self._import_mod_any)
-        self.mods_summary_chip = self._mods_page.summary_chip
-        self.mods_enabled_chip = self._mods_page.enabled_chip
-        self.mods_import_hint = self._mods_page.import_hint
-        self.mods_scroll = self._mods_page.scroll
-        self.mods_canvas = self._mods_page.canvas
-        self.mods_cards_layout = self._mods_page.cards_layout
-        return self._mods_page
 
     def _build_files_page(self) -> QWidget:
         page = QWidget()
@@ -11877,24 +11526,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._refresh_settings_profiles_list()
         self._update_profile_carousel()
 
-    def _settings_create_profile(self) -> None:
-        name = self._ask_text_value(
-            self._t("Create profile"),
-            self._t("Profile name:"),
-            ok_text=self._t("Создать", "Create"),
-        )
-        if not name:
-            return
-        current_id = self._active_profile_id()
-        source = self.context.profiles.get_profile(current_id)
-        if source is None:
-            snapshot = self.context.profiles._make_snapshot(self.context.settings)
-        else:
-            snapshot = source.settings_snapshot or {}
-        self.context.profiles.create_profile(name, snapshot)
-        self._refresh_settings_profiles_list()
-        self._update_profile_carousel()
-
     def _settings_segment(self, items: list[tuple[str, str]], current: str, key: str, ctrl: dict) -> QWidget:
         seg = QWidget()
         seg.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
@@ -12179,131 +11810,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _build_logs_settings_page(self) -> tuple[QWidget, dict]:
         return self._build_logs_page(), {}
 
-    def _build_tools_settings_page(self) -> tuple[QWidget, dict]:
-        page = QWidget()
-        scroll = QScrollArea()
-        scroll.setObjectName("SettingsScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        canvas = QWidget()
-        canvas.setObjectName("SettingsCanvas")
-        layout = QVBoxLayout(canvas)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
-        scroll.setWidget(canvas)
-        root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-        root.addWidget(scroll, 1)
-
-        ctrl: dict = {}
-
-        def _section(title):
-            frame = QFrame()
-            frame.setProperty("class", "settingsSection")
-            fl = QVBoxLayout(frame)
-            fl.setContentsMargins(16, 14, 16, 14)
-            fl.setSpacing(10)
-            lbl = QLabel(title)
-            lbl.setProperty("class", "title")
-            fl.addWidget(lbl)
-            layout.addWidget(frame)
-            return fl
-
-        def _make_tool_btn(text, slot):
-            btn = QPushButton(text)
-            btn.setMinimumHeight(34)
-            btn.clicked.connect(slot)
-            return btn
-
-        tools_section = _section(self._t("Tools"))
-        tools_section.addWidget(_make_tool_btn(
-            self._t("Find best configuration"),
-            self._run_general_tests_popup,
-        ))
-        tools_section.addWidget(_make_tool_btn(
-            self._t("Умный автоподбор", "Smart auto-select"),
-            self._run_smart_autoselect_popup,
-        ))
-        tools_section.addWidget(_make_tool_btn(
-            self._t("Find best settings"),
-            self._run_settings_diagnostics_popup,
-        ))
-        tools_section.addWidget(_make_tool_btn(
-            self._t("Run diagnostics"),
-            self._run_diagnostics_popup,
-        ))
-
-        update_row = QWidget()
-        update_row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
-        update_layout = QHBoxLayout(update_row)
-        update_layout.setContentsMargins(0, 0, 0, 0)
-        update_layout.setSpacing(6)
-        check_btn = _make_tool_btn(self._t("Check updates"), self._check_updates_popup)
-        update_layout.addWidget(check_btn, 1)
-        file_btn = _make_tool_btn(self._t("Install from file"), self._update_from_file)
-        update_layout.addWidget(file_btn, 1)
-        tools_section.addWidget(update_row)
-        tools_section.addWidget(_make_tool_btn(
-            self._t("Откат к бэкапу", "Rollback to backup"),
-            self._show_rollback_backup_dialog,
-        ))
-        tools_section.addWidget(_make_tool_btn(self._t("Менеджер обновлений", "Update Manager"), self._show_update_manager))
-        tools_section.addWidget(_make_tool_btn(self._t("Rebuild merged"), self._rebuild_runtime))
-        tools_section.addWidget(_make_tool_btn(self._t("Refresh all"), self.refresh_all))
-        tools_section.addWidget(_make_tool_btn(self._t("Exit"), self._exit_application))
-        tools_section.addWidget(_make_tool_btn(
-            self._t("Вернуть стандартный размер окна", "Reset window size"),
-            self._reset_window_size,
-        ))
-
-        restart_btn = QPushButton(self._t("Configure again"))
-        restart_btn.setObjectName("RestartOnboardingButton")
-        restart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        restart_btn.setMinimumHeight(38)
-        restart_btn.setStyleSheet(
-            "QPushButton#RestartOnboardingButton {"
-            "background: transparent;"
-            "border: 1px solid rgba(239, 68, 68, 95);"
-            "border-radius: 12px;"
-            "padding: 8px 14px;"
-            "color: rgba(248, 113, 113, 210);"
-            "font-weight: 650;"
-            "}"
-            "QPushButton#RestartOnboardingButton:hover {"
-            "background: rgba(239, 68, 68, 22);"
-            "border: 1px solid rgba(248, 113, 113, 145);"
-            "color: rgba(252, 165, 165, 235);"
-            "}"
-        )
-        restart_btn.clicked.connect(self._restart_onboarding_from_settings)
-        layout.addWidget(restart_btn)
-
-        credits = QLabel(
-            self._t(
-                "Данное приложения является fork версией Zapret-Hub от goshkow.",
-                "This application is a fork version of Zapret-Hub by goshkow.",
-            )
-        )
-        credits.setProperty("class", "muted")
-        credits.setWordWrap(True)
-        layout.addWidget(credits)
-
-        flat = QLabel(
-            self._t(
-                "Данное приложение использует ресурсы сайта flaticon.com.",
-                "This application uses resources from flaticon.com.",
-            )
-        )
-        flat.setProperty("class", "muted")
-        flat.setWordWrap(True)
-        layout.addWidget(flat)
-
-        layout.addStretch(1)
-        return page, ctrl
-
     # ── Advanced Settings window ──────────────────────────────────────────────
 
     def _advanced_settings_labels(self) -> dict[str, str]:
@@ -12534,49 +12040,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         btn.clicked.connect(slot)
         layout.addWidget(btn)
         return btn
-
-    def _build_advanced_mods_page(self) -> QWidget:
-        page, layout = self._advanced_page_shell(self._t("Моды сообщества", "Community Mods"))
-        hint = QLabel(
-            self._t(
-                "Установка и маршрутизация модов находятся в разделе Services → Community Mods. Здесь — источник каталога.",
-                "Installing and routing mods live in Services → Community Mods. This page configures the catalog source.",
-            )
-        )
-        hint.setProperty("class", "muted")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        layout.addWidget(QLabel(self._t("Источник каталога модов (URL):", "Mods catalog source URL:")))
-        url_edit = QLineEdit()
-        url_edit.setText(str(getattr(self.context.settings.get(), "mods_index_url", "") or ""))
-        self._advanced_mods_url_edit = url_edit
-        layout.addWidget(url_edit)
-        status = QLabel("")
-        status.setProperty("class", "muted")
-        save_btn = QPushButton(self._t("Сохранить", "Save"))
-        save_btn.setProperty("class", "primary")
-
-        def _save() -> None:
-            self.context.settings.update(mods_index_url=url_edit.text().strip())
-            status.setText(self._t("Сохранено", "Saved"))
-            self._mark_dirty("mods")
-
-        save_btn.clicked.connect(_save)
-        layout.addWidget(save_btn)
-        open_btn = QPushButton(self._t("Открыть моды в Сервисах", "Open mods in Services"))
-
-        def _open() -> None:
-            window = getattr(self, "_advanced_settings_window", None)
-            if window is not None:
-                self._save_advanced_window_geometry()
-                window.hide()
-            self._switch_page(1)
-
-        open_btn.clicked.connect(_open)
-        layout.addWidget(open_btn)
-        layout.addWidget(status)
-        layout.addStretch(1)
-        return page
 
     def _build_advanced_diagnostics_page(self) -> QWidget:
         page, layout = self._advanced_page_shell(self._t("Диагностика", "Diagnostics"))
@@ -12830,9 +12293,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             tg_dc.textChanged.connect(_schedule_ctrl_save)
 
         return page
-
-    def _build_components_settings_page(self) -> tuple[QWidget, dict]:
-        return self._build_components_page(), {}
 
     def _showing_components_settings_tab(self) -> bool:
         window = getattr(self, "_advanced_settings_window", None)
@@ -13900,9 +13360,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         for widget in root.findChildren(QWidget):
             self._attach_button_animations(widget)
-
-    def _animate_button_opacity(self, widget: QWidget, target: float, duration: int) -> None:
-        return
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is getattr(self, "_power_aura_host", None) and event.type() == QEvent.Type.Resize:
@@ -15297,9 +14754,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         assets = self.context.paths.ui_assets_dir / "icons"
         self._min_btn.setIcon(QIcon(str(assets / "window_min_onboard.svg")))
         self._close_btn.setIcon(QIcon(str(assets / "window_close_onboard.svg")))
-
-    def _theme_status_icon_name(self) -> str:
-        return "status_sun.svg" if is_light_theme(self.context.settings.get().theme) else "status_theme.svg"
 
     def _update_power_icon(self) -> None:
         if not hasattr(self, "power_button") or self.power_button is None:
@@ -19756,29 +19210,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             current.discard(service_id)
         self._set_selected_service_ids(list(current))
 
-    def _refresh_service_cards_subset(self, service_ids: set[str], *, theme: str | None = None) -> None:
-        if not service_ids:
-            return
-        active_theme = theme or self.context.settings.get().theme
-        selected = set(self._selected_service_ids())
-        preset_map = {preset.id: preset for preset in self._all_service_presets()}
-        for service_id in service_ids:
-            preset = preset_map.get(service_id)
-            if preset is None:
-                continue
-            is_selected = service_id in selected
-            for card in self._service_cards_by_id.get(service_id, []):
-                try:
-                    card.blockSignals(True)
-                    card.set_icon_pixmap(self._service_icon_pixmap(preset, 34, selected=is_selected))
-                    card.set_check_pixmap(self._service_check_pixmap(10))
-                    card.set_selected(is_selected)
-                finally:
-                    try:
-                        card.blockSignals(False)
-                    except Exception:
-                        pass
-
     def _schedule_selected_services_backend_sync(self, normalized: list[str], revision: int) -> None:
         self._pending_selected_service_ids = list(normalized)
         self._pending_selected_services_revision = int(revision)
@@ -20932,20 +20363,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     found.append(text)
         return found
 
-    def _set_badge(self, key: str, text: str, icon_name: str) -> None:
-        badge = self._status_badges.get(key)
-        if not badge:
-            return
-        badge.value_label.setText(text)
-        badge.icon_label.setPixmap(self._icon(icon_name).pixmap(18, 18))
-
-    def _set_badge_title(self, key: str, title: str) -> None:
-        badge = self._status_badges.get(key)
-        if not badge:
-            return
-        badge.title = title
-        badge.title_label.setText(title)
-
     def _show_info(self, title: str, text: str) -> None:
         dialog = AppDialog(self, self.context, title)
         label = QLabel(text)
@@ -21393,20 +20810,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             QTimer.singleShot(0, self._ensure_components_scroll_target_visible)
             QTimer.singleShot(120, self._ensure_components_scroll_target_visible)
 
-    def _format_bytes(self, value: int) -> str:
-        size = float(max(0, int(value)))
-        for unit in ("B", "KB", "MB", "GB", "TB"):
-            if size < 1024.0 or unit == "TB":
-                return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} {unit}"
-            size /= 1024.0
-        return f"{int(value)} Б"
-
-    def _select_combo_value(self, combo: QComboBox, value: str) -> None:
-        for index in range(combo.count()):
-            if str(combo.itemData(index) or "") == value:
-                combo.setCurrentIndex(index)
-                return
-
     # ── Profile methods ──────────────────────────────────────────────────────
 
     def _save_active_profile_snapshot(self) -> None:
@@ -21418,16 +20821,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _active_profile_id(self) -> str:
         return self.context.settings.get().active_profile_id or "default"
-
-    def _cycle_profile(self, delta: int) -> None:
-        profiles = self._get_profiles()
-        if not profiles:
-            return
-        active = self._active_profile_id()
-        idx = next((i for i, p in enumerate(profiles) if p.id == active), 0)
-        new_idx = (idx + delta) % len(profiles)
-        if new_idx != idx:
-            self._switch_profile(profiles[new_idx].id)
 
     def _carousel_arrow_icon(self, direction: str, size: int) -> QIcon:
         svg = (
@@ -21450,41 +20843,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         renderer.render(painter, QRectF(0, 0, size, size))
         painter.end()
         return QIcon(QPixmap.fromImage(image))
-
-    def _carousel_arrow_filter(self, btn: QToolButton) -> QObject:
-        main = self
-        class _Filter(QObject):
-            def __init__(inner_self) -> None:
-                super().__init__(btn)
-                inner_self._anim: QVariantAnimation | None = None
-
-            def eventFilter(inner_self, obj: QObject, event: QEvent) -> bool:
-                if obj is btn:
-                    if event.type() == QEvent.Type.Enter:
-                        inner_self._start_anim(22, 30)
-                    elif event.type() == QEvent.Type.Leave:
-                        cur = btn.iconSize().width()
-                        inner_self._start_anim(cur, 22)
-                return super().eventFilter(obj, event)
-
-            def _start_anim(inner_self, start: int, end: int) -> None:
-                if inner_self._anim is not None:
-                    inner_self._anim.stop()
-                    inner_self._anim = None
-                anim = QVariantAnimation(btn)
-                anim.setDuration(180)
-                anim.setStartValue(start)
-                anim.setEndValue(end)
-                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-                dir = "left" if btn.objectName() == "ProfilePrevBtn" else "right"
-                anim.valueChanged.connect(
-                    lambda s: (btn.setIcon(main._carousel_arrow_icon(dir, int(s))),
-                               btn.setIconSize(QSize(int(s), int(s))))
-                )
-                anim.finished.connect(lambda: setattr(inner_self, '_anim', None))
-                anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
-                inner_self._anim = anim
-        return _Filter()
 
     def _switch_profile(self, profile_id: str) -> None:
         if self._profile_restart_pending:
@@ -21596,18 +20954,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._active_profile_id() == profile_id:
             self._switch_profile("default")
         self._update_profile_carousel()
-
-    def _theme_accent_hex(self) -> str:
-        theme = self.context.settings.get().theme
-        if is_light_theme(theme):
-            return "#5a67d6"
-        return "#7380ff"
-
-    def _theme_muted_hex(self) -> str:
-        theme = self.context.settings.get().theme
-        if is_light_theme(theme):
-            return "#6d7fa0"
-        return "#90a1c2"
 
     def _prompt_tg_proxy_connect(self) -> None:
         try:
@@ -21824,16 +21170,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             "}"
             "QToolButton:disabled { opacity: 0.45; }"
         )
-
-    def _choose_directory_dialog(self, title: str, start_dir: str) -> str:
-        dialog = QFileDialog(self, title, start_dir)
-        dialog.setFileMode(QFileDialog.FileMode.Directory)
-        dialog.setOption(QFileDialog.Option.ShowDirsOnly, True)
-        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return ""
-        files = dialog.selectedFiles()
-        return files[0] if files else ""
 
     def _choose_save_file_dialog(self, title: str, start_path: str, file_filter: str) -> str:
         _bring_widget_to_front(self)

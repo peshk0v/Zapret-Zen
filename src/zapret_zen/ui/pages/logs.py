@@ -168,10 +168,3 @@ class LogsPage(BasePage):
             self._pending_logs_payload = payload
             return
         self._apply_payload(payload)
-
-    def set_live_enabled(self, enabled: bool) -> None:
-        pass
-
-    def view_update_locked(self) -> bool:
-        cursor = self._logs_text.textCursor()
-        return cursor.hasSelection()

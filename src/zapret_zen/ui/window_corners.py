@@ -124,8 +124,3 @@ def linux_corner_radius(environ: Mapping[str, str] | None = None) -> int:
 def linux_outer_shadow_margin(environ: Mapping[str, str] | None = None) -> int:
     """Outer shadow margin (px); tiling WMs must stay at zero."""
     return detect_linux_desktop(environ).outer_shadow_margin
-
-
-def is_wayland_session(environ: Mapping[str, str] | None = None) -> bool:
-    env = os.environ if environ is None else environ
-    return _session_type(env) == "wayland"
