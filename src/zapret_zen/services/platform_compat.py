@@ -167,9 +167,12 @@ def find_privileged_helper() -> Path | None:
         if candidate.is_file():
             return candidate
     try:
-        from zapret_zen.runtime_env import is_packaged_runtime, packaged_install_root
+        from zapret_zen.runtime_env import is_appimage, is_packaged_runtime, packaged_install_root
 
-        if is_packaged_runtime():
+        # An AppImage's own bundle lives on a read-only FUSE mount; pkexec
+        # cannot execute the helper from there. Only an installed helper
+        # (HELPER_INSTALL_PATHS, including /opt/zapret-zen-appimage) is valid.
+        if is_packaged_runtime() and not is_appimage():
             root = packaged_install_root()
             for candidate in (
                 root / "libexec" / HELPER_NAME,

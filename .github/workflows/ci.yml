@@ -75,7 +75,7 @@ jobs:
 
       - name: Build nfqws2 runtime pack
         env:
-          ZAPRET2_REF: v1.0.8
+          ZAPRET2_REF: v1.0.9
         run: bash scripts/build_nfqws2.sh
 
   core-macos:
@@ -301,8 +301,13 @@ jobs:
         env:
           PYTHON: python
           PACKAGE_FORMATS: all
-          ZAPRET2_REF: v1.0.8
+          ZAPRET2_REF: v1.0.9
         run: bash scripts/build_linux_bundle.sh
+
+      - name: Python tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Verify Linux artifacts
         run: |
@@ -337,8 +342,16 @@ jobs:
           grep -q 'zapret_zen_core.*\.so$' "$RUNNER_TEMP/rpm-list.txt"
           bsdtar -tf "$RPM" > "$RUNNER_TEMP/rpm-libarchive.txt"
           grep -q 'usr/lib/zapret-zen/zapret-zen-core$' "$RUNNER_TEMP/rpm-libarchive.txt"
+          grep -q '^PAYLOADFORMAT=cpio$' <(rpm -qp --qf 'PAYLOADFORMAT=%{PAYLOADFORMAT}\n' "$RPM")
           grep -q '^PAYLOADCOMPRESSOR=gzip$' <(rpm -qp --qf 'PAYLOADCOMPRESSOR=%{PAYLOADCOMPRESSOR}\n' "$RPM")
           grep -q '^SIZE=[0-9]' <(rpm -qp --qf 'SIZE=%{SIZE}\n' "$RPM")
+          if grep -E '(__pycache__|\.pyc$|/runtime/tg-ws-proxy/(tests|docs|ui|utils|packaging)/|/runtime/zapret-discord-youtube/|/strategies/(zapret|netzapret)/|\.gitkeep$)' "$RUNNER_TEMP/tar-list.txt" "$RUNNER_TEMP/rpm-list.txt"; then
+            echo "error: development or foreign-platform files leaked into packages" >&2
+            exit 1
+          fi
+          grep -q '/runtime/tg-ws-proxy-rs$' "$RUNNER_TEMP/tar-list.txt"
+          grep -q '/runtime/dns_manager.py$' "$RUNNER_TEMP/tar-list.txt"
+          grep -q '/runtime/tg-ws-proxy/.github/cfproxy-domains.txt$' "$RUNNER_TEMP/tar-list.txt"
           mkdir -p "$RUNNER_TEMP/appimage-extract"
           (cd "$RUNNER_TEMP/appimage-extract" && "$GITHUB_WORKSPACE/release/Zapret-Zen-x86_64.AppImage" --appimage-extract >/dev/null)
           test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/AppRun"

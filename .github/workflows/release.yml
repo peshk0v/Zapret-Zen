@@ -344,7 +344,12 @@ jobs:
           grep -q '/usr/lib/zapret-zen/zapret-zen-core$' "$RUNNER_TEMP/rpm-list.txt"
           grep -q '/usr/libexec/zapret-zen/zapret-zen-privileged$' "$RUNNER_TEMP/rpm-list.txt"
           grep -q 'zapret_zen_core.*\.so$' "$RUNNER_TEMP/rpm-list.txt"
+          test "$(rpm -qp --qf '%{PAYLOADFORMAT}' "$RPM")" = "cpio"
           test "$(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' "$RPM")" = "gzip"
+          if grep -E '(__pycache__|\.pyc$|/runtime/tg-ws-proxy/(tests|docs|ui|utils|packaging)/|/runtime/zapret-discord-youtube/|/strategies/(zapret|netzapret)/|\.gitkeep$)' "$RUNNER_TEMP/tar-list.txt" "$RUNNER_TEMP/rpm-list.txt"; then
+            echo "error: development or foreign-platform files leaked into release packages" >&2
+            exit 1
+          fi
           bsdtar -tf "$RPM" > "$RUNNER_TEMP/rpm-libarchive.txt"
           grep -q 'usr/lib/zapret-zen/zapret-zen-core$' "$RUNNER_TEMP/rpm-libarchive.txt"
           mkdir -p "$RUNNER_TEMP/appimage-extract"

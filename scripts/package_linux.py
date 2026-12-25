@@ -228,12 +228,25 @@ def ensure_bundle(bundle: Path) -> None:
         raise SystemExit(f"{APP_NAME} is not a compiled ELF executable: {executable}")
     executable.chmod(0o755)
     ensure_rust_core(bundle)
+    _require_elf(
+        bundle / "runtime" / "tg-ws-proxy-rs",
+        executable=True,
+        label="tg-ws-proxy-rs",
+    )
     for required in (
         bundle / "runtime" / "zapret2-linux" / "lib" / "libnetfilter_queue.so.1",
         bundle / "runtime" / "zapret2-linux" / "bin" / "stun.bin",
+        bundle / "runtime" / "dns_manager.py",
+        bundle / "runtime" / "tg-ws-proxy" / ".github" / "cfproxy-domains.txt",
+        bundle / "runtime" / "tg-ws-proxy" / "proxy" / "__init__.py",
+        bundle / "zapret_zen" / "translations" / "ru.json",
+        bundle / "themes" / "dark.json",
         bundle / "ui_assets" / "icons" / "app.png",
+        bundle / "strategies" / "zapret2-linux" / "general.bat",
+        bundle / "strategies" / "netzapret-linux",
+        bundle / "sample_data" / "default_mods",
     ):
-        if not required.is_file():
+        if not required.exists():
             raise SystemExit(f"bundle is missing required runtime resource: {required}")
 
 
@@ -762,7 +775,8 @@ install_appimage_helper() {
   [ -r "$BUNDLED_POLICY" ] && [ -r "$BUNDLED_RULES" ] || return 1
   command -v pkexec >/dev/null 2>&1 || return 1
   if [ -x "$APPIMAGE_HELPER" ] && [ -r "$APPIMAGE_MANIFEST" ] && \
-     [ -r "$APPIMAGE_POLICY" ] && command -v sha256sum >/dev/null 2>&1 && \
+     [ -r "$APPIMAGE_POLICY" ] && [ -r "$APPIMAGE_RULES" ] && \
+     command -v sha256sum >/dev/null 2>&1 && \
      [ "$(cat "$APPIMAGE_MANIFEST" 2>/dev/null || true)" = \
        "$(cat "$BUNDLED_HELPER" "$BUNDLED_POLICY" "$BUNDLED_RULES" | sha256sum)" ]; then
     return 0
@@ -812,7 +826,10 @@ else
     HELPER="$APPIMAGE_HELPER"
   else
     echo "Zapret-Zen AppImage: privileged helper installation failed; privileged actions will be unavailable." >&2
-    HELPER="$BUNDLED_HELPER"
+    # The bundled helper lives on the read-only FUSE mount and cannot be
+    # executed by pkexec; leave the override empty so the app reports the
+    # missing helper instead of failing on a path pkexec rejects.
+    HELPER=""
   fi
 fi
 export ZAPRET_ZEN_HELPER="$HELPER"
@@ -1025,6 +1042,10 @@ def _verify_appimage(target: Path) -> None:
             f"usr/lib/{APP_NAME}/zapret-zen-core",
             f"usr/lib/{APP_NAME}/libexec/zapret-zen-privileged",
             f"usr/lib/{APP_NAME}/runtime/zapret2-linux/bin/nfqws2",
+            f"usr/lib/{APP_NAME}/runtime/tg-ws-proxy-rs",
+            f"usr/lib/{APP_NAME}/runtime/dns_manager.py",
+            f"usr/lib/{APP_NAME}/runtime/tg-ws-proxy/.github/cfproxy-domains.txt",
+            f"usr/lib/{APP_NAME}/zapret_zen/translations/ru.json",
             "usr/share/polkit-1/actions/org.zapretzen.policy",
             "usr/share/polkit-1/rules.d/49-zapret-zen.rules",
         ):
@@ -1126,7 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
         print(path)
     for error in errors:
         print(f"warning: {error}", file=sys.stderr)
-    return 1 if errors and not produced else 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
