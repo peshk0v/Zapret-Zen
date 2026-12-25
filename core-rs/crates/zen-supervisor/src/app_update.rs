@@ -1274,9 +1274,8 @@ pub fn launch_app_update(
         &launch,
         &temp_root,
     )
-    .map_err(|error| {
+    .inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&temp_root);
-        error
     })?;
     Ok(json!({
         "mode": "detached",
