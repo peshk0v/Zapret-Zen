@@ -290,9 +290,23 @@ def _notify_existing_instance(server_name: str, message: bytes = b"SHOW") -> boo
     socket.connectToServer(server_name)
     if not socket.waitForConnected(220):
         return False
-    socket.write(message)
+    if socket.write(message) != len(message):
+        socket.disconnectFromServer()
+        return False
     socket.flush()
     socket.waitForBytesWritten(220)
+    # Keep the socket open briefly so the primary instance can read the
+    # notification and acknowledge it (Windows named pipes discard buffered
+    # data if the client closes immediately).
+    deadline = time.monotonic() + 0.25
+    while (
+        socket.bytesAvailable() <= 0
+        and socket.state() == QLocalSocket.LocalSocketState.ConnectedState
+        and time.monotonic() < deadline
+    ):
+        socket.waitForReadyRead(50)
+    if socket.bytesAvailable() > 0:
+        socket.readAll()
     socket.disconnectFromServer()
     return True
 
@@ -657,7 +671,6 @@ def _run_inner(argv: list[str] | None = None) -> int:
             while client.bytesAvailable() <= 0 and time.monotonic() < deadline:
                 client.waitForReadyRead(50)
             payload = bytes(client.readAll()).strip()
-            client.disconnectFromServer()
             if payload == b"SHOW":
                 window = getattr(app, "_single_instance_window", None)
                 if window is None:
@@ -670,6 +683,14 @@ def _run_inner(argv: list[str] | None = None) -> int:
                     except Exception:
                         pass
             # "PING" (autostart) only needs to know another instance is alive.
+            if payload:
+                try:
+                    client.write(b"OK")
+                    client.flush()
+                    client.waitForBytesWritten(200)
+                except Exception:
+                    pass
+            client.disconnectFromServer()
 
     server.newConnection.connect(_on_single_instance_connection)
 

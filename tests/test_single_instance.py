@@ -99,16 +99,17 @@ class SingleInstanceServerTests(unittest.TestCase):
         # The liveness probe above also opens a connection (and closes it
         # without a payload), so drain connections until SHOW arrives.
         received: list[bytes] = []
-        deadline = time.monotonic() + 2.0
-        while b"SHOW" not in received and time.monotonic() < deadline:
+        overall_deadline = time.monotonic() + 2.0
+        while b"SHOW" not in received and time.monotonic() < overall_deadline:
             if not first.hasPendingConnections():
                 first.waitForNewConnection(50)
             while first.hasPendingConnections():
                 client = first.nextPendingConnection()
                 if client is None:
                     continue
-                if client.bytesAvailable() <= 0:
-                    client.waitForReadyRead(200)
+                read_deadline = time.monotonic() + 0.5
+                while client.bytesAvailable() <= 0 and time.monotonic() < read_deadline:
+                    client.waitForReadyRead(50)
                 received.append(bytes(client.readAll()).strip())
                 client.disconnectFromServer()
         self.assertIn(b"SHOW", received)
