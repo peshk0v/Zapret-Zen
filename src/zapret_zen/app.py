@@ -232,6 +232,59 @@ def _single_instance_key() -> str:
     return "zapret_zen_single_instance_v1"
 
 
+class _SingleInstanceLock:
+    def __init__(self, release) -> None:
+        self._release = release
+        self._released = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        try:
+            self._release()
+        except Exception:
+            pass
+
+
+def _acquire_single_instance_lock(instance_key: str) -> _SingleInstanceLock | None:
+    """Cross-platform exclusive lock held for the lifetime of the GUI process.
+
+    QLocalServer.listen() is not exclusive on Windows (named pipes allow
+    several listeners with the same name), so the lock itself must decide
+    which process is primary.
+    """
+    if sys.platform.startswith("win"):
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.CreateMutexW(None, False, f"Local\\{instance_key}")
+        if not handle:
+            return None
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return None
+        return _SingleInstanceLock(lambda: kernel32.CloseHandle(handle))
+
+    import fcntl
+
+    path = Path(tempfile.gettempdir()) / f"{instance_key}.lock"
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return _SingleInstanceLock(lambda: os.close(fd))
+
+
 def _notify_existing_instance(server_name: str, message: bytes = b"SHOW") -> bool:
     socket = QLocalSocket()
     socket.connectToServer(server_name)
@@ -254,6 +307,10 @@ def _server_is_live(server_name: str) -> bool:
 
 
 def _create_single_instance_server(server_name: str) -> QLocalServer | None:
+    # Windows named pipes allow several servers with the same name, so a
+    # successful listen() there does not mean this process is the first one.
+    if sys.platform.startswith("win") and _server_is_live(server_name):
+        return None
     server = QLocalServer()
     if server.listen(server_name):
         return server
@@ -561,17 +618,32 @@ def _run_inner(argv: list[str] | None = None) -> int:
         app.setWindowIcon(app_icon)
     instance_key = _single_instance_key()
     notify_message = b"PING" if known.autostart_launch else b"SHOW"
-    # Claim the IPC name before bootstrap so two simultaneous launches cannot
-    # both pass the check and start duplicate Rust cores / network services.
-    server = _create_single_instance_server(instance_key)
-    if server is None:
-        if _notify_existing_instance(instance_key, notify_message):
-            _startup_trace("run: existing instance notified, exiting")
-            return 0
+    # Claim the cross-platform lock and IPC name before bootstrap so two
+    # simultaneous launches cannot both start duplicate Rust cores/services.
+    instance_lock = _acquire_single_instance_lock(instance_key)
+    if instance_lock is None:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if _notify_existing_instance(instance_key, notify_message):
+                _startup_trace("run: existing instance notified, exiting")
+                return 0
+            time.sleep(0.05)
         message = f"Cannot acquire single-instance lock: {instance_key}"
         _startup_trace(f"run: {message}")
         _write_startup_error(message)
         return 3
+    server = _create_single_instance_server(instance_key)
+    if server is None:
+        if _notify_existing_instance(instance_key, notify_message):
+            instance_lock.release()
+            _startup_trace("run: existing instance notified, exiting")
+            return 0
+        instance_lock.release()
+        message = f"Cannot acquire single-instance lock: {instance_key}"
+        _startup_trace(f"run: {message}")
+        _write_startup_error(message)
+        return 3
+    app._single_instance_lock = instance_lock  # type: ignore[attr-defined]
     app._single_instance_server = server  # type: ignore[attr-defined]
     app._single_instance_window = None  # type: ignore[attr-defined]
     single_instance_pending_show = {"value": False}
@@ -608,6 +680,10 @@ def _run_inner(argv: list[str] | None = None) -> int:
             pass
         try:
             QLocalServer.removeServer(instance_key)
+        except Exception:
+            pass
+        try:
+            instance_lock.release()
         except Exception:
             pass
 

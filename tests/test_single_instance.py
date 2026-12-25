@@ -76,6 +76,18 @@ class SingleInstanceServerTests(unittest.TestCase):
         self._servers.append(server)
         return server
 
+    def test_lock_is_exclusive_across_instances(self) -> None:
+        first = zapret_app._acquire_single_instance_lock(self.key)
+        self.assertIsNotNone(first)
+        try:
+            second = zapret_app._acquire_single_instance_lock(self.key)
+            self.assertIsNone(second)
+        finally:
+            first.release()
+        third = zapret_app._acquire_single_instance_lock(self.key)
+        self.assertIsNotNone(third)
+        third.release()
+
     def test_live_server_is_not_removed_by_a_second_launch(self) -> None:
         first = zapret_app._create_single_instance_server(self.key)
         self.assertIsNotNone(first)
@@ -101,6 +113,10 @@ class SingleInstanceServerTests(unittest.TestCase):
                 client.disconnectFromServer()
         self.assertIn(b"SHOW", received)
 
+    @unittest.skipUnless(
+        hasattr(socket, "AF_UNIX") and not sys.platform.startswith("win"),
+        "AF_UNIX socket paths are POSIX-only",
+    )
     def test_stale_socket_is_replaced(self) -> None:
         probe = zapret_app._create_single_instance_server(self.key)
         self.assertIsNotNone(probe)
