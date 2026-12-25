@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import socket
+import subprocess
 import sys
 import time
 import unittest
@@ -95,23 +96,53 @@ class SingleInstanceServerTests(unittest.TestCase):
 
         second = zapret_app._create_single_instance_server(self.key)
         self.assertIsNone(second)
-        self.assertTrue(zapret_app._notify_existing_instance(self.key, b"SHOW"))
-        # The liveness probe above also opens a connection (and closes it
-        # without a payload), so drain connections until SHOW arrives.
+        # Run the notifier in a separate process while this process keeps its
+        # event loop alive, matching a real second launch. In-process blocking
+        # sockets lose named-pipe data on Windows before accept().
+        app = _ensure_app()
+        env = os.environ.copy()
+        src = str(SRC)
+        current_pythonpath = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = src if not current_pythonpath else f"{src}{os.pathsep}{current_pythonpath}"
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        code = (
+            "import sys\n"
+            "from PySide6.QtCore import QCoreApplication\n"
+            "from zapret_zen import app\n"
+            "QCoreApplication(['notify'])\n"
+            "sys.exit(0 if app._notify_existing_instance(sys.argv[1], b'SHOW') else 2)\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", code, self.key], env=env)
         received: list[bytes] = []
-        overall_deadline = time.monotonic() + 2.0
-        while b"SHOW" not in received and time.monotonic() < overall_deadline:
-            if not first.hasPendingConnections():
-                first.waitForNewConnection(50)
-            while first.hasPendingConnections():
-                client = first.nextPendingConnection()
-                if client is None:
-                    continue
-                read_deadline = time.monotonic() + 0.5
-                while client.bytesAvailable() <= 0 and time.monotonic() < read_deadline:
-                    client.waitForReadyRead(50)
-                received.append(bytes(client.readAll()).strip())
-                client.disconnectFromServer()
+        overall_deadline = time.monotonic() + 8.0
+        try:
+            while proc.poll() is None and b"SHOW" not in received and time.monotonic() < overall_deadline:
+                app.processEvents()
+                while first.hasPendingConnections():
+                    client = first.nextPendingConnection()
+                    if client is None:
+                        continue
+                    read_deadline = time.monotonic() + 0.3
+                    while client.bytesAvailable() <= 0 and time.monotonic() < read_deadline:
+                        client.waitForReadyRead(20)
+                    payload = bytes(client.readAll()).strip()
+                    if payload:
+                        received.append(payload)
+                        try:
+                            client.write(b"OK")
+                            client.flush()
+                            client.waitForBytesWritten(100)
+                        except Exception:
+                            pass
+                    client.disconnectFromServer()
+                time.sleep(0.01)
+        finally:
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        self.assertEqual(proc.returncode, 0)
         self.assertIn(b"SHOW", received)
 
     @unittest.skipUnless(
