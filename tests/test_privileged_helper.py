@@ -12,6 +12,7 @@ import json
 import subprocess
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -105,7 +106,8 @@ class WorkerLifetimeContractTests(unittest.TestCase):
     def test_launch_keeps_the_worker_between_gui_runs(self) -> None:
         import os
 
-        command = self.daemon._launch_command(Path("/opt/zapret-zen"), 1000, os.getpid())
+        with mock.patch.object(self.daemon.platform, "is_privileged", return_value=True):
+            command = self.daemon._launch_command(Path("/opt/zapret-zen"), 1000, os.getpid())
         self.assertIn("--parent-pid", command)
         self.assertEqual(command[command.index("--parent-pid") + 1], str(os.getpid()))
         self.assertIn("--idle-timeout", command)
@@ -113,8 +115,8 @@ class WorkerLifetimeContractTests(unittest.TestCase):
 
     def test_idle_timeout_can_be_disabled_from_the_environment(self) -> None:
         import os
-        from unittest import mock
 
-        with mock.patch.dict(os.environ, {"ZAPRET_ZEN_PRIV_IDLE_TIMEOUT": "0"}):
-            command = self.daemon._launch_command(Path("/opt/zapret-zen"), 1000, 0)
+        with mock.patch.object(self.daemon.platform, "is_privileged", return_value=True):
+            with mock.patch.dict(os.environ, {"ZAPRET_ZEN_PRIV_IDLE_TIMEOUT": "0"}):
+                command = self.daemon._launch_command(Path("/opt/zapret-zen"), 1000, 0)
         self.assertEqual(command[command.index("--idle-timeout") + 1], "0")
