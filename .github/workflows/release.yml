@@ -604,6 +604,7 @@ jobs:
           make_latest: ${{ needs.prepare.outputs.prerelease == 'false' }}
           draft: false
           fail_on_unmatched_files: true
+          overwrite_files: true
           files: |
             dist/SHA256SUMS.txt
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
@@ -680,12 +681,6 @@ jobs:
             exit 1
           fi
 
-          sed -i \
-            -e "s/^pkgver=.*/pkgver=${RELEASE_VERSION}/" \
-            -e "s/^pkgrel=.*/pkgrel=1/" \
-            -e "s|^_tag=.*|_tag=${RELEASE_TAG}|" \
-            "$pkgdir/PKGBUILD"
-
           # Prebuilt packages point at the release archive and declare _aursrc;
           # source packages build locally and need updpkgsums.
           if grep -q '^_aursrc=' "$pkgdir/PKGBUILD"; then
@@ -699,8 +694,33 @@ jobs:
               exit 1
             fi
             echo "sha256($asset) = $sum"
-            sed -i -E "s|^sha256sums=.*|sha256sums=('${sum}')|" "$pkgdir/PKGBUILD"
+            existing="$(curl -fsSL "https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h=${AUR_PACKAGE}" 2>/dev/null || true)"
+            existing_pkgver="$(printf '%s\n' "$existing" | sed -n 's/^pkgver=//p' | head -n1)"
+            existing_pkgrel="$(printf '%s\n' "$existing" | sed -n 's/^pkgrel=//p' | head -n1)"
+            pkgrel=1
+            if [ "$existing_pkgver" = "$RELEASE_VERSION" ] && [[ "$existing_pkgrel" =~ ^[0-9]+$ ]]; then
+              if printf '%s\n' "$existing" | grep -Fq "$sum"; then
+                # Same version and same artifact: keep pkgrel so reruns are idempotent.
+                pkgrel="$existing_pkgrel"
+              else
+                # Changed artifact for an already published version (hotfix):
+                # bump pkgrel so AUR helpers actually offer the update.
+                pkgrel=$((existing_pkgrel + 1))
+              fi
+            fi
+            sed -i -E \
+              -e "s/^pkgver=.*/pkgver=${RELEASE_VERSION}/" \
+              -e "s/^pkgrel=.*/pkgrel=${pkgrel}/" \
+              -e "s|^_tag=.*|_tag=${RELEASE_TAG}|" \
+              -e "s|^sha256sums=.*|sha256sums=('${sum}')|" \
+              "$pkgdir/PKGBUILD"
+            echo "AUR pkgrel for ${RELEASE_VERSION}: ${pkgrel}"
           else
+            sed -i -E \
+              -e "s/^pkgver=.*/pkgver=${RELEASE_VERSION}/" \
+              -e "s/^pkgrel=.*/pkgrel=1/" \
+              -e "s|^_tag=.*|_tag=${RELEASE_TAG}|" \
+              "$pkgdir/PKGBUILD"
             # Source package: let makepkg fetch the tarballs and fill the sums.
             chown -R builder:builder "$pkgdir"
             sudo -u builder env HOME=/home/builder bash -c \
