@@ -18,18 +18,13 @@ from PySide6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QFrame, QWidget
+from PySide6.QtWidgets import QFrame
 
 from zapret_zen.ui.theme import is_light_theme
 
-try:
-    from PySide6.QtGui import QPaintEvent
-except ImportError:
-    from PySide6.QtCore import QEvent as QPaintEvent
-
 
 class BaseServiceCard(QFrame):
-    """Shared logic for ServiceCardFrame and ServiceCategoryCard."""
+    """Shared logic for ServiceCategoryCard."""
 
     def __init__(self, parent: QFrame | None = None) -> None:
         super().__init__(parent)

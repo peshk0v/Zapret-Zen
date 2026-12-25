@@ -12,11 +12,6 @@ requires-python = ">=3.11"
 dependencies = [
     "PySide6>=6.12.1,<6.13",
     "certifi>=2026.11.20",
-    "cryptography>=51.0.0",
-    "httpx[http2]>=0.29.0,<0.30",
-    # sniffio явно: её использует воркер tg-ws-proxy, а Nuitka не трассирует его
-    # импорты (см. scripts/build_nuitka.ps1).
-    "sniffio>=1.3.1",
     "pypresence>=4.6.2",
 ]
 
@@ -34,3 +29,6 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+zapret_zen = ["translations/*.json", "assets/icons/*.svg"]

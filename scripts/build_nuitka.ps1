@@ -158,28 +158,18 @@ $nuitkaArgs = @(
   "--output-filename=zapret_zen.exe",
   "--include-data-dir=sample_data=sample_data",
   "--include-data-dir=ui_assets=ui_assets",
+  "--include-data-dir=themes=themes",
   "--include-data-dir=src\zapret_zen\translations=_internal\zapret_zen\translations",
-  "--include-package=cryptography",
   "--include-package=certifi",
   "--include-package-data=certifi",
-  "--include-package=httpx",
-  "--include-package=httpcore",
-  "--include-package=h11",
-  "--include-package=h2",
-  "--include-package=hpack",
-  "--include-package=hyperframe",
-  "--include-package=anyio",
-  "--include-package=sniffio",
-  "--include-package=idna",
 "--nofollow-import-to=tkinter",
   "--remove-output",
   "src\zapret_zen\main.py"
 )
 
-# Every --include-package above must be importable in the build interpreter: those
-# modules are used by the external tg-ws-proxy worker (a data-dir Python) and cannot
-# be traced by Nuitka. Verify them here so a missing dependency fails with a clear
-# message instead of a cryptic Nuitka error.
+# Every --include-package above must be importable in the build interpreter.
+# Verify that here so a missing dependency fails with a clear message instead
+# of a cryptic Nuitka error.
 $missingPackages = @()
 foreach ($flag in $nuitkaArgs) {
     if ($flag -notlike "--include-package=*") {
@@ -192,7 +182,7 @@ foreach ($flag in $nuitkaArgs) {
     }
 }
 if ($missingPackages.Count -gt 0) {
-    throw "tg-ws-proxy runtime packages are not importable in the build interpreter: $($missingPackages -join ', '). Add them to [project.dependencies] in pyproject.toml."
+    throw "Explicitly included packages are not importable in the build interpreter: $($missingPackages -join ', '). Add them to [project.dependencies] in pyproject.toml."
 }
 
 Build-RustCore

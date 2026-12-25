@@ -122,6 +122,21 @@ PyO3-модуль используется для быстрых локальн�
 запросе. Helper переживает закрытие интерфейса, поэтому следующий запуск не
 требует пароля снова; бездействующий процесс завершается по таймауту, а при
 исчезновении процесса-инициатора останавливает движок и снимает правила.
+Если `nfqws2` завершился сам, helper в течение одного опроса замечает это,
+снимает таблицу `inet zapret_zen` и удаляет временный runtime, не дожидаясь
+таймаута; при ошибке запуска правила также откатываются.
+
+### Один экземпляр приложения
+
+GUI использует `QLocalServer`/`QLocalSocket` с постоянным именем на
+пользователя (`zapret_zen_single_instance_v1_<uid>`), не зависящим от пути к
+исполняемому файлу. Это важно для AppImage: каждый запуск монтируется в новый
+`/tmp/.mount_*`, поэтому привязка к `sys.executable` создавала бы новый
+экземпляр при каждом старте. Сокет занимается до bootstrap, поэтому два
+одновременных запуска не могут оба создать Rust Core. Повторный запуск
+отправляет `SHOW` (или `PING` при автозапуске), существующее окно
+восстанавливается из трея; устаревший сокет удаляется только после проверки,
+что за ним нет живого слушателя.
 
 Пакет устанавливает правило polkit `49-zapret-zen.rules`: участники групп
 `wheel` (Arch, Fedora) и `sudo` (Debian, Ubuntu) запускают helper без пароля.
@@ -241,7 +256,7 @@ Codeberg и распространяются через AUR-пакет `zapret-z
 | Rust | 1.85 или новее (edition 2024) |
 | maturin | для сборки PyO3-модуля `zapret_zen_core` |
 | Nuitka | для сборки Windows/Linux-бандлов |
-| Linux | `build-essential`, `pkg-config`, `libnetfilter-queue-dev`, `libnfnetlink-dev`, `libmnl-dev`, `libcap-dev`, `libluajit-5.1-dev`, `zlib1g-dev`, `libpcap-dev`, `python3-dev` |
+| Linux | `build-essential`, `pkg-config`, `patchelf`, `rpm`, `rpm-build`, `dpkg-dev`, `squashfs-tools`, `desktop-file-utils`, `libarchive-tools`, `libnetfilter-queue-dev`, `libnfnetlink-dev`, `libmnl-dev`, `libcap-dev`, `libluajit-5.1-dev`, `zlib1g-dev`, `libpcap-dev`, `python3-dev`, а также runtime-библиотеки Qt/X11 (см. «Пакеты Linux») |
 | Windows | MSVC, Inno Setup 6 (для установщика) |
 
 Точные пакеты для конкретного дистрибутива и разбор сборки `nfqws2` —
@@ -297,14 +312,123 @@ powershell -ExecutionPolicy Bypass -File scripts\dev_run.ps1 -Auto
 
 ### Пакеты Linux
 
+Linux-пакеты собираются в изолированном контейнере Fedora 43 (Distrobox), чтобы
+результат не зависел от пакетов Bazzite/хоста:
+
 ```bash
-PYTHON=python VERSION=3.1 PACKAGE_FORMATS=all bash scripts/build_linux_bundle.sh
+# Один раз: контейнер и Python-окружение
+distrobox create --name zapret-build --image quay.io/fedora/fedora:43
+distrobox enter zapret-build -- bash -lc '
+  sudo dnf install -y python3-devel python3-pip gcc gcc-c++ pkgconf-pkg-config \
+    rpm-build rpmdevtools dpkg dpkg-dev patchelf squashfs-tools desktop-file-utils \
+    bsdtar file binutils libnetfilter_queue-devel libnfnetlink-devel libmnl-devel \
+    libcap-devel luajit-devel zlib-devel libpcap-devel libX11-devel libXext-devel \
+    libGL-devel libxkbcommon-devel libxkbcommon-x11-devel freetype fontconfig \
+    dbus-libs libwayland-cursor xcb-util-cursor xcb-util-image xcb-util-keysyms \
+    xcb-util-renderutil xcb-util-wm libXrender libXi libXrandr libXfixes libXcursor \
+    libXinerama atk cairo cairo-gobject cups-libs gtk3 gdk-pixbuf2 pango \
+    libwayland-egl
+  python3 -m venv /tmp/zapret-zen-venv
+  /tmp/zapret-zen-venv/bin/python -m pip install -e ".[dev]" maturin
+'
+
+# Сборка всех форматов
+distrobox enter zapret-build -- bash -lc '
+  cd ~/Проекты/GitHub/Zapret-Zen &&
+  PATH=/tmp/zapret-zen-venv/bin:$PATH \
+  PYTHON=/tmp/zapret-zen-venv/bin/python \
+  VERSION=3.1 PACKAGE_FORMATS=all \
+  bash scripts/build_linux_bundle.sh
+'
 ```
 
-Скрипт собирает Nuitka-бандл, PyO3-модуль, `nfqws2` и упаковывает результат в
-`release/zapret-zen-v<version>-linux-x86_64.tar.gz`, `.deb` и `.rpm`.
-Переменные: `PYTHON`, `VERSION`, `ARCH`, `OUTPUT_DIR`, `RELEASE_DIR`,
-`PACKAGE_FORMATS`, `SKIP_NFQWS2`.
+На Ubuntu CI те же пакеты ставятся через `apt-get` (см.
+`.github/workflows/release.yml`). Переменные: `PYTHON`, `VERSION`, `ARCH`,
+`OUTPUT_DIR`, `RELEASE_DIR`, `PACKAGE_FORMATS`, `SKIP_NFQWS2`, `APPIMAGETOOL`.
+
+Скрипт собирает Nuitka-бандл, PyO3-модуль, sidecar `zapret-zen-core` и
+`zapret-zen-privileged`, `nfqws2` и выпускает:
+
+- `release/zapret-zen-v<version>-linux-x86_64.tar.gz`;
+- `release/zapret-zen-v<version>-linux-x86_64.deb`;
+- `release/zapret-zen-v<version>-linux-x86_64.rpm`;
+- `release/Zapret-Zen-x86_64.AppImage`.
+
+Во все пакеты обязан попасть настоящий Rust Core: sidecar `zapret-zen-core`,
+PyO3-модуль `zapret_zen_core*.so`, helper `libexec/zapret-zen-privileged` и
+`runtime/zapret2-linux/bin/nfqws2` с библиотеками. `scripts/package_linux.py`
+проверяет наличие и формат ELF до упаковки и содержимое готовых tar/deb/rpm
+(AppImage распаковывается и проверяется) после неё; отсутствие ядра или
+неудачный `--self-test` останавливают сборку. Перед сборкой Nuitka очищает все
+старые `*.dist`, чтобы не упаковать устаревший бандл.
+
+#### RPM и rpm-ostree
+
+В вызов `rpmbuild` явно передаются:
+
+```text
+--define "_rpmformat 4"
+--define "_binary_payload w9.gzdio"
+```
+
+Иначе RPM 6 (Ubuntu 26.04) создаёт формат v6 с zstd, который `rpm-ostree` на
+Fedora Atomic/Bazzite не читает через libarchive. Проверка:
+
+```bash
+file release/zapret-zen-v3.1-linux-x86_64.rpm   # RPM v3.0 bin (legacy v4)
+rpm -qp --qf '%{PAYLOADFORMAT} %{PAYLOADCOMPRESSOR} %{SIZE} %{ARCHIVESIZE}\n' \
+  release/zapret-zen-v3.1-linux-x86_64.rpm       # cpio gzip <size> <archive>
+rpm -qpl release/zapret-zen-v3.1-linux-x86_64.rpm | grep -E 'zapret-zen-core|zapret_zen_core'
+bsdtar -tf release/zapret-zen-v3.1-linux-x86_64.rpm | head
+rpm2cpio release/zapret-zen-v3.1-linux-x86_64.rpm | cpio -it | wc -l
+```
+
+#### AppImage
+
+`Zapret-Zen-x86_64.AppImage` (пока только x86_64) содержит AppDir с `AppRun`,
+`.desktop`, иконкой, `usr/lib/zapret-zen` (Nuitka standalone: Python, PySide6 и
+Qt-плагины) и `usr/lib` с несистемными runtime-библиотеками (freetype,
+fontconfig, dbus, xcb, wayland, X11 и т.д.). glibc, libstdc++ и GPU-драйверы
+берутся с целевой системы. Запуск не зависит от текущего каталога: `AppRun`
+вычисляет `APPDIR`/`ZAPRET_ZEN_APP_ROOT` от собственного пути; состояние
+хранится в `~/.zapret-zen`.
+
+Привилегированные операции не запускаются из FUSE-монтирования AppImage:
+`pkexec` не может выполнить helper внутри `/tmp/.mount_*` (ошибка доступа и код
+127). Если установлен системный helper
+`/usr/libexec/zapret-zen/zapret-zen-privileged` (deb/rpm/tar/AUR), AppRun
+использует его. Иначе при первом запуске AppImage показывает штатное окно
+политики и устанавливает внешний helper в
+`/opt/zapret-zen-appimage/libexec/zapret-zen-privileged`, а также
+polkit-файлы в `/etc/polkit-1/actions/org.zapretzen.policy` и
+`/etc/polkit-1/rules.d/49-zapret-zen.rules`. Это работает на immutable
+Fedora Atomic/Bazzite, где `/usr` только для чтения, а `/opt` (через
+`/var/opt`) и `/etc` доступны для записи. Повторные запуски не спрашивают
+пароль; при обновлении AppImage helper обновляется при изменении файлов.
+AppImage по-прежнему не получает root автоматически и не обходит polkit.
+Встроенное самообновление для AppImage отключено — скачайте новый файл
+AppImage и замените старый.
+
+Проверка AppImage:
+
+```bash
+file release/Zapret-Zen-x86_64.AppImage
+mkdir -p /tmp/appimage && cd /tmp/appimage
+/path/to/Zapret-Zen-x86_64.AppImage --appimage-extract
+./squashfs-root/usr/lib/zapret-zen/zapret-zen-core --self-test
+# Запуск из другого каталога; без FUSE добавьте --appimage-extract-and-run.
+cd /tmp && chmod +x /path/to/Zapret-Zen-x86_64.AppImage
+QT_QPA_PLATFORM=offscreen /path/to/Zapret-Zen-x86_64.AppImage
+```
+
+`appimagetool` версии 1.9.1 при отсутствии в `PATH` скачивается в
+`.build/appimage-tools` с проверкой SHA-256; нужен `mksquashfs`
+(`squashfs-tools`).
+
+Известные ограничения: AppImage собирается только для x86_64; RPM/DEB/tar/AUR
+не заменяются AppImage; первый запуск AppImage без системного helper требует
+однократной аутентификации polkit; установка RPM через `rpm-ostree` на Bazzite
+проверяется пользователем на целевом хосте.
 
 ### Сборка Windows
 

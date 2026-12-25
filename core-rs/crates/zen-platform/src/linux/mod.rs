@@ -12,7 +12,6 @@ pub mod iptables;
 pub mod nftables;
 pub mod privileged;
 pub mod privileges;
-pub mod process;
 pub mod service;
 
 use std::path::{Path, PathBuf};

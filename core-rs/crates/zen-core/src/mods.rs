@@ -29,10 +29,6 @@ pub const SUPPORTED_MOD_CORES: [&str; 1] = ["zapret2"];
 pub const MODS_REPO_URL: &str = "https://github.com/peshk0v/Zapret-Mods";
 /// Stale ids dropped from a cached index (`_STALE_INDEX_IDS`).
 pub const STALE_INDEX_IDS: [&str; 1] = ["unified-by-peshk0v"];
-/// TTL of the repo catalog cache (`_REPO_CATALOG_TTL_SECONDS`).
-pub const REPO_CATALOG_TTL_SECONDS: u64 = 6 * 3600;
-/// Directories never scanned as mod folders (`_MODS_SKIP_DIRS`).
-pub const MODS_SKIP_DIRS: [&str; 2] = [".github", ".git"];
 /// File suffixes a repo mod may contain (`_MODS_REPO_FILE_SUFFIXES`).
 pub const REPO_FILE_SUFFIXES: [&str; 7] =
     [".bat", ".conf", ".txt", ".ps1", ".json", ".enabled", ".lua"];
@@ -137,24 +133,6 @@ pub fn resolve_setting_alias(key: &str) -> &str {
         "udp_exclude_ports" => "zapret_udp_exclude_ports",
         other => other,
     }
-}
-
-/// Every setting key a manifest may declare (`MOD_SETTING_KEYS`).
-pub fn is_mod_setting_key(key: &str) -> bool {
-    mod_setting_enum(key).is_some()
-        || matches!(
-            key,
-            "zapret_udp_exclude_ports"
-                | "tg_proxy_host"
-                | "tg_proxy_dc_ip"
-                | "tg_proxy_cfproxy_domain"
-                | "tg_proxy_fake_tls_domain"
-                | "tg_proxy_cfproxy_enabled"
-                | "tg_proxy_cfproxy_priority"
-                | "tg_proxy_port"
-                | "tg_proxy_buf_kb"
-                | "tg_proxy_pool_size"
-        )
 }
 
 fn is_setting_bool(key: &str) -> bool {

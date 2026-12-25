@@ -1,12 +1,24 @@
 ﻿from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import zipfile
 from pathlib import Path
 
 
-VERSION = "2.1.0"
+def _default_version() -> str:
+    init = Path(__file__).resolve().parents[1] / "src" / "zapret_zen" / "__init__.py"
+    try:
+        match = re.search(r'__version__\s*=\s*"([^"]+)"', init.read_text(encoding="utf-8"))
+        if match:
+            return match.group(1)
+    except OSError:
+        pass
+    return "0.0.0"
+
+
+VERSION = _default_version()
 
 
 def _should_skip_path(path: Path, source_dir: Path) -> bool:

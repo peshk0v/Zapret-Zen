@@ -7,7 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 zen-core.workspace = true
@@ -20,6 +19,7 @@ tar = "0.4"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
+    # Required transitively by IpHelper/JobObjects Windows API bindings.
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Security",

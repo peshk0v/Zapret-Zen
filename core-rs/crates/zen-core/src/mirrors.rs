@@ -16,8 +16,6 @@ use sha2::{Digest, Sha256};
 pub const SCHEMA_VERSION: u32 = 1;
 /// Hard cap on the registry document (a few dozen mirrors at most).
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
-/// Registry file name at the repository root.
-pub const MIRRORS_FILE: &str = "update_mirrors.json";
 /// Cache file name inside `cache/`.
 pub const CACHE_FILE: &str = "update_mirrors_cache.json";
 /// Primary download URL for the registry.

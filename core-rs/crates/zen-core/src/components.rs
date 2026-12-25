@@ -6,8 +6,6 @@ pub const ZAPRET: &str = "zapret";
 pub const TG_WS_PROXY: &str = "tg-ws-proxy";
 pub const DNS_MANAGER: &str = "dns-manager";
 
-pub const KNOWN_COMPONENT_IDS: [&str; 3] = [ZAPRET, TG_WS_PROXY, DNS_MANAGER];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentDefinition {
     pub id: String,

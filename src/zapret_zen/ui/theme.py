@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
-
 from PySide6.QtGui import QColor
 
 from zapret_zen.domain.models import ThemeDefinition
@@ -1523,9 +1521,6 @@ ACCENT_PALETTE: list[str] = [
     "#06b6d4",  # cyan
 ]
 
-
-def _hex_to_qcolor(hex_color: str) -> QColor:
-    return QColor(hex_color)
 
 
 def lighten(hex_color: str, factor: float) -> str:

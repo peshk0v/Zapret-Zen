@@ -47,7 +47,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --new ^
 
 --name="Discord Media" ^
---filter-tcp=2053,2083,2087,2096,8443 ^
+--filter-tcp=443,2053,2083,2087,2096,8443 ^
 --hostlist-domains=discord.media ^
 --payload=tls_client_hello ^
 --lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google ^

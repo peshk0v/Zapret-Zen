@@ -19,6 +19,7 @@ from zapret_zen import __version__
 from zapret_zen.domain import UpdateInfo
 from zapret_zen.runtime_env import (
     development_install_root,
+    is_appimage,
     is_packaged_runtime,
     packaged_install_root,
 )
@@ -199,11 +200,20 @@ class UpdatesManager:
         result = json.loads(payload)
         if not isinstance(result, dict):
             raise RuntimeError("The native update checker returned an invalid result.")
+        if is_appimage():
+            # The release asset for AppImage is not a tar.gz the in-place
+            # updater could replace; the user downloads a new AppImage file.
+            result["self_update_allowed"] = False
+            result["managed_by_package_manager"] = False
+            result["error"] = self.install_context.block_reason or (
+                "Zapret-Zen is running from an AppImage. Download the new AppImage "
+                "from the release page and replace the current file to update."
+            )
         return result
 
     # ── Prepare / stage ─────────────────────────────────────────────────────
     def _require_self_update(self) -> None:
-        if self.managed_by_package_manager:
+        if self.managed_by_package_manager or not self.install_context.self_update_allowed:
             raise UpdateManagedByPackageManager(self.install_context.block_reason)
 
     def prepare_update(

@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Build a standalone Linux bundle with Nuitka + maturin and package it as
-# tar.gz/deb/rpm. Intended for CI (Ubuntu) and local Arch Linux.
+# tar.gz/deb/rpm/AppImage. Intended for CI (Ubuntu) and local Fedora 43 /
+# Distrobox builds.
 #
 # Required: python3 >= 3.11 with project deps, rust/cargo, maturin, nuitka.
-# Optional: nfqws2 source build (scripts/build_nfqws2.sh), dpkg-deb, rpmbuild.
+# Optional: nfqws2 source build (scripts/build_nfqws2.sh), dpkg-deb, rpmbuild,
+# mksquashfs (squashfs-tools) and appimagetool (auto-downloaded by
+# scripts/package_linux.py when missing).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -115,26 +118,53 @@ fi
 # --- tg-ws-proxy-rs ---------------------------------------------------------
 TG_WS_PROXY_RS_VERSION="${TG_WS_PROXY_RS_VERSION:-v2.8.3}"
 case "$ARCH" in
-  x86_64|amd64) TG_RS_ASSET="tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz" ;;
-  aarch64|arm64) TG_RS_ASSET="tg-ws-proxy-aarch64-unknown-linux-musl.tar.gz" ;;
-  *) TG_RS_ASSET="" ;;
+  x86_64|amd64)
+    TG_RS_ASSET="tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz"
+    # SHA-256 of the extracted tg-ws-proxy binary from the official v2.8.3 release asset.
+    TG_RS_SHA256="d50560c2f4b6d44752e577ebde37ef528071a17f9ac637bda80c8d7cd704b47d"
+    ;;
+  aarch64|arm64)
+    TG_RS_ASSET="tg-ws-proxy-aarch64-unknown-linux-musl.tar.gz"
+    TG_RS_SHA256=""
+    ;;
+  *)
+    TG_RS_ASSET=""
+    TG_RS_SHA256=""
+    ;;
 esac
 if [[ ! -x runtime/tg-ws-proxy-rs ]]; then
-  if [[ -n "$TG_RS_ASSET" ]]; then
-    log "downloading tg-ws-proxy-rs $TG_WS_PROXY_RS_VERSION"
-    TG_RS_TMP="$(mktemp -d)"
-    if curl -fsSL -o "$TG_RS_TMP/tgrs.tar.gz" \
-      "https://github.com/valnesfjord/tg-ws-proxy-rs/releases/download/$TG_WS_PROXY_RS_VERSION/$TG_RS_ASSET"; then
-      tar -xzf "$TG_RS_TMP/tgrs.tar.gz" -C "$TG_RS_TMP"
-      install -m 0755 "$TG_RS_TMP/tg-ws-proxy" runtime/tg-ws-proxy-rs
-    else
-      warn "could not download tg-ws-proxy-rs; TG proxy will use the Python fallback"
-    fi
+  [[ -n "$TG_RS_ASSET" ]] || {
+    echo "error: no tg-ws-proxy-rs asset for $ARCH" >&2
+    exit 1
+  }
+  log "downloading tg-ws-proxy-rs $TG_WS_PROXY_RS_VERSION"
+  TG_RS_TMP="$(mktemp -d)"
+  if ! curl -fsSL -o "$TG_RS_TMP/tgrs.tar.gz" \
+    "https://github.com/valnesfjord/tg-ws-proxy-rs/releases/download/$TG_WS_PROXY_RS_VERSION/$TG_RS_ASSET"; then
     rm -rf "$TG_RS_TMP"
-  else
-    warn "no tg-ws-proxy-rs asset for $ARCH; TG proxy will use the Python fallback"
+    echo "error: could not download tg-ws-proxy-rs $TG_WS_PROXY_RS_VERSION" >&2
+    exit 1
   fi
+  if ! tar -xzf "$TG_RS_TMP/tgrs.tar.gz" -C "$TG_RS_TMP" || [[ ! -f "$TG_RS_TMP/tg-ws-proxy" ]]; then
+    rm -rf "$TG_RS_TMP"
+    echo "error: invalid tg-ws-proxy-rs archive" >&2
+    exit 1
+  fi
+  if [[ -n "$TG_RS_SHA256" ]]; then
+    actual_sha="$(sha256sum "$TG_RS_TMP/tg-ws-proxy" | awk '{print $1}')"
+    if [[ "$actual_sha" != "$TG_RS_SHA256" ]]; then
+      rm -rf "$TG_RS_TMP"
+      echo "error: tg-ws-proxy-rs checksum mismatch: expected $TG_RS_SHA256, got $actual_sha" >&2
+      exit 1
+    fi
+  fi
+  install -m 0755 "$TG_RS_TMP/tg-ws-proxy" runtime/tg-ws-proxy-rs
+  rm -rf "$TG_RS_TMP"
 fi
+[[ -x runtime/tg-ws-proxy-rs ]] || {
+  echo "error: runtime/tg-ws-proxy-rs is missing" >&2
+  exit 1
+}
 
 # --- Rust extension + sidecar ----------------------------------------------
 log "building zapret_zen_core (maturin)"
@@ -158,27 +188,18 @@ HELPER="$ROOT/core-rs/target/release/zapret-zen-privileged"
 
 # --- Nuitka ----------------------------------------------------------------
 log "building Nuitka standalone bundle"
-rm -rf "$OUTPUT_DIR/zapret-zen.dist"
+# Remove every previous Nuitka tree: selecting the newest *.dist below must
+# never pick up a stale bundle from an earlier run.
+rm -rf "$OUTPUT_DIR"/*.dist
 NUITKA_ARGS=(
   --standalone
   --assume-yes-for-downloads
   --no-deployment-flag=self-execution
   --enable-plugin=pyside6
   --include-module=zapret_zen_core
-  --include-package=cryptography
   --include-package=certifi
   --include-package-data=certifi
-  --include-package=httpx
-  --include-package=httpcore
-  --include-package=h11
-  --include-package=h2
-  --include-package=hpack
-  --include-package=hyperframe
-  --include-package=anyio
-  --include-package=sniffio
-  --include-package=idna
   --include-package=pypresence
-  --include-data-dir=runtime=runtime
   --include-data-dir=ui_assets=ui_assets
   --include-data-dir=sample_data=sample_data
   --include-data-dir=themes=themes
@@ -212,24 +233,47 @@ install -m 0755 "$HELPER" "$DIST/libexec/zapret-zen-privileged"
 install -m 0644 packaging/linux/org.zapretzen.policy "$DIST/org.zapretzen.policy"
 install -m 0644 packaging/linux/49-zapret-zen.rules "$DIST/49-zapret-zen.rules"
 install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
-
-# Nuitka's --include-data-dir cannot be trusted for the runtime pack:
-#
-# * identical payloads are collapsed by its data composer, so the strategy
-#   blobs copied into runtime/zapret2-linux/bin (byte-for-byte twins of the
-#   Windows pack) never reached the bundle even though Nuitka counted them;
-# * a nested tree that carries its own .gitignore (runtime/tg-ws-proxy) is
-#   skipped entirely;
-# * the executable bit of nfqws2 is not preserved.
-#
-# Sync the pack from the build tree instead and restore the modes nfqws2 needs
-# after it drops privileges.
-log "copying the runtime pack and strategies into the bundle"
-mkdir -p "$DIST/runtime"
-cp -a runtime/. "$DIST/runtime/"
-if [[ -d strategies ]]; then
-  cp -a strategies "$DIST/strategies"
+[[ -x "$DIST/zapret-zen-core" ]] || {
+  echo "error: Rust core sidecar missing from the bundle: $DIST/zapret-zen-core" >&2
+  exit 1
+}
+[[ -x "$DIST/libexec/zapret-zen-privileged" ]] || {
+  echo "error: privileged helper missing from the bundle: $DIST/libexec/zapret-zen-privileged" >&2
+  exit 1
+}
+# The sidecar must actually run on the build host: a placeholder or an
+# executable built for another architecture must fail the release build.
+if ! "$DIST/zapret-zen-core" --self-test >/dev/null 2>&1; then
+  echo "error: bundled Rust core failed its self-test: $DIST/zapret-zen-core" >&2
+  exit 1
 fi
+
+# Nuitka's --include-data-dir cannot be trusted for the runtime pack: its
+# data composer collapses identical payloads and does not preserve executable
+# bits. Copy the Linux payload explicitly and leave out the Windows engine
+# pack, foreign-platform strategies, caches, docs and tests.
+log "copying the Linux runtime pack and strategies into the bundle"
+mkdir -p "$DIST/runtime"
+for entry in dns_manager.py tg-ws-proxy-rs tg-ws-proxy zapret2-linux; do
+  [[ -e "runtime/$entry" ]] || {
+    echo "error: runtime/$entry is missing from the build tree" >&2
+    exit 1
+  }
+  cp -a "runtime/$entry" "$DIST/runtime/"
+done
+find "$DIST/runtime" -type d -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
+find "$DIST/runtime" -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.gitkeep' \) -delete 2>/dev/null || true
+
+mkdir -p "$DIST/strategies"
+for entry in zapret2-linux netzapret-linux; do
+  [[ -d "strategies/$entry" ]] || {
+    echo "error: strategies/$entry is missing from the build tree" >&2
+    exit 1
+  }
+  cp -a "strategies/$entry" "$DIST/strategies/"
+done
+find "$DIST/strategies" -type f -name '.gitkeep' -delete 2>/dev/null || true
+
 if [[ -d "$DIST/runtime/zapret2-linux/bin" ]]; then
   find "$DIST/runtime/zapret2-linux/bin" -type f ! -name nfqws2 -exec chmod 0644 {} +
   nfqws2_bin="$DIST/runtime/zapret2-linux/bin/nfqws2"
@@ -242,15 +286,26 @@ if [[ -f "$tg_rs_bin" ]]; then
   chmod 0755 "$tg_rs_bin"
 fi
 
-# Every file of the pack must be present: the engine needs general.bat, the
-# lua desync library, the hostlists and the payload blobs, and all of them are
-# duplicated by the Windows pack, which is what made Nuitka drop them.
-runtime_files="$(find runtime -type f | wc -l)"
-bundle_runtime_files="$(find "$DIST/runtime" -type f | wc -l)"
-if (( bundle_runtime_files < runtime_files )); then
-  echo "error: bundle runtime is incomplete: $bundle_runtime_files of $runtime_files files" >&2
-  exit 1
-fi
+required_entries=(
+  runtime/tg-ws-proxy-rs
+  runtime/dns_manager.py
+  runtime/tg-ws-proxy/.github/cfproxy-domains.txt
+  runtime/tg-ws-proxy/proxy/__init__.py
+  runtime/zapret2-linux/bin/nfqws2
+  runtime/zapret2-linux/lib/libnetfilter_queue.so.1
+  runtime/zapret2-linux/bin/stun.bin
+  strategies/zapret2-linux
+  strategies/netzapret-linux
+  zapret_zen/translations/ru.json
+  themes/dark.json
+  sample_data/default_mods
+)
+for rel in "${required_entries[@]}"; do
+  [[ -e "$DIST/$rel" ]] || {
+    echo "error: bundle is missing required runtime resource: $rel" >&2
+    exit 1
+  }
+done
 
 if [[ -x "$DIST/runtime/zapret2-linux/bin/nfqws2" && ! -f "$DIST/runtime/zapret2-linux/lib/libnetfilter_queue.so.1" ]]; then
   echo "error: bundle is missing runtime/zapret2-linux/lib/libnetfilter_queue.so.1" >&2
@@ -268,10 +323,19 @@ print(pathlib.Path(zapret_zen_core.__file__).resolve().parent)
 PY
 )"
 shopt -s nullglob
-for module in "$SITE_DIR"/zapret_zen_core*.so; do
+native_modules=("$SITE_DIR"/zapret_zen_core*.so)
+for module in "${native_modules[@]}"; do
   install -m 0755 "$module" "$DIST/$(basename "$module")"
 done
 shopt -u nullglob
+if (( ${#native_modules[@]} == 0 )); then
+  echo "error: Rust PyO3 module zapret_zen_core*.so was not built" >&2
+  exit 1
+fi
+if ! find "$DIST" -maxdepth 1 -name 'zapret_zen_core*.so' -type f | grep -q .; then
+  echo "error: Rust PyO3 module missing from the bundle: $DIST" >&2
+  exit 1
+fi
 
 [[ -x "$DIST/zapret-zen" ]] || {
   echo "error: bundle executable missing: $DIST/zapret-zen" >&2
@@ -297,9 +361,14 @@ if [[ "$PACKAGE_FORMATS" == "all" && "${ALLOW_MISSING_PACKAGERS:-0}" != "1" ]]; 
       exit 1
     }
   done
+  appimage="$RELEASE_DIR/Zapret-Zen-$ARCH.AppImage"
+  [[ -x "$appimage" ]] || {
+    echo "error: missing or non-executable AppImage: $appimage" >&2
+    exit 1
+  }
 fi
 
 log "done"
 find "$RELEASE_DIR" -maxdepth 1 -type f \
-  \( -name 'zapret-zen-*.tar.gz' -o -name 'zapret-zen-*.deb' -o -name 'zapret-zen-*.rpm' \) \
+  \( -name 'zapret-zen-*.tar.gz' -o -name 'zapret-zen-*.deb' -o -name 'zapret-zen-*.rpm' -o -name 'Zapret-Zen-*.AppImage' \) \
   -printf '  %p\n' | sort

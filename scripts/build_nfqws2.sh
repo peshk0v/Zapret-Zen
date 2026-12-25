@@ -47,9 +47,8 @@ if [[ ! -f "$src_dir/Makefile" ]]; then
     rm -rf "$src_dir"
     mkdir -p "$(dirname "$src_dir")"
     if ! git clone --depth 1 --branch "$ref" "$url" "$src_dir"; then
-        say "Tag/branch $ref is unavailable; cloning the default branch"
         rm -rf "$src_dir"
-        git clone --depth 1 "$url" "$src_dir"
+        die "cannot clone zapret2 ref $ref from $url"
     fi
 fi
 

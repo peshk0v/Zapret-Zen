@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Упаковка Linux-бандла Zapret-Zen в tar.gz, .deb и .rpm.
+"""Упаковка Linux-бандла Zapret-Zen в tar.gz, .deb, .rpm и AppImage.
 
 Пример:
 
@@ -8,24 +8,45 @@
         --version 3.0.1 --arch x86_64 --out release
 
 Скрипт не требует Python-зависимостей проекта: только стандартную библиотеку,
-``tar`` и системные ``dpkg-deb``/``rpmbuild`` для соответствующих форматов.
+``tar``, системные ``dpkg-deb``/``rpmbuild`` и ``mksquashfs``/``appimagetool``
+для AppImage. ``appimagetool`` скачивается в ``.build/appimage-tools`` с
+проверкой SHA-256, если его нет в ``PATH`` (переопределяется через
+``APPIMAGETOOL``).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGING = ROOT / "packaging" / "linux"
 HELPER_BINARY = ROOT / "core-rs" / "target" / "release" / "zapret-zen-privileged"
 APP_NAME = "zapret-zen"
+APPIMAGE_TOOL_VERSION = "1.9.1"
+APPIMAGE_TOOL_URL = (
+    "https://github.com/AppImage/appimagetool/releases/download/"
+    f"{APPIMAGE_TOOL_VERSION}/appimagetool-x86_64.AppImage"
+)
+APPIMAGE_TOOL_SHA256 = (
+    "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+)
+APPIMAGE_TOOL_CACHE = ROOT / ".build" / "appimage-tools"
+# The AppImage helper is installed outside the FUSE mount because pkexec cannot
+# execute files from the read-only AppImage mount. /opt is writable on Fedora
+# Atomic (it points to /var/opt), unlike /usr/libexec on immutable systems.
+APPIMAGE_HELPER_DIR = "/opt/zapret-zen-appimage/libexec"
+APPIMAGE_HELPER_PATH = f"{APPIMAGE_HELPER_DIR}/zapret-zen-privileged"
+APPIMAGE_POLICY_PATH = "/etc/polkit-1/actions/org.zapretzen.policy"
+APPIMAGE_RULES_PATH = "/etc/polkit-1/rules.d/49-zapret-zen.rules"
 MAINTAINER = os.environ.get(
     "MAINTAINER", "peshk0v <peshk0v@users.noreply.github.com>"
 )
@@ -96,6 +117,8 @@ RPM_REQUIRES = " ".join(
 
 def artifact_name(version: str, arch: str, suffix: str) -> str:
     """Release asset name: version and architecture, so assets never collide."""
+    if suffix == "appimage":
+        return f"Zapret-Zen-{arch}.AppImage"
     return f"{APP_NAME}-v{version}-linux-{arch}.{suffix}"
 
 
@@ -120,10 +143,17 @@ def normalize_rpm_version(version: str) -> str:
     return value or "0.0.0"
 
 
-def run(command: list[str], *, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+def run(
+    command: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
         command,
         cwd=str(cwd) if cwd else None,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -136,13 +166,88 @@ def run(command: list[str], *, cwd: Path | None = None, check: bool = True) -> s
     return result
 
 
+def _is_elf(path: Path) -> bool:
+    try:
+        with path.open("rb") as stream:
+            return stream.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def _require_elf(path: Path, *, executable: bool = False, label: str = "") -> None:
+    name = label or str(path)
+    if not path.is_file():
+        raise SystemExit(f"missing {name}: {path}")
+    if executable and not os.access(path, os.X_OK):
+        raise SystemExit(f"{name} is not executable: {path}")
+    if path.stat().st_size == 0 or not _is_elf(path):
+        raise SystemExit(f"{name} is not a compiled ELF binary: {path}")
+
+
+def ensure_rust_core(bundle: Path) -> None:
+    """Fail fast unless the real compiled Rust core is inside the bundle.
+
+    The UI cannot work without both the ``zapret-zen-core`` sidecar and the
+    ``zapret_zen_core`` PyO3 extension, and nfqws2/nftables cannot be managed
+    without the privileged Rust helper. Never package a bundle that only has
+    the Nuitka interface.
+    """
+    _require_elf(
+        bundle / "zapret-zen-core",
+        executable=True,
+        label="Rust core sidecar (zapret-zen-core)",
+    )
+    native_modules = [
+        path
+        for path in sorted(bundle.glob("zapret_zen_core*.so"))
+        + sorted((bundle / "zapret_zen_core").glob("*.so"))
+        if path.is_file()
+    ]
+    if not native_modules:
+        raise SystemExit(
+            f"bundle has no Rust PyO3 module (zapret_zen_core*.so): {bundle}"
+        )
+    for module in native_modules:
+        _require_elf(module, label="Rust PyO3 module")
+    _require_elf(
+        bundle / "libexec" / f"{APP_NAME}-privileged",
+        executable=True,
+        label="Rust privileged helper (zapret-zen-privileged)",
+    )
+    nfqws2 = bundle / "runtime" / "zapret2-linux" / "bin" / "nfqws2"
+    _require_elf(nfqws2, executable=True, label="nfqws2 engine")
+
+
 def ensure_bundle(bundle: Path) -> None:
     if not bundle.is_dir():
         raise SystemExit(f"bundle directory not found: {bundle}")
     executable = bundle / APP_NAME
     if not executable.is_file():
         raise SystemExit(f"bundle has no {APP_NAME} executable: {bundle}")
+    if not _is_elf(executable):
+        raise SystemExit(f"{APP_NAME} is not a compiled ELF executable: {executable}")
     executable.chmod(0o755)
+    ensure_rust_core(bundle)
+    _require_elf(
+        bundle / "runtime" / "tg-ws-proxy-rs",
+        executable=True,
+        label="tg-ws-proxy-rs",
+    )
+    for required in (
+        bundle / "runtime" / "zapret2-linux" / "lib" / "libnetfilter_queue.so.1",
+        bundle / "runtime" / "zapret2-linux" / "bin" / "stun.bin",
+        bundle / "runtime" / "dns_manager.py",
+        bundle / "runtime" / "tg-ws-proxy" / ".github" / "cfproxy-domains.txt",
+        bundle / "runtime" / "tg-ws-proxy" / "proxy" / "__init__.py",
+        bundle / "zapret_zen" / "translations" / "ru.json",
+        bundle / "themes" / "dark.json",
+        bundle / "ui_assets" / "icons" / "app.png",
+        bundle / "strategies" / "zapret2-linux" / "general.bat",
+        bundle / "strategies" / "netzapret-linux",
+        bundle / "sample_data" / "default_mods",
+    ):
+        if not required.exists():
+            raise SystemExit(f"bundle is missing required runtime resource: {required}")
 
 
 def copy_tree(source: Path, target: Path) -> None:
@@ -264,6 +369,79 @@ def _helper_binary(bundle: Path) -> Path:
     )
 
 
+def _verify_listing_contains(
+    label: str,
+    listing: str,
+    required_suffixes: tuple[str, ...],
+) -> None:
+    lines = [line.rstrip() for line in listing.splitlines() if line.strip()]
+    missing = [
+        suffix
+        for suffix in required_suffixes
+        if not any(line.endswith(suffix) for line in lines)
+    ]
+    if not any(re.search(r"zapret_zen_core[^/]*\.so$", line) for line in lines):
+        missing.append("zapret_zen_core*.so")
+    if missing:
+        raise SystemExit(
+            f"{label} is missing required Rust/runtime payload: {', '.join(missing)}"
+        )
+
+
+def _verify_rpm_package(target: Path) -> None:
+    listing = run(["rpm", "-qpl", str(target)]).stdout
+    _verify_listing_contains(
+        f"RPM package {target.name}",
+        listing,
+        (
+            "/usr/lib/zapret-zen/zapret-zen-core",
+            "/usr/libexec/zapret-zen/zapret-zen-privileged",
+            "/usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2",
+        ),
+    )
+    metadata = run(
+        [
+            "rpm",
+            "-qp",
+            "--qf",
+            "%{PAYLOADFORMAT}\n%{PAYLOADCOMPRESSOR}\n%{SIZE}\n%{ARCHIVESIZE}\n",
+            str(target),
+        ]
+    ).stdout.splitlines()
+    if len(metadata) < 4:
+        raise SystemExit(f"cannot read RPM metadata from {target}")
+    payload_format, compressor, size, archive_size = metadata[:4]
+    if payload_format != "cpio" or compressor != "gzip":
+        raise SystemExit(
+            f"RPM payload is not legacy cpio+gzip: "
+            f"format={payload_format!r} compressor={compressor!r}"
+        )
+    if size in {"", "(none)"} or archive_size in {"", "(none)"}:
+        raise SystemExit(
+            "RPM metadata has no SIZE/ARCHIVESIZE tags; "
+            "rpm-ostree/libarchive may reject the package"
+        )
+    with target.open("rb") as stream:
+        lead = stream.read(6)
+    if len(lead) < 6 or lead[:4] != b"\xed\xab\xee\xdb" or lead[4] != 3:
+        raise SystemExit(
+            f"RPM {target.name} does not use the legacy lead format (expected v3.0)"
+        )
+
+
+def _verify_deb_package(target: Path) -> None:
+    listing = run(["dpkg-deb", "--contents", str(target)]).stdout
+    _verify_listing_contains(
+        f"DEB package {target.name}",
+        listing,
+        (
+            "/usr/lib/zapret-zen/zapret-zen-core",
+            "/usr/libexec/zapret-zen/zapret-zen-privileged",
+            "/usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2",
+        ),
+    )
+
+
 def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
     ensure_bundle(bundle)
     out.mkdir(parents=True, exist_ok=True)
@@ -288,6 +466,16 @@ def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
         _copy_license_texts(release_root)
         target = out / artifact_name(version, arch, "tar.gz")
         run(["tar", "-czf", str(target), "-C", temp, folder])
+    listing = run(["tar", "-tzf", str(target)]).stdout
+    _verify_listing_contains(
+        f"tar.gz archive {target.name}",
+        listing,
+        (
+            "/zapret-zen-core",
+            "/libexec/zapret-zen-privileged",
+            "/runtime/zapret2-linux/bin/nfqws2",
+        ),
+    )
     return target
 
 
@@ -360,6 +548,7 @@ def build_deb(bundle: Path, version: str, arch: str, out: Path) -> Path:
             (debian / script).chmod(0o755)
         target = out / artifact_name(version, arch, "deb")
         run(["dpkg-deb", "--build", "--root-owner-group", str(stage), str(target)])
+    _verify_deb_package(target)
     return target
 
 
@@ -454,6 +643,11 @@ def build_rpm(bundle: Path, version: str, arch: str, out: Path) -> Path:
             ),
             encoding="utf-8",
         )
+        # RPM 6 (Ubuntu 26.04 runners) defaults to the new v6 format with a
+        # zstd payload. rpm-ostree on Fedora Atomic (Bazzite) reads packages
+        # through libarchive, which only understands the legacy v4 layout.
+        # Pin the format explicitly so the result does not depend on the
+        # rpmbuild version installed on the build host.
         run(
             [
                 "rpmbuild",
@@ -462,6 +656,10 @@ def build_rpm(bundle: Path, version: str, arch: str, out: Path) -> Path:
                 f"_topdir {topdir}",
                 "--define",
                 "_build_id_links none",
+                "--define",
+                "_rpmformat 4",
+                "--define",
+                "_binary_payload w9.gzdio",
                 str(spec),
             ]
         )
@@ -470,12 +668,456 @@ def build_rpm(bundle: Path, version: str, arch: str, out: Path) -> Path:
             raise SystemExit("rpmbuild produced no package")
         target = out / artifact_name(version, arch, "rpm")
         shutil.copy2(produced[0], target)
+    _verify_rpm_package(target)
+    return target
+
+
+def _sha256_file(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _is_appimage_binary(path: Path) -> bool:
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(16)
+    except OSError:
+        return False
+    return len(head) >= 11 and head[:4] == b"\x7fELF" and head[8:10] == b"AI"
+
+
+def _appimage_tool() -> Path:
+    override = os.environ.get("APPIMAGETOOL", "").strip()
+    if override:
+        candidate = Path(override).expanduser()
+        if not candidate.is_file():
+            raise SystemExit(f"APPIMAGETOOL does not exist: {candidate}")
+        return candidate
+    found = shutil.which("appimagetool")
+    if found:
+        return Path(found)
+    name = f"appimagetool-{APPIMAGE_TOOL_VERSION}-x86_64.AppImage"
+    cache = APPIMAGE_TOOL_CACHE / name
+    if cache.is_file():
+        if _sha256_file(cache) == APPIMAGE_TOOL_SHA256:
+            cache.chmod(0o755)
+            return cache
+        cache.unlink()
+    APPIMAGE_TOOL_CACHE.mkdir(parents=True, exist_ok=True)
+    part = cache.with_suffix(cache.suffix + ".part")
+    request = urllib.request.Request(
+        APPIMAGE_TOOL_URL,
+        headers={"User-Agent": "Zapret-Zen-packager"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response, part.open("wb") as stream:
+            shutil.copyfileobj(response, stream)
+    except Exception as error:  # noqa: BLE001 - report the exact download failure
+        part.unlink(missing_ok=True)
+        raise SystemExit(
+            f"cannot download appimagetool {APPIMAGE_TOOL_VERSION} from "
+            f"{APPIMAGE_TOOL_URL}: {error}"
+        ) from error
+    digest = _sha256_file(part)
+    if digest != APPIMAGE_TOOL_SHA256:
+        part.unlink(missing_ok=True)
+        raise SystemExit(
+            f"appimagetool checksum mismatch: expected {APPIMAGE_TOOL_SHA256}, got {digest}"
+        )
+    part.replace(cache)
+    cache.chmod(0o755)
+    return cache
+
+
+APP_RUN_SCRIPT = """#!/bin/sh
+set -eu
+
+HERE="${APPDIR:-}"
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED="$(readlink -f "$0" 2>/dev/null || true)"
+  if [ -n "$RESOLVED" ]; then
+    HERE="$(CDPATH= cd -- "$(dirname -- "$RESOLVED")" && pwd)"
+  fi
+fi
+if [ -z "$HERE" ]; then
+  HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+fi
+APPDIR="$HERE"
+export APPDIR
+
+BUNDLE="$APPDIR/usr/lib/zapret-zen"
+if [ ! -x "$BUNDLE/zapret-zen" ]; then
+  echo "Zapret-Zen AppImage: application binary is missing in $BUNDLE" >&2
+  exit 1
+fi
+
+export ZAPRET_ZEN_APP_ROOT="$BUNDLE"
+export ZAPRET_ZEN_INSTALLED=1
+export ZAPRET_ZEN_PACKAGE_FORMAT=appimage
+export ZAPRET_ZEN_APPIMAGE=1
+export PATH="$BUNDLE${PATH:+:$PATH}"
+
+SYSTEM_HELPER="/usr/libexec/zapret-zen/zapret-zen-privileged"
+LEGACY_SYSTEM_HELPER="/usr/lib/zapret-zen/zapret-zen-privileged"
+APPIMAGE_HELPER="/opt/zapret-zen-appimage/libexec/zapret-zen-privileged"
+APPIMAGE_POLICY="/etc/polkit-1/actions/org.zapretzen.policy"
+APPIMAGE_RULES="/etc/polkit-1/rules.d/49-zapret-zen.rules"
+APPIMAGE_MANIFEST="/opt/zapret-zen-appimage/manifest.sha256"
+BUNDLED_HELPER="$BUNDLE/libexec/zapret-zen-privileged"
+BUNDLED_POLICY="$APPDIR/usr/share/polkit-1/actions/org.zapretzen.policy"
+BUNDLED_RULES="$APPDIR/usr/share/polkit-1/rules.d/49-zapret-zen.rules"
+
+install_appimage_helper() {
+  [ -x "$BUNDLED_HELPER" ] || return 1
+  [ -r "$BUNDLED_POLICY" ] && [ -r "$BUNDLED_RULES" ] || return 1
+  command -v pkexec >/dev/null 2>&1 || return 1
+  if [ -x "$APPIMAGE_HELPER" ] && [ -r "$APPIMAGE_MANIFEST" ] && \
+     [ -r "$APPIMAGE_POLICY" ] && [ -r "$APPIMAGE_RULES" ] && \
+     command -v sha256sum >/dev/null 2>&1 && \
+     [ "$(cat "$APPIMAGE_MANIFEST" 2>/dev/null || true)" = \
+       "$(cat "$BUNDLED_HELPER" "$BUNDLED_POLICY" "$BUNDLED_RULES" | sha256sum)" ]; then
+    return 0
+  fi
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/zapret-zen-appimage.XXXXXX")" || return 1
+  chmod 0755 "$STAGE" 2>/dev/null || true
+  if ! cp "$BUNDLED_HELPER" "$STAGE/zapret-zen-privileged" || \
+     ! cp "$BUNDLED_POLICY" "$STAGE/org.zapretzen.policy" || \
+     ! cp "$BUNDLED_RULES" "$STAGE/49-zapret-zen.rules"; then
+    rm -rf "$STAGE"
+    return 1
+  fi
+  chmod 0755 "$STAGE/zapret-zen-privileged"
+  chmod 0644 "$STAGE/org.zapretzen.policy" "$STAGE/49-zapret-zen.rules"
+  if ! pkexec /bin/sh -c '
+      set -eu
+      install -d -m 0755 /opt/zapret-zen-appimage/libexec
+      install -m 0755 "$1" /opt/zapret-zen-appimage/libexec/zapret-zen-privileged
+      install -D -m 0644 "$2" /etc/polkit-1/actions/org.zapretzen.policy
+      install -D -m 0644 "$3" /etc/polkit-1/rules.d/49-zapret-zen.rules
+      {
+        cat "$1" "$2" "$3" | sha256sum > /opt/zapret-zen-appimage/manifest.sha256
+      }
+      chmod 0644 /opt/zapret-zen-appimage/manifest.sha256
+      chown -R root:root /opt/zapret-zen-appimage
+      if command -v restorecon >/dev/null 2>&1; then
+        restorecon -RF /opt/zapret-zen-appimage \
+          /etc/polkit-1/actions/org.zapretzen.policy \
+          /etc/polkit-1/rules.d/49-zapret-zen.rules >/dev/null 2>&1 || true
+      fi
+    ' -- "$STAGE/zapret-zen-privileged" "$STAGE/org.zapretzen.policy" "$STAGE/49-zapret-zen.rules"; then
+    rm -rf "$STAGE"
+    return 1
+  fi
+  rm -rf "$STAGE"
+  [ -x "$APPIMAGE_HELPER" ]
+}
+
+HELPER=""
+if [ -x "$SYSTEM_HELPER" ]; then
+  HELPER="$SYSTEM_HELPER"
+elif [ -x "$LEGACY_SYSTEM_HELPER" ]; then
+  HELPER="$LEGACY_SYSTEM_HELPER"
+else
+  install_appimage_helper || true
+  if [ -x "$APPIMAGE_HELPER" ]; then
+    HELPER="$APPIMAGE_HELPER"
+  else
+    echo "Zapret-Zen AppImage: privileged helper installation failed; privileged actions will be unavailable." >&2
+    # The bundled helper lives on the read-only FUSE mount and cannot be
+    # executed by pkexec; leave the override empty so the app reports the
+    # missing helper instead of failing on a path pkexec rejects.
+    HELPER=""
+  fi
+fi
+export ZAPRET_ZEN_HELPER="$HELPER"
+export ZAPRET_ZEN_PRIVILEGED="$HELPER"
+
+# AppDir/usr/lib carries the non-system Qt/GTK runtime libraries collected
+# from the build host (freetype, fontconfig, dbus, xcb, wayland, ...).
+if [ -d "$APPDIR/usr/lib" ]; then
+  export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
+if [ -d "$BUNDLE/PySide6/qt-plugins" ]; then
+  export QT_PLUGIN_PATH="$BUNDLE/PySide6/qt-plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+fi
+
+exec "$BUNDLE/zapret-zen" "$@"
+"""
+
+
+_APPIMAGE_SYSTEM_LIBRARY_RE = re.compile(
+    r"^(?:"
+    r"linux-vdso\.so|ld-linux[^/]*\.so|"
+    r"libc\.so|libm\.so|libpthread\.so|libdl\.so|librt\.so|"
+    r"libresolv\.so|libutil\.so|libnsl\.so|libanl\.so|libBrokenLocale\.so|"
+    r"libgcc_s\.so|libstdc\+\+\.so|"
+    r"libGL\.so|libEGL\.so|libGLX\.so|libGLdispatch\.so|libOpenGL\.so|"
+    r"libGLU\.so|libdrm\.so|libgbm\.so|libvulkan\.so|"
+    r"libnvidia|libcuda\.so"
+    r")"
+)
+
+
+def _bundle_appimage_libraries(appdir: Path) -> Path:
+    """Copy non-system runtime libraries required by the bundle into AppDir.
+
+    Nuitka bundles Python, Qt and its own third-party modules, but system
+    libraries found through ldd (freetype, fontconfig, dbus, xcb, wayland,
+    X11) are left to the target machine. A desktop Linux normally has them,
+    yet the AppImage contract is to carry its own runtime; collect those
+    libraries recursively and exclude only glibc/the compiler runtime and
+    GPU-driver libraries that must come from the host.
+    """
+    bundle_root = appdir / "usr" / "lib" / APP_NAME
+    lib_dir = appdir / "usr" / "lib"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    processed_names: set[str] = set()
+    missing: set[str] = set()
+    queue: list[Path] = []
+
+    def enqueue_elf_paths() -> None:
+        for path in sorted(bundle_root.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(bundle_root)
+            if relative.parts and relative.parts[0] in {"runtime", "strategies", "ui_assets"}:
+                continue
+            try:
+                with path.open("rb") as stream:
+                    if stream.read(4) != b"\x7fELF":
+                        continue
+            except OSError:
+                continue
+            queue.append(path)
+
+    enqueue_elf_paths()
+
+    while queue:
+        current = queue.pop(0)
+        result = run(["ldd", str(current)], check=False)
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if "=> not found" in line:
+                name = line.split()[0]
+                if not _APPIMAGE_SYSTEM_LIBRARY_RE.match(name):
+                    missing.add(name)
+                continue
+            match = re.match(r"^(\S+)\s+=>\s+(/\S+)", line)
+            if match:
+                name, target_text = match.groups()
+            else:
+                match = re.match(r"^(/\S+\.so\S*)", line)
+                if not match:
+                    continue
+                target_text = match.group(1)
+                name = Path(target_text).name
+            target = Path(target_text)
+            if _APPIMAGE_SYSTEM_LIBRARY_RE.match(name):
+                continue
+            if not target.is_file():
+                missing.add(name)
+                continue
+            try:
+                target.resolve().relative_to(appdir.resolve())
+                continue
+            except ValueError:
+                pass
+            if (bundle_root / name).exists() or (lib_dir / name).exists():
+                continue
+            if name in processed_names:
+                continue
+            processed_names.add(name)
+            destination = lib_dir / name
+            try:
+                shutil.copy2(target, destination, follow_symlinks=True)
+                destination.chmod(target.stat().st_mode & 0o777)
+            except OSError as error:
+                raise SystemExit(
+                    f"cannot bundle AppImage library {target}: {error}"
+                ) from error
+            queue.append(destination)
+
+    if missing:
+        raise SystemExit(
+            "AppImage build host is missing runtime libraries: "
+            + ", ".join(sorted(missing))
+            + " (install the corresponding runtime packages before packaging)"
+        )
+    return lib_dir
+
+
+def _stage_appdir(bundle: Path, appdir: Path, version: str) -> None:
+    appdir.mkdir(parents=True, exist_ok=True)
+    bundle_dest = appdir / "usr" / "lib" / APP_NAME
+    copy_tree(bundle, bundle_dest)
+
+    # Root desktop entry: inside an AppImage the entry point is AppRun.
+    desktop_text = (PACKAGING / f"{APP_NAME}.desktop").read_text(encoding="utf-8")
+    desktop_text = re.sub(r"(?m)^Exec=.*$", "Exec=AppRun %F", desktop_text)
+    desktop_text = re.sub(r"(?m)^TryExec=.*$", "TryExec=AppRun", desktop_text)
+    if "X-AppImage-Version=" not in desktop_text:
+        desktop_text = desktop_text.rstrip("\n") + f"\nX-AppImage-Version={version}\n"
+    root_desktop = appdir / f"{APP_NAME}.desktop"
+    root_desktop.write_text(desktop_text, encoding="utf-8")
+    share_applications = appdir / "usr" / "share" / "applications"
+    share_applications.mkdir(parents=True, exist_ok=True)
+    (share_applications / f"{APP_NAME}.desktop").write_text(
+        desktop_text, encoding="utf-8"
+    )
+
+    icon_candidates = [
+        bundle / "ui_assets" / "icons" / "hicolor" / "256x256" / "apps" / f"{APP_NAME}.png",
+        ROOT / "ui_assets" / "icons" / "hicolor" / "256x256" / "apps" / f"{APP_NAME}.png",
+        bundle / "ui_assets" / "icons" / "app.png",
+        ROOT / "ui_assets" / "icons" / "app.png",
+    ]
+    icon = next((item for item in icon_candidates if item.is_file()), None)
+    if icon is None:
+        raise SystemExit("AppImage requires an application icon (256x256 PNG)")
+    shutil.copy2(icon, appdir / f"{APP_NAME}.png")
+    dir_icon = appdir / ".DirIcon"
+    if dir_icon.exists() or dir_icon.is_symlink():
+        dir_icon.unlink()
+    dir_icon.symlink_to(f"{APP_NAME}.png")
+
+    hicolor_source = bundle / "ui_assets" / "icons" / "hicolor"
+    if not hicolor_source.is_dir():
+        hicolor_source = ROOT / "ui_assets" / "icons" / "hicolor"
+    if hicolor_source.is_dir():
+        copy_tree(hicolor_source, appdir / "usr" / "share" / "icons" / "hicolor")
+
+    # AppImage installs its helper outside the FUSE mount; generate polkit
+    # files whose path annotation/rules point at that installed location.
+    system_helper = "/usr/libexec/zapret-zen/zapret-zen-privileged"
+    policy_text = (PACKAGING / "org.zapretzen.policy").read_text(encoding="utf-8")
+    rules_text = (PACKAGING / "49-zapret-zen.rules").read_text(encoding="utf-8")
+    polkit_actions = appdir / "usr" / "share" / "polkit-1" / "actions"
+    polkit_actions.mkdir(parents=True, exist_ok=True)
+    policy_file = polkit_actions / "org.zapretzen.policy"
+    policy_file.write_text(
+        policy_text.replace(system_helper, APPIMAGE_HELPER_PATH),
+        encoding="utf-8",
+    )
+    policy_file.chmod(0o644)
+    polkit_rules = appdir / "usr" / "share" / "polkit-1" / "rules.d"
+    polkit_rules.mkdir(parents=True, exist_ok=True)
+    rules_file = polkit_rules / "49-zapret-zen.rules"
+    rules_file.write_text(
+        rules_text.replace(system_helper, APPIMAGE_HELPER_PATH),
+        encoding="utf-8",
+    )
+    rules_file.chmod(0o644)
+
+    license_dir = appdir / "usr" / "share" / "licenses" / APP_NAME
+    license_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        source = ROOT / name
+        if source.is_file():
+            shutil.copy2(source, license_dir / name)
+    _copy_license_texts(license_dir)
+
+    _bundle_appimage_libraries(appdir)
+
+    apprun = appdir / "AppRun"
+    apprun.write_text(APP_RUN_SCRIPT, encoding="utf-8")
+    apprun.chmod(0o755)
+
+
+def _verify_appimage(target: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="zapret-zen-appimage-check-") as temp:
+        run([str(target), "--appimage-extract"], cwd=Path(temp))
+        root = Path(temp) / "squashfs-root"
+        for required in (
+            "AppRun",
+            f"{APP_NAME}.desktop",
+            f"{APP_NAME}.png",
+            ".DirIcon",
+            f"usr/lib/{APP_NAME}/zapret-zen",
+            f"usr/lib/{APP_NAME}/zapret-zen-core",
+            f"usr/lib/{APP_NAME}/libexec/zapret-zen-privileged",
+            f"usr/lib/{APP_NAME}/runtime/zapret2-linux/bin/nfqws2",
+            f"usr/lib/{APP_NAME}/runtime/tg-ws-proxy-rs",
+            f"usr/lib/{APP_NAME}/runtime/dns_manager.py",
+            f"usr/lib/{APP_NAME}/runtime/tg-ws-proxy/.github/cfproxy-domains.txt",
+            f"usr/lib/{APP_NAME}/zapret_zen/translations/ru.json",
+            "usr/share/polkit-1/actions/org.zapretzen.policy",
+            "usr/share/polkit-1/rules.d/49-zapret-zen.rules",
+        ):
+            if not (root / required).exists():
+                raise SystemExit(f"AppImage is missing required path: {required}")
+        appimage_policy = (
+            root / "usr/share/polkit-1/actions/org.zapretzen.policy"
+        ).read_text(encoding="utf-8")
+        appimage_rules = (
+            root / "usr/share/polkit-1/rules.d/49-zapret-zen.rules"
+        ).read_text(encoding="utf-8")
+        if APPIMAGE_HELPER_PATH not in appimage_policy or APPIMAGE_HELPER_PATH not in appimage_rules:
+            raise SystemExit(
+                "AppImage polkit policy/rules do not point at the installed helper path"
+            )
+        apprun_text = (root / "AppRun").read_text(encoding="utf-8")
+        if "install_appimage_helper" not in apprun_text or "pkexec" not in apprun_text:
+            raise SystemExit("AppImage AppRun has no privileged helper installer")
+        if not os.access(root / f"usr/lib/{APP_NAME}/zapret-zen-core", os.X_OK):
+            raise SystemExit("AppImage Rust core sidecar lost its executable bit")
+        if not any(
+            re.search(r"zapret_zen_core[^/]*\.so$", str(path.relative_to(root)))
+            for path in (root / "usr" / "lib" / APP_NAME).rglob("zapret_zen_core*.so")
+        ):
+            raise SystemExit("AppImage has no Rust PyO3 module (zapret_zen_core*.so)")
+
+
+def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
+    if arch not in {"x86_64", "amd64"}:
+        raise SystemExit(
+            f"AppImage build currently supports x86_64 only (requested {arch})"
+        )
+    if shutil.which("mksquashfs") is None:
+        raise SystemExit(
+            "mksquashfs is not installed; install squashfs-tools to build AppImage"
+        )
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / artifact_name(version, arch, "appimage")
+    tool = _appimage_tool()
+    with tempfile.TemporaryDirectory(prefix="zapret-zen-appimage-") as temp:
+        temp_root = Path(temp)
+        appdir = temp_root / "Zapret-Zen.AppDir"
+        _stage_appdir(bundle, appdir, version)
+        target.unlink(missing_ok=True)
+        command = [str(tool)]
+        if _is_appimage_binary(tool):
+            command.append("--appimage-extract-and-run")
+        command.extend(["--no-appstream", str(appdir), str(target)])
+        env = os.environ.copy()
+        env["ARCH"] = "x86_64"
+        env.setdefault("NO_STRIP", "1")
+        result = subprocess.run(
+            command,
+            cwd=str(temp_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0 or not target.is_file():
+            raise SystemExit(
+                f"appimagetool failed ({result.returncode}): "
+                f"{result.stdout}{result.stderr}"
+            )
+    target.chmod(0o755)
+    _verify_appimage(target)
     return target
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("format", choices=["tar", "deb", "rpm", "all"])
+    parser.add_argument("format", choices=["tar", "deb", "rpm", "appimage", "all"])
     parser.add_argument("--bundle", type=Path, required=True, help="Nuitka .dist directory")
     parser.add_argument("--version", default="")
     parser.add_argument("--arch", default="x86_64")
@@ -491,6 +1133,7 @@ def main(argv: list[str] | None = None) -> int:
         "tar": build_tar,
         "deb": build_deb,
         "rpm": build_rpm,
+        "appimage": build_appimage,
     }
     formats = list(builders) if args.format == "all" else [args.format]
     produced: list[Path] = []
@@ -504,7 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
         print(path)
     for error in errors:
         print(f"warning: {error}", file=sys.stderr)
-    return 1 if errors and not produced else 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

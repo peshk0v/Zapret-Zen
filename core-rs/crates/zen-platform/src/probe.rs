@@ -8,7 +8,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use serde_json::Value;
 use zen_core::diagnostics::{
@@ -439,10 +438,6 @@ pub fn youtube_ws_status_system(url: &str) -> RawStatus {
     let curl = find_program("curl");
     youtube_ws_status(&SystemRunner, curl.as_deref(), url, YOUTUBE_WS_PROBE_RANGE)
 }
-
-/// Timeout used by the Python `_run_quiet` helper; kept for documentation and
-/// callers that wrap the runner with their own deadline.
-pub const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
 mod tests {

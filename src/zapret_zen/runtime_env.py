@@ -19,6 +19,35 @@ _PYTHON_EXECUTABLE_NAMES = {
 }
 
 
+def is_appimage() -> bool:
+    """True when this process runs from a Zapret-Zen AppImage mount.
+
+    ``APPIMAGE``/``APPDIR`` are also inherited from any parent AppImage
+    (e.g. a terminal opened from another AppImage), so rely on AppRun's own
+    markers first and only trust APPIMAGE when the current packaged executable
+    is inside APPDIR.
+    """
+    if os.environ.get("ZAPRET_ZEN_APPIMAGE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return True
+    if os.environ.get("ZAPRET_ZEN_PACKAGE_FORMAT", "").strip().lower() == "appimage":
+        return True
+    appimage = os.environ.get("APPIMAGE", "").strip()
+    appdir = os.environ.get("APPDIR", "").strip()
+    if not appimage or not appdir or not is_packaged_runtime():
+        return False
+    try:
+        executable = Path(sys.executable).resolve()
+        root = Path(appdir).resolve()
+        return executable == root or root in executable.parents
+    except OSError:
+        return False
+
+
 @functools.lru_cache(maxsize=1)
 def is_packaged_runtime() -> bool:
     # AUR/системная установка из исходников: launcher выставляет флаг, иначе

@@ -1,12 +1,12 @@
 import argparse
 import ctypes
-import hashlib
 import multiprocessing
 import os
 import subprocess
 import sys
 import threading
 import tempfile
+import time
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +15,7 @@ if sys.platform.startswith("win"):
     import winreg
 
 from PySide6.QtCore import QLoggingCategory, QObject, QTimer, Qt, Slot
-from PySide6.QtGui import QCloseEvent, QIcon, QImage, QPixmap
+from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -223,9 +223,66 @@ def _ensure_admin_windows(argv: list[str]) -> int:
 
 
 def _single_instance_key() -> str:
-    base = str(sys.executable if is_packaged_runtime() else __file__)
-    digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:12]
-    return f"zapret_zen_{digest}"
+    # Never derive this from sys.executable: each AppImage launch is mounted
+    # under a fresh /tmp/.mount_* directory, so a path-based key made every
+    # launch look like a brand-new application instance.
+    uid = getattr(os, "getuid", lambda: None)()
+    if uid is not None:
+        return f"zapret_zen_single_instance_v1_{uid}"
+    return "zapret_zen_single_instance_v1"
+
+
+class _SingleInstanceLock:
+    def __init__(self, release) -> None:
+        self._release = release
+        self._released = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        try:
+            self._release()
+        except Exception:
+            pass
+
+
+def _acquire_single_instance_lock(instance_key: str) -> _SingleInstanceLock | None:
+    """Cross-platform exclusive lock held for the lifetime of the GUI process.
+
+    QLocalServer.listen() is not exclusive on Windows (named pipes allow
+    several listeners with the same name), so the lock itself must decide
+    which process is primary.
+    """
+    if sys.platform.startswith("win"):
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.CreateMutexW(None, False, f"Local\\{instance_key}")
+        if not handle:
+            return None
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return None
+        return _SingleInstanceLock(lambda: kernel32.CloseHandle(handle))
+
+    import fcntl
+
+    path = Path(tempfile.gettempdir()) / f"{instance_key}.lock"
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return _SingleInstanceLock(lambda: os.close(fd))
 
 
 def _notify_existing_instance(server_name: str, message: bytes = b"SHOW") -> bool:
@@ -233,17 +290,48 @@ def _notify_existing_instance(server_name: str, message: bytes = b"SHOW") -> boo
     socket.connectToServer(server_name)
     if not socket.waitForConnected(220):
         return False
-    socket.write(message)
+    if socket.write(message) != len(message):
+        socket.disconnectFromServer()
+        return False
     socket.flush()
     socket.waitForBytesWritten(220)
+    # Keep the socket open briefly so the primary instance can read the
+    # notification and acknowledge it (Windows named pipes discard buffered
+    # data if the client closes immediately).
+    deadline = time.monotonic() + 0.25
+    while (
+        socket.bytesAvailable() <= 0
+        and socket.state() == QLocalSocket.LocalSocketState.ConnectedState
+        and time.monotonic() < deadline
+    ):
+        socket.waitForReadyRead(50)
+    if socket.bytesAvailable() > 0:
+        socket.readAll()
     socket.disconnectFromServer()
     return True
 
 
+def _server_is_live(server_name: str) -> bool:
+    socket = QLocalSocket()
+    socket.connectToServer(server_name)
+    connected = socket.waitForConnected(150)
+    if connected:
+        socket.disconnectFromServer()
+    return connected
+
+
 def _create_single_instance_server(server_name: str) -> QLocalServer | None:
+    # Windows named pipes allow several servers with the same name, so a
+    # successful listen() there does not mean this process is the first one.
+    if sys.platform.startswith("win") and _server_is_live(server_name):
+        return None
     server = QLocalServer()
     if server.listen(server_name):
         return server
+    # Never unlink a live instance's socket: doing so used to let a second
+    # launch silently take over the name and start its own Rust core.
+    if _server_is_live(server_name):
+        return None
     QLocalServer.removeServer(server_name)
     if server.listen(server_name):
         return server
@@ -544,9 +632,83 @@ def _run_inner(argv: list[str] | None = None) -> int:
         app.setWindowIcon(app_icon)
     instance_key = _single_instance_key()
     notify_message = b"PING" if known.autostart_launch else b"SHOW"
-    if _notify_existing_instance(instance_key, notify_message):
-        _startup_trace("run: existing instance notified, exiting")
-        return 0
+    # Claim the cross-platform lock and IPC name before bootstrap so two
+    # simultaneous launches cannot both start duplicate Rust cores/services.
+    instance_lock = _acquire_single_instance_lock(instance_key)
+    if instance_lock is None:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if _notify_existing_instance(instance_key, notify_message):
+                _startup_trace("run: existing instance notified, exiting")
+                return 0
+            time.sleep(0.05)
+        message = f"Cannot acquire single-instance lock: {instance_key}"
+        _startup_trace(f"run: {message}")
+        _write_startup_error(message)
+        return 3
+    server = _create_single_instance_server(instance_key)
+    if server is None:
+        if _notify_existing_instance(instance_key, notify_message):
+            instance_lock.release()
+            _startup_trace("run: existing instance notified, exiting")
+            return 0
+        instance_lock.release()
+        message = f"Cannot acquire single-instance lock: {instance_key}"
+        _startup_trace(f"run: {message}")
+        _write_startup_error(message)
+        return 3
+    app._single_instance_lock = instance_lock  # type: ignore[attr-defined]
+    app._single_instance_server = server  # type: ignore[attr-defined]
+    app._single_instance_window = None  # type: ignore[attr-defined]
+    single_instance_pending_show = {"value": False}
+
+    def _on_single_instance_connection() -> None:
+        while server.hasPendingConnections():
+            client = server.nextPendingConnection()
+            if client is None:
+                continue
+            deadline = time.monotonic() + 0.35
+            while client.bytesAvailable() <= 0 and time.monotonic() < deadline:
+                client.waitForReadyRead(50)
+            payload = bytes(client.readAll()).strip()
+            if payload == b"SHOW":
+                window = getattr(app, "_single_instance_window", None)
+                if window is None:
+                    # A second launch happened while bootstrap was still
+                    # running; replay the activation once the window exists.
+                    single_instance_pending_show["value"] = True
+                else:
+                    try:
+                        window.restore_from_external_launch()
+                    except Exception:
+                        pass
+            # "PING" (autostart) only needs to know another instance is alive.
+            if payload:
+                try:
+                    client.write(b"OK")
+                    client.flush()
+                    client.waitForBytesWritten(200)
+                except Exception:
+                    pass
+            client.disconnectFromServer()
+
+    server.newConnection.connect(_on_single_instance_connection)
+
+    def _close_single_instance_server() -> None:
+        try:
+            server.close()
+        except Exception:
+            pass
+        try:
+            QLocalServer.removeServer(instance_key)
+        except Exception:
+            pass
+        try:
+            instance_lock.release()
+        except Exception:
+            pass
+
+    app.aboutToQuit.connect(_close_single_instance_server)
 
     class _BootstrapBridge(QObject):
         @Slot(object)
@@ -590,22 +752,10 @@ def _run_inner(argv: list[str] | None = None) -> int:
                     window.setWindowIcon(app_icon)
                 except Exception:
                     pass
-            server = _create_single_instance_server(instance_key)
-            if server is not None:
-                def _on_new_connection() -> None:
-                    while server.hasPendingConnections():
-                        client = server.nextPendingConnection()
-                        if client is not None:
-                            if client.bytesAvailable() <= 0:
-                                client.waitForReadyRead(350)
-                            payload = bytes(client.readAll()).strip()
-                            client.disconnectFromServer()
-                            if payload == b"SHOW":
-                                window.restore_from_external_launch()
-
-                server.newConnection.connect(_on_new_connection)
-                app._single_instance_server = server  # type: ignore[attr-defined]
-                app._single_instance_window = window  # type: ignore[attr-defined]
+            app._single_instance_window = window  # type: ignore[attr-defined]
+            if single_instance_pending_show["value"]:
+                single_instance_pending_show["value"] = False
+                QTimer.singleShot(0, window.restore_from_external_launch)
 
             def _cleanup_before_quit() -> None:
                 def _stop_runtime() -> None:
@@ -631,11 +781,6 @@ def _run_inner(argv: list[str] | None = None) -> int:
                     ).start()
                 except Exception:
                     pass
-                if server is not None:
-                    try:
-                        server.close()
-                    except Exception:
-                        pass
 
             app.aboutToQuit.connect(_cleanup_before_quit)
             bootstrap_autostart = bool(known.autostart_launch and settings.auto_run_components)

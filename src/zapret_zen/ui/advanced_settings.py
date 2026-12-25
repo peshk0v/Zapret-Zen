@@ -507,15 +507,6 @@ class AdvancedSettingsWindow(QDialog):
         self._rebuild_stylesheet()
         self._fit_sidebar_width()
 
-    @staticmethod
-    def _mix_color(base: QColor, tint: QColor, amount: float) -> QColor:
-        amount = max(0.0, min(1.0, float(amount)))
-        return QColor(
-            int(round(base.red() * (1.0 - amount) + tint.red() * amount)),
-            int(round(base.green() * (1.0 - amount) + tint.green() * amount)),
-            int(round(base.blue() * (1.0 - amount) + tint.blue() * amount)),
-        )
-
     def _css_declarations(self, selector: str) -> dict[str, str]:
         """Последние объявления селектора из стиля main window (для совпадения тем)."""
         css = self._app_stylesheet
@@ -654,10 +645,6 @@ class AdvancedSettingsWindow(QDialog):
         if self._save_opacity_effect is not None:
             self._save_opacity_effect.setOpacity(1.0)
         self.save_button.setVisible(False)
-
-    @property
-    def is_dirty(self) -> bool:
-        return self._dirty
 
     def _on_save_clicked(self) -> None:
         handler = self._save_handler

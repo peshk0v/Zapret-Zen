@@ -7,7 +7,7 @@ import secrets
 from typing import Any
 
 from zapret_zen.domain import AppPaths
-from zapret_zen.runtime_env import development_install_root, is_packaged_runtime, packaged_install_root, packaged_resource_root
+from zapret_zen.runtime_env import development_install_root, is_appimage, is_packaged_runtime, packaged_install_root, packaged_resource_root
 from zapret_zen.services import core_bridge
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.ui.theme import load_theme_registry
@@ -31,9 +31,13 @@ logger = logging.getLogger(__name__)
 
 
 def _is_system_install(install_root: Path) -> bool:
-    """Системная установка (deb/rpm/AUR) в отличие от распакованного tar.gz."""
+    """Системная установка (deb/rpm/AUR/AppImage) в отличие от распакованного tar.gz."""
     if not platform.IS_LINUX:
         return False
+    if is_appimage():
+        # AppImage смонтирован только для чтения: состояние должно жить в
+        # ~/.zapret-zen, как у deb/rpm/AUR, а не рядом с бинарником.
+        return True
     try:
         resolved = str(install_root.resolve())
     except OSError:
