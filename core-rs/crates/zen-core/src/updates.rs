@@ -1205,14 +1205,6 @@ pub fn cache_path(paths: &AppPaths) -> std::path::PathBuf {
     paths.cache_dir.join(CACHE_FILE)
 }
 
-/// The path of the staged update manifest inside `cache/pending_update/`.
-pub fn pending_update_manifest(paths: &AppPaths) -> std::path::PathBuf {
-    paths
-        .cache_dir
-        .join(PENDING_UPDATE_DIR)
-        .join(PENDING_UPDATE_FILE)
-}
-
 /// A staged update as recorded in `pending_update.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedUpdate {

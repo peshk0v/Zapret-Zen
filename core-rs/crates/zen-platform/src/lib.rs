@@ -11,11 +11,10 @@
 //! * [`macos`] — `pfctl` anchor firewall, `launchd` service/autostart and the
 //!   `~/Library/Caches` root, all behind an engine-feasibility gate: packet
 //!   capture stays `Unsupported` because no `zapret2` build targets macOS.
-//! * [`hosts`] and [`net`] — host-independent helpers used by every backend.
+//! * [`net`] — host-independent helpers used by every backend.
 
 pub mod archive;
 pub mod desktop;
-pub mod hosts;
 pub mod http;
 pub mod net;
 pub mod probe;

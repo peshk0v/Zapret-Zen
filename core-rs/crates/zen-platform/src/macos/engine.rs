@@ -10,22 +10,10 @@
 
 use crate::traits::PlatformError;
 
-/// The sequence of arguments an engine build would need, kept as a stable
-/// contract so the supervisor can detect when a macOS engine arrives.
-pub const ENGINE_VARIANT: &str = "none";
-
 /// Whether a packet-capture engine is available on this host. Always `false`
 /// for macOS until a `zapret2` build that targets macOS exists.
 pub fn engine_supported() -> bool {
     false
-}
-
-/// Message explaining why capture is unavailable, for the UI to show verbatim.
-pub fn engine_gate_message() -> String {
-    "macOS packet capture is not available: no zapret2 (nfqws2) build targets macOS. \
-     The pfctl firewall, launchd service control and the cache directory are still \
-     active; the packet engine stays disabled."
-        .to_string()
 }
 
 /// The `Unsupported` error used by every capture path so the gate is enforced

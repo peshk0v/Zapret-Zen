@@ -216,10 +216,6 @@ pub fn normalize_domain(value: &str) -> String {
     host
 }
 
-pub fn is_routable_domain(value: &str) -> bool {
-    !normalize_domain(value).is_empty()
-}
-
 /// Canonical service domains that smart routing must be able to route
 /// explicitly. Subdomains collapse to the service domain: a rule with
 /// `--hostlist-domains=googlevideo.com` covers `redirector.` and all

@@ -685,7 +685,6 @@ name = "zen-platform"
 version = "0.1.0"
 dependencies = [
  "flate2",
- "serde",
  "serde_json",
  "tar",
  "thiserror",
@@ -707,7 +706,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror",
  "zen-api",
  "zen-core",
  "zen-platform",

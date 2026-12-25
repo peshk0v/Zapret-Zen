@@ -859,16 +859,6 @@ pub fn prepare_runtime_with_layout(
     })
 }
 
-/// Bridge used by `zen-py`: paths and settings arrive as JSON strings.
-pub fn prepare_runtime_json(paths_json: &str, settings_json: &str) -> Result<String> {
-    prepare_runtime_json_with_pack(
-        paths_json,
-        settings_json,
-        crate::paths::WINDOWS_RUNTIME_PACK,
-        None,
-    )
-}
-
 /// Platform-aware bridge: the caller (the PyO3 wrapper or the sidecar) names
 /// the engine pack and, on Linux, the cache root the engine must be able to
 /// read after dropping privileges.

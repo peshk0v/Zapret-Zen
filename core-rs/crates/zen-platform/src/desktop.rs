@@ -123,9 +123,3 @@ pub fn open_url(url: &str) -> bool {
         .spawn()
         .is_ok()
 }
-
-/// Is a Telegram Desktop window/process running (best effort)?
-pub fn looks_like_telegram(image: &str) -> bool {
-    let lowered = image.to_ascii_lowercase();
-    lowered.contains("telegram")
-}
