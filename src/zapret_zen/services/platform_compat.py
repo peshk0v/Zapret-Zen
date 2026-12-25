@@ -47,6 +47,8 @@ HELPER_ENV = "ZAPRET_ZEN_HELPER"
 HELPER_INSTALL_PATHS = (
     Path("/usr/libexec/zapret-zen") / HELPER_NAME,
     Path("/usr/lib/zapret-zen") / HELPER_NAME,
+    # Installed by the AppImage's one-time polkit integration (outside FUSE).
+    Path("/opt/zapret-zen-appimage/libexec") / HELPER_NAME,
 )
 
 

@@ -68,6 +68,9 @@ pub fn find_helper() -> Option<PathBuf> {
         PathBuf::from(format!("/usr/libexec/zapret-zen/{HELPER_NAME}")),
         PathBuf::from(format!("/usr/libexec/{HELPER_NAME}")),
         PathBuf::from(format!("/usr/local/libexec/zapret-zen/{HELPER_NAME}")),
+        // Installed by the AppImage's one-time polkit integration outside
+        // the read-only FUSE mount.
+        PathBuf::from(format!("/opt/zapret-zen-appimage/libexec/{HELPER_NAME}")),
     ] {
         if candidate.is_file() {
             return Some(candidate);

@@ -40,6 +40,13 @@ APPIMAGE_TOOL_SHA256 = (
     "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
 )
 APPIMAGE_TOOL_CACHE = ROOT / ".build" / "appimage-tools"
+# The AppImage helper is installed outside the FUSE mount because pkexec cannot
+# execute files from the read-only AppImage mount. /opt is writable on Fedora
+# Atomic (it points to /var/opt), unlike /usr/libexec on immutable systems.
+APPIMAGE_HELPER_DIR = "/opt/zapret-zen-appimage/libexec"
+APPIMAGE_HELPER_PATH = f"{APPIMAGE_HELPER_DIR}/zapret-zen-privileged"
+APPIMAGE_POLICY_PATH = "/etc/polkit-1/actions/org.zapretzen.policy"
+APPIMAGE_RULES_PATH = "/etc/polkit-1/rules.d/49-zapret-zen.rules"
 MAINTAINER = os.environ.get(
     "MAINTAINER", "peshk0v <peshk0v@users.noreply.github.com>"
 )
@@ -740,15 +747,74 @@ export ZAPRET_ZEN_PACKAGE_FORMAT=appimage
 export ZAPRET_ZEN_APPIMAGE=1
 export PATH="$BUNDLE${PATH:+:$PATH}"
 
-HELPER="$BUNDLE/libexec/zapret-zen-privileged"
-for candidate in \
-  /usr/libexec/zapret-zen/zapret-zen-privileged \
-  /usr/lib/zapret-zen/zapret-zen-privileged; do
-  if [ -x "$candidate" ]; then
-    HELPER="$candidate"
-    break
+SYSTEM_HELPER="/usr/libexec/zapret-zen/zapret-zen-privileged"
+LEGACY_SYSTEM_HELPER="/usr/lib/zapret-zen/zapret-zen-privileged"
+APPIMAGE_HELPER="/opt/zapret-zen-appimage/libexec/zapret-zen-privileged"
+APPIMAGE_POLICY="/etc/polkit-1/actions/org.zapretzen.policy"
+APPIMAGE_RULES="/etc/polkit-1/rules.d/49-zapret-zen.rules"
+APPIMAGE_MANIFEST="/opt/zapret-zen-appimage/manifest.sha256"
+BUNDLED_HELPER="$BUNDLE/libexec/zapret-zen-privileged"
+BUNDLED_POLICY="$APPDIR/usr/share/polkit-1/actions/org.zapretzen.policy"
+BUNDLED_RULES="$APPDIR/usr/share/polkit-1/rules.d/49-zapret-zen.rules"
+
+install_appimage_helper() {
+  [ -x "$BUNDLED_HELPER" ] || return 1
+  [ -r "$BUNDLED_POLICY" ] && [ -r "$BUNDLED_RULES" ] || return 1
+  command -v pkexec >/dev/null 2>&1 || return 1
+  if [ -x "$APPIMAGE_HELPER" ] && [ -r "$APPIMAGE_MANIFEST" ] && \
+     [ -r "$APPIMAGE_POLICY" ] && command -v sha256sum >/dev/null 2>&1 && \
+     [ "$(cat "$APPIMAGE_MANIFEST" 2>/dev/null || true)" = \
+       "$(cat "$BUNDLED_HELPER" "$BUNDLED_POLICY" "$BUNDLED_RULES" | sha256sum)" ]; then
+    return 0
   fi
-done
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/zapret-zen-appimage.XXXXXX")" || return 1
+  chmod 0755 "$STAGE" 2>/dev/null || true
+  if ! cp "$BUNDLED_HELPER" "$STAGE/zapret-zen-privileged" || \
+     ! cp "$BUNDLED_POLICY" "$STAGE/org.zapretzen.policy" || \
+     ! cp "$BUNDLED_RULES" "$STAGE/49-zapret-zen.rules"; then
+    rm -rf "$STAGE"
+    return 1
+  fi
+  chmod 0755 "$STAGE/zapret-zen-privileged"
+  chmod 0644 "$STAGE/org.zapretzen.policy" "$STAGE/49-zapret-zen.rules"
+  if ! pkexec /bin/sh -c '
+      set -eu
+      install -d -m 0755 /opt/zapret-zen-appimage/libexec
+      install -m 0755 "$1" /opt/zapret-zen-appimage/libexec/zapret-zen-privileged
+      install -D -m 0644 "$2" /etc/polkit-1/actions/org.zapretzen.policy
+      install -D -m 0644 "$3" /etc/polkit-1/rules.d/49-zapret-zen.rules
+      {
+        cat "$1" "$2" "$3" | sha256sum > /opt/zapret-zen-appimage/manifest.sha256
+      }
+      chmod 0644 /opt/zapret-zen-appimage/manifest.sha256
+      chown -R root:root /opt/zapret-zen-appimage
+      if command -v restorecon >/dev/null 2>&1; then
+        restorecon -RF /opt/zapret-zen-appimage \
+          /etc/polkit-1/actions/org.zapretzen.policy \
+          /etc/polkit-1/rules.d/49-zapret-zen.rules >/dev/null 2>&1 || true
+      fi
+    ' -- "$STAGE/zapret-zen-privileged" "$STAGE/org.zapretzen.policy" "$STAGE/49-zapret-zen.rules"; then
+    rm -rf "$STAGE"
+    return 1
+  fi
+  rm -rf "$STAGE"
+  [ -x "$APPIMAGE_HELPER" ]
+}
+
+HELPER=""
+if [ -x "$SYSTEM_HELPER" ]; then
+  HELPER="$SYSTEM_HELPER"
+elif [ -x "$LEGACY_SYSTEM_HELPER" ]; then
+  HELPER="$LEGACY_SYSTEM_HELPER"
+else
+  install_appimage_helper || true
+  if [ -x "$APPIMAGE_HELPER" ]; then
+    HELPER="$APPIMAGE_HELPER"
+  else
+    echo "Zapret-Zen AppImage: privileged helper installation failed; privileged actions will be unavailable." >&2
+    HELPER="$BUNDLED_HELPER"
+  fi
+fi
 export ZAPRET_ZEN_HELPER="$HELPER"
 export ZAPRET_ZEN_PRIVILEGED="$HELPER"
 
@@ -909,15 +975,27 @@ def _stage_appdir(bundle: Path, appdir: Path, version: str) -> None:
     if hicolor_source.is_dir():
         copy_tree(hicolor_source, appdir / "usr" / "share" / "icons" / "hicolor")
 
+    # AppImage installs its helper outside the FUSE mount; generate polkit
+    # files whose path annotation/rules point at that installed location.
+    system_helper = "/usr/libexec/zapret-zen/zapret-zen-privileged"
+    policy_text = (PACKAGING / "org.zapretzen.policy").read_text(encoding="utf-8")
+    rules_text = (PACKAGING / "49-zapret-zen.rules").read_text(encoding="utf-8")
     polkit_actions = appdir / "usr" / "share" / "polkit-1" / "actions"
     polkit_actions.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(PACKAGING / "org.zapretzen.policy", polkit_actions / "org.zapretzen.policy")
+    policy_file = polkit_actions / "org.zapretzen.policy"
+    policy_file.write_text(
+        policy_text.replace(system_helper, APPIMAGE_HELPER_PATH),
+        encoding="utf-8",
+    )
+    policy_file.chmod(0o644)
     polkit_rules = appdir / "usr" / "share" / "polkit-1" / "rules.d"
     polkit_rules.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(
-        PACKAGING / "49-zapret-zen.rules",
-        polkit_rules / "49-zapret-zen.rules",
+    rules_file = polkit_rules / "49-zapret-zen.rules"
+    rules_file.write_text(
+        rules_text.replace(system_helper, APPIMAGE_HELPER_PATH),
+        encoding="utf-8",
     )
+    rules_file.chmod(0o644)
 
     license_dir = appdir / "usr" / "share" / "licenses" / APP_NAME
     license_dir.mkdir(parents=True, exist_ok=True)
@@ -947,9 +1025,24 @@ def _verify_appimage(target: Path) -> None:
             f"usr/lib/{APP_NAME}/zapret-zen-core",
             f"usr/lib/{APP_NAME}/libexec/zapret-zen-privileged",
             f"usr/lib/{APP_NAME}/runtime/zapret2-linux/bin/nfqws2",
+            "usr/share/polkit-1/actions/org.zapretzen.policy",
+            "usr/share/polkit-1/rules.d/49-zapret-zen.rules",
         ):
             if not (root / required).exists():
                 raise SystemExit(f"AppImage is missing required path: {required}")
+        appimage_policy = (
+            root / "usr/share/polkit-1/actions/org.zapretzen.policy"
+        ).read_text(encoding="utf-8")
+        appimage_rules = (
+            root / "usr/share/polkit-1/rules.d/49-zapret-zen.rules"
+        ).read_text(encoding="utf-8")
+        if APPIMAGE_HELPER_PATH not in appimage_policy or APPIMAGE_HELPER_PATH not in appimage_rules:
+            raise SystemExit(
+                "AppImage polkit policy/rules do not point at the installed helper path"
+            )
+        apprun_text = (root / "AppRun").read_text(encoding="utf-8")
+        if "install_appimage_helper" not in apprun_text or "pkexec" not in apprun_text:
+            raise SystemExit("AppImage AppRun has no privileged helper installer")
         if not os.access(root / f"usr/lib/{APP_NAME}/zapret-zen-core", os.X_OK):
             raise SystemExit("AppImage Rust core sidecar lost its executable bit")
         if not any(

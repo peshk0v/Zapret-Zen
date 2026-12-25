@@ -378,12 +378,21 @@ fontconfig, dbus, xcb, wayland, X11 и т.д.). glibc, libstdc++ и GPU-драй
 вычисляет `APPDIR`/`ZAPRET_ZEN_APP_ROOT` от собственного пути; состояние
 хранится в `~/.zapret-zen`.
 
-Привилегированные операции не встраиваются в AppImage: если установлен
-системный helper `/usr/libexec/zapret-zen/zapret-zen-privileged`, используется
-он; иначе `AppRun` указывает на вложенный helper, который запускается через
-`pkexec` с обычным polkit-запросом. AppImage не устанавливает polkit-правила и
-helper в систему. Встроенное самообновление для AppImage отключено — скачайте
-новый файл AppImage и замените старый.
+Привилегированные операции не запускаются из FUSE-монтирования AppImage:
+`pkexec` не может выполнить helper внутри `/tmp/.mount_*` (ошибка доступа и код
+127). Если установлен системный helper
+`/usr/libexec/zapret-zen/zapret-zen-privileged` (deb/rpm/tar/AUR), AppRun
+использует его. Иначе при первом запуске AppImage показывает штатное окно
+политики и устанавливает внешний helper в
+`/opt/zapret-zen-appimage/libexec/zapret-zen-privileged`, а также
+polkit-файлы в `/etc/polkit-1/actions/org.zapretzen.policy` и
+`/etc/polkit-1/rules.d/49-zapret-zen.rules`. Это работает на immutable
+Fedora Atomic/Bazzite, где `/usr` только для чтения, а `/opt` (через
+`/var/opt`) и `/etc` доступны для записи. Повторные запуски не спрашивают
+пароль; при обновлении AppImage helper обновляется при изменении файлов.
+AppImage по-прежнему не получает root автоматически и не обходит polkit.
+Встроенное самообновление для AppImage отключено — скачайте новый файл
+AppImage и замените старый.
 
 Проверка AppImage:
 
@@ -402,7 +411,8 @@ QT_QPA_PLATFORM=offscreen /path/to/Zapret-Zen-x86_64.AppImage
 (`squashfs-tools`).
 
 Известные ограничения: AppImage собирается только для x86_64; RPM/DEB/tar/AUR
-не заменяются AppImage; установка RPM через `rpm-ostree` на Bazzite
+не заменяются AppImage; первый запуск AppImage без системного helper требует
+однократной аутентификации polkit; установка RPM через `rpm-ostree` на Bazzite
 проверяется пользователем на целевом хосте.
 
 ### Сборка Windows
