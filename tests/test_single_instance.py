@@ -1,0 +1,126 @@
+"""Regression tests for single-instance IPC helpers in ``zapret_zen.app``.
+
+No full GUI is started; a QCoreApplication is enough for QLocalServer and
+QLocalSocket. Each test uses a unique IPC name so parallel runs cannot collide.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import time
+import unittest
+import uuid
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from PySide6.QtCore import QCoreApplication  # noqa: E402
+from PySide6.QtNetwork import QLocalServer  # noqa: E402
+
+from zapret_zen import app as zapret_app  # noqa: E402
+
+_app: QCoreApplication | None = None
+
+
+def _ensure_app() -> QCoreApplication:
+    global _app
+    instance = QCoreApplication.instance()
+    if instance is None:
+        _app = QCoreApplication(["test-single-instance"])
+        instance = _app
+    return instance
+
+
+def _unique_key() -> str:
+    return f"zapret_zen_test_{os.getpid()}_{uuid.uuid4().hex[:12]}"
+
+
+class SingleInstanceKeyTests(unittest.TestCase):
+    def test_key_is_stable_and_independent_of_executable_path(self) -> None:
+        _ensure_app()
+        with mock.patch.object(sys, "executable", "/tmp/.mount_first/usr/bin/zapret-zen"), mock.patch.object(
+            zapret_app, "is_packaged_runtime", return_value=True
+        ):
+            first = zapret_app._single_instance_key()
+        with mock.patch.object(sys, "executable", "/tmp/.mount_second/usr/bin/zapret-zen"), mock.patch.object(
+            zapret_app, "is_packaged_runtime", return_value=True
+        ):
+            second = zapret_app._single_instance_key()
+        self.assertEqual(first, second)
+        if hasattr(os, "getuid"):
+            self.assertIn(str(os.getuid()), first)
+
+
+class SingleInstanceServerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _ensure_app()
+        self.key = _unique_key()
+        self._servers: list[QLocalServer] = []
+
+    def tearDown(self) -> None:
+        for server in self._servers:
+            try:
+                server.close()
+            except Exception:
+                pass
+        QLocalServer.removeServer(self.key)
+
+    def _track(self, server: QLocalServer) -> QLocalServer:
+        self._servers.append(server)
+        return server
+
+    def test_live_server_is_not_removed_by_a_second_launch(self) -> None:
+        first = zapret_app._create_single_instance_server(self.key)
+        self.assertIsNotNone(first)
+        self._track(first)
+
+        second = zapret_app._create_single_instance_server(self.key)
+        self.assertIsNone(second)
+        self.assertTrue(zapret_app._notify_existing_instance(self.key, b"SHOW"))
+        # The liveness probe above also opens a connection (and closes it
+        # without a payload), so drain connections until SHOW arrives.
+        received: list[bytes] = []
+        deadline = time.monotonic() + 2.0
+        while b"SHOW" not in received and time.monotonic() < deadline:
+            if not first.hasPendingConnections():
+                first.waitForNewConnection(50)
+            while first.hasPendingConnections():
+                client = first.nextPendingConnection()
+                if client is None:
+                    continue
+                if client.bytesAvailable() <= 0:
+                    client.waitForReadyRead(200)
+                received.append(bytes(client.readAll()).strip())
+                client.disconnectFromServer()
+        self.assertIn(b"SHOW", received)
+
+    def test_stale_socket_is_replaced(self) -> None:
+        probe = zapret_app._create_single_instance_server(self.key)
+        self.assertIsNotNone(probe)
+        socket_path = probe.fullServerName()
+        probe.close()
+
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            stale.bind(socket_path)
+        finally:
+            stale.close()
+        self.assertTrue(os.path.exists(socket_path))
+
+        recovered = zapret_app._create_single_instance_server(self.key)
+        self.assertIsNotNone(recovered)
+        self._track(recovered)
+
+    def test_notify_returns_false_without_a_server(self) -> None:
+        self.assertFalse(zapret_app._notify_existing_instance(self.key, b"SHOW"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

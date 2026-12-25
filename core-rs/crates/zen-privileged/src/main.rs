@@ -483,15 +483,32 @@ mod linux {
             }
         }
 
+        /// Remove capture rules and staged runtime files owned by this worker.
+        fn cleanup_runtime(&mut self) {
+            teardown_capture();
+            if let Some(root) = self.staged_root.take() {
+                let _ = fs::remove_dir_all(root);
+            }
+        }
+
         /// `true` while the engine child is alive; reaps an exited child.
+        ///
+        /// A dead engine must not leave `queue ... bypass` nftables rules behind:
+        /// packets would keep being queued to a listener that no longer exists
+        /// (and `status` would keep claiming the component is running).
         fn is_running(&mut self) -> bool {
             let exited = match self.child.as_mut() {
-                Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                Some(child) => match child.try_wait() {
+                    Ok(Some(_)) => true,
+                    Ok(None) => false,
+                    Err(_) => true,
+                },
                 None => return false,
             };
             if exited {
                 self.child = None;
                 self.pid = 0;
+                self.cleanup_runtime();
                 return false;
             }
             self.pid != 0
@@ -514,10 +531,7 @@ mod linux {
                     }
                 }
             }
-            teardown_capture();
-            if let Some(root) = self.staged_root.take() {
-                let _ = fs::remove_dir_all(root);
-            }
+            self.cleanup_runtime();
             self.pid = 0;
         }
 
@@ -569,7 +583,10 @@ mod linux {
                     }
                 }
             }
-            apply_capture(&self.tcp, &self.udp, &self.qnum, full_flow)?;
+            if let Err(error) = apply_capture(&self.tcp, &self.udp, &self.qnum, full_flow) {
+                self.cleanup_runtime();
+                return Err(error);
+            }
             let log = payload
                 .get("log")
                 .and_then(Value::as_str)
@@ -582,18 +599,20 @@ mod linux {
                     .filter(|value| !value.trim().is_empty())
                     .map(PathBuf::from)
             });
-            let child = spawn_engine(&launch, cwd.as_deref(), log.as_deref())?;
+            let child = match spawn_engine(&launch, cwd.as_deref(), log.as_deref()) {
+                Ok(child) => child,
+                Err(error) => {
+                    self.cleanup_runtime();
+                    return Err(error);
+                }
+            };
             self.pid = child.id();
             self.child = Some(child);
             Ok(json!({"ok": true, "pid": self.pid}))
         }
 
-        fn status(&self) -> Value {
-            let running = self
-                .child
-                .as_ref()
-                .map(|child| child.id() != 0)
-                .unwrap_or(false);
+        fn status(&mut self) -> Value {
+            let running = self.is_running();
             let qnum = self.qnum.parse::<u32>().unwrap_or(0);
             json!({
                 "ok": true,
@@ -786,6 +805,11 @@ mod linux {
                     if PARENT_GONE.swap(false, Ordering::SeqCst) {
                         state.stop();
                     }
+                    // Reap an engine that exited on its own and immediately
+                    // drop its nftables rules. Without this, packets keep being
+                    // queued to a dead NFQUEUE listener until the idle timeout
+                    // (two hours by default) or a manual restart.
+                    let _ = state.is_running();
                     // Logout removes /run/user/<uid> together with this socket;
                     // a vanished path means there is nothing left to serve.
                     if !path.exists() {
@@ -998,6 +1022,35 @@ mod linux {
                 Err(error) => die(&error, 1),
             },
             CommandLine::SelfTest => ExitCode::SUCCESS,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn engine_state_reaps_exited_child_and_cleans_runtime() {
+            let mut state = EngineState::new();
+            let staged = std::env::temp_dir()
+                .join(format!("zapret-zen-privileged-test-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&staged);
+            fs::create_dir_all(&staged).unwrap();
+            state.staged_root = Some(staged.clone());
+            let child = Command::new("true").spawn().unwrap();
+            state.pid = child.id();
+            state.child = Some(child);
+
+            // Wait for the short-lived child to become reapable.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while state.is_running() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+
+            assert!(!state.is_running());
+            assert_eq!(state.pid, 0);
+            assert!(state.child.is_none());
+            assert!(!staged.exists());
         }
     }
 }
