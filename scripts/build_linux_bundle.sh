@@ -120,8 +120,8 @@ TG_WS_PROXY_RS_VERSION="${TG_WS_PROXY_RS_VERSION:-v2.8.3}"
 case "$ARCH" in
   x86_64|amd64)
     TG_RS_ASSET="tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz"
-    # SHA-256 of the extracted tg-ws-proxy binary from v2.8.3.
-    TG_RS_SHA256="a301b0ee4d83a56ba362de472000b1e96b903ed3b286a72a3f14dfbc33760227"
+    # SHA-256 of the extracted tg-ws-proxy binary from the official v2.8.3 release asset.
+    TG_RS_SHA256="d50560c2f4b6d44752e577ebde37ef528071a17f9ac637bda80c8d7cd704b47d"
     ;;
   aarch64|arm64)
     TG_RS_ASSET="tg-ws-proxy-aarch64-unknown-linux-musl.tar.gz"
