@@ -774,8 +774,12 @@ install_appimage_helper() {
   [ -x "$BUNDLED_HELPER" ] || return 1
   [ -r "$BUNDLED_POLICY" ] && [ -r "$BUNDLED_RULES" ] || return 1
   command -v pkexec >/dev/null 2>&1 || return 1
+  # Do not test readability of installed /etc/polkit-1/rules.d/*.rules here:
+  # that directory is root:polkitd 0750 on Fedora/Bazzite, so a normal user
+  # cannot stat/read it even when the rule is installed correctly. The
+  # root-written manifest hash is the contract for the installed helper,
+  # policy and rules files.
   if [ -x "$APPIMAGE_HELPER" ] && [ -r "$APPIMAGE_MANIFEST" ] && \
-     [ -r "$APPIMAGE_POLICY" ] && [ -r "$APPIMAGE_RULES" ] && \
      command -v sha256sum >/dev/null 2>&1 && \
      [ "$(cat "$APPIMAGE_MANIFEST" 2>/dev/null || true)" = \
        "$(cat "$BUNDLED_HELPER" "$BUNDLED_POLICY" "$BUNDLED_RULES" | sha256sum)" ]; then
@@ -1008,10 +1012,16 @@ def _stage_appdir(bundle: Path, appdir: Path, version: str) -> None:
     polkit_rules = appdir / "usr" / "share" / "polkit-1" / "rules.d"
     polkit_rules.mkdir(parents=True, exist_ok=True)
     rules_file = polkit_rules / "49-zapret-zen.rules"
-    rules_file.write_text(
-        rules_text.replace(system_helper, APPIMAGE_HELPER_PATH),
-        encoding="utf-8",
+    appimage_rules_text = rules_text.replace(system_helper, APPIMAGE_HELPER_PATH)
+    # On Fedora Atomic/Bazzite /opt is a symlink to /var/opt. pkexec may hand
+    # polkit the canonical path even when invoked as /opt/..., so accept both.
+    canonical_helper = APPIMAGE_HELPER_PATH.replace("/opt/", "/var/opt/", 1)
+    appimage_rules_text = appimage_rules_text.replace(
+        f'action.lookup("program") !== "{APPIMAGE_HELPER_PATH}"',
+        f'(action.lookup("program") !== "{APPIMAGE_HELPER_PATH}" && '
+        f'action.lookup("program") !== "{canonical_helper}")',
     )
+    rules_file.write_text(appimage_rules_text, encoding="utf-8")
     rules_file.chmod(0o644)
 
     license_dir = appdir / "usr" / "share" / "licenses" / APP_NAME

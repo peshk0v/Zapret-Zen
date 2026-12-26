@@ -75,6 +75,23 @@ class PackagingContractTests(unittest.TestCase):
     def test_python_helper_is_gone(self) -> None:
         self.assertFalse(PYTHON_HELPER.exists(), "the Python helper must stay removed")
 
+    def test_appimage_helper_check_does_not_read_protected_rules_dir(self) -> None:
+        script = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")
+        self.assertIn('APPIMAGE_MANIFEST="/opt/zapret-zen-appimage/manifest.sha256"', script)
+        self.assertNotIn('[ -r "$APPIMAGE_RULES" ]', script)
+        self.assertNotIn('[ -r "$APPIMAGE_POLICY" ]', script)
+
+    def test_appimage_polkit_rule_accepts_var_opt_canonical_path(self) -> None:
+        script = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")
+        self.assertIn('APPIMAGE_HELPER_PATH.replace("/opt/", "/var/opt/", 1)', script)
+
+    def test_polkit_rule_allows_local_sessions_without_active_check(self) -> None:
+        rules = (REPO_ROOT / "packaging" / "linux" / "49-zapret-zen.rules").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("if (!subject.local)", rules)
+        self.assertNotIn("!subject.active", rules)
+
     def test_packaging_scripts_install_the_rust_binary(self) -> None:
         bundle = (REPO_ROOT / "scripts" / "build_linux_bundle.sh").read_text(
             encoding="utf-8"
