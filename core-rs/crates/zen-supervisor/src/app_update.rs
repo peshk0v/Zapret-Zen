@@ -1680,6 +1680,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(paths.install_root);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn appimage_helper_replaces_and_relaunches_after_parent_exit() {
         let dir = std::env::temp_dir().join(format!("zen-appimage-helper-{}", std::process::id()));

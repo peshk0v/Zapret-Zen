@@ -130,7 +130,7 @@ fn empty_file_uses_defaults_and_backs_up() {
         .collect();
     assert_eq!(backups.len(), 1, "backups: {backups:?}");
 
-    assert_eq!(text(&loaded, "theme"), "light");
+    assert_eq!(text(&loaded, "theme"), "system");
     assert_eq!(text(&loaded, "language"), "en");
     // First-load component migration reads components.json.
     assert_eq!(
@@ -170,7 +170,7 @@ fn invalid_json_is_backed_up_and_replaced_with_defaults() {
         .collect();
     assert_eq!(backups.len(), 1, "backups: {backups:?}");
 
-    assert_eq!(text(&loaded, "theme"), "light");
+    assert_eq!(text(&loaded, "theme"), "system");
     assert_eq!(text(&loaded, "language"), "en");
     assert_eq!(
         get(&loaded, "enabled_component_ids"),
@@ -185,7 +185,7 @@ fn legacy_midnight_becomes_dark() {
     let loaded = analyze_settings(&root.join("settings.json")).unwrap();
 
     assert_eq!(text(&loaded, "theme"), "dark");
-    assert_eq!(text(&loaded, "accent_color"), "#7380ff");
+    assert_eq!(text(&loaded, "accent_color"), "#bfc3c9");
     assert_eq!(get(&loaded, "tg_proxy_port"), &Value::from(9050));
     assert_eq!(get(&loaded, "start_in_tray"), &Value::Bool(true));
     // The first-load migration still runs: the fixture has no init flag.
@@ -241,7 +241,7 @@ fn unknown_keys_are_dropped() {
 
     assert!(loaded.values.get("unknown_root_key").is_none());
     assert!(loaded.values.get("legacy_theme").is_none());
-    assert_eq!(text(&loaded, "theme"), "oled");
+    assert_eq!(text(&loaded, "theme"), "dark");
     assert_eq!(text(&loaded, "zapret_ipset_mode"), "any");
     assert_eq!(text(&loaded, "zapret_game_filter_mode"), "tcpudp");
     // steam/twitch map to clouds/fortnite; extended catalog ids survive.

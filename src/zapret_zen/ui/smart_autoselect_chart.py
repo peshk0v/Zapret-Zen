@@ -9,7 +9,7 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from zapret_zen.ui.theme import is_light_theme
+from zapret_zen.ui.theme import DEFAULT_ACCENT, is_light_theme, resolve_theme
 
 
 class SmartAutoselectChart(QWidget):
@@ -26,7 +26,7 @@ class SmartAutoselectChart(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_theme(self, theme: str) -> None:
-        self._theme = str(theme or "light")
+        self._theme = resolve_theme(str(theme or "system"))
         self.update()
 
     def clear(self) -> None:
@@ -107,7 +107,7 @@ class SmartAutoselectChart(QWidget):
         border = QColor("#d9e3f1" if light else "#2a3342")
         text_color = QColor("#334155" if light else "#cbd5e1")
         muted = QColor("#64748b" if light else "#94a3b8")
-        accent = QColor("#7380ff")
+        accent = QColor(DEFAULT_ACCENT)
         ok_color = QColor("#36b37e" if light else "#4cc2a6")
         failed = QColor("#94a3b8" if light else "#64748b")
 

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from zapret_zen.ui.theme import DEFAULT_ACCENT, is_light_theme, resolve_theme
 from zapret_zen.ui.window_corners import linux_corner_radius
 
 
@@ -108,7 +109,6 @@ class AdvancedSettingsWindow(QDialog):
         self._resize_rect: QRect | None = None
         self._resize_handles: dict[str, _AdvancedResizeHandle] = {}
         self._theme_light = False
-        self._theme_oled = False
         self._theme_background = "#181a1d"
         self._theme_text = "#d9e0f0"
         self._theme_border = "#2e333b"
@@ -462,15 +462,14 @@ class AdvancedSettingsWindow(QDialog):
 
     def apply_appearance(self, *, theme: str, accent_color: str, stylesheet: str = "") -> None:
         """Apply the main application's theme, accent and language-neutral styling."""
-        theme_name = str(theme or "dark").lower()
-        light = theme_name in {"light", "light blue"}
-        accent = QColor(str(accent_color or "#7380ff"))
+        theme_name = resolve_theme(str(theme or "system"))
+        light = is_light_theme(theme_name)
+        accent = QColor(str(accent_color or DEFAULT_ACCENT))
         if not accent.isValid():
-            accent = QColor("#7380ff")
+            accent = QColor(DEFAULT_ACCENT)
         r, g, b = accent.red(), accent.green(), accent.blue()
         text = "#10233d" if light else "#d9e0f0"
         self._theme_light = light
-        self._theme_oled = theme_name == "oled"
         self._theme_text = text
         self._theme_accent = (r, g, b)
         self._app_stylesheet = str(stylesheet or "")
@@ -490,19 +489,9 @@ class AdvancedSettingsWindow(QDialog):
             f" background: rgba({r}, {g}, {b}, 0.28);"
             f" border: 1px solid rgba({r}, {g}, {b}, 0.72); }}"
         )
-        if theme_name == "oled":
-            background = "#000000"
-        elif light:
-            background = "#f5f8ff"
-        else:
-            background = "#181a1d"
+        background = "#f5f8ff" if light else "#181a1d"
         self._theme_background = background
-        if light:
-            self._theme_border = "#d2ddeb"
-        elif theme_name == "oled":
-            self._theme_border = "#1c1c1c"
-        else:
-            self._theme_border = "#2e333b"
+        self._theme_border = "#d2ddeb" if light else "#2e333b"
         self._update_window_icons(light)
         self._rebuild_stylesheet()
         self._fit_sidebar_width()
@@ -582,7 +571,7 @@ class AdvancedSettingsWindow(QDialog):
         self.setStyleSheet(css)
 
     def _t_save(self) -> str:
-        return "Сохранить"
+        return "Save"
 
     def _position_save_button(self) -> None:
         button = getattr(self, "save_button", None)
@@ -622,7 +611,7 @@ class AdvancedSettingsWindow(QDialog):
             self._rebuild_stylesheet()
 
     def set_save_text(self, text: str) -> None:
-        self.save_button.setText(str(text or "Сохранить"))
+        self.save_button.setText(str(text or "Save"))
         self._position_save_button()
 
     def set_save_handler(self, handler: Callable[[], bool | None] | None) -> None:

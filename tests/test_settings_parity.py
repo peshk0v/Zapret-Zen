@@ -155,7 +155,7 @@ class SettingsParityTests(unittest.TestCase):
                 FIXTURES / "legacy-midnight.json", Path(tmp)
             )
         self.assertEqual(values["theme"], "dark")
-        self.assertEqual(values["accent_color"], "#7380ff")
+        self.assertEqual(values["accent_color"], "#bfc3c9")
 
     def test_delegation_matches_the_python_loader(self) -> None:
         fixture = FIXTURES / "broken-types.json"
@@ -219,7 +219,7 @@ class SettingsParityTests(unittest.TestCase):
                     ]
                 )
             written = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(written["theme"], "oled")
+        self.assertEqual(written["theme"], "dark")
         self.assertEqual(written["routing_revision"], 4)
         self.assertEqual(written["routing_rules"][0]["id"], "explicit")
 

@@ -1,30 +1,35 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication
 
-from zapret_zen.domain.models import ThemeDefinition
+from zapret_zen.domain.models import DEFAULT_ACCENT_COLOR, ThemeDefinition
 
 
 LIGHT_THEMES = {"light", "light blue"}
 
+SYSTEM_THEME = "system"
+THEME_MODES = ("system", "light", "dark")
+LEGACY_DARK_ALIASES = {"oled", "night"}
+
+DEFAULT_ACCENT = DEFAULT_ACCENT_COLOR
+
 _THEME_REGISTRY: dict[str, ThemeDefinition] = {}
 
-BUILTIN_THEME_VERSION = 3
+BUILTIN_THEME_VERSION = 4
 
 
 def _compute_builtin_themes() -> dict[str, ThemeDefinition]:
     night_css, light_css = _build_base_css()
     dark_css = _compute_dark(night_css)
-    oled_css = _compute_oled(dark_css)
     light_blue_css = _compute_light_blue(light_css)
     return {
         "light": ThemeDefinition(id="light", name={"ru": "Светлая", "en": "Light"}, is_light=True, stylesheet=light_css),
         "light blue": ThemeDefinition(id="light blue", name={"ru": "Светло-синяя", "en": "Light Blue"}, is_light=True, stylesheet=light_blue_css),
         "night": ThemeDefinition(id="night", name={"ru": "Ночная", "en": "Night"}, is_light=False, stylesheet=night_css),
-        "dark": ThemeDefinition(id="dark", name={"ru": "Тёмно-серая", "en": "Dark Gray"}, is_light=False, stylesheet=dark_css),
-        "oled": ThemeDefinition(id="oled", name={"ru": "Тёмная", "en": "Dark"}, is_light=False, stylesheet=oled_css),
+        "dark": ThemeDefinition(id="dark", name={"ru": "Тёмная", "en": "Dark"}, is_light=False, stylesheet=dark_css),
     }
 
 
@@ -85,6 +90,57 @@ def _extract_blocks(css: str) -> dict[str, str]:
     return result
 
 
+def _qt_color_scheme() -> str | None:
+    """Preferred color scheme reported by the running Qt application."""
+    try:
+        app = QGuiApplication.instance()
+        if app is None:
+            return None
+        hints = app.styleHints()
+        if hints is None:
+            return None
+        scheme = hints.colorScheme()
+    except Exception:
+        return None
+    if scheme is None:
+        return None
+    name = str(getattr(scheme, "name", scheme)).lower()
+    if "dark" in name:
+        return "dark"
+    if "light" in name:
+        return "light"
+    return None
+
+
+def detect_system_color_scheme() -> str:
+    """Resolve the operating system color scheme for the ``system`` theme.
+
+    Qt 6.5+ exposes the platform preference through ``QStyleHints.colorScheme``.
+    When it is unavailable (offscreen tests, older Qt or a platform without a
+    preference) fall back to the GTK theme hint and finally to the dark theme,
+    which has always been the Linux default.
+    """
+    scheme = _qt_color_scheme()
+    if scheme is not None:
+        return scheme
+    gtk_theme = os.environ.get("GTK_THEME", "").lower()
+    if "dark" in gtk_theme:
+        return "dark"
+    if "light" in gtk_theme:
+        return "light"
+    return "dark"
+
+
+def resolve_theme(theme: str) -> str:
+    """Map a stored theme value (including ``system``/legacy ids) to light/dark."""
+    name = str(theme or "").strip().lower()
+    if name in {"", SYSTEM_THEME}:
+        return detect_system_color_scheme()
+    if name == "oled":
+        return "dark"
+    return name
+
+
 def load_theme_registry(themes_dir: Path | str | None) -> None:
     global _THEME_REGISTRY
     _THEME_REGISTRY.clear()
@@ -94,7 +150,7 @@ def load_theme_registry(themes_dir: Path | str | None) -> None:
             try:
                 data = json.loads(json_path.read_text(encoding="utf-8"))
                 tid = str(data.get("id", "") or "")
-                if tid:
+                if tid and tid != "oled":
                     is_light = bool(data.get("is_light", False))
                     css = str(data.get("stylesheet", "") or "")
                     _THEME_REGISTRY[tid] = ThemeDefinition(
@@ -112,7 +168,8 @@ def load_theme_registry(themes_dir: Path | str | None) -> None:
 def _get_theme(theme_id: str) -> ThemeDefinition | None:
     if not _THEME_REGISTRY:
         load_theme_registry(None)
-    return _THEME_REGISTRY.get(theme_id) or _THEME_REGISTRY.get("light")
+    key = resolve_theme(theme_id)
+    return _THEME_REGISTRY.get(key) or _THEME_REGISTRY.get("light")
 
 
 def list_available_themes(themes_dir: Path | str | None, language: str = "en") -> list[tuple[str, str]]:
@@ -437,7 +494,7 @@ def _build_base_css() -> tuple[str, str]:
     QPushButton[class="primary"] {
         background: __ACCENT__;
         border-color: __ACCENT__;
-        color: #ffffff;
+        color: __ACCENT_FG__;
         font-weight: 700;
     }
     QPushButton[class="primary"]:hover {
@@ -529,8 +586,17 @@ def _build_base_css() -> tuple[str, str]:
     }
     QPushButton[class="settingsSegment"]:checked {
         background: __ACCENT__ !important;
-        color: #ffffff;
+        color: __ACCENT_FG__ !important;
         border-color: __ACCENT__ !important;
+    }
+    QFrame[class="autostartGroup"] {
+        background: #111a2b;
+        border: 1px solid #2f4468;
+        border-radius: 12px;
+    }
+    QLabel[class="groupTitle"] {
+        font-weight: 700;
+        color: #d9e0f0;
     }
     QLineEdit, QComboBox, QSpinBox, QTextEdit, QTableWidget {
         background: #111a2b;
@@ -1081,8 +1147,17 @@ def _build_base_css() -> tuple[str, str]:
     }
     QPushButton[class="settingsSegment"]:checked {
         background: __ACCENT__ !important;
-        color: #ffffff;
+        color: __ACCENT_FG__ !important;
         border-color: __ACCENT__ !important;
+    }
+    QFrame[class="autostartGroup"] {
+        background: #f8fbff;
+        border: 1px solid #cedbea;
+        border-radius: 12px;
+    }
+    QLabel[class="groupTitle"] {
+        font-weight: 700;
+        color: #1f2a3d;
     }
     QToolButton[class="action"] {
         min-width: 26px;
@@ -1115,7 +1190,7 @@ def _build_base_css() -> tuple[str, str]:
     QPushButton[class="primary"] {
         background: __ACCENT__;
         border-color: __ACCENT__;
-        color: #ffffff;
+        color: __ACCENT_FG__;
         font-weight: 700;
     }
     QPushButton[class="primary"]:hover {
@@ -1197,7 +1272,7 @@ def _build_base_css() -> tuple[str, str]:
         padding: 4px;
         outline: none;
         selection-background-color: __ACCENT__;
-        selection-color: #ffffff;
+        selection-color: __ACCENT_FG__;
     }
     #DialogRoot QProgressBar {
         background: #eef4ff;
@@ -1446,32 +1521,6 @@ def _compute_dark(night_css: str) -> str:
     )
 
 
-def _compute_oled(dark_css: str) -> str:
-    return (
-        dark_css
-        .replace("#151618", "#0a0b0d")
-        .replace("#181a1d", "#0d0f12")
-        .replace("#15171a", "#101215")
-        .replace("#1a1c20", "#13161a")
-        .replace("#181a1e", "#121418")
-        .replace("#181b1f", "#111318")
-        .replace("#20242a", "#171a20")
-        .replace("#2e333b", "#232730")
-        .replace("#31363f", "#252a33")
-        .replace("#373d46", "#2a2f38")
-        .replace("#363c45", "#292d36")
-        .replace("#474d57", "#393e48")
-        .replace("#131518", "#0c0e11")
-        .replace("#363b45", "#272b34")
-        .replace("#2b3038", "#20242c")
-        .replace("rgba(255, 255, 255, 0.035)", "rgba(255, 255, 255, 0.025)")
-        .replace("rgba(255, 255, 255, 0.075)", "rgba(255, 255, 255, 0.055)")
-        .replace("#1f2329", "#181b20")
-        .replace("#1d2127", "#16191e")
-        .replace("#6b7280", "#646c79")
-    )
-
-
 def _compute_light_blue(light_css: str) -> str:
     return (
         light_css
@@ -1519,7 +1568,25 @@ ACCENT_PALETTE: list[str] = [
     "#eab308",  # yellow
     "#22c55e",  # green
     "#06b6d4",  # cyan
+    "#bfc3c9",  # light gray
 ]
+
+
+def accent_foreground(accent_hex: str) -> str:
+    """Readable text color on top of an accent-colored surface."""
+    color = QColor(str(accent_hex or ""))
+    if not color.isValid():
+        return "#ffffff"
+    channels = (color.redF(), color.greenF(), color.blueF())
+
+    def _linear(channel: float) -> float:
+        if channel <= 0.03928:
+            return channel / 12.92
+        return ((channel + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (_linear(value) for value in channels)
+    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    return "#142033" if luminance > 0.45 else "#ffffff"
 
 
 
@@ -1548,7 +1615,7 @@ def _to_rgba(color: QColor, alpha: int) -> str:
 
 
 def generate_palette(accent_hex: str, mode: str) -> dict[str, str]:
-    is_light = mode == "light"
+    is_light = is_light_theme(mode)
     if is_light:
         on_top = accent_hex
         on_bottom = darken(accent_hex, 0.35)
@@ -1568,16 +1635,18 @@ def generate_palette(accent_hex: str, mode: str) -> dict[str, str]:
 
 
 def is_light_theme(theme: str) -> bool:
-    if theme in ("light",):
+    resolved = resolve_theme(theme)
+    if resolved == "light":
         return True
-    if theme in ("dark", "oled"):
+    if resolved == "dark":
         return False
-    td = _get_theme(theme)
+    td = _get_theme(resolved)
     return td.is_light if td else False
 
 
 def build_stylesheet(theme: str, chevron_icon: str = "", check_icon: str = "", accent: str | None = None) -> str:
-    td = _get_theme(theme)
+    resolved = resolve_theme(theme)
+    td = _get_theme(resolved)
     css = td.stylesheet if td else ""
     if not css:
         return ""
@@ -1591,9 +1660,11 @@ def build_stylesheet(theme: str, chevron_icon: str = "", check_icon: str = "", a
         check_rule = f'image: url("{normalized_check}");'
     css = css.replace("__COMBO_ARROW__", arrow_rule)
     css = css.replace("__CHECK_ICON__", check_rule)
+    accent_fg = accent_foreground(accent) if accent else "#ffffff"
+    css = css.replace("__ACCENT_FG__", accent_fg)
     if accent:
         c = QColor(accent)
-        if is_light_theme(theme):
+        if is_light_theme(resolved):
             effective = accent
             tint = QColor(
                 int(255 * 0.92 + c.red() * 0.08),
@@ -1618,17 +1689,11 @@ def build_stylesheet(theme: str, chevron_icon: str = "", check_icon: str = "", a
         background: {tint_name};
     }}
     """
-        elif theme == "dark":
+        elif resolved == "dark":
             effective = QColor(
                 int(c.red() * 0.35),
                 int(c.green() * 0.35),
                 int(c.blue() * 0.35),
-            ).name()
-        elif theme == "oled":
-            effective = QColor(
-                int(c.red() * 0.20),
-                int(c.green() * 0.20),
-                int(c.blue() * 0.20),
             ).name()
         else:
             effective = QColor(
@@ -1637,8 +1702,8 @@ def build_stylesheet(theme: str, chevron_icon: str = "", check_icon: str = "", a
                 int(c.blue() * 0.60),
             ).name()
         css = css.replace("__ACCENT__", effective)
-    close_c = QColor(accent) if accent else QColor("#7380ff")
-    _light_close = is_light_theme(theme)
+    close_c = QColor(accent) if accent else QColor(DEFAULT_ACCENT)
+    _light_close = is_light_theme(resolved)
     css = css.replace("__CLOSE_HOVER__", _to_rgba(close_c, 55 if _light_close else 105))
     css = css.replace("__CLOSE_PRESSED__", _to_rgba(close_c, 90 if _light_close else 165))
     return css

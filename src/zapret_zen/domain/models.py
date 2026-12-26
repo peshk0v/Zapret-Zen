@@ -38,10 +38,13 @@ def _default_routing_settings() -> dict[str, Any]:
     }
 
 
+DEFAULT_ACCENT_COLOR = "#bfc3c9"
+
+
 @dataclass
 class AppSettings:
-    theme: str = "light"
-    accent_color: str = "#7380ff"
+    theme: str = "system"
+    accent_color: str = DEFAULT_ACCENT_COLOR
     language: str = "en"
     start_in_tray: bool = False
     autostart_windows: bool = False

@@ -29,7 +29,7 @@ pub const YOUTUBE_WS_MODES: [&str; 4] = ["disabled", "ws-fake", "ws-disorder", "
 pub const DEFAULT_YOUTUBE_WS_MODE: &str = "ws-disorder";
 pub const IPSET_MODES: [&str; 3] = ["loaded", "none", "any"];
 pub const GAME_FILTER_MODES: [&str; 4] = ["disabled", "tcp", "udp", "tcpudp"];
-pub const CURRENT_THEMES: [&str; 3] = ["light", "dark", "oled"];
+pub const CURRENT_THEMES: [&str; 3] = ["system", "light", "dark"];
 
 /// Service ids accepted in `selected_service_ids`
 /// (`service_catalog.SERVICE_PRESET_IDS`).
@@ -57,8 +57,7 @@ pub const SERVICE_PRESET_IDS: [&str; 21] = [
     "facetime",
 ];
 
-const DEFAULT_ACCENT: &str = "#7380ff";
-const LIGHT_BLUE_ACCENT: &str = "#3b82f6";
+const DEFAULT_ACCENT: &str = "#bfc3c9";
 const DEFAULT_DC_IP: &str = "2:149.154.167.220\n4:149.154.167.220";
 const LEGACY_DC_IP: &str = "2:149.154.167.51\n4:149.154.167.91";
 
@@ -139,7 +138,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            theme: "light".into(),
+            theme: "system".into(),
             accent_color: DEFAULT_ACCENT.into(),
             language: "en".into(),
             start_in_tray: false,
@@ -433,9 +432,8 @@ fn migrate_legacy_theme(old_theme: &str) -> Option<(&'static str, &'static str)>
     let lower = old_theme.to_lowercase().replace(' ', "_");
     Some(match old_theme {
         "midnight" => ("dark", DEFAULT_ACCENT),
-        _ if lower == "light_blue" => ("light", LIGHT_BLUE_ACCENT),
-        _ if lower == "night" || lower == "dark" => ("dark", DEFAULT_ACCENT),
-        _ if lower == "oled" => ("oled", DEFAULT_ACCENT),
+        _ if lower == "light_blue" => ("light", DEFAULT_ACCENT),
+        _ if lower == "night" || lower == "dark" || lower == "oled" => ("dark", DEFAULT_ACCENT),
         _ => ("light", DEFAULT_ACCENT),
     })
 }
@@ -773,10 +771,9 @@ fn apply_migrations(
             }
         }
     } else {
-        // Python detects the Windows app theme; the core keeps the default.
-        warnings.push(
-            "theme is unset; the UI keeps the default until Python detects the system theme".into(),
-        );
+        values.insert("theme".into(), Value::String("system".into()));
+        changed = true;
+        warnings.push("theme is unset; using \"system\"".into());
     }
     if let Value::String(accent) = &old_accent {
         if accent.chars().count() == 7 && accent.starts_with('#') {
@@ -1231,20 +1228,21 @@ mod tests {
         );
         assert_eq!(
             migrate_legacy_theme("Light Blue"),
-            Some(("light", LIGHT_BLUE_ACCENT))
+            Some(("light", DEFAULT_ACCENT))
         );
         assert_eq!(
             migrate_legacy_theme("night"),
             Some(("dark", DEFAULT_ACCENT))
         );
-        assert_eq!(migrate_legacy_theme("OLED"), Some(("oled", DEFAULT_ACCENT)));
+        assert_eq!(migrate_legacy_theme("OLED"), Some(("dark", DEFAULT_ACCENT)));
         assert_eq!(
             migrate_legacy_theme("solarized"),
             Some(("light", DEFAULT_ACCENT))
         );
         assert_eq!(migrate_legacy_theme("dark"), None);
         assert_eq!(migrate_legacy_theme("light"), None);
-        assert_eq!(migrate_legacy_theme("oled"), None);
+        assert_eq!(migrate_legacy_theme("system"), None);
+        assert_eq!(migrate_legacy_theme("oled"), Some(("dark", DEFAULT_ACCENT)));
     }
 
     #[test]

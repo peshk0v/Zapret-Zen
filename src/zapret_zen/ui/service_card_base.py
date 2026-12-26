@@ -20,7 +20,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QFrame
 
-from zapret_zen.ui.theme import is_light_theme
+from zapret_zen.ui.theme import is_light_theme, resolve_theme
 
 
 class BaseServiceCard(QFrame):
@@ -88,10 +88,9 @@ class BaseServiceCard(QFrame):
         rect = QRectF(self.rect()).adjusted(0.5 + glow_pad + shrink, 0.5 + glow_pad + shrink, -0.5 - glow_pad - shrink, -0.5 - glow_pad - shrink)
         card_radius = 12.0
         accent = self._card_accent()
-        light = is_light_theme(self._theme)
-        base_fill = QColor("#ffffff") if light else QColor("#141922" if self._theme == "night" else "#171b20")
-        if self._theme == "oled" and not self._visual_scope == "onboarding":
-            base_fill = QColor("#111418")
+        theme = resolve_theme(self._theme)
+        light = is_light_theme(theme)
+        base_fill = QColor("#ffffff") if light else QColor("#141922" if theme == "night" else "#171b20")
         fill = QColor(base_fill)
         border = QColor("#d9e3f1" if light else "#252d38")
         if self._selected and self._visual_scope == "onboarding":
