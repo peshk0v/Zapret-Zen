@@ -112,7 +112,7 @@ class LinuxAutostartTests(unittest.TestCase):
         self.entry.write_text(
             "[Desktop Entry]\n"
             "Type=Application\n"
-            "Exec=zapret-zen --autostart-launch\n"
+            "Exec=/nonexistent/zapret-zen --autostart-launch\n"
             "X-GNOME-Autostart-enabled=true\n",
             encoding="utf-8",
         )
