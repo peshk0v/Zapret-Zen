@@ -395,6 +395,180 @@
     }
   }
 
+  var COMMANDS = {
+    one: {
+      title: 'Одна команда',
+      description: 'Устанавливает Zapret Zen в Linux одной командой: скрипт определит дистрибутив и поставит подходящий пакет, helper и polkit-политику.',
+      command: 'curl -fsSL https://github.com/peshk0v/Zapret-Zen/releases/latest/download/install.sh | bash',
+      alt: 'Удаление: та же команда с <code>bash -s -- --uninstall</code>.',
+      aurUrl: ''
+    },
+    aur: {
+      title: 'Arch Linux · AUR',
+      description: 'Установка пакета zapret-zen-bin из AUR через yay. Для paru используйте команду ниже.',
+      command: 'yay -S zapret-zen-bin',
+      alt: 'Для paru: <code>paru -S zapret-zen-bin</code>',
+      aurUrl: 'https://aur.archlinux.org/packages/zapret-zen-bin'
+    }
+  };
+
+  var commandModal = null;
+  var commandState = { open: false, lastFocus: null, kind: '' };
+
+  function createCommandModal() {
+    if (commandModal) return commandModal;
+
+    var wrapper = document.createElement('div');
+    wrapper.className = 'modal command-modal';
+    wrapper.setAttribute('data-command-modal', '');
+    wrapper.setAttribute('aria-hidden', 'true');
+    wrapper.innerHTML =
+      '<div class="modal__backdrop" data-command-close></div>' +
+      '<div class="modal__panel command-modal__panel" role="dialog" aria-modal="true" aria-labelledby="command-title" aria-describedby="command-desc" tabindex="-1">' +
+      '<header class="modal__head">' +
+      '<div>' +
+      '<p class="modal__kicker">Установка Linux · Zapret Zen</p>' +
+      '<h2 id="command-title" data-command-title></h2>' +
+      '<p id="command-desc" data-command-desc></p>' +
+      '</div>' +
+      '<button class="icon-btn modal__close" type="button" data-command-close aria-label="Закрыть окно">' + icons.close + '</button>' +
+      '</header>' +
+      '<div class="command-popup">' +
+      '<div class="command-popup__row">' +
+      '<code data-command-text></code>' +
+      '<button class="copy-btn" type="button" data-command-copy aria-label="Скопировать команду"><span data-command-copy-label>Скопировать</span></button>' +
+      '</div>' +
+      '<p class="command-popup__alt" data-command-alt hidden></p>' +
+      '</div>' +
+      '<div class="command-popup__actions" data-command-actions hidden>' +
+      '<a class="btn btn--secondary btn--sm" data-command-aur-link href="https://aur.archlinux.org/packages/zapret-zen-bin" target="_blank" rel="noopener noreferrer">Страница AUR' + icons.arrow + '</a>' +
+      '</div>' +
+      '<footer class="modal__foot"><span>Команда выполняется в терминале</span><span>Esc — закрыть</span></footer>' +
+      '</div>';
+
+    document.body.appendChild(wrapper);
+    commandModal = wrapper;
+    wrapper.inert = true;
+
+    wrapper.addEventListener('click', function (event) {
+      if (event.target.closest('[data-command-close]')) {
+        closeCommandModal();
+        return;
+      }
+      var copyButton = event.target.closest('[data-command-copy]');
+      if (!copyButton) return;
+      var code = $('[data-command-text]', commandModal);
+      if (!code) return;
+      var label = $('[data-command-copy-label]', copyButton) || copyButton;
+      copyText(code.textContent.trim())
+        .then(function () {
+          copyButton.classList.add('is-copied');
+          label.textContent = 'Скопировано';
+          window.setTimeout(function () {
+            copyButton.classList.remove('is-copied');
+            label.textContent = 'Скопировать';
+          }, 1800);
+        })
+        .catch(function () {
+          label.textContent = 'Не удалось скопировать';
+          window.setTimeout(function () {
+            label.textContent = 'Скопировать';
+          }, 1800);
+        });
+    });
+
+    document.addEventListener('keydown', function (event) {
+      if (!commandState.open) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeCommandModal();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      var panel = $('.modal__panel', commandModal);
+      var focusable = $$('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])', panel).filter(function (element) {
+        return element.getClientRects().length > 0 && !element.hidden && !element.closest('[hidden]');
+      });
+      if (!focusable.length) return;
+      var first = focusable[0];
+      var last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+
+    return wrapper;
+  }
+
+  function openCommandModal(kind, source) {
+    var data = COMMANDS[kind];
+    if (!data) return;
+    createCommandModal();
+    commandState.open = true;
+    commandState.kind = kind;
+    commandState.lastFocus = source || document.activeElement;
+
+    $('[data-command-title]', commandModal).textContent = data.title;
+    $('[data-command-desc]', commandModal).textContent = data.description;
+    $('[data-command-text]', commandModal).textContent = data.command;
+
+    var alt = $('[data-command-alt]', commandModal);
+    alt.hidden = !data.alt;
+    alt.innerHTML = data.alt || '';
+
+    var actions = $('[data-command-actions]', commandModal);
+    actions.hidden = !data.aurUrl;
+    var aurLink = $('[data-command-aur-link]', commandModal);
+    if (aurLink) aurLink.setAttribute('href', data.aurUrl || 'https://aur.archlinux.org/packages/zapret-zen-bin');
+
+    var copyButton = $('[data-command-copy]', commandModal);
+    var copyLabel = $('[data-command-copy-label]', commandModal);
+    if (copyButton && copyLabel) {
+      copyButton.classList.remove('is-copied');
+      copyLabel.textContent = 'Скопировать';
+    }
+
+    commandModal.setAttribute('aria-hidden', 'false');
+    commandModal.inert = false;
+    document.body.classList.add('has-modal');
+    setBackgroundInert(true);
+    window.requestAnimationFrame(function () {
+      commandModal.classList.add('is-open');
+      var panel = $('.modal__panel', commandModal);
+      if (panel) panel.focus({ preventScroll: true });
+    });
+  }
+
+  function closeCommandModal() {
+    if (!commandState.open || !commandModal) return;
+    commandState.open = false;
+    commandModal.classList.remove('is-open');
+    commandModal.setAttribute('aria-hidden', 'true');
+    commandModal.inert = true;
+    document.body.classList.remove('has-modal');
+    setBackgroundInert(false);
+    if (commandState.lastFocus && typeof commandState.lastFocus.focus === 'function') {
+      commandState.lastFocus.focus({ preventScroll: true });
+    }
+  }
+
+  function wireCommandPopups() {
+    $$('[data-command-popup]').forEach(function (item) {
+      item.addEventListener('click', function (event) {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        if (typeof event.button === 'number' && event.button !== 0) return;
+        event.preventDefault();
+        var wrap = item.closest('.download-menu-wrap');
+        var toggle = wrap ? $('[data-download-menu-toggle]', wrap) : null;
+        openCommandModal(item.getAttribute('data-command-popup'), toggle || document.activeElement);
+      });
+    });
+  }
+
   function setMirrorState(row, text, mode, latency) {
     var stateText = $('[data-state-text]', row);
     if (stateText) stateText.textContent = text;
@@ -777,6 +951,7 @@
 
   wireCopyButtons();
   wireDownloadMenus();
+  wireCommandPopups();
 
   if (window.ZapretZenRelease) {
     applyReleaseInfo(window.ZapretZenRelease.get());
