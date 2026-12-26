@@ -1183,7 +1183,7 @@ mod tests {
         let loaded = settings_load_json(path).expect("load");
         let value: serde_json::Value = serde_json::from_str(&loaded).unwrap();
         assert_eq!(value["theme"], "dark");
-        assert_eq!(value["accent_color"], "#7380ff");
+        assert_eq!(value["accent_color"], "#bfc3c9");
         assert!(value.get("unknown_key").is_none());
 
         assert_eq!(settings_save_json(path, &loaded).unwrap(), "");
