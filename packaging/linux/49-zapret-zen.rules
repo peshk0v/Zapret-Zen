@@ -17,7 +17,7 @@ polkit.addRule(function (action, subject) {
     if (action.lookup("program") !== "/usr/libexec/zapret-zen/zapret-zen-privileged") {
         return null;
     }
-    if (!subject.local || !subject.active) {
+    if (!subject.local) {
         return null;
     }
     if (subject.isInGroup("wheel") || subject.isInGroup("sudo")) {

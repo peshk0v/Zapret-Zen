@@ -725,6 +725,11 @@ def _run_inner(argv: list[str] | None = None) -> int:
             if context is None:
                 raise RuntimeError("Application context is missing")
             settings = context.settings.get()
+            if not sys.platform.startswith("win"):
+                try:
+                    context.autostart.repair_linux_entry()
+                except Exception:
+                    pass
             actual_autostart = bool(context.autostart.is_enabled())
             if actual_autostart:
                 try:

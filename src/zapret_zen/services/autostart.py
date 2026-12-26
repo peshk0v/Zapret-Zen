@@ -71,11 +71,19 @@ class AutostartManager:
 
     def _linux_command(self) -> str:
         if platform.IS_LINUX and is_appimage():
-            appimage = os.environ.get("APPIMAGE", "").strip()
-            if appimage:
-                # An AppImage is a single file: autostart must launch the same
-                # image, not a "zapret-zen" command that is not on PATH.
-                return platform.desktop_exec_quote(appimage)
+            # An AppImage is a single file: autostart must launch the same
+            # image, not a "zapret-zen" command that is not on PATH. APPIMAGE
+            # is normally set by the AppImage runtime; ARGV0 is a fallback for
+            # launchers that invoke AppRun slightly differently.
+            for env_name in ("APPIMAGE", "ARGV0"):
+                appimage = os.environ.get(env_name, "").strip()
+                if appimage and Path(appimage).is_file():
+                    return platform.desktop_exec_quote(appimage)
+            self.logging.log(
+                "warning",
+                "Cannot resolve the AppImage path for autostart",
+            )
+            return ""
         if self._linux_is_installed():
             # Always go through /usr/bin/zapret-zen: the wrapper exports the
             # install marker that the updater and autostart rely on.
@@ -87,6 +95,44 @@ class AutostartManager:
         python = platform.desktop_exec_quote(str(executable))
         module = platform.desktop_exec_quote(str(main_module))
         return f"{python} {module}"
+
+    def repair_linux_entry(self) -> bool:
+        """Rewrite an existing AppImage autostart entry whose target is stale.
+
+        Older entries could point at ``zapret-zen`` (not on PATH for an
+        AppImage) or at a previous AppImage path. Preserve the user's enabled
+        state by repairing the file in place instead of silently disabling it.
+        """
+        if not platform.IS_LINUX:
+            return False
+        target = platform.autostart_desktop_path()
+        if not target.is_file():
+            return False
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        if "--autostart-launch" not in text:
+            return False
+        if "X-GNOME-Autostart-enabled=false" in text:
+            return False
+        if self._linux_entry_is_valid():
+            return False
+        command = self._linux_command()
+        if not command:
+            return False
+        try:
+            target.write_text(self._render_desktop_entry(), encoding="utf-8")
+            target.chmod(0o644)
+        except OSError:
+            return False
+        self.logging.log(
+            "info",
+            "Linux autostart entry repaired",
+            path=str(target),
+            command=command,
+        )
+        return True
 
     @staticmethod
     def _linux_is_installed() -> bool:
@@ -132,6 +178,13 @@ class AutostartManager:
                 return False
             self.logging.log("info", "Linux autostart disabled", path=str(target))
             return True
+        command = self._linux_command()
+        if not command:
+            self.logging.log(
+                "warning",
+                "Failed to enable autostart: launch command is unavailable",
+            )
+            return False
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(self._render_desktop_entry(), encoding="utf-8")
