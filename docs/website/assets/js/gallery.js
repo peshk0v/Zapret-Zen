@@ -40,8 +40,8 @@
     },
     {
       id: 'routing',
-      title: 'Маршрутизация',
-      description: 'Домены по стратегиям, периодические проверки и откат к стабильной конфигурации.',
+      title: 'Умная маршрутизация',
+      description: 'Правила для доменов, сервисов и IP-адресов: приоритеты, история изменений и автоподбор с предпросмотром.',
       meta: 'routing',
       light: 'assets/screenshots/routing-light.png',
       dark: 'assets/screenshots/routing-dark.png'
