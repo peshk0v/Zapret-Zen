@@ -61,10 +61,10 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --new ^
 
 --name="Domain TLS" ^
---filter-tcp=80,443 ^
+--filter-tcp=443 ^
 --hostlist="%LISTS%list-general.txt"         --hostlist="%LISTS%list-general-user.txt" ^
 --import=h ^
---payload=tls_client_hello,http_req ^
+--payload=tls_client_hello ^
 --lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda ^
 --new ^
 
@@ -77,10 +77,10 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --new ^
 
 --name="IP TLS" ^
---filter-tcp=80,443,8443 ^
+--filter-tcp=443,8443 ^
 --ipset="%LISTS%ipset-all.txt" ^
 --import=h ^
---payload=tls_client_hello,http_req ^
+--payload=tls_client_hello ^
 --lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda ^
 --new ^
 
