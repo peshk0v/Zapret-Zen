@@ -472,8 +472,8 @@ a {
 .brand__mark {
   width: 30px;
   height: 30px;
-  border-radius: 50%;
   flex: 0 0 auto;
+  display: block;
 }
 
 .brand__text {
@@ -684,7 +684,7 @@ a {
 .hero__logo {
   width: 40px;
   height: 40px;
-  border-radius: 50%;
+  display: block;
 }
 
 .hero__name {
@@ -715,45 +715,6 @@ a {
   display: inline-block;
   color: var(--accent-text);
   white-space: nowrap;
-}
-
-.hero__underline {
-  position: absolute;
-  left: -.03em;
-  bottom: -.22em;
-  width: calc(100% + .06em);
-  height: .13em;
-  overflow: visible;
-  color: var(--accent);
-  pointer-events: none;
-}
-
-.hero__underline path {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 3;
-  stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .hero__underline path {
-    animation: underline-draw .85s var(--ease) .4s forwards;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .hero__underline path {
-    stroke-dashoffset: 0;
-  }
-}
-
-@keyframes underline-draw {
-  to {
-    stroke-dashoffset: 0;
-  }
 }
 
 .hero__lead {
@@ -1413,7 +1374,7 @@ a.release-panel__value:hover {
 
 .portable-block__head {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 24px;
   padding: 20px 24px;
@@ -1426,7 +1387,7 @@ a.release-panel__value:hover {
 }
 
 .portable-block__head p {
-  max-width: 330px;
+  max-width: 360px;
   color: var(--muted);
   font-size: 11.5px;
   line-height: 1.6;
@@ -1434,14 +1395,15 @@ a.release-panel__value:hover {
 }
 
 .portable-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 14px;
   padding: 18px 24px;
   border-top: 1px solid var(--line);
 }
 
-.portable-item:first-child {
+.portable-block__head + .portable-item {
   border-top: 0;
 }
 
@@ -1462,7 +1424,6 @@ a.release-panel__value:hover {
 }
 
 .portable-item__info {
-  flex: 1;
   min-width: 0;
 }
 
@@ -1474,9 +1435,10 @@ a.release-panel__value:hover {
 
 .portable-item__info span {
   display: block;
-  margin-top: 1px;
+  margin-top: 2px;
   color: var(--muted);
   font-size: 11px;
+  line-height: 1.55;
 }
 
 .portable-item__size {
@@ -1484,6 +1446,153 @@ a.release-panel__value:hover {
   font-family: var(--font-mono);
   font-size: 10.5px;
   white-space: nowrap;
+  justify-self: end;
+}
+
+.portable-item > .btn {
+  justify-self: end;
+  white-space: nowrap;
+}
+
+/* Linux quick install commands */
+
+.quick-install {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.quick-install__head {
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.quick-install__head h2 {
+  font-size: 16.5px;
+  letter-spacing: -.03em;
+}
+
+.quick-install__head p {
+  max-width: 560px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.command-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.command-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 20px 24px;
+}
+
+.command-card + .command-card {
+  border-left: 1px solid var(--line);
+}
+
+.command-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.command-card__head strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.command-card__tag {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.command-card > p {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.command-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.command-row code {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.copy-btn {
+  flex: 0 0 auto;
+  min-width: 108px;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color .16s var(--ease), color .16s var(--ease), background-color .16s var(--ease);
+}
+
+.copy-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.copy-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.copy-btn.is-copied {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.command-card__alt {
+  margin-top: auto;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.steps code,
+.aside-note code,
+.command-card__alt code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: .92em;
+  overflow-wrap: anywhere;
 }
 
 .aside-block {
@@ -2928,21 +3037,42 @@ a.release-panel__value:hover {
   }
 
   .portable-item {
-    flex-wrap: wrap;
+    grid-template-columns: 34px minmax(0, 1fr);
+    gap: 10px 12px;
     padding: 16px 20px;
   }
 
   .portable-item__info {
-    flex-basis: calc(100% - 48px);
+    grid-column: 2;
   }
 
   .portable-item__size {
-    margin-left: 48px;
+    grid-column: 2;
+    justify-self: start;
+    margin-left: 0;
   }
 
-  .portable-item .btn {
+  .portable-item > .btn {
+    grid-column: 1 / -1;
     width: 100%;
     margin-top: 4px;
+  }
+
+  .quick-install__head {
+    padding: 18px 20px;
+  }
+
+  .command-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .command-card {
+    padding: 16px 20px;
+  }
+
+  .command-card + .command-card {
+    border-top: 1px solid var(--line);
+    border-left: 0;
   }
 
   .download-side {
@@ -3088,6 +3218,14 @@ a.release-panel__value:hover {
 @media (max-width: 600px) {
   .header-actions .header-cta {
     display: none;
+  }
+
+  .command-row {
+    flex-direction: column;
+  }
+
+  .copy-btn {
+    width: 100%;
   }
 
   .hero {

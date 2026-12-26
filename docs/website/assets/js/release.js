@@ -23,29 +23,53 @@
   ];
 
   var FALLBACK = {
-    version: '2.9',
-    tag: '2.9',
-    date: '24 октября 2026',
-    publishedAt: '2026-10-24T00:07:10Z',
-    url: 'https://github.com/peshk0v/Zapret-Zen/releases/tag/2.9',
+    version: '3.1',
+    tag: '3.1',
+    date: '24 декабря 2026',
+    publishedAt: '2026-12-24T18:45:41Z',
+    url: 'https://github.com/peshk0v/Zapret-Zen/releases/tag/3.1',
     builds: {
+      appimage: {
+        file: 'Zapret-Zen-x86_64.AppImage',
+        bytes: 75405816,
+        size: '75,4 МБ',
+        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/Zapret-Zen-x86_64.AppImage'
+      },
       installer: {
-        file: 'install_zapretzen_2.9_universal.exe',
-        bytes: 64510974,
-        size: '64,5 МБ',
-        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/2.9/install_zapretzen_2.9_universal.exe'
+        file: 'install_zapretzen_3.1_universal.exe',
+        bytes: 56893079,
+        size: '56,9 МБ',
+        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/install_zapretzen_3.1_universal.exe'
       },
       x64: {
-        file: 'zapret_zen_2.9_portable_win_x64.zip',
-        bytes: 48078545,
-        size: '48,1 МБ',
-        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/2.9/zapret_zen_2.9_portable_win_x64.zip'
+        file: 'zapret_zen_3.1_portable_win_x64.zip',
+        bytes: 45150112,
+        size: '45,2 МБ',
+        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret_zen_3.1_portable_win_x64.zip'
       },
       arm64: {
-        file: 'zapret_zen_2.9_portable_win_arm64.zip',
-        bytes: 43572112,
-        size: '43,6 МБ',
-        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/2.9/zapret_zen_2.9_portable_win_arm64.zip'
+        file: 'zapret_zen_3.1_portable_win_arm64.zip',
+        bytes: 39187699,
+        size: '39,2 МБ',
+        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret_zen_3.1_portable_win_arm64.zip'
+      },
+      deb: {
+        file: 'zapret-zen-v3.1-linux-x86_64.deb',
+        bytes: 47849418,
+        size: '47,8 МБ',
+        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.deb'
+      },
+      rpm: {
+        file: 'zapret-zen-v3.1-linux-x86_64.rpm',
+        bytes: 64960095,
+        size: '65,0 МБ',
+        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.rpm'
+      },
+      tar: {
+        file: 'zapret-zen-v3.1-linux-x86_64.tar.gz',
+        bytes: 64824351,
+        size: '64,8 МБ',
+        url: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.tar.gz'
       }
     }
   };
@@ -82,9 +106,13 @@
   }
 
   function classifyAsset(name) {
+    if (/^Zapret-Zen-.+\.AppImage$/i.test(name)) return 'appimage';
     if (/^install_zapretzen_.+_universal\.exe$/i.test(name)) return 'installer';
     if (/^zapret_zen_.+_portable_win_x64\.zip$/i.test(name)) return 'x64';
     if (/^zapret_zen_.+_portable_win_arm64\.zip$/i.test(name)) return 'arm64';
+    if (/^zapret-zen-v.+linux-x86_64\.deb$/i.test(name)) return 'deb';
+    if (/^zapret-zen-v.+linux-x86_64\.rpm$/i.test(name)) return 'rpm';
+    if (/^zapret-zen-v.+linux-x86_64\.tar\.gz$/i.test(name)) return 'tar';
     return '';
   }
 
@@ -105,7 +133,18 @@
     });
 
     var version = String(data.tag_name || data.name || '').trim().replace(/^v/i, '');
-    if (!version || !builds.installer || !builds.x64 || !builds.arm64) return null;
+    if (
+      !version ||
+      !builds.appimage ||
+      !builds.installer ||
+      !builds.x64 ||
+      !builds.arm64 ||
+      !builds.deb ||
+      !builds.rpm ||
+      !builds.tar
+    ) {
+      return null;
+    }
 
     return {
       version: version,

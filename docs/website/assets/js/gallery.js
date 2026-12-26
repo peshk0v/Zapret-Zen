@@ -61,14 +61,6 @@
       meta: 'diagnostics',
       light: 'assets/screenshots/diagnostics-light.png',
       dark: 'assets/screenshots/diagnostics-dark.png'
-    },
-    {
-      id: 'mods',
-      title: 'Модификации',
-      description: 'Установка, обновление и отключение пользовательских модификаций.',
-      meta: 'mods',
-      light: 'assets/screenshots/mods-light.png',
-      dark: 'assets/screenshots/mods-dark.png'
     }
   ];
 

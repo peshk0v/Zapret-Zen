@@ -3,28 +3,56 @@
   'use strict';
 
   var RELEASE = {
-    version: '2.9',
+    version: '3.1',
     builds: {
+      appimage: {
+        file: 'Zapret-Zen-x86_64.AppImage',
+        label: 'Linux · AppImage x86_64',
+        size: '75,4 МБ',
+        arch: 'x86_64',
+        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/Zapret-Zen-x86_64.AppImage'
+      },
       installer: {
-        file: 'install_zapretzen_2.9_universal.exe',
-        label: 'Универсальный установщик',
-        size: '64,5 МБ',
+        file: 'install_zapretzen_3.1_universal.exe',
+        label: 'Windows · универсальный установщик',
+        size: '56,9 МБ',
         arch: 'x64 и ARM64',
-        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/2.9/install_zapretzen_2.9_universal.exe'
+        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/install_zapretzen_3.1_universal.exe'
       },
       x64: {
-        file: 'zapret_zen_2.9_portable_win_x64.zip',
+        file: 'zapret_zen_3.1_portable_win_x64.zip',
         label: 'Portable · Windows x64',
-        size: '48,1 МБ',
+        size: '45,2 МБ',
         arch: 'x64',
-        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/2.9/zapret_zen_2.9_portable_win_x64.zip'
+        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret_zen_3.1_portable_win_x64.zip'
       },
       arm64: {
-        file: 'zapret_zen_2.9_portable_win_arm64.zip',
+        file: 'zapret_zen_3.1_portable_win_arm64.zip',
         label: 'Portable · Windows ARM64',
-        size: '43,6 МБ',
+        size: '39,2 МБ',
         arch: 'ARM64',
-        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/2.9/zapret_zen_2.9_portable_win_arm64.zip'
+        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret_zen_3.1_portable_win_arm64.zip'
+      },
+      deb: {
+        file: 'zapret-zen-v3.1-linux-x86_64.deb',
+        label: 'Linux · .deb (Debian / Ubuntu)',
+        size: '47,8 МБ',
+        arch: 'x86_64',
+        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.deb'
+      },
+      rpm: {
+        file: 'zapret-zen-v3.1-linux-x86_64.rpm',
+        label: 'Linux · .rpm (Fedora / RHEL)',
+        size: '65,0 МБ',
+        arch: 'x86_64',
+        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.rpm'
+      },
+      tar: {
+        file: 'zapret-zen-v3.1-linux-x86_64.tar.gz',
+        label: 'Linux · portable tar.gz',
+        size: '64,8 МБ',
+        arch: 'x86_64',
+        githubUrl: 'https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.tar.gz'
       }
     }
   };
@@ -98,7 +126,7 @@
   var state = {
     open: false,
     token: 0,
-    build: 'installer',
+    build: 'appimage',
     best: null,
     checking: false,
     downloaded: false,
@@ -108,7 +136,7 @@
   };
 
   function getBuild(key) {
-    return RELEASE.builds[key] || RELEASE.builds.installer;
+    return RELEASE.builds[key] || RELEASE.builds.appimage || RELEASE.builds.installer;
   }
 
   function getUrl(key, build) {
@@ -595,6 +623,58 @@
     }
   }
 
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      var copied = false;
+      try {
+        copied = document.execCommand('copy');
+      } catch (error) {
+        copied = false;
+      }
+      area.remove();
+      if (copied) resolve();
+      else reject(new Error('Clipboard copy failed'));
+    });
+  }
+
+  function wireCopyButtons() {
+    $$('[data-copy-command]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var selector = button.getAttribute('data-copy-target');
+        var target = selector ? document.querySelector(selector) : null;
+        if (!target) return;
+        var label = $('[data-copy-label]', button) || button;
+        var original = label.textContent;
+
+        copyText(target.textContent.trim())
+          .then(function () {
+            button.classList.add('is-copied');
+            label.textContent = 'Скопировано';
+            window.setTimeout(function () {
+              button.classList.remove('is-copied');
+              label.textContent = original;
+            }, 1800);
+          })
+          .catch(function () {
+            label.textContent = 'Не удалось скопировать';
+            window.setTimeout(function () {
+              label.textContent = original;
+            }, 1800);
+          });
+      });
+    });
+  }
+
   triggers.forEach(function (trigger) {
     trigger.addEventListener('click', function (event) {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -603,6 +683,8 @@
       openModal(trigger.getAttribute('data-download-build'));
     });
   });
+
+  wireCopyButtons();
 
   if (window.ZapretZenRelease) {
     applyReleaseInfo(window.ZapretZenRelease.get());
