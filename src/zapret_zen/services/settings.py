@@ -9,6 +9,7 @@ from dataclasses import asdict
 from typing import Any
 
 from zapret_zen.domain import AppSettings
+from zapret_zen.domain.models import DEFAULT_ACCENT_COLOR
 from zapret_zen.services import core_bridge
 from zapret_zen.services.service_catalog import SERVICE_PRESET_IDS
 from zapret_zen.services.storage import StorageManager
@@ -115,7 +116,7 @@ class SettingsManager:
             settings.language = self._detect_system_language()
             changed = True
         if not raw.get("theme"):
-            settings.theme = self._detect_system_theme()
+            settings.theme = "system"
             changed = True
         if changed:
             self._write_settings(settings)
@@ -174,37 +175,26 @@ class SettingsManager:
 
         old_theme = raw.get("theme", "")
         old_accent = raw.get("accent_color", "")
-        if old_theme and old_theme not in {"light", "dark", "oled"}:
-            # Migration from old theme system to new mode + accent
-            old_theme_lower = old_theme.lower().replace(" ", "_")
-            if old_theme == "midnight":
-                settings.theme = "dark"
-                if not old_accent:
-                    settings.accent_color = "#7380ff"
-                changed = True
-            elif old_theme_lower in ("light_blue", "light blue"):
-                settings.theme = "light"
-                if not old_accent:
-                    settings.accent_color = "#3b82f6"
-                changed = True
-            elif old_theme_lower in ("night", "dark"):
-                settings.theme = "dark"
-                if not old_accent:
-                    settings.accent_color = "#7380ff"
-                changed = True
-            elif old_theme_lower == "oled":
-                settings.theme = "oled"
-                if not old_accent:
-                    settings.accent_color = "#7380ff"
-                changed = True
+        current_themes = {"system", "light", "dark"}
+        if old_theme and isinstance(old_theme, str) and old_theme in current_themes:
+            pass
+        elif old_theme:
+            # Migration from the old theme system (including the removed OLED
+            # theme) to one of the selectable modes.
+            if isinstance(old_theme, str):
+                old_theme_lower = old_theme.lower().replace(" ", "_")
+                if old_theme == "midnight" or old_theme_lower in ("night", "dark", "oled"):
+                    settings.theme = "dark"
+                else:
+                    # "light blue" and unknown external themes -> light
+                    settings.theme = "light"
             else:
-                # Other external themes -> light with default accent
                 settings.theme = "light"
-                if not old_accent:
-                    settings.accent_color = "#7380ff"
-                changed = True
-        elif not old_theme:
-            settings.theme = self._detect_system_theme()
+            if not old_accent:
+                settings.accent_color = DEFAULT_ACCENT_COLOR
+            changed = True
+        else:
+            settings.theme = "system"
             changed = True
         if old_accent and len(old_accent) == 7 and old_accent[0] == "#":
             settings.accent_color = old_accent

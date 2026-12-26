@@ -91,7 +91,17 @@ from PySide6.QtWidgets import (
 from zapret_zen.bootstrap import ApplicationContext
 from zapret_zen.services import core_bridge, platform_compat
 from zapret_zen.services.routing_api import ApiError, RoutingApiClient
-from zapret_zen.ui.theme import ACCENT_PALETTE, build_stylesheet, generate_palette, is_light_theme, load_theme_registry
+from zapret_zen.ui.theme import (
+    ACCENT_PALETTE,
+    DEFAULT_ACCENT,
+    THEME_MODES,
+    accent_foreground,
+    build_stylesheet,
+    generate_palette,
+    is_light_theme,
+    load_theme_registry,
+    resolve_theme,
+)
 from zapret_zen.ui.window_corners import linux_corner_radius, linux_outer_shadow_margin
 from zapret_zen.ui.service_card_base import BaseServiceCard
 from zapret_zen.ui.pages import ComponentsPage, LogsPage
@@ -285,7 +295,7 @@ class SidebarPanel(QFrame):
         self._highlight_fill = QColor(69, 81, 109, 72)
         self._highlight_border = QColor("#4f73b3")
         self._highlight_animation: QPropertyAnimation | None = None
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor(DEFAULT_ACCENT)
 
     def set_accent_color(self, color: QColor) -> None:
         self._accent_color = QColor(color)
@@ -303,6 +313,7 @@ class SidebarPanel(QFrame):
         self.update()
 
     def set_theme(self, theme: str) -> None:
+        theme = resolve_theme(theme)
         self._theme_name = theme
         light = is_light_theme(theme)
         if light:
@@ -368,12 +379,13 @@ class AnimatedNavButton(QToolButton):
         self._icon_scale = 1.0
         self._light_theme = False
         self._theme_name = "night"
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor(DEFAULT_ACCENT)
         self._anims: list[QPropertyAnimation] = []
         self._tilt_x = 0.0
         self._tilt_y = 0.0
 
     def set_nav_theme(self, theme: str) -> None:
+        theme = resolve_theme(theme)
         self._theme_name = theme
         self._light_theme = is_light_theme(theme)
         self.update()
@@ -544,14 +556,14 @@ class GitHubSidebarButton(QToolButton):
         super().__init__(parent)
         self._hover_progress = 0.0
         self._theme_name = "dark"
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor(DEFAULT_ACCENT)
         self._hover_anim: QPropertyAnimation | None = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
 
     def set_button_theme(self, theme: str) -> None:
-        self._theme_name = theme
+        self._theme_name = resolve_theme(theme)
         self.update()
 
     def set_accent_color(self, color: QColor | str) -> None:
@@ -642,7 +654,7 @@ class SpinnerBadge(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._angle = 0.0
-        self._color = QColor("#7380ff")
+        self._color = QColor(DEFAULT_ACCENT)
         self._light = None
         self._timer = QTimer(self)
         self._timer.setInterval(30)
@@ -653,7 +665,7 @@ class SpinnerBadge(QWidget):
         try:
             self._color = QColor(color)
         except Exception:
-            self._color = QColor("#7380ff")
+            self._color = QColor(DEFAULT_ACCENT)
         self.update()
 
     def set_theme(self, light: bool) -> None:
@@ -693,7 +705,7 @@ class LoadingActionButton(QPushButton):
         super().__init__(parent)
         self._loading = False
         self._angle = 0.0
-        self._color = QColor("#7380ff")
+        self._color = QColor(DEFAULT_ACCENT)
         self._light = None
         self._restore_text = ""
         self._timer = QTimer(self)
@@ -704,7 +716,7 @@ class LoadingActionButton(QPushButton):
         try:
             self._color = QColor(color)
         except Exception:
-            self._color = QColor("#7380ff")
+            self._color = QColor(DEFAULT_ACCENT)
         self.update()
 
     def set_theme(self, light: bool) -> None:
@@ -831,7 +843,7 @@ class ProfileCardFrame(BaseServiceCard):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(110)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._accent_hex = str((profile.settings_snapshot or {}).get("accent_color") or "#7380ff")
+        self._accent_hex = str((profile.settings_snapshot or {}).get("accent_color") or DEFAULT_ACCENT)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -888,12 +900,12 @@ class ProfileCardFrame(BaseServiceCard):
         self.setFixedWidth(max(132, width))
 
     def set_theme(self, theme: str) -> None:
-        self._theme = theme
+        self._theme = resolve_theme(theme)
         self._sync_style()
         self.update()
 
     def set_app_accent(self, hex_color: str) -> None:
-        hex_color = str(hex_color or "#7380ff")
+        hex_color = str(hex_color or DEFAULT_ACCENT)
         if hex_color == self._accent_hex:
             return
         self._accent_hex = hex_color
@@ -996,7 +1008,7 @@ class ServiceToggleCard(QFrame):
         self._selected = False
         self._pixmap = QPixmap()
         self._hovered = False
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor(DEFAULT_ACCENT)
         self._theme_name = "night"
 
         self.setFixedHeight(42)
@@ -1023,7 +1035,7 @@ class ServiceToggleCard(QFrame):
         self._details_btn = QToolButton()
         self._details_btn.setObjectName("ServiceDetailsButton")
         self._details_btn.setText("⋯")
-        self._details_btn.setToolTip("Details")
+        self._details_btn.setToolTip(_tr.t("Details"))
         self._details_btn.setFixedSize(22, 22)
         self._details_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._details_btn.setStyleSheet(
@@ -1065,6 +1077,7 @@ class ServiceToggleCard(QFrame):
         self.update()
 
     def set_theme(self, theme: str) -> None:
+        theme = resolve_theme(theme)
         if theme == self._theme_name:
             return
         self._theme_name = theme
@@ -1323,7 +1336,7 @@ class ServiceCategoryCard(BaseServiceCard):
     service_details_requested = Signal(str)
     expand_changed = Signal(bool)
 
-    _current_accent: str = "#7380ff"
+    _current_accent: str = DEFAULT_ACCENT
 
     @staticmethod
     def get_category_accents(accent: str) -> dict[str, str]:
@@ -1435,6 +1448,7 @@ class ServiceCategoryCard(BaseServiceCard):
         self.update()
 
     def set_theme(self, theme: str) -> None:
+        theme = resolve_theme(theme)
         if theme == self._theme:
             return
         self._theme = theme
@@ -1650,7 +1664,7 @@ class AnimatedPowerButton(QToolButton):
         self._wave_outward = True
         self._glint_progress = 0.0
         self._burst_progress = 0.0
-        self._on_top = QColor("#7380ff")
+        self._on_top = QColor(DEFAULT_ACCENT)
         self._on_bottom = QColor("#4551cb")
         self._on_border = QColor("#7b87ff")
         self._scale_anim: QPropertyAnimation | None = None
@@ -1668,7 +1682,8 @@ class AnimatedPowerButton(QToolButton):
         self._partial_timer.setInterval(42)
         self._partial_timer.timeout.connect(self._advance_partial_pulse)
 
-    def set_power_theme(self, mode: str, accent_color: str = "#7380ff") -> None:
+    def set_power_theme(self, mode: str, accent_color: str = DEFAULT_ACCENT) -> None:
+        mode = resolve_theme(mode)
         self._theme_name = mode
         self._light_theme = is_light_theme(mode)
         palette = generate_palette(accent_color, mode)
@@ -1974,13 +1989,6 @@ class AnimatedPowerButton(QToolButton):
                 off_top = QColor("#45506a")
                 off_bottom = QColor("#313a4d")
                 off_border = QColor("#56627d")
-            elif self._theme_name == "oled":
-                off_top = QColor("#2a2d33")
-                off_bottom = QColor("#181b20")
-                off_border = QColor("#3d424b")
-                loading_top = QColor("#4f535b")
-                loading_bottom = QColor("#353941")
-                loading_border = QColor("#5b626d")
 
         gradient = QRadialGradient(center.x(), center.y() - radius * 0.36, radius * 1.3)
         if self._visual_mode == "loading":
@@ -2151,9 +2159,10 @@ class PowerAuraWidget(QWidget):
         self._wave_duration = 0.0
         self._wave_target_strength = 0.0
         self._status_glow_presence_anim: QPropertyAnimation | None = None
-        self._accent_color = "#7380ff"
+        self._accent_color = DEFAULT_ACCENT
 
-    def set_power_theme(self, mode: str, accent_color: str = "#7380ff") -> None:
+    def set_power_theme(self, mode: str, accent_color: str = DEFAULT_ACCENT) -> None:
+        mode = resolve_theme(mode)
         self._theme_name = mode
         self._light_theme = is_light_theme(mode)
         self._accent_color = accent_color
@@ -2293,12 +2302,9 @@ class PowerAuraWidget(QWidget):
             aura.setColorAt(1.0, QColor(aura_color.red(), aura_color.green(), aura_color.blue(), 0))
             painter.setBrush(aura)
             painter.drawEllipse(center, radius, radius)
-        if self._theme_name == "oled":
-            color = QColor(104, 118, 210, int(132 * self._wave_strength))
-        else:
-            accent = QColor(self._accent_color)
-            alpha = int(176 * self._wave_strength) if self._light_theme else int(168 * self._wave_strength)
-            color = QColor(accent.red(), accent.green(), accent.blue(), alpha)
+        accent = QColor(self._accent_color)
+        alpha = int(176 * self._wave_strength) if self._light_theme else int(168 * self._wave_strength)
+        color = QColor(accent.red(), accent.green(), accent.blue(), alpha)
         base = self._wave_base_radius
         travel = self._wave_travel_radius * (self._wave_progress if self._wave_outward else (1.0 - self._wave_progress))
         for factor, width, alpha_factor in ((1.0, 14.0, 1.0), (0.8, 9.0, 0.78), (0.62, 5.5, 0.52)):
@@ -2631,7 +2637,7 @@ class ScrollFadeOverlay(QWidget):
         self._sync_state()
 
     def set_theme(self, theme: str) -> None:
-        self._theme_name = theme
+        self._theme_name = resolve_theme(theme)
         self.update()
 
     def set_surface_color(self, color: QColor | None) -> None:
@@ -2670,8 +2676,6 @@ class ScrollFadeOverlay(QWidget):
             return QColor("#f4f7fc")
         if self._theme_name == "light blue":
             return QColor("#e4f0ff")
-        if self._theme_name == "oled":
-            return QColor("#101215")
         if self._theme_name == "dark":
             return QColor("#15171a")
         if is_light_theme(self._theme_name):
@@ -2883,12 +2887,11 @@ class ScrollArrowOverlay(QWidget):
 
 
 def _content_surface_color(theme: str) -> QColor:
+    theme = resolve_theme(theme)
     if theme == "light":
         return QColor("#f4f7fc")
     if theme == "light blue":
         return QColor("#e4f0ff")
-    if theme == "oled":
-        return QColor("#101215")
     if theme == "dark":
         return QColor("#15171a")
     if is_light_theme(theme):
@@ -2897,12 +2900,11 @@ def _content_surface_color(theme: str) -> QColor:
 
 
 def _files_inner_surface_color(theme: str) -> QColor:
+    theme = resolve_theme(theme)
     if theme == "light":
         return QColor("#ffffff")
     if theme == "light blue":
         return QColor("#f7fbff")
-    if theme == "oled":
-        return QColor("#13161a")
     if theme == "night":
         return QColor("#19263f")
     if theme == "dark":
@@ -2917,12 +2919,11 @@ def _files_inner_surface_css(theme: str) -> str:
 
 
 def _dialog_surface_color(theme: str) -> QColor:
+    theme = resolve_theme(theme)
     if theme == "light blue":
         return QColor("#ffffff")
     if theme == "light":
         return QColor("#ffffff")
-    if theme == "oled":
-        return QColor("#101215")
     if theme == "dark":
         return QColor("#181b1f")
     if is_light_theme(theme):
@@ -2931,10 +2932,9 @@ def _dialog_surface_color(theme: str) -> QColor:
 
 
 def _chrome_surface_color(theme: str) -> QColor:
+    theme = resolve_theme(theme)
     if theme == "dark":
         return QColor("#181a1d")
-    if theme == "oled":
-        return QColor("#0f1012")
     if theme == "light blue":
         return QColor("#eef4ff")
     if is_light_theme(theme):
@@ -3171,7 +3171,7 @@ class ContentGlowWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._accent_color = QColor("#7380ff")
+        self._accent_color = QColor(DEFAULT_ACCENT)
         self._theme = "dark"
         self._glow_x = 0.5
         self._glow_y = 0.5
@@ -3200,7 +3200,7 @@ class ContentGlowWidget(QWidget):
         self.update()
 
     def set_theme(self, theme: str) -> None:
-        self._theme = theme
+        self._theme = resolve_theme(theme)
         self.update()
 
     def set_glow_position(self, x: float, y: float, *, animated: bool = True, duration: int = 400) -> None:
@@ -3525,7 +3525,7 @@ class OnboardingServiceProgressButton(QPushButton):
         self.setStyleSheet("background: transparent; border: none;")
 
     def set_theme(self, theme: str) -> None:
-        self._theme_name = theme
+        self._theme_name = resolve_theme(theme)
         self.update()
 
     def set_force_light(self, force: bool) -> None:
@@ -4119,7 +4119,7 @@ class _SettingsTabButton(QWidget):
         super().__init__(parent)
         self._text = text
         self._light_theme = light_theme
-        self._accent = accent or QColor('#7380ff')
+        self._accent = accent or QColor(DEFAULT_ACCENT)
         self._checked = False
         self._hover_progress = 0.0
         self._hover_anim = QPropertyAnimation(self, b"hoverProgress", self)
@@ -5996,7 +5996,10 @@ class _RoutingSettingsMixin:
             combo.addItem(label, "")
             combo_index = combo.count() - 1
         if combo_index < 0 and strategy_id:
-            combo.addItem(f"(missing) {strategy_id}", strategy_id)
+            combo.addItem(
+                self._t(f"(отсутствует) {strategy_id}", f"(missing) {strategy_id}"),
+                strategy_id,
+            )
             combo_index = combo.count() - 1
         if combo_index < 0:
             combo_index = combo.findData(self._routing_default_strategy())
@@ -7562,6 +7565,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _on_system_color_scheme_changed(self, *_args: object) -> None:
         self._refresh_tray_icon()
+        try:
+            if str(self.context.settings.get().theme).strip().lower() == "system":
+                self._apply_theme()
+                self._force_repolish_widget_tree()
+                self._refresh_ui_after_locale_theme_change()
+        except Exception:
+            pass
 
     def _install_tray_theme_watcher(self) -> None:
         app = QApplication.instance()
@@ -10519,9 +10529,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _service_icon_pixmap(self, preset: ServicePreset, size: int, *, selected: bool, onboarding: bool = False) -> QPixmap:
         settings = self.context.settings.get()
-        tint = QColor(str(settings.accent_color or "") or "#7380ff")
+        tint = QColor(str(settings.accent_color or "") or DEFAULT_ACCENT)
         if not tint.isValid():
-            tint = QColor("#7380ff")
+            tint = QColor(DEFAULT_ACCENT)
         dpr = self._service_icon_device_ratio()
         cache_key = f"{preset.icon_file}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
         cached = self._service_icon_cache.get(cache_key)
@@ -10671,9 +10681,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _fallback_service_icon_pixmap(self, preset: ServicePreset, size: int) -> QPixmap:
         settings = self.context.settings.get()
-        fill = QColor(str(settings.accent_color or "") or "#7380ff")
+        fill = QColor(str(settings.accent_color or "") or DEFAULT_ACCENT)
         if not fill.isValid():
-            fill = QColor("#7380ff")
+            fill = QColor(DEFAULT_ACCENT)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
@@ -10805,13 +10815,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "files_exclude.svg",
             ),
             (
-                "General",
+                self._t("General"),
                 self._t("Edit available Zapret general configurations."),
                 "generals",
                 "components.svg",
             ),
             (
-                "Hosts",
+                self._t("Hosts"),
                 self._t(
                     "Открыть локальный файл .service/hosts из встроенного Zapret.",
                     "Open the local .service/hosts file from the bundled Zapret runtime.",
@@ -10820,7 +10830,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "files.svg",
             ),
             (
-                self._t("Системный Hosts"),
+                self._t("Системный Hosts", "System Hosts"),
                 self._t(
                     f"Добавить записи из модов в {platform_compat.system_hosts_path()}.",
                     f"Add mod entries to {platform_compat.system_hosts_path()}.",
@@ -11073,11 +11083,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         save_btn.clicked.connect(self._save_current_file)
         self._attach_button_animations(save_btn)
         self._files_save_btn = save_btn
-        system_hosts_apply_btn = QPushButton(self._t("Apply to system hosts"))
+        system_hosts_apply_btn = QPushButton(
+            self._t("Применить к системному hosts", "Apply to system hosts")
+        )
         system_hosts_apply_btn.clicked.connect(self._apply_system_hosts)
         self._attach_button_animations(system_hosts_apply_btn)
         self._files_system_hosts_apply_btn = system_hosts_apply_btn
-        system_hosts_revert_btn = QPushButton(self._t("Revert system hosts"))
+        system_hosts_revert_btn = QPushButton(
+            self._t("Вернуть системный hosts", "Revert system hosts")
+        )
         system_hosts_revert_btn.clicked.connect(self._revert_system_hosts)
         self._attach_button_animations(system_hosts_revert_btn)
         self._files_system_hosts_revert_btn = system_hosts_revert_btn
@@ -11182,12 +11196,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         ui_language = settings.language
 
         app_section = _section(self._t("Основные", "General"))
+        current_theme_mode = (
+            str(settings.theme)
+            if str(settings.theme) in THEME_MODES
+            else resolve_theme(str(settings.theme))
+        )
         mode_items = [
+            (self._t("System"), "system"),
             (self._t("Light"), "light"),
             (self._t("Dark"), "dark"),
-            ("OLED", "oled"),
         ]
-        mode_w, mode_group = _segment(mode_items, settings.theme, "theme_mode")
+        mode_w, mode_group = _segment(mode_items, current_theme_mode, "theme_mode")
         # Кнопки тем одинаковой ширины: берём ширину самой длинной подписи.
         theme_buttons = mode_group.buttons()
         if theme_buttons:
@@ -11247,23 +11266,41 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         # Блок остальных чекбокс-опций — под заголовком, как Тема/Язык.
         app_section.addWidget(QLabel(self._t("Options")))
-        autostart_cb = QCheckBox(self._t("Запускать вместе с системой", "Launch at system startup"))
+        autostart_group = QFrame()
+        autostart_group.setProperty("class", "autostartGroup")
+        autostart_layout = QVBoxLayout(autostart_group)
+        autostart_layout.setContentsMargins(12, 10, 12, 10)
+        autostart_layout.setSpacing(8)
+        autostart_title = QLabel(self._t("Autostart"))
+        autostart_title.setProperty("class", "groupTitle")
+        autostart_layout.addWidget(autostart_title)
+        autostart_cb = QCheckBox(
+            self._t("Запускать вместе с системой", "Launch at system startup")
+        )
         autostart_cb.setChecked(settings.autostart_windows)
         ctrl["autostart"] = autostart_cb
-        app_section.addWidget(autostart_cb)
-        tray_cb = QCheckBox(self._t("Start in tray"))
+        autostart_layout.addWidget(autostart_cb)
+        tray_cb = QCheckBox(
+            self._t("Запускать свёрнутым в системный трей", "Start minimized to system tray")
+        )
         tray_cb.setChecked(settings.start_in_tray)
         ctrl["tray"] = tray_cb
-        app_section.addWidget(tray_cb)
-        auto_comp_cb = QCheckBox(self._t("Auto-run components"))
+        autostart_layout.addWidget(tray_cb)
+        auto_comp_cb = QCheckBox(
+            self._t(
+                "Автоматически запускать компоненты приложения",
+                "Automatically start application components",
+            )
+        )
         auto_comp_cb.setChecked(settings.auto_run_components)
         ctrl["auto_components"] = auto_comp_cb
-        app_section.addWidget(auto_comp_cb)
+        autostart_layout.addWidget(auto_comp_cb)
+        app_section.addWidget(autostart_group)
         tray_notif_cb = QCheckBox(self._t("Tray notifications"))
         tray_notif_cb.setChecked(settings.tray_notifications_enabled)
         ctrl["tray_notifications"] = tray_notif_cb
         app_section.addWidget(tray_notif_cb)
-        discord_rpc_cb = QCheckBox("Discord Rich Presence")
+        discord_rpc_cb = QCheckBox(self._t("Discord Rich Presence"))
         discord_rpc_cb.setChecked(settings.discord_rpc_enabled)
         ctrl["discord_rpc"] = discord_rpc_cb
         app_section.addWidget(discord_rpc_cb)
@@ -11429,7 +11466,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             strategy_name = self._resolve_general_display_name(str(general_id))
             card = ProfileCardFrame(p, p.id == active, translator=self._t)
             card.set_theme(self.context.settings.get().theme)
-            card.set_app_accent(str(self.context.settings.get().accent_color or "#7380ff"))
+            card.set_app_accent(str(self.context.settings.get().accent_color or DEFAULT_ACCENT))
             card._strategy_label.setText(self._t("Стратегия:", "Strategy:") + " " + strategy_name)
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             card.selected.connect(self._settings_profile_card_selected)
@@ -11444,7 +11481,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if header is None:
             return
         settings = self.context.settings.get()
-        accent_hex = str(accent_hex or settings.accent_color or "#7380ff")
+        accent_hex = str(accent_hex or settings.accent_color or DEFAULT_ACCENT)
         theme = str(theme or settings.theme)
         accent = QColor(accent_hex)
         light = is_light_theme(theme)
@@ -11626,7 +11663,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _build_zapret_card_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
         settings = self.context.settings.get()
         ipset_current = self._current_settings_value(ctrl, "ipset_mode", settings.zapret_ipset_mode)
-        layout.addWidget(QLabel("IPSet mode"))
+        layout.addWidget(QLabel(self._t("IPSet mode")))
         layout.addWidget(
             self._settings_segment(
                 [("loaded", "loaded"), ("none", "none"), ("any", "any")],
@@ -11708,7 +11745,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         layout.addWidget(tg_secret)
         tg_media_items = [
             (self._t("Default"), "default"),
-            ("Media fix", "media_fix"),
+            (self._t("Media fix"), "media_fix"),
             (self._t("No DC override"), "empty"),
         ]
         layout.addWidget(QLabel(self._t("Media mode")))
@@ -11724,7 +11761,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tg_dc.setFixedHeight(72)
         tg_dc.setText(str(self._current_settings_value(ctrl, "tg_dc", settings.tg_proxy_dc_ip or "") or ""))
         ctrl["tg_dc"] = tg_dc
-        layout.addWidget(QLabel("DC -> IP"))
+        layout.addWidget(QLabel(self._t("DC -> IP")))
         layout.addWidget(tg_dc)
         tg_cf_cb = QCheckBox(self._t("Cloudflare fallback"))
         tg_cf_cb.setChecked(bool(self._current_settings_value(ctrl, "tg_cfproxy", settings.tg_proxy_cfproxy_enabled)))
@@ -11752,7 +11789,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tg_pool = QLineEdit()
         tg_pool.setText(str(self._current_settings_value(ctrl, "tg_pool", settings.tg_proxy_pool_size or "") or ""))
         ctrl["tg_pool"] = tg_pool
-        layout.addWidget(QLabel("Pool size"))
+        layout.addWidget(QLabel(self._t("Pool size")))
         layout.addWidget(tg_pool)
 
         media_grp = ctrl["tg_media_mode"]
@@ -11952,8 +11989,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         settings = self.context.settings.get()
         try:
             window.apply_appearance(
-                theme=str(settings.theme or "dark"),
-                accent_color=str(settings.accent_color or "#7380ff"),
+                theme=resolve_theme(str(settings.theme or "system")),
+                accent_color=str(settings.accent_color or DEFAULT_ACCENT),
                 stylesheet=str(getattr(self, "_theme_base_css", "") or ""),
             )
         except Exception:
@@ -12187,7 +12224,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             mode_grp = all_ctrl.get("theme_mode")
             pal_grp = all_ctrl.get("accent_palette")
             mode = ""
-            accent = "#7380ff"
+            accent = ""
             if isinstance(mode_grp, QButtonGroup):
                 checked = mode_grp.checkedButton()
                 if checked is not None and hasattr(checked, "_seg_value"):
@@ -12200,6 +12237,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._theme_busy = False
                 return
             current = self.context.settings.get()
+            if not accent:
+                accent = str(current.accent_color or DEFAULT_ACCENT)
             if mode == str(current.theme) and accent == str(current.accent_color):
                 self._theme_busy = False
                 return
@@ -12353,7 +12392,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                         break
                 grp.blockSignals(False)
 
-        _set_seg("theme_mode", settings.theme)
+        current_theme_mode = (
+            str(settings.theme)
+            if str(settings.theme) in THEME_MODES
+            else resolve_theme(str(settings.theme))
+        )
+        _set_seg("theme_mode", current_theme_mode)
         pal_grp = ctrl.get("accent_palette")
         if isinstance(pal_grp, QButtonGroup):
             pal_grp.blockSignals(True)
@@ -14422,14 +14466,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _apply_theme(self) -> None:
         load_theme_registry(self.context.paths.themes_dir)
         settings = self.context.settings.get()
-        theme = settings.theme
+        theme = resolve_theme(settings.theme)
         accent = settings.accent_color
         self._light_theme = is_light_theme(theme)
         self._icon_cache.clear()
         self._service_icon_cache.clear()
         self._service_check_cache.clear()
         chevron = str((self._icons_dir / "chevron_down.svg").resolve())
-        check = str((self._icons_dir / "check.svg").resolve())
+        check_name = "check_dark.svg" if accent_foreground(accent) == "#142033" else "check.svg"
+        check_path = self._icons_dir / check_name
+        if not check_path.is_file():
+            check_name = "check.svg"
+        check = str((self._icons_dir / check_name).resolve())
         self._theme_base_css = build_stylesheet(
             theme, chevron_icon=chevron, check_icon=check, accent=accent
         )
@@ -14443,7 +14491,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._pages_host.set_accent_color(accent)
             self._pages_host.set_theme(theme)
             self._pages_host.set_opaque_mode(True)
-            self._pages_host.setVisible(theme != "oled")
+            self._pages_host.setVisible(True)
         self._apply_opaque_frame_style()
         sidebar = self.findChild(SidebarPanel, "Sidebar")
         if sidebar is not None:
@@ -14517,7 +14565,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _apply_onboarding_style(self) -> None:
         if self._content_surface is None:
             return
-        theme = self.context.settings.get().theme
+        settings = self.context.settings.get()
+        theme = resolve_theme(settings.theme)
         onboarding_active = bool(
             self._onboarding_active
             and self._onboarding_widget is not None
@@ -14525,8 +14574,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._apply_onboarding_chrome(theme, onboarding_active)
         text_color = _onboarding_text_color(theme)
         muted_color = _onboarding_muted_color(theme)
-        accent = "#4f73d9"
-        accent_hover = "#5f83ea"
+        selected_accent = QColor(str(settings.accent_color or DEFAULT_ACCENT))
+        if not selected_accent.isValid():
+            selected_accent = QColor(DEFAULT_ACCENT)
+        accent = selected_accent.name()
+        accent_hover = selected_accent.lighter(118).name()
+        accent_r, accent_g, accent_b = (
+            selected_accent.red(),
+            selected_accent.green(),
+            selected_accent.blue(),
+        )
+        accent_hover_bg = f"rgba({accent_r}, {accent_g}, {accent_b}, 26)"
         chrome = _chrome_surface_color(theme).name()
         if onboarding_active:
             self._apply_titlebar_icons_onboard()
@@ -14535,7 +14593,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._onboarding_wrap_widget is not None:
             self._onboarding_wrap_widget.setStyleSheet("background: transparent;")
         if self._onboarding_intro_title_label is not None:
-            title_color = "#2563eb" if onboarding_active else text_color
+            title_color = accent if onboarding_active else text_color
             self._onboarding_intro_title_label.setStyleSheet(
                 f"color: {title_color}; background: transparent; font-size: 28px; font-weight: 820;"
             )
@@ -14594,8 +14652,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if isinstance(self._onboarding_progress_bar, RoundedProgressBar):
             track = QColor(231, 238, 249, 210) if is_light_theme(theme) else QColor(166, 187, 222, 60)
             border = QColor("#c7d4ea") if is_light_theme(theme) else QColor("#2f4467")
-            chunk_start = QColor("#4f73d9") if is_light_theme(theme) else QColor("#59c9ff")
-            chunk_end = QColor("#7ea5ff") if is_light_theme(theme) else QColor("#46f4ff")
+            chunk_start = QColor(selected_accent)
+            chunk_end = QColor(selected_accent.lighter(125 if is_light_theme(theme) else 135))
             self._onboarding_progress_bar.set_theme_colors(
                 track=track,
                 border=border,
@@ -14611,7 +14669,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 f"background: transparent; border: 1px solid {accent}; border-radius: 14px; padding: 10px 22px; color: {text_color}; font-weight: 700;"
                 "}"
                 "QPushButton:hover {"
-                f"background: rgba(101, 132, 255, 26); border: 1px solid {accent_hover};"
+                f"background: {accent_hover_bg}; border: 1px solid {accent_hover};"
                 "}"
             )
         if self._onboarding_result_primary_btn is not None:
@@ -14620,7 +14678,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 f"background: transparent; border: 1px solid {accent}; border-radius: 14px; padding: 10px 22px; color: {text_color}; font-weight: 700;"
                 "}"
                 "QPushButton:hover {"
-                f"background: rgba(101, 132, 255, 26); border: 1px solid {accent_hover};"
+                f"background: {accent_hover_bg}; border: 1px solid {accent_hover};"
                 "}"
             )
         if self._onboarding_secondary_btn is not None:
@@ -14644,6 +14702,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._apply_titlebar_icons(theme)
         else:
             color = _chrome_surface_color(theme).name()
+            accent = QColor(str(self.context.settings.get().accent_color or DEFAULT_ACCENT))
+            if not accent.isValid():
+                accent = QColor(DEFAULT_ACCENT)
+            accent_hex = accent.name()
             root_frame = self.findChild(OnboardingFrame, "RootFrame")
             if root_frame is not None:
                 root_frame.set_onboarding_background(QColor(color), True)
@@ -14662,7 +14724,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     "}"
                     "QFrame#TitleBar QLabel, QFrame#TitleBar QToolButton {"
                     "background: transparent;"
-                    "color: #2563eb;"
+                    f"color: {accent_hex};"
                     "}"
                 )
             self._content_surface.setStyleSheet(
@@ -14963,13 +15025,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return 0.0, 0.0
 
     def _emoji_popup_palette(self) -> tuple[str, str, str, str, str]:
-        theme = self.context.settings.get().theme
+        theme = resolve_theme(self.context.settings.get().theme)
         if theme == "light":
             return "#f5f8fe", "#c8d7ee", "#152033", "#e6eefb", "#d6e4fa"
         if theme == "light blue":
             return "#edf6ff", "#bfd6f4", "#16324f", "#dcecff", "#d0e6fb"
-        if theme == "oled":
-            return "#111317", "#2b3138", "#eef3ff", "#1b2028", "#263041"
         if theme == "dark":
             return "#1a1d23", "#3d4655", "#eef2fb", "#242a34", "#2b3340"
         if is_light_theme(theme):
@@ -16233,7 +16293,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._request_page_refresh("mods")
 
     def _import_mod_folder(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Select mod folder")
+        path = QFileDialog.getExistingDirectory(self, self._t("Select modification folder"))
         if not path:
             return
         try:
@@ -16242,7 +16302,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._show_error(self._t("Mods"), f"{self._t('Failed to import folder')}:\n{error}")
 
     def _import_mod_archive(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Select mod archive", filter="ZIP archive (*.zip)")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self._t("Select modification ZIP archive"),
+            filter=self._t("ZIP archive (*.zip)"),
+        )
         if not path:
             return
         try:
@@ -17770,7 +17834,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._show_info(self._t("Files"), self._t("Select a file before renaming."))
             return
         path = Path(full_path)
-        new_name, ok = QInputDialog.getText(self, "Rename file", "New file name:", text=path.name)
+        new_name, ok = QInputDialog.getText(
+            self,
+            self._t("Переименовать файл", "Rename file"),
+            self._t("Новое имя файла:", "New file name:"),
+            text=path.name,
+        )
         if not ok:
             return
         new_name = new_name.strip()
@@ -20909,7 +20978,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if isinstance(w, ProfileCardFrame):
                 w.set_selected_state(w.profile.id == active)
                 w.set_theme(self.context.settings.get().theme)
-                w.set_app_accent(str(self.context.settings.get().accent_color or "#7380ff"))
+                w.set_app_accent(str(self.context.settings.get().accent_color or DEFAULT_ACCENT))
 
     def _create_profile(self) -> None:
         name = self._ask_text_value(
@@ -21428,7 +21497,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             scroll_bar.setValue(min(previous_scroll_value, scroll_bar.maximum()))
 
         enabled_count = sum(1 for mod in combined if bool(mod["enabled"]))
-        accent = str(self.context.settings.get().accent_color or "#7380ff")
+        accent = str(self.context.settings.get().accent_color or DEFAULT_ACCENT)
         if hasattr(self, "mods_summary_chip"):
             self.mods_summary_chip.setText(
                 self._t(

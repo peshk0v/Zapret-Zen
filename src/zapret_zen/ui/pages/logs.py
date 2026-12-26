@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from zapret_zen.ui.pages.base import BasePage, PageHost
-from zapret_zen.ui.theme import is_light_theme
+from zapret_zen.ui.theme import is_light_theme, resolve_theme
 
 
 class LogsPage(BasePage):
@@ -113,15 +113,13 @@ class LogsPage(BasePage):
             handler()
 
     def _apply_combo_plate_style(self) -> None:
-        theme = ""
+        theme = "dark"
         try:
-            theme = str(self.context.settings.get().theme)
+            theme = resolve_theme(str(self.context.settings.get().theme))
         except Exception:
-            theme = ""
+            pass
         dark = not is_light_theme(theme)
-        if theme == "oled":
-            background = "#101215"
-        elif theme == "dark":
+        if theme == "dark":
             background = "#15171a"
         elif dark:
             background = "#0d1320"
