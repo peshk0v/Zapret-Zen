@@ -1,0 +1,53 @@
+name: Deploy website to Neocities
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Show planned changes without uploading or deleting"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neocities-website-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy docs/website to Neocities
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate website source layout
+        run: |
+          set -euo pipefail
+          test -f docs/website/index.html
+          test -f docs/index.html
+          test -f .github/scripts/deploy_neocities.py
+          echo "Source directory: docs/website (docs/index.html is excluded from deployment)"
+
+      - name: Deploy website to Neocities
+        env:
+          NEOCITIES_API_KEY: ${{ secrets.NEOCITIES_API_KEY }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NEOCITIES_API_KEY:-}" ]; then
+            echo "::error::Repository secret NEOCITIES_API_KEY is missing or empty"
+            exit 1
+          fi
+          args=(--source docs/website)
+          if [ "${DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python .github/scripts/deploy_neocities.py "${args[@]}"
