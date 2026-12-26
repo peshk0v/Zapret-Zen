@@ -58,9 +58,15 @@ def apply_pending_staged_update(context) -> bool:
         return False
 
     # Защита от петли: staged-версия обязана быть новее текущей (актуально после
-    # авто-отката — битый пакет не должен ставиться снова и снова).
+    # авто-отката — битый пакет не должен ставиться снова и снова). Исключение —
+    # hotfix той же версии: тег не меняется, но ассет пересобран.
     staged_version = str(prepared.get("version", "") or "")
-    if staged_version and UpdatesManager._version_key(staged_version) <= UpdatesManager._version_key(__version__):
+    staged_key = UpdatesManager._version_key(staged_version)
+    current_key = UpdatesManager._version_key(__version__)
+    same_version_hotfix = (
+        bool(prepared.get("hotfix")) and staged_version != "" and staged_key == current_key
+    )
+    if staged_version and staged_key <= current_key and not same_version_hotfix:
         context.updates.discard_staged_update()
         context.logging.log(
             "info",
@@ -71,13 +77,16 @@ def apply_pending_staged_update(context) -> bool:
         return False
 
     backup_id = ""
-    try:
-        info = context.update_backups.create_update_backup(__version__)
-        if info is not None:
-            backup_id = info.id
-            context.update_backups.prune(settings.update_backup_keep_count)
-    except Exception as backup_error:
-        context.logging.log("warning", "Staged update backup failed", error=str(backup_error))
+    if str(prepared.get("kind", "")) != "appimage":
+        # AppImage-обновление подменяет один файл; бэкап каталога установки
+        # скопировал бы read-only FUSE-монтирование.
+        try:
+            info = context.update_backups.create_update_backup(__version__)
+            if info is not None:
+                backup_id = info.id
+                context.update_backups.prune(settings.update_backup_keep_count)
+        except Exception as backup_error:
+            context.logging.log("warning", "Staged update backup failed", error=str(backup_error))
 
     try:
         context.updates.launch_update(prepared)

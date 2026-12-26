@@ -47,6 +47,13 @@ pub(crate) fn detect_install_method_in(
     env_aur: bool,
     shared: &Path,
 ) -> InstallMethod {
+    // The AppImage runtime sets `ZAPRET_ZEN_PACKAGE_FORMAT=appimage` for this
+    // process; host package markers must not block its self-update path.
+    if let Some(method) = InstallMethod::parse(env_format) {
+        if method == InstallMethod::LinuxAppImage {
+            return method;
+        }
+    }
     let aur_marker = env_aur
         || install_root.join(AUR_MARKER_NAME).is_file()
         || shared.join(AUR_MARKER_NAME).is_file();

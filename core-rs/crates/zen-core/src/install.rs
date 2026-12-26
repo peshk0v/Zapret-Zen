@@ -39,6 +39,7 @@ pub enum InstallMethod {
     LinuxDeb,
     LinuxRpm,
     LinuxTarGz,
+    LinuxAppImage,
     LinuxAur,
 }
 
@@ -50,6 +51,7 @@ impl InstallMethod {
             Self::LinuxDeb => "linux_deb",
             Self::LinuxRpm => "linux_rpm",
             Self::LinuxTarGz => "linux_tar_gz",
+            Self::LinuxAppImage => "linux_appimage",
             Self::LinuxAur => "linux_aur",
         }
     }
@@ -63,6 +65,7 @@ impl InstallMethod {
             "linux_tar_gz" | "linux_targz" | "tar.gz" | "tar_gz" | "tar" | "portable" => {
                 Some(Self::LinuxTarGz)
             }
+            "linux_appimage" | "appimage" | "app-image" => Some(Self::LinuxAppImage),
             "linux_aur" | "aur" | "arch" => Some(Self::LinuxAur),
             _ => None,
         }
@@ -89,6 +92,7 @@ impl InstallMethod {
             Self::LinuxDeb => "deb",
             Self::LinuxRpm => "rpm",
             Self::LinuxTarGz => "tar.gz",
+            Self::LinuxAppImage => "AppImage",
             Self::LinuxAur => "",
         }
     }
@@ -100,6 +104,7 @@ impl InstallMethod {
             Self::LinuxDeb => "deb",
             Self::LinuxRpm => "rpm",
             Self::LinuxTarGz => "tar_gz",
+            Self::LinuxAppImage => "appimage",
             Self::LinuxAur => "aur_source",
         }
     }
@@ -116,6 +121,7 @@ impl InstallMethod {
             Self::LinuxDeb => "pkexec apt-get install -y <file>.deb",
             Self::LinuxRpm => "pkexec dnf install -y <file>.rpm",
             Self::LinuxTarGz => "replace the extracted application directory",
+            Self::LinuxAppImage => "replace the current AppImage with the downloaded file",
             Self::Windows => "run the portable Windows update",
         }
     }
@@ -189,6 +195,13 @@ pub fn detect_install_method(probe: &InstallProbe) -> InstallMethod {
     if !probe.os.eq_ignore_ascii_case("linux") {
         return InstallMethod::Windows;
     }
+    // The AppImage runtime sets `ZAPRET_ZEN_PACKAGE_FORMAT=appimage` for this
+    // process; host package markers must not block its self-update path.
+    if let Some(method) = InstallMethod::parse(&probe.env_format) {
+        if method == InstallMethod::LinuxAppImage {
+            return method;
+        }
+    }
     if probe.env_aur || probe.aur_marker || probe.pacman_owned == Some(true) {
         return InstallMethod::LinuxAur;
     }
@@ -216,6 +229,7 @@ pub fn expected_asset_name(method: InstallMethod, arch: TargetArch, version: &st
         InstallMethod::LinuxDeb => format!("zapret-zen-v{version}-linux-{}.deb", arch.linux()),
         InstallMethod::LinuxRpm => format!("zapret-zen-v{version}-linux-{}.rpm", arch.linux()),
         InstallMethod::LinuxTarGz => format!("zapret-zen-v{version}-linux-{}.tar.gz", arch.linux()),
+        InstallMethod::LinuxAppImage => format!("Zapret-Zen-{}.AppImage", arch.linux()),
         InstallMethod::LinuxAur => String::new(),
     }
 }
@@ -233,6 +247,10 @@ pub fn asset_matches(name: &str, method: InstallMethod, arch: TargetArch) -> boo
         InstallMethod::LinuxDeb => linux_asset_matches(&lower, "deb", arch),
         InstallMethod::LinuxRpm => linux_asset_matches(&lower, "rpm", arch),
         InstallMethod::LinuxTarGz => linux_asset_matches(&lower, "tar.gz", arch),
+        InstallMethod::LinuxAppImage => {
+            lower.ends_with(&format!("zapret-zen-{}.appimage", arch.linux()))
+                || lower.ends_with(&format!("-linux-{}.appimage", arch.linux()))
+        }
         InstallMethod::LinuxAur => false,
     }
 }
@@ -392,7 +410,9 @@ impl UpdateContextInput<'_> {
         match self.method {
             InstallMethod::LinuxDeb | InstallMethod::LinuxRpm => true,
             InstallMethod::LinuxTarGz => !self.install_root_writable && !self.is_elevated,
-            InstallMethod::Windows | InstallMethod::LinuxAur => false,
+            InstallMethod::Windows | InstallMethod::LinuxAppImage | InstallMethod::LinuxAur => {
+                false
+            }
         }
     }
 
@@ -407,7 +427,9 @@ impl UpdateContextInput<'_> {
     }
 
     pub fn supports_silent_staging(&self) -> bool {
-        self.platform.eq_ignore_ascii_case("windows") && !self.method.managed_by_package_manager()
+        (self.platform.eq_ignore_ascii_case("windows")
+            || self.method == InstallMethod::LinuxAppImage)
+            && !self.method.managed_by_package_manager()
     }
 
     pub fn block_reason(&self) -> String {
@@ -531,6 +553,12 @@ mod tests {
         assert_eq!(detect_install_method(&probe), InstallMethod::LinuxRpm);
 
         let mut probe = linux_probe();
+        probe.env_format = "appimage".into();
+        probe.aur_marker = true;
+        probe.deb_marker = true;
+        assert_eq!(detect_install_method(&probe), InstallMethod::LinuxAppImage);
+
+        let mut probe = linux_probe();
         probe.env_format = "tar.gz".into();
         assert_eq!(detect_install_method(&probe), InstallMethod::LinuxTarGz);
 
@@ -557,6 +585,7 @@ mod tests {
             "zapret-zen-v3.0-linux-x86_64.tar.gz",
             "zapret-zen-v3.0-linux-x86_64.deb",
             "zapret-zen-v3.0-linux-x86_64.rpm",
+            "Zapret-Zen-x86_64.AppImage",
             "SHA256SUMS.txt",
         ];
         let names: Vec<Value> = assets
@@ -579,7 +608,21 @@ mod tests {
             pick_asset(&names, InstallMethod::LinuxTarGz, TargetArch::X86_64).unwrap()["name"],
             "zapret-zen-v3.0-linux-x86_64.tar.gz"
         );
+        assert_eq!(
+            pick_asset(&names, InstallMethod::LinuxAppImage, TargetArch::X86_64).unwrap()["name"],
+            "Zapret-Zen-x86_64.AppImage"
+        );
         assert!(pick_asset(&names, InstallMethod::LinuxAur, TargetArch::X86_64).is_none());
+        assert!(asset_matches(
+            "zapret-zen-x86_64.appimage",
+            InstallMethod::LinuxAppImage,
+            TargetArch::X86_64
+        ));
+        assert!(!asset_matches(
+            "Zapret-Zen-arm64.AppImage",
+            InstallMethod::LinuxAppImage,
+            TargetArch::X86_64
+        ));
         assert!(!asset_matches(
             "zapret-zen-v3.0-linux-x86_64.deb.bak",
             InstallMethod::LinuxDeb,
@@ -605,6 +648,10 @@ mod tests {
         assert_eq!(
             expected_asset_name(InstallMethod::LinuxTarGz, TargetArch::X86_64, "3.0b1"),
             "zapret-zen-v3.0b1-linux-x86_64.tar.gz"
+        );
+        assert_eq!(
+            expected_asset_name(InstallMethod::LinuxAppImage, TargetArch::X86_64, "3.0"),
+            "Zapret-Zen-x86_64.AppImage"
         );
         assert_eq!(
             expected_asset_name(InstallMethod::LinuxAur, TargetArch::X86_64, "3.0"),
@@ -743,6 +790,21 @@ mod tests {
         input.elevation_tool = "";
         input.is_elevated = true;
         assert_eq!(app_update_context(&input)["self_update_allowed"], true);
+    }
+
+    #[test]
+    fn update_context_appimage_allows_self_update_and_staging() {
+        let mut input = context_input(InstallMethod::LinuxAppImage);
+        input.install_root_writable = false;
+        input.elevation_tool = "";
+        let context = app_update_context(&input);
+        assert_eq!(context["method"], "linux_appimage");
+        assert_eq!(context["managed_by_package_manager"], false);
+        assert_eq!(context["requires_elevation"], false);
+        assert_eq!(context["self_update_allowed"], true);
+        assert_eq!(context["supports_silent_staging"], true);
+        assert_eq!(context["asset_kind"], "appimage");
+        assert_eq!(context["asset_extension"], "AppImage");
     }
 
     #[test]

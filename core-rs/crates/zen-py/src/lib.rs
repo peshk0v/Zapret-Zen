@@ -509,6 +509,19 @@ fn detect_install_method_json(
     env_format: &str,
 ) -> String {
     let linux = os_name.eq_ignore_ascii_case("linux");
+    let env_format = if env_format.trim().is_empty()
+        && matches!(
+            std::env::var("ZAPRET_ZEN_APPIMAGE")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "1" | "true" | "yes" | "on"
+        ) {
+        "appimage"
+    } else {
+        env_format
+    };
     let env_aur = matches!(
         std::env::var("ZAPRET_ZEN_AUR_INSTALL")
             .unwrap_or_default()
@@ -1224,7 +1237,16 @@ mod tests {
         assert_eq!(update_version_key("1.2.3"), vec![1, 2, 3, 0, 0, 0]);
         assert_eq!(update_version_key("2.2p1"), vec![2, 2, 0, 0, 1, 1]);
         assert!(update_action_allowed("linux_deb"));
+        assert!(update_action_allowed("linux_appimage"));
         assert!(!update_action_allowed("linux_aur"));
+        assert_eq!(
+            expected_asset_name("linux_appimage", "x86_64", "3.0"),
+            "Zapret-Zen-x86_64.AppImage"
+        );
+        assert_eq!(
+            classify_linux_without_host("appimage", false),
+            InstallMethod::LinuxAppImage
+        );
         assert!(update_block_reason("linux_aur").is_some());
         assert_eq!(normalize_update_channel("prerelease"), "beta");
         assert_eq!(

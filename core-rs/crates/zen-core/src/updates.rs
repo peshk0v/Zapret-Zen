@@ -231,10 +231,16 @@ pub fn sourceforge_asset_name(html: &str, method: InstallMethod, arch: TargetArc
                     return clean.to_string();
                 }
             } else {
-                let extension = method.asset_extension();
                 if !lower.contains("zapret") {
                     continue;
                 }
+                if method == InstallMethod::LinuxAppImage {
+                    if install::asset_matches(clean, method, arch) {
+                        return clean.to_string();
+                    }
+                    continue;
+                }
+                let extension = method.asset_extension();
                 let arch_suffix = format!("-linux-{}.{extension}", arch.linux());
                 let amd_suffix = format!("-linux-amd64.{extension}");
                 if lower.ends_with(&arch_suffix)

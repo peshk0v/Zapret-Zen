@@ -39,6 +39,7 @@ class InstallMethod(str, Enum):
     LINUX_DEB = "linux_deb"
     LINUX_RPM = "linux_rpm"
     LINUX_TAR_GZ = "linux_tar_gz"
+    LINUX_APPIMAGE = "linux_appimage"
     LINUX_AUR = "linux_aur"
 
     @classmethod
@@ -60,6 +61,9 @@ class InstallMethod(str, Enum):
             "tar_gz": cls.LINUX_TAR_GZ,
             "tar": cls.LINUX_TAR_GZ,
             "portable": cls.LINUX_TAR_GZ,
+            "linux_appimage": cls.LINUX_APPIMAGE,
+            "appimage": cls.LINUX_APPIMAGE,
+            "app-image": cls.LINUX_APPIMAGE,
             "linux_aur": cls.LINUX_AUR,
             "aur": cls.LINUX_AUR,
             "arch": cls.LINUX_AUR,
@@ -81,6 +85,7 @@ class InstallMethod(str, Enum):
             InstallMethod.LINUX_DEB: "deb",
             InstallMethod.LINUX_RPM: "rpm",
             InstallMethod.LINUX_TAR_GZ: "tar.gz",
+            InstallMethod.LINUX_APPIMAGE: "AppImage",
             InstallMethod.LINUX_AUR: "",
         }[self]
 
@@ -91,6 +96,7 @@ class InstallMethod(str, Enum):
             InstallMethod.LINUX_DEB: "deb",
             InstallMethod.LINUX_RPM: "rpm",
             InstallMethod.LINUX_TAR_GZ: "tar_gz",
+            InstallMethod.LINUX_APPIMAGE: "appimage",
             InstallMethod.LINUX_AUR: "aur_source",
         }[self]
 
@@ -128,7 +134,7 @@ class InstallContext:
 
     @property
     def self_update_allowed(self) -> bool:
-        if self.managed_by_package_manager or is_appimage():
+        if self.managed_by_package_manager:
             return False
         native = core_bridge.update_action_allowed(self.method.value)
         if native is False:
@@ -145,6 +151,7 @@ class InstallContext:
             InstallMethod.LINUX_DEB: "pkexec apt-get install -y <file>.deb",
             InstallMethod.LINUX_RPM: "pkexec dnf install -y <file>.rpm",
             InstallMethod.LINUX_TAR_GZ: "replace the extracted application directory",
+            InstallMethod.LINUX_APPIMAGE: "replace the current AppImage with the downloaded file",
             InstallMethod.WINDOWS: "run the portable Windows update",
         }.get(self.method, "")
 
@@ -202,6 +209,10 @@ def asset_matches(name: str, method: InstallMethod, arch: str) -> bool:
         return _linux_asset_matches(lower, "rpm", arch)
     if method is InstallMethod.LINUX_TAR_GZ:
         return _linux_asset_matches(lower, "tar.gz", arch)
+    if method is InstallMethod.LINUX_APPIMAGE:
+        return lower.endswith(f"zapret-zen-{arch}.appimage") or lower.endswith(
+            f"-linux-{arch}.appimage"
+        )
     return False
 
 
@@ -243,6 +254,8 @@ def expected_asset_name(method: InstallMethod, arch: str, version: str) -> str:
         return f"zapret-zen-v{version}-linux-{arch}.rpm"
     if method is InstallMethod.LINUX_TAR_GZ:
         return f"zapret-zen-v{version}-linux-{arch}.tar.gz"
+    if method is InstallMethod.LINUX_APPIMAGE:
+        return f"Zapret-Zen-{arch}.AppImage"
     return ""
 
 
@@ -412,6 +425,13 @@ def detect_install_context(
         )
 
     env_format = str(environment.get("ZAPRET_ZEN_PACKAGE_FORMAT", "")).strip()
+    appimage_runtime = (
+        str(environment.get("ZAPRET_ZEN_APPIMAGE", "")).strip().lower() in _TRUTHY
+        or env_format.lower() == "appimage"
+        or (env is None and is_appimage())
+    )
+    if appimage_runtime and not env_format:
+        env_format = "appimage"
     native_method: InstallMethod | None = None
     native_package = ""
     if use_native:
@@ -432,17 +452,14 @@ def detect_install_context(
         method = native_method
     else:
         method = _detect_fallback(root, exe, environment, env_format)
+    if appimage_runtime:
+        method = InstallMethod.LINUX_APPIMAGE
 
     aur_package = ""
     if method is InstallMethod.LINUX_AUR:
         aur_package = native_package or _read_aur_package(root)
     elevation_tool = shutil.which("pkexec") or ""
     reason = ""
-    appimage_runtime = (
-        str(environment.get("ZAPRET_ZEN_APPIMAGE", "")).strip().lower() in _TRUTHY
-        or env_format.lower() == "appimage"
-        or (env is None and is_appimage())
-    )
     if method is InstallMethod.LINUX_AUR:
         reason = (
             f"Zapret-Zen is installed from the AUR ({aur_package or 'AUR package'}) and is "
@@ -452,11 +469,6 @@ def detect_install_context(
         reason = (
             "Installing the downloaded package requires polkit (`pkexec`), which was not found. "
             "Install polkit or update through the system package manager."
-        )
-    if appimage_runtime:
-        reason = (
-            "Zapret-Zen is running from an AppImage. Download the new AppImage "
-            "from the release page and replace the current file to update."
         )
     return InstallContext(
         method=method,
