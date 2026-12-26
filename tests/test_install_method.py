@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import json
 import sys
 import tempfile
 import types
@@ -116,6 +117,33 @@ class DetectionTests(unittest.TestCase):
     def test_tar_gz_is_the_fallback(self) -> None:
         self.assertIs(self._context().method, InstallMethod.LINUX_TAR_GZ)
 
+    def test_appimage_environment_allows_self_update(self) -> None:
+        context = detect_install_context(
+            install_root=self.root,
+            executable=self.root / "zapret-zen",
+            os_name="linux",
+            env={"ZAPRET_ZEN_PACKAGE_FORMAT": "appimage"},
+            machine="x86_64",
+            use_native=False,
+        )
+        self.assertIs(context.method, InstallMethod.LINUX_APPIMAGE)
+        self.assertFalse(context.managed_by_package_manager)
+        self.assertFalse(context.requires_elevation)
+        self.assertEqual(context.block_reason, "")
+        with mock.patch.object(core_bridge, "update_action_allowed", return_value=True):
+            self.assertTrue(context.self_update_allowed)
+
+    def test_appimage_marker_without_format_is_detected(self) -> None:
+        context = detect_install_context(
+            install_root=self.root,
+            executable=self.root / "zapret-zen",
+            os_name="linux",
+            env={"ZAPRET_ZEN_APPIMAGE": "1"},
+            machine="x86_64",
+            use_native=False,
+        )
+        self.assertIs(context.method, InstallMethod.LINUX_APPIMAGE)
+
     def test_channel_aliases(self) -> None:
         self.assertEqual(normalize_channel("release"), "stable")
         self.assertEqual(normalize_channel("stable"), "stable")
@@ -137,6 +165,10 @@ class AssetTests(unittest.TestCase):
             expected_asset_name(InstallMethod.LINUX_TAR_GZ, "aarch64", "3.0b1"),
             "zapret-zen-v3.0b1-linux-aarch64.tar.gz",
         )
+        self.assertEqual(
+            expected_asset_name(InstallMethod.LINUX_APPIMAGE, "x86_64", "3.0"),
+            "Zapret-Zen-x86_64.AppImage",
+        )
         self.assertEqual(expected_asset_name(InstallMethod.LINUX_AUR, "x86_64", "3.0"), "")
 
     def test_asset_matching_ignores_other_platforms(self) -> None:
@@ -155,6 +187,16 @@ class AssetTests(unittest.TestCase):
         self.assertTrue(
             asset_matches("zapret-zen-v3.0-linux-amd64.deb", InstallMethod.LINUX_DEB, "x86_64")
         )
+        self.assertTrue(
+            asset_matches(
+                "Zapret-Zen-x86_64.AppImage", InstallMethod.LINUX_APPIMAGE, "x86_64"
+            )
+        )
+        self.assertFalse(
+            asset_matches(
+                "Zapret-Zen-x86_64.AppImage", InstallMethod.LINUX_APPIMAGE, "aarch64"
+            )
+        )
         self.assertFalse(asset_matches("SHA256SUMS.txt", InstallMethod.LINUX_DEB, "x86_64"))
 
     def test_select_release_asset_returns_the_platform_file(self) -> None:
@@ -163,6 +205,7 @@ class AssetTests(unittest.TestCase):
             {"name": "zapret-zen-v3.0-linux-x86_64.deb", "browser_download_url": "deb"},
             {"name": "zapret-zen-v3.0-linux-x86_64.rpm", "browser_download_url": "rpm"},
             {"name": "zapret-zen-v3.0-linux-x86_64.tar.gz", "browser_download_url": "tar"},
+            {"name": "Zapret-Zen-x86_64.AppImage", "browser_download_url": "appimage"},
         ]
         self.assertEqual(
             select_release_asset(assets, InstallMethod.LINUX_DEB, "x86_64")["browser_download_url"],
@@ -175,6 +218,12 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(
             select_release_asset(assets, InstallMethod.LINUX_TAR_GZ, "x86_64")["browser_download_url"],
             "tar",
+        )
+        self.assertEqual(
+            select_release_asset(assets, InstallMethod.LINUX_APPIMAGE, "x86_64")[
+                "browser_download_url"
+            ],
+            "appimage",
         )
         self.assertIsNone(select_release_asset(assets, InstallMethod.LINUX_AUR, "x86_64"))
 
@@ -315,6 +364,73 @@ class AurUpdateTests(unittest.TestCase):
             )
         launch.assert_called_once()
         self.assertEqual(result["mode"], "detached")
+
+
+class AppImageUpdateTests(unittest.TestCase):
+    def _manager(self) -> updates.UpdatesManager:
+        root = Path(tempfile.mkdtemp(prefix="zapret-zen-appimage-test-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        context = InstallContext(
+            method=InstallMethod.LINUX_APPIMAGE,
+            install_root=root,
+            executable=root / "zapret-zen",
+            target_arch="x86_64",
+        )
+        storage = SimpleNamespace(
+            paths=SimpleNamespace(install_root=root, cache_dir=root / "cache"),
+            write_json=lambda *args, **kwargs: None,
+            read_json=lambda *args, **kwargs: None,
+        )
+        logging = SimpleNamespace(log=lambda *args, **kwargs: None)
+        return updates.UpdatesManager(storage, logging, install_context=context)
+
+    def test_appimage_allows_updates_and_background_staging(self) -> None:
+        manager = self._manager()
+        with mock.patch.object(core_bridge, "update_action_allowed", return_value=True):
+            self.assertTrue(manager.self_update_allowed)
+        self.assertTrue(manager.supports_silent_staging)
+
+    def test_fetch_release_keeps_the_native_appimage_asset(self) -> None:
+        manager = self._manager()
+        payload = json.dumps(
+            {
+                "status": "available",
+                "current_version": "3.0",
+                "latest_version": "3.1",
+                "asset_name": "Zapret-Zen-x86_64.AppImage",
+                "asset_kind": "appimage",
+                "install_method": "linux_appimage",
+                "self_update_allowed": True,
+                "managed_by_package_manager": False,
+            }
+        )
+        with mock.patch.object(
+            core_bridge, "check_app_update_json", return_value=payload
+        ):
+            result = manager.fetch_latest_application_release()
+        self.assertEqual(result["asset_name"], "Zapret-Zen-x86_64.AppImage")
+        self.assertTrue(result["self_update_allowed"])
+        self.assertEqual(result.get("error", ""), "")
+
+    def test_appimage_launch_uses_the_appimage_status(self) -> None:
+        manager = self._manager()
+        progress_calls: list[tuple[object, ...]] = []
+        with mock.patch.object(
+            core_bridge,
+            "launch_app_update_json",
+            return_value='{"mode": "detached", "helper": "shell"}',
+        ) as launch:
+            result = manager.launch_update(
+                {
+                    "kind": "appimage",
+                    "install_method": "linux_appimage",
+                    "package_path": "/tmp/new.AppImage",
+                },
+                progress=lambda *args: progress_calls.append(args),
+            )
+        launch.assert_called_once()
+        self.assertEqual(result["mode"], "detached")
+        self.assertEqual(progress_calls[0][3], "install-appimage")
 
 
 if __name__ == "__main__":

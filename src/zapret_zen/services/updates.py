@@ -19,13 +19,16 @@ from zapret_zen import __version__
 from zapret_zen.domain import UpdateInfo
 from zapret_zen.runtime_env import (
     development_install_root,
-    is_appimage,
     is_packaged_runtime,
     packaged_install_root,
 )
 from zapret_zen.services import core_bridge
 from zapret_zen.services.github_network import GitHubNetworkClient
-from zapret_zen.services.install_method import InstallContext, detect_install_context
+from zapret_zen.services.install_method import (
+    InstallContext,
+    InstallMethod,
+    detect_install_context,
+)
 from zapret_zen.services.logging_service import LoggingManager
 from zapret_zen.services.storage import StorageManager
 
@@ -135,8 +138,11 @@ class UpdatesManager:
 
     @property
     def supports_silent_staging(self) -> bool:
-        """Background download-and-install-on-next-launch is Windows-only."""
-        return sys.platform.startswith("win") and not self.managed_by_package_manager
+        """Background download-and-install-on-next-launch for Windows and AppImage."""
+        return (
+            sys.platform.startswith("win")
+            or self.install_context.method is InstallMethod.LINUX_APPIMAGE
+        ) and not self.managed_by_package_manager
 
     @property
     def target_arch(self) -> str:
@@ -200,15 +206,6 @@ class UpdatesManager:
         result = json.loads(payload)
         if not isinstance(result, dict):
             raise RuntimeError("The native update checker returned an invalid result.")
-        if is_appimage():
-            # The release asset for AppImage is not a tar.gz the in-place
-            # updater could replace; the user downloads a new AppImage file.
-            result["self_update_allowed"] = False
-            result["managed_by_package_manager"] = False
-            result["error"] = self.install_context.block_reason or (
-                "Zapret-Zen is running from an AppImage. Download the new AppImage "
-                "from the release page and replace the current file to update."
-            )
         return result
 
     # ── Prepare / stage ─────────────────────────────────────────────────────
@@ -264,7 +261,7 @@ class UpdatesManager:
         """Move the payload into `cache/pending_update` for the next launch."""
         if not self.supports_silent_staging:
             raise RuntimeError(
-                "Background update staging is only supported for the Windows portable build."
+                "Background update staging is only supported for the Windows portable build and the AppImage."
             )
         payload = core_bridge.stage_prepared_update_json(
             self._paths_json(), json.dumps(prepared, ensure_ascii=False)
@@ -309,7 +306,12 @@ class UpdatesManager:
         self._require_self_update()
         elevated = self.install_context.requires_elevation and _effective_uid() != 0
         if progress is not None:
-            progress(None, 0, 0, "install-package", str(prepared_update.get("asset_name", "")))
+            status = (
+                "install-appimage"
+                if self.install_context.method is InstallMethod.LINUX_APPIMAGE
+                else "install-package"
+            )
+            progress(None, 0, 0, status, str(prepared_update.get("asset_name", "")))
         payload = core_bridge.launch_app_update_json(
             self._paths_json(),
             json.dumps(prepared_update, ensure_ascii=False),

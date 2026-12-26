@@ -1270,7 +1270,7 @@ impl Registry {
         handlers.insert("stage_prepared_update", |supervisor, payload, _| {
             if !staging_supported(supervisor) {
                 return Err(ActionError::new(
-                    "Background update staging is only supported for the Windows portable build.",
+                    "Background update staging is only supported for the Windows portable build and the AppImage.",
                 ));
             }
             let prepared = payload

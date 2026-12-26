@@ -635,7 +635,19 @@ impl Supervisor {
         let install_root = &self.paths.install_root;
         let executable =
             std::env::current_exe().unwrap_or_else(|_| install_root.join("zapret-zen"));
-        let env_format = std::env::var("ZAPRET_ZEN_PACKAGE_FORMAT").unwrap_or_default();
+        let mut env_format = std::env::var("ZAPRET_ZEN_PACKAGE_FORMAT").unwrap_or_default();
+        if env_format.trim().is_empty()
+            && matches!(
+                std::env::var("ZAPRET_ZEN_APPIMAGE")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        {
+            env_format = "appimage".to_string();
+        }
         let env_aur = matches!(
             std::env::var("ZAPRET_ZEN_AUR_INSTALL")
                 .unwrap_or_default()

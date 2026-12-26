@@ -264,6 +264,83 @@ class StageClearsRollbackStateTests(unittest.TestCase):
             self.assertEqual(self._stage(Path(tmp), "installed").get("phase"), "installed")
 
 
+class StagedAppImageUpdateTests(unittest.TestCase):
+    def _run(self, prepared: dict, *, auto_update: bool = True):
+        launch = mock.Mock(return_value={"mode": "detached", "helper": "shell"})
+        discard = mock.Mock()
+        updates_ns = SimpleNamespace(
+            supports_silent_staging=True,
+            discard_staged_update=discard,
+            consume_staged_update=mock.Mock(return_value=prepared),
+            launch_update=launch,
+            install_context=SimpleNamespace(method="linux_appimage"),
+        )
+        backups = SimpleNamespace(create_update_backup=mock.Mock(), prune=mock.Mock())
+        context = SimpleNamespace(
+            updates=updates_ns,
+            logging=SimpleNamespace(log=mock.Mock()),
+            settings=SimpleNamespace(
+                get=lambda: SimpleNamespace(
+                    auto_update_enabled=auto_update, update_backup_keep_count=2
+                )
+            ),
+            update_backups=backups,
+        )
+        with mock.patch.object(update_auto, "is_packaged_runtime", return_value=True), \
+             mock.patch.object(update_auto, "read_update_state", return_value={}), \
+             mock.patch.object(update_auto, "write_update_state") as write_state, \
+             mock.patch.object(update_auto, "clear_update_state"), \
+             mock.patch.object(
+                 update_auto.UpdatesManager,
+                 "_version_key",
+                 side_effect=lambda value: tuple(str(value).split("."))
+                 if value
+                 else ("0",),
+             ):
+            applied = update_auto.apply_pending_staged_update(context)
+        return applied, launch, discard, backups, write_state
+
+    def test_appimage_staged_update_skips_tree_backup(self) -> None:
+        prepared = {
+            "kind": "appimage",
+            "version": "9.9",
+            "package_path": "/tmp/new.AppImage",
+        }
+        applied, launch, discard, backups, write_state = self._run(prepared)
+        self.assertTrue(applied)
+        launch.assert_called_once_with(prepared)
+        discard.assert_not_called()
+        backups.create_update_backup.assert_not_called()
+        write_state.assert_called_once()
+
+    def test_same_version_hotfix_appimage_is_applied(self) -> None:
+        from zapret_zen import __version__
+
+        prepared = {
+            "kind": "appimage",
+            "version": __version__,
+            "hotfix": True,
+            "package_path": "/tmp/new.AppImage",
+        }
+        applied, launch, discard, _backups, _write_state = self._run(prepared)
+        self.assertTrue(applied)
+        launch.assert_called_once_with(prepared)
+        discard.assert_not_called()
+
+    def test_same_version_non_hotfix_appimage_is_skipped(self) -> None:
+        from zapret_zen import __version__
+
+        prepared = {
+            "kind": "appimage",
+            "version": __version__,
+            "package_path": "/tmp/new.AppImage",
+        }
+        applied, launch, discard, _backups, _write_state = self._run(prepared)
+        self.assertFalse(applied)
+        launch.assert_not_called()
+        discard.assert_called_once()
+
+
 class VersionKeyTests(unittest.TestCase):
     def test_newer_minor_and_patch_releases_sort_above_the_base(self) -> None:
         key = updates.UpdatesManager._version_key

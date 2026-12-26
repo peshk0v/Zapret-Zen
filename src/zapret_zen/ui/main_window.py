@@ -16361,6 +16361,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             file_filter = self._t("Debian package (*.deb)")
         elif context.method.value == "linux_rpm":
             file_filter = self._t("RPM package (*.rpm)")
+        elif context.method.value == "linux_appimage":
+            file_filter = self._t("AppImage (*.AppImage)")
         else:
             file_filter = self._t("Release archive (*.tar.gz)")
         path, _ = QFileDialog.getOpenFileName(
@@ -17162,6 +17164,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return self._t(
                 "Подготовка замены файлов приложения...",
                 "Preparing to replace the application files...",
+            )
+        if status == "install-appimage":
+            return self._t(
+                "Замена файла AppImage...",
+                "Replacing the AppImage file...",
             )
         if status == "extract":
             return self._t(

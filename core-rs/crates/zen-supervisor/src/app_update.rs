@@ -364,6 +364,40 @@ fn remove_dir(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
+/// Check that a downloaded file is an AppImage (ELF with an AppImage magic).
+fn validate_appimage_file(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let mut header = [0_u8; 11];
+    let mut file =
+        std::fs::File::open(path).map_err(|error| format!("Cannot open the AppImage: {error}"))?;
+    file.read_exact(&mut header)
+        .map_err(|_| "The downloaded file is not a valid AppImage.".to_string())?;
+    if &header[0..4] != b"\x7fELF" || &header[8..10] != b"AI" || !matches!(header[10], 1 | 2) {
+        return Err("The downloaded file is not a valid AppImage.".to_string());
+    }
+    Ok(())
+}
+
+fn make_appimage_executable(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Path of the running AppImage file (the AppImage runtime exports `APPIMAGE`).
+fn current_appimage_path() -> String {
+    std::env::var("APPIMAGE")
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
 /// Download, verify and unpack a release asset (`prepare_update`).
 ///
 /// `method` and `arch` come from [`supervisor::Supervisor::host_install_method`].
@@ -381,18 +415,21 @@ pub fn prepare_app_update(
         );
     }
     let version = text_field(release, "latest_version");
+    let is_hotfix = release
+        .get("is_hotfix")
+        .is_some_and(zen_core::jsonio::python_truthy);
     // Defensive guard against re-downloading/staging the build that is already
     // installed (or an older one): the mirror feeds can briefly disagree and a
-    // stale "available" card can point at the same tag.
+    // stale "available" card can point at the same tag. A same-version hotfix
+    // is the one exception: the release carries a rebuilt asset for the tag.
     let current = text_field(release, "current_version");
     let ordering = if version == current || current.is_empty() {
-        // Identical tag, or the check did not carry an installed version: in
-        // the former case re-staging the running build is never wanted.
         std::cmp::Ordering::Equal
     } else {
         zen_core::autotune::compare_versions(&version, &current)
     };
-    if ordering != std::cmp::Ordering::Greater {
+    let same_version_hotfix = is_hotfix && version == current && !current.is_empty();
+    if ordering != std::cmp::Ordering::Greater && !same_version_hotfix {
         return Err(format!(
             "{version} is not newer than the installed {current}; no update is required."
         ));
@@ -424,6 +461,7 @@ pub fn prepare_app_update(
         &asset_url,
         &asset_name,
         &version,
+        is_hotfix,
         &temp_root,
         progress,
     );
@@ -433,12 +471,14 @@ pub fn prepare_app_update(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_downloaded(
     release: &Value,
     method: InstallMethod,
     asset_url: &str,
     asset_name: &str,
     version: &str,
+    is_hotfix: bool,
     temp_root: &Path,
     progress: &mut dyn FnMut(&str, &str),
 ) -> Result<Value, String> {
@@ -491,6 +531,7 @@ fn prepare_downloaded(
                 "launch_exe": launch_exe.to_string_lossy(),
                 "version": version,
                 "asset_name": asset_name,
+                "hotfix": is_hotfix,
             }))
         }
         InstallMethod::LinuxTarGz => {
@@ -505,6 +546,7 @@ fn prepare_downloaded(
                 "version": version,
                 "asset_name": asset_name,
                 "sha256": digest,
+                "hotfix": is_hotfix,
             }))
         }
         InstallMethod::LinuxDeb | InstallMethod::LinuxRpm => Ok(json!({
@@ -515,7 +557,24 @@ fn prepare_downloaded(
             "version": version,
             "asset_name": asset_name,
             "sha256": digest,
+            "hotfix": is_hotfix,
         })),
+        InstallMethod::LinuxAppImage => {
+            progress("verify", asset_name);
+            validate_appimage_file(&package_path)?;
+            make_appimage_executable(&package_path)?;
+            Ok(json!({
+                "kind": "appimage",
+                "install_method": method.as_str(),
+                "package_path": package_path.to_string_lossy(),
+                "temp_root": temp_root.to_string_lossy(),
+                "target_path": current_appimage_path(),
+                "version": version,
+                "asset_name": asset_name,
+                "sha256": digest,
+                "hotfix": is_hotfix,
+            }))
+        }
         InstallMethod::LinuxAur => Err(format!(
             "The in-app updater does not support {}.",
             method.as_str()
@@ -569,10 +628,12 @@ pub fn prepare_local_update(update_path: &Path, method: InstallMethod) -> Result
         InstallMethod::LinuxRpm
     } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         InstallMethod::LinuxTarGz
+    } else if name.ends_with(".appimage") {
+        InstallMethod::LinuxAppImage
     } else if name.ends_with(".zip") {
         InstallMethod::Windows
     } else {
-        return Err("Select a .deb, .rpm, .tar.gz or .zip update package.".to_string());
+        return Err("Select a .deb, .rpm, .tar.gz, .AppImage or .zip update package.".to_string());
     };
     if file_method != method {
         return Err(format!(
@@ -635,6 +696,21 @@ pub fn prepare_local_update(update_path: &Path, method: InstallMethod) -> Result
                 "sha256": "",
             }))
         }
+        InstallMethod::LinuxAppImage => {
+            validate_appimage_file(update_path)?;
+            make_appimage_executable(update_path)?;
+            Ok(json!({
+                "kind": "appimage",
+                "install_method": file_method.as_str(),
+                "package_path": update_path.to_string_lossy(),
+                "temp_root": temp_root.to_string_lossy(),
+                "target_path": current_appimage_path(),
+                "version": "",
+                "asset_name": update_path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                "sha256": "",
+                "hotfix": false,
+            }))
+        }
         _ => Ok(json!({
             "kind": "package",
             "install_method": file_method.as_str(),
@@ -656,35 +732,84 @@ pub fn staging_dir(paths: &AppPaths) -> PathBuf {
     paths.cache_dir.join(updates::PENDING_UPDATE_DIR)
 }
 
-/// Move a prepared Windows payload into staging for the next launch.
+/// Move a prepared Windows payload or AppImage into staging for the next launch.
 pub fn stage_prepared_update(paths: &AppPaths, prepared: &Value) -> Result<Value, String> {
     let kind = text_field(prepared, "kind");
-    if !kind.is_empty() && kind != "windows_zip" {
-        return Err("Only the Windows portable package can be staged for the next launch.".into());
+    let is_appimage = kind == "appimage";
+    if !kind.is_empty() && kind != "windows_zip" && !is_appimage {
+        return Err(
+            "Only the Windows portable package or the AppImage can be staged for the next launch."
+                .into(),
+        );
     }
     let staging = staging_dir(paths);
     if staging.exists() {
         remove_dir(&staging);
     }
     std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-    let temp_root = PathBuf::from(text_field(prepared, "temp_root"));
-    let extract_root = PathBuf::from(text_field(prepared, "extract_root"));
-    if !temp_root.is_dir() {
-        return Err("The prepared update payload is missing.".to_string());
-    }
-    let relative = extract_root
-        .strip_prefix(&temp_root)
-        .map_err(|_| "The prepared update payload is inconsistent.".to_string())?
-        .to_path_buf();
     let staged_temp = staging.join("payload");
-    move_tree(&temp_root, &staged_temp)?;
-    let staged_extract = staged_temp.join(&relative);
-    let staged = json!({
-        "temp_root": staged_temp.to_string_lossy(),
-        "extract_root": staged_extract.to_string_lossy(),
-        "launch_exe": staged_extract.join("zapret_zen.exe").to_string_lossy(),
-        "version": text_field(prepared, "version"),
-    });
+    let staged = if is_appimage {
+        let package = PathBuf::from(text_field(prepared, "package_path"));
+        if !package.is_file() {
+            return Err("The prepared update payload is missing.".into());
+        }
+        let temp_root = PathBuf::from(text_field(prepared, "temp_root"));
+        let staged_package = if temp_root.is_dir() && package.starts_with(&temp_root) {
+            let relative = package
+                .strip_prefix(&temp_root)
+                .map_err(|_| "The prepared update payload is inconsistent.".to_string())?
+                .to_path_buf();
+            move_tree(&temp_root, &staged_temp)?;
+            staged_temp.join(relative)
+        } else {
+            std::fs::create_dir_all(&staged_temp).map_err(|error| error.to_string())?;
+            let name = package
+                .file_name()
+                .map(|name| name.to_os_string())
+                .ok_or_else(|| "The prepared update payload is missing.".to_string())?;
+            let destination = staged_temp.join(name);
+            std::fs::copy(&package, &destination).map_err(|error| error.to_string())?;
+            make_appimage_executable(&destination)?;
+            if temp_root.is_dir() {
+                remove_dir(&temp_root);
+            }
+            destination
+        };
+        json!({
+            "kind": "appimage",
+            "install_method": "linux_appimage",
+            "temp_root": staged_temp.to_string_lossy(),
+            "package_path": staged_package.to_string_lossy(),
+            "target_path": text_field(prepared, "target_path"),
+            "version": text_field(prepared, "version"),
+            "asset_name": text_field(prepared, "asset_name"),
+            "sha256": text_field(prepared, "sha256"),
+            "hotfix": prepared
+                .get("hotfix")
+                .is_some_and(zen_core::jsonio::python_truthy),
+        })
+    } else {
+        let temp_root = PathBuf::from(text_field(prepared, "temp_root"));
+        let extract_root = PathBuf::from(text_field(prepared, "extract_root"));
+        if !temp_root.is_dir() {
+            return Err("The prepared update payload is missing.".into());
+        }
+        let relative = extract_root
+            .strip_prefix(&temp_root)
+            .map_err(|_| "The prepared update payload is inconsistent.".to_string())?
+            .to_path_buf();
+        move_tree(&temp_root, &staged_temp)?;
+        let staged_extract = staged_temp.join(&relative);
+        json!({
+            "temp_root": staged_temp.to_string_lossy(),
+            "extract_root": staged_extract.to_string_lossy(),
+            "launch_exe": staged_extract.join("zapret_zen.exe").to_string_lossy(),
+            "version": text_field(prepared, "version"),
+            "hotfix": prepared
+                .get("hotfix")
+                .is_some_and(zen_core::jsonio::python_truthy),
+        })
+    };
     let manifest = staging.join(updates::PENDING_UPDATE_FILE);
     let mut bytes = serde_json::to_vec_pretty(&staged).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
@@ -721,13 +846,22 @@ fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether a staged manifest still points at an existing payload.
+fn staged_manifest_is_valid(value: &Value) -> bool {
+    if text_field(value, "kind") == "appimage" {
+        let package = text_field(value, "package_path");
+        return !package.is_empty() && Path::new(&package).is_file();
+    }
+    let launch = text_field(value, "launch_exe");
+    !launch.is_empty() && Path::new(&launch).is_file()
+}
+
 /// `staged_update_info`: the manifest when its executable still exists.
 pub fn staged_update_info(paths: &AppPaths) -> Option<Value> {
     let manifest = staging_dir(paths).join(updates::PENDING_UPDATE_FILE);
     let text = std::fs::read_to_string(manifest).ok()?;
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    let launch = text_field(&value, "launch_exe");
-    if launch.is_empty() || !Path::new(&launch).is_file() {
+    if !staged_manifest_is_valid(&value) {
         return None;
     }
     Some(value)
@@ -1198,6 +1332,35 @@ fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Wait for the app to exit, atomically replace its AppImage and relaunch it.
+#[cfg(target_os = "linux")]
+fn spawn_appimage_helper(
+    package: &Path,
+    target: &Path,
+    temp_root: &str,
+    parent_pid: u32,
+) -> Result<Value, String> {
+    let log =
+        zen_platform::process::update_temp_dir().join(format!("apply_appimage_{parent_pid}.log"));
+    let body = format!(
+        "#!/bin/sh\nset -eu\npid={parent_pid}\nsrc={src}\ndst={dst}\ntmp_root={tmp_root}\nlog={log}\nwhile kill -0 \"$pid\" 2>/dev/null; do sleep 0.3; done\ndir=\"$(dirname \"$dst\")\"\nbase=\"$(basename \"$dst\")\"\nstaging=\"$dir/.${{base}}.update-$$\"\nrm -f \"$staging\"\ncp \"$src\" \"$staging\"\nchmod 0755 \"$staging\"\nbackup=\"$dir/.${{base}}.bak\"\nif [ -f \"$dst\" ]; then cp -p \"$dst\" \"$backup\" || true; fi\nif ! mv -f \"$staging\" \"$dst\"; then\n  rm -f \"$staging\"\n  echo \"AppImage replacement failed\" >>\"$log\"\n  exit 1\nfi\nif [ -n \"$tmp_root\" ] && [ -d \"$tmp_root\" ]; then rm -rf \"$tmp_root\" || true; fi\nsetsid \"$dst\" >>\"$log\" 2>&1 &\n",
+        src = sh_quote(&package.to_string_lossy()),
+        dst = sh_quote(&target.to_string_lossy()),
+        tmp_root = sh_quote(temp_root),
+        log = sh_quote(&log.to_string_lossy()),
+    );
+    let name = format!("apply_appimage_{parent_pid}.sh");
+    let (pid, _) = zen_platform::process::spawn_shell_script(&name, &body)
+        .map_err(|error| format!("Cannot start the update helper: {error}"))?;
+    Ok(json!({
+        "mode": "detached",
+        "helper": "shell",
+        "pid": pid,
+        "log": log.to_string_lossy(),
+        "target_path": target.to_string_lossy(),
+    }))
+}
+
 /// Apply a prepared update (`launch_update`).
 ///
 /// * Linux `.deb`/`.rpm` — run the package manager synchronously and relaunch.
@@ -1235,6 +1398,42 @@ pub fn launch_app_update(
             PathBuf::from(value)
         };
         return spawn_tar_helper(&archive, &paths.install_root, &launch, parent_pid, elevated);
+    }
+    if kind == "appimage" || method == InstallMethod::LinuxAppImage {
+        let package = PathBuf::from(text_field(prepared, "package_path"));
+        if !package.is_file() {
+            return Err(format!("Update package not found: {}", package.display()));
+        }
+        let env_target = current_appimage_path();
+        let target_value = if env_target.is_empty() {
+            text_field(prepared, "target_path")
+        } else {
+            env_target
+        };
+        if target_value.is_empty() {
+            return Err(
+                "The path of the running AppImage is unknown; download the new AppImage from the release page."
+                    .to_string(),
+            );
+        }
+        let target = PathBuf::from(&target_value);
+        if target == package {
+            return Err("The update package is the currently running AppImage.".to_string());
+        }
+        if let Some(parent) = target.parent() {
+            if !parent.is_dir() || !zen_platform::probe::dir_is_writable(parent) {
+                return Err(format!(
+                    "The AppImage directory is not writable: {}",
+                    parent.display()
+                ));
+            }
+        }
+        return spawn_appimage_helper(
+            &package,
+            &target,
+            &text_field(prepared, "temp_root"),
+            parent_pid,
+        );
     }
     let _ = (kind, parent_pid);
     Err("This update package is for Windows and cannot be applied on this system.".to_string())
@@ -1430,6 +1629,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(paths.install_root);
     }
 
+    fn appimage_bytes() -> Vec<u8> {
+        let mut bytes = vec![0_u8; 64];
+        bytes[0..4].copy_from_slice(b"\x7fELF");
+        bytes[8..11].copy_from_slice(b"AI\x02");
+        bytes
+    }
+
+    #[test]
+    fn appimage_validation_checks_the_magic() {
+        let dir = std::env::temp_dir().join(format!("zen-appimage-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.AppImage");
+        std::fs::write(&good, appimage_bytes()).unwrap();
+        assert!(validate_appimage_file(&good).is_ok());
+        let bad = dir.join("bad.AppImage");
+        std::fs::write(&bad, b"not an appimage").unwrap();
+        assert!(validate_appimage_file(&bad).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_appimage_prepare_and_stage_roundtrip() {
+        let paths = temp_paths("appimage-stage");
+        let image = paths.install_root.join("Zapret-Zen-x86_64.AppImage");
+        std::fs::write(&image, appimage_bytes()).unwrap();
+
+        let prepared = prepare_local_update(&image, InstallMethod::LinuxAppImage).unwrap();
+        assert_eq!(prepared["kind"], "appimage");
+        assert_eq!(prepared["install_method"], "linux_appimage");
+        assert_eq!(prepared["package_path"], image.to_string_lossy().as_ref());
+        assert!(
+            prepare_local_update(&image, InstallMethod::Windows)
+                .unwrap_err()
+                .contains("selected package is linux_appimage")
+        );
+
+        let staged = stage_prepared_update(&paths, &prepared).unwrap();
+        assert_eq!(staged["kind"], "appimage");
+        assert_eq!(staged["install_method"], "linux_appimage");
+        let staged_package = staged["package_path"].as_str().unwrap();
+        assert!(Path::new(staged_package).is_file());
+        let info = staged_update_info(&paths).unwrap();
+        assert_eq!(info["kind"], "appimage");
+        let consumed = consume_staged_update(&paths).unwrap();
+        assert_eq!(consumed["package_path"], staged["package_path"]);
+        discard_staged_update(&paths);
+        assert!(staged_update_info(&paths).is_none());
+        let _ = std::fs::remove_dir_all(paths.install_root);
+    }
+
+    #[test]
+    fn appimage_helper_replaces_and_relaunches_after_parent_exit() {
+        let dir = std::env::temp_dir().join(format!("zen-appimage-helper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let package = dir.join("new.AppImage");
+        let target = dir.join("Zapret-Zen-x86_64.AppImage");
+        let marker = dir.join("relaunched.txt");
+        let script = format!(
+            "#!/bin/sh\nprintf launched > {}\n",
+            sh_quote(&marker.to_string_lossy())
+        );
+        std::fs::write(&package, &script).unwrap();
+        std::fs::write(&target, b"old image").unwrap();
+
+        let mut parent = std::process::Command::new("sleep")
+            .arg("0.2")
+            .spawn()
+            .unwrap();
+        let parent_pid = parent.id();
+        spawn_appimage_helper(&package, &target, "", parent_pid).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = parent.wait();
+
+        let mut launched = false;
+        for _ in 0..100 {
+            if marker.is_file() {
+                launched = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(launched, "helper did not relaunch the replacement");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), script);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn package_payload_cannot_be_staged() {
         let paths = temp_paths("stage-package");
@@ -1439,6 +1726,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("Windows portable"));
+        assert!(error.contains("AppImage"));
         let _ = std::fs::remove_dir_all(paths.install_root);
     }
 
