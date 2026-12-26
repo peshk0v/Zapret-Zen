@@ -17,31 +17,28 @@
     : { matches: false };
 
   var THEME_KEY = 'zz-theme';
-  var THEME_MODES = ['auto', 'light', 'dark'];
 
-  function normalizeThemeMode(value) {
-    return value === 'light' || value === 'dark' || value === 'auto' ? value : 'auto';
+  function normalizeStoredTheme(value) {
+    return value === 'light' || value === 'dark' ? value : null;
   }
 
-  function getStoredThemeMode() {
+  function getStoredTheme() {
     try {
-      return normalizeThemeMode(window.localStorage.getItem(THEME_KEY));
+      return normalizeStoredTheme(window.localStorage.getItem(THEME_KEY));
     } catch (error) {
-      return 'auto';
+      return null;
     }
   }
 
-  function resolveTheme(themeMode) {
-    if (themeMode === 'light' || themeMode === 'dark') return themeMode;
+  function systemThemeName() {
     return systemTheme.matches ? 'dark' : 'light';
   }
 
-  function getInitialThemeMode() {
-    var attribute = root.getAttribute('data-theme-mode');
-    return THEME_MODES.indexOf(attribute) !== -1 ? attribute : getStoredThemeMode();
+  function resolveTheme(theme) {
+    return theme === 'light' || theme === 'dark' ? theme : systemThemeName();
   }
 
-  var storedTheme = getInitialThemeMode();
+  var storedTheme = getStoredTheme();
 
   function updateThemeColor(theme) {
     var meta = $('meta[name="theme-color"]');
@@ -56,34 +53,29 @@
     });
   }
 
-  function syncThemeUI(themeMode) {
-    var mode = normalizeThemeMode(themeMode);
-    var theme = resolveTheme(mode);
-
+  function syncThemeUI(theme) {
     root.setAttribute('data-theme', theme);
-    root.setAttribute('data-theme-mode', mode);
     root.style.colorScheme = theme;
     updateThemeColor(theme);
     updateThemedShots(theme);
 
     $$('[data-theme-choice]').forEach(function (button) {
-      var active = button.getAttribute('data-theme-choice') === mode;
+      var active = button.getAttribute('data-theme-choice') === theme;
       button.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
 
-    document.dispatchEvent(new CustomEvent('zz:themechange', { detail: { theme: theme, mode: mode } }));
+    document.dispatchEvent(new CustomEvent('zz:themechange', { detail: { theme: theme } }));
   }
 
-  function applyThemeMode(themeMode) {
+  function applyTheme(theme) {
     var apply = function () {
-      syncThemeUI(themeMode);
+      syncThemeUI(theme);
     };
-    var nextTheme = resolveTheme(normalizeThemeMode(themeMode));
 
     if (
       !reduceMotion.matches &&
       typeof document.startViewTransition === 'function' &&
-      root.getAttribute('data-theme') !== nextTheme
+      root.getAttribute('data-theme') !== theme
     ) {
       document.startViewTransition(apply);
     } else {
@@ -91,29 +83,30 @@
     }
   }
 
-  function setThemeMode(themeMode, persist) {
-    storedTheme = normalizeThemeMode(themeMode);
+  function setTheme(theme, persist) {
+    var next = resolveTheme(theme);
+    storedTheme = persist ? next : storedTheme;
     if (persist) {
       try {
-        window.localStorage.setItem(THEME_KEY, storedTheme);
+        window.localStorage.setItem(THEME_KEY, next);
       } catch (error) {
         /* The theme still works for the current visit. */
       }
     }
-    applyThemeMode(storedTheme);
+    applyTheme(next);
   }
 
-  syncThemeUI(storedTheme);
+  syncThemeUI(resolveTheme(storedTheme));
 
   $$('[data-theme-choice]').forEach(function (button) {
     button.addEventListener('click', function () {
-      setThemeMode(button.getAttribute('data-theme-choice'), true);
+      setTheme(button.getAttribute('data-theme-choice'), true);
     });
   });
 
   function handleSystemThemeChange() {
-    if (storedTheme === 'auto') {
-      applyThemeMode('auto');
+    if (!storedTheme) {
+      applyTheme(systemThemeName());
     }
   }
 

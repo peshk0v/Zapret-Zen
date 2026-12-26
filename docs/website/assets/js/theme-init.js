@@ -1,27 +1,27 @@
-/* Applies the saved or system theme before first paint to avoid a flash.
-   Saved values: "auto" (follow the system), "light", or "dark". */
+/* Applies the saved or system theme before first paint to avoid a flash. */
 (function () {
   'use strict';
 
-  var mode = 'auto';
+  var theme = null;
   try {
     var stored = window.localStorage.getItem('zz-theme');
-    if (stored === 'auto' || stored === 'light' || stored === 'dark') {
-      mode = stored;
+    if (stored === 'light' || stored === 'dark') {
+      theme = stored;
     }
   } catch (error) {
-    mode = 'auto';
+    theme = null;
   }
 
-  var prefersDark = false;
-  try {
-    prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  } catch (error) {
-    prefersDark = false;
+  if (!theme) {
+    var prefersDark = false;
+    try {
+      prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    } catch (error) {
+      prefersDark = false;
+    }
+    theme = prefersDark ? 'dark' : 'light';
   }
 
-  var theme = mode === 'auto' ? (prefersDark ? 'dark' : 'light') : mode;
   document.documentElement.setAttribute('data-theme', theme);
-  document.documentElement.setAttribute('data-theme-mode', mode);
   document.documentElement.style.colorScheme = theme;
 })();
