@@ -328,7 +328,7 @@
     state.downloaded = false;
     state.checking = false;
     state.best = null;
-    state.build = RELEASE.builds[buildKey] ? buildKey : 'installer';
+    state.build = RELEASE.builds[buildKey] ? buildKey : 'appimage';
     state.lastFocus = document.activeElement;
     state.token += 1;
 
@@ -675,6 +675,97 @@
     });
   }
 
+  function wireDownloadMenus() {
+    var toggles = $$('[data-download-menu-toggle]');
+    if (!toggles.length) return;
+
+    function setMenu(toggle, open) {
+      var menuId = toggle.getAttribute('aria-controls');
+      var menu = menuId ? document.getElementById(menuId) : null;
+      if (!menu) return;
+      menu.hidden = !open;
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      var wrap = toggle.closest('.download-menu-wrap');
+      if (wrap) wrap.classList.toggle('is-open', open);
+    }
+
+    function closeAll(except) {
+      toggles.forEach(function (toggle) {
+        var wrap = toggle.closest('.download-menu-wrap');
+        if (except && wrap && wrap === except) return;
+        setMenu(toggle, false);
+      });
+    }
+
+    toggles.forEach(function (toggle) {
+      var menuId = toggle.getAttribute('aria-controls');
+      var menu = menuId ? document.getElementById(menuId) : null;
+      if (!menu) return;
+      var wrap = toggle.closest('.download-menu-wrap');
+
+      toggle.addEventListener('click', function (event) {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        var open = menu.hidden;
+        closeAll(wrap);
+        setMenu(toggle, open);
+        if (open) {
+          var first = $('[role="menuitem"]', menu);
+          if (first) first.focus();
+        }
+      });
+
+      menu.addEventListener('keydown', function (event) {
+        var items = $$('[role="menuitem"]', menu);
+        if (!items.length) return;
+        var index = items.indexOf(document.activeElement);
+        var next = null;
+        if (event.key === 'ArrowDown') next = (index + 1 + items.length) % items.length;
+        else if (event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = items.length - 1;
+        else if (event.key === 'Escape') {
+          event.preventDefault();
+          setMenu(toggle, false);
+          toggle.focus();
+          return;
+        } else if (event.key === 'Tab') {
+          setMenu(toggle, false);
+          return;
+        } else {
+          return;
+        }
+        event.preventDefault();
+        items[next].focus();
+      });
+
+      menu.addEventListener('click', function (event) {
+        if (event.target.closest('[role="menuitem"]')) setMenu(toggle, false);
+      });
+    });
+
+    document.addEventListener('click', function (event) {
+      toggles.forEach(function (toggle) {
+        var wrap = toggle.closest('.download-menu-wrap');
+        var menuId = toggle.getAttribute('aria-controls');
+        var menu = menuId ? document.getElementById(menuId) : null;
+        if (!wrap || !menu || menu.hidden) return;
+        if (!wrap.contains(event.target)) setMenu(toggle, false);
+      });
+    });
+
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape') return;
+      toggles.forEach(function (toggle) {
+        var menuId = toggle.getAttribute('aria-controls');
+        var menu = menuId ? document.getElementById(menuId) : null;
+        if (!menu || menu.hidden) return;
+        setMenu(toggle, false);
+        toggle.focus();
+      });
+    });
+  }
+
   triggers.forEach(function (trigger) {
     trigger.addEventListener('click', function (event) {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -685,6 +776,7 @@
   });
 
   wireCopyButtons();
+  wireDownloadMenus();
 
   if (window.ZapretZenRelease) {
     applyReleaseInfo(window.ZapretZenRelease.get());

@@ -9,16 +9,16 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="Загрузка Zapret Zen 3.1" data-release-content="Загрузка Zapret Zen {version}">
   <meta property="og:description" content="AppImage для Linux x86_64, установщик и portable-сборки для Windows x64 и ARM64.">
-  <meta property="og:image" content="https://zapret-zen.neocities.org/assets/ds_icon.png">
+  <meta property="og:image" content="https://zapret-zen.neocities.org/assets/app-icon.png">
   <title data-release-title="Загрузка — Zapret Zen {version}">Загрузка — Zapret Zen 3.1</title>
-  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/font/Unbounded-Regular.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="preload" href="assets/font/Unbounded-SemiBold.ttf" as="font" type="font/ttf" crossorigin>
-  <script src="assets/js/theme-init.js"></script>
-  <link rel="stylesheet" href="assets/site.css">
-  <script src="assets/js/core.js" defer></script>
-  <script src="assets/js/release.js" defer></script>
-  <script src="assets/js/downloads.js" defer></script>
+  <script src="assets/js/theme-init.js?v=3.2"></script>
+  <link rel="stylesheet" href="assets/site.css?v=3.2">
+  <script src="assets/js/core.js?v=3.2" defer></script>
+  <script src="assets/js/release.js?v=3.2" defer></script>
+  <script src="assets/js/downloads.js?v=3.2" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Перейти к содержанию</a>
@@ -26,7 +26,7 @@
   <header class="site-header" data-site-header>
     <div class="container header-inner">
       <a class="brand" href="index.html" aria-label="Zapret Zen — главная">
-        <img class="brand__mark" src="assets/ds_icon.png" alt="" width="30" height="30">
+        <img class="brand__mark" src="assets/app-icon.png" alt="" width="30" height="30">
         <span class="brand__text">
           <span class="brand__name">Zapret Zen</span>
           <span class="brand__by">by peshk0v</span>
@@ -142,10 +142,20 @@
               </div>
             </div>
             <div class="installer__action">
-              <a class="btn btn--primary btn--lg btn--block" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/Zapret-Zen-x86_64.AppImage" data-download-build="appimage">
-                Скачать AppImage
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14"/></svg>
-              </a>
+              <div class="download-menu-wrap">
+                <a class="btn btn--primary btn--lg btn--block" href="#linux-packages" data-download-menu-toggle aria-expanded="false" aria-haspopup="true" aria-controls="linux-menu-download">
+                  <span>Скачать на Linux</span>
+                  <svg class="download-menu__chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </a>
+                <div class="download-menu" id="linux-menu-download" data-download-menu role="menu" aria-label="Скачать для Linux" hidden>
+                  <a role="menuitem" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/Zapret-Zen-x86_64.AppImage" data-download-build="appimage">AppImage</a>
+                  <a role="menuitem" href="#linux-install">Одна команда</a>
+                  <a role="menuitem" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.deb" data-download-build="deb">Debian / Ubuntu (.deb)</a>
+                  <a role="menuitem" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.rpm" data-download-build="rpm">Fedora / RHEL (.rpm)</a>
+                  <a role="menuitem" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.tar.gz" data-download-build="tar">portable-архив (.tar.gz)</a>
+                  <a role="menuitem" href="#aur">AUR <small>команда установки</small></a>
+                </div>
+              </div>
               <span class="installer__hint">Выбор зеркала · <span data-release-size="appimage">75,4 МБ</span></span>
             </div>
           </div>
@@ -180,7 +190,7 @@
             </div>
           </div>
           <div class="command-grid">
-            <article class="command-card">
+            <article class="command-card" id="linux-install">
               <div class="command-card__head">
                 <strong>Скрипт установки</strong>
                 <span class="command-card__tag">дистрибутив определится сам</span>
@@ -191,7 +201,7 @@
                 <button class="copy-btn" type="button" data-copy-command data-copy-target="#linux-install-command" aria-label="Скопировать команду установки"><span data-copy-label>Скопировать</span></button>
               </div>
             </article>
-            <article class="command-card">
+            <article class="command-card" id="aur">
               <div class="command-card__head">
                 <strong>Arch Linux · AUR</strong>
                 <span class="command-card__tag">zapret-zen-bin</span>
@@ -347,7 +357,7 @@
     <div class="container footer-top">
       <div class="footer-brand">
         <a class="brand" href="index.html" aria-label="Zapret Zen — главная">
-          <img class="brand__mark" src="assets/ds_icon.png" alt="" width="28" height="28">
+          <img class="brand__mark" src="assets/app-icon.png" alt="" width="28" height="28">
           <span class="brand__text">
             <span class="brand__name">Zapret Zen</span>
             <span class="brand__by">by peshk0v</span>
