@@ -2706,6 +2706,74 @@ a.release-panel__value:hover {
   font-size: 10.5px;
 }
 
+/* Command popup */
+
+.command-modal {
+  z-index: 115;
+}
+
+.command-modal__panel {
+  width: min(560px, 100%);
+}
+
+.command-popup {
+  margin-top: 18px;
+}
+
+.command-popup__row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.command-popup__row code {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.command-popup__alt {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.command-popup__alt code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: .92em;
+}
+
+.command-popup__actions {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 14px;
+}
+
+.command-popup__actions[hidden] {
+  display: none;
+}
+
+.command-popup__actions .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
 /* Footer */
 
 .site-footer {
@@ -3299,7 +3367,8 @@ a.release-panel__value:hover {
     display: none;
   }
 
-  .command-row {
+  .command-row,
+  .command-popup__row {
     flex-direction: column;
   }
 
