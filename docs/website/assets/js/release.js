@@ -185,7 +185,10 @@
   }
 
   function load() {
-    if (typeof window.fetch !== 'function') {
+    if (
+      typeof window.fetch !== 'function' ||
+      (window.location && window.location.protocol === 'file:')
+    ) {
       useFallback();
       return;
     }
