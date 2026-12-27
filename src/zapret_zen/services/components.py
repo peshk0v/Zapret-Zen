@@ -1514,7 +1514,8 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
                 "warning",
                 "QUIC firewall rule change failed",
                 enabled=blocked,
-                output="zapret-zen-privileged/pkexec not found",
+                output=platform.last_helper_error()
+                or "zapret-zen-privileged/pkexec not found",
             )
             return False
         prefix = [str(helper)] if platform.is_privileged() else [pkexec, str(helper)]

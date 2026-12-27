@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -158,6 +160,211 @@ def is_root() -> bool:
 def is_privileged() -> bool:
     """Достаточно ли прав для nftables и nfqws2."""
     return is_root() or has_cap_net_admin()
+
+
+# Installed location of the AppImage's own privileged helper (outside the
+# read-only FUSE mount). /opt is a symlink to /var/opt on Fedora Atomic/Bazzite.
+APPIMAGE_HELPER_PATH = Path("/opt/zapret-zen-appimage/libexec") / HELPER_NAME
+APPIMAGE_MANIFEST_PATH = Path("/opt/zapret-zen-appimage/manifest.sha256")
+APPIMAGE_POLICY_PATH = Path("/etc/polkit-1/actions/org.zapretzen.policy")
+APPIMAGE_RULES_PATH = Path("/etc/polkit-1/rules.d/49-zapret-zen.rules")
+
+_last_helper_error = ""
+
+
+def last_helper_error() -> str:
+    """Human-readable reason of the last privileged-helper startup failure."""
+    return _last_helper_error
+
+
+def set_helper_error(message: str) -> None:
+    global _last_helper_error
+    _last_helper_error = str(message or "")
+
+
+def _sha256_files(paths: list[Path]) -> str:
+    hasher = hashlib.sha256()
+    for path in paths:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def is_appimage_runtime() -> bool:
+    """True when the current process is a Zapret-Zen AppImage."""
+    try:
+        from zapret_zen.runtime_env import is_appimage
+
+        return bool(is_appimage())
+    except Exception:
+        return False
+
+
+def _appimage_bundled_helper_files() -> tuple[Path, Path, Path] | None:
+    """Bundled helper, policy and rules inside the AppImage AppDir."""
+    try:
+        from zapret_zen.runtime_env import is_appimage, packaged_install_root
+    except Exception:
+        return None
+    try:
+        if not is_appimage():
+            return None
+        install_root = packaged_install_root()
+        appdir_env = os.environ.get("APPDIR", "").strip()
+        if appdir_env:
+            appdir = Path(appdir_env)
+        else:
+            parents = install_root.parents
+            if len(parents) < 3:
+                return None
+            appdir = parents[2]
+        helper = install_root / "libexec" / HELPER_NAME
+        policy = appdir / "usr" / "share" / "polkit-1" / "actions" / "org.zapretzen.policy"
+        rules = appdir / "usr" / "share" / "polkit-1" / "rules.d" / "49-zapret-zen.rules"
+        if helper.is_file() and policy.is_file() and rules.is_file():
+            return helper, policy, rules
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def appimage_helper_installed() -> bool:
+    """True when the installed AppImage helper matches this image's payload."""
+    if not APPIMAGE_HELPER_PATH.is_file() or not os.access(APPIMAGE_HELPER_PATH, os.X_OK):
+        return False
+    try:
+        manifest_parts = APPIMAGE_MANIFEST_PATH.read_text(encoding="utf-8", errors="replace").split()
+    except OSError:
+        return False
+    if not manifest_parts:
+        return False
+    bundled = _appimage_bundled_helper_files()
+    if bundled is None:
+        # Extracted/unknown AppDir: an executable helper with a manifest from
+        # root is the best available contract.
+        return True
+    try:
+        expected = _sha256_files(list(bundled))
+    except OSError:
+        return False
+    return manifest_parts[0].strip().lower() == expected.lower()
+
+
+def install_appimage_helper() -> bool:
+    """Install the AppImage helper/polkit files through pkexec on demand.
+
+    Called from a background/worker action only, never from AppRun or the
+    startup path: the UI must open even when polkit authentication is denied,
+    unavailable or merely slow. Failure is recorded in ``last_helper_error``
+    and reported by the caller instead of terminating the application.
+    """
+    if IS_WINDOWS or not IS_LINUX:
+        return False
+    if not is_appimage_runtime():
+        return False
+    if appimage_helper_installed():
+        set_helper_error("")
+        return True
+    bundled = _appimage_bundled_helper_files()
+    if bundled is None:
+        set_helper_error(
+            "В образе AppImage не найден встроенный привилегированный помощник "
+            "zapret-zen-privileged или файлы polkit."
+        )
+        return False
+    bundled_helper, bundled_policy, bundled_rules = bundled
+    pkexec = shutil.which("pkexec")
+    if pkexec is None and not is_privileged():
+        set_helper_error(
+            "pkexec не найден. Установите polkit (пакет polkit или policykit-1), "
+            "чтобы выполнять привилегированные действия."
+        )
+        return False
+    script = (
+        "set -eu\n"
+        "install -d -m 0755 /opt/zapret-zen-appimage/libexec\n"
+        'install -m 0755 "$1" /opt/zapret-zen-appimage/libexec/zapret-zen-privileged\n'
+        'install -D -m 0644 "$2" /etc/polkit-1/actions/org.zapretzen.policy\n'
+        'install -D -m 0644 "$3" /etc/polkit-1/rules.d/49-zapret-zen.rules\n'
+        'cat "$1" "$2" "$3" | sha256sum > /opt/zapret-zen-appimage/manifest.sha256\n'
+        "chmod 0644 /opt/zapret-zen-appimage/manifest.sha256\n"
+        "chown -R root:root /opt/zapret-zen-appimage\n"
+        "if command -v restorecon >/dev/null 2>&1; then\n"
+        "  restorecon -RF /opt/zapret-zen-appimage \\\n"
+        "    /etc/polkit-1/actions/org.zapretzen.policy \\\n"
+        "    /etc/polkit-1/rules.d/49-zapret-zen.rules >/dev/null 2>&1 || true\n"
+        "fi\n"
+    )
+    try:
+        with tempfile.TemporaryDirectory(prefix="zapret-zen-appimage-") as temp:
+            stage = Path(temp)
+            try:
+                stage.chmod(0o755)
+            except OSError:
+                pass
+            staged_helper = stage / HELPER_NAME
+            staged_policy = stage / "org.zapretzen.policy"
+            staged_rules = stage / "49-zapret-zen.rules"
+            shutil.copy2(bundled_helper, staged_helper)
+            shutil.copy2(bundled_policy, staged_policy)
+            shutil.copy2(bundled_rules, staged_rules)
+            staged_helper.chmod(0o755)
+            staged_policy.chmod(0o644)
+            staged_rules.chmod(0o644)
+            prefix = [] if is_privileged() else [pkexec]
+            command = [
+                *prefix,
+                "/bin/sh",
+                "-c",
+                script,
+                "--",
+                str(staged_helper),
+                str(staged_policy),
+                str(staged_rules),
+            ]
+            try:
+                proc = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=300,
+                )
+            except subprocess.TimeoutExpired:
+                set_helper_error(
+                    "Установка привилегированного помощника Zapret-Zen прервана по "
+                    "таймауту: аутентификация polkit не завершена."
+                )
+                return False
+            except OSError as error:
+                set_helper_error(f"Не удалось запустить pkexec: {error}")
+                return False
+    except OSError as error:
+        set_helper_error(
+            f"Не удалось подготовить файлы привилегированного помощника: {error}"
+        )
+        return False
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        if "setuid" in detail.lower():
+            detail = f"pkexec установлен без setuid-бита ({detail})"
+        if not detail:
+            detail = f"pkexec завершился с кодом {proc.returncode}"
+        set_helper_error(
+            "Не удалось установить привилегированный помощник Zapret-Zen через "
+            f"polkit: {detail}. Проверьте, что установлен polkit и доступен агент "
+            "аутентификации."
+        )
+        return False
+    if not appimage_helper_installed():
+        set_helper_error(
+            "После установки привилегированный помощник Zapret-Zen не найден по "
+            "пути /opt/zapret-zen-appimage/libexec/zapret-zen-privileged."
+        )
+        return False
+    set_helper_error("")
+    return True
 
 
 def find_privileged_helper() -> Path | None:
@@ -374,7 +581,7 @@ def write_system_hosts(text: str) -> tuple[bool, str]:
     helper = find_privileged_helper()
     pkexec = shutil.which("pkexec")
     if helper is None or pkexec is None:
-        return False, "Для записи /etc/hosts нужен polkit-helper zapret-zen-privileged."
+        return False, last_helper_error() or "Для записи /etc/hosts нужен polkit-helper zapret-zen-privileged."
     import tempfile
 
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as stream:
