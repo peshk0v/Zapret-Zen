@@ -90,8 +90,9 @@ class DashboardStatusTests(unittest.TestCase):
         items = {item["id"]: item for item in harness._dashboard_status_items()}
         self.assertEqual(items["zapret"]["status"], "active")
         self.assertEqual(items["zapret"]["state"], "ACTIVE")
-        self.assertEqual(items["tg-ws-proxy"]["status"], "disabled")
-        self.assertEqual(items["dns-manager"]["status"], "disabled")
+        # Disabled services are intentionally hidden from the status list.
+        self.assertNotIn("tg-ws-proxy", items)
+        self.assertNotIn("dns-manager", items)
 
     def test_error_state_and_loading_state_are_not_reported_as_active(self) -> None:
         defs = {"zapret": _def("zapret", "Zapret"), "tg-ws-proxy": _def("tg-ws-proxy", "TG Proxy")}
@@ -103,7 +104,7 @@ class DashboardStatusTests(unittest.TestCase):
         items = {item["id"]: item for item in harness._dashboard_status_items()}
         self.assertEqual(items["zapret"]["status"], "error")
         self.assertEqual(items["zapret"]["state"], "ERROR")
-        self.assertNotEqual(items["tg-ws-proxy"]["status"], "active")
+        self.assertNotIn("tg-ws-proxy", items)
 
         harness._toggle_in_progress = True
         harness._loading_action = "connect"

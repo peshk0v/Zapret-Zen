@@ -623,13 +623,15 @@ QLabel[class="modState"][state="not installed"] {
 
 /* Navigation and window controls */
 QToolButton[class="nav"] {
-    min-width: 46px;
-    min-height: 46px;
-    max-width: 46px;
-    max-height: 46px;
+    min-width: 48px;
+    min-height: 48px;
+    max-width: 48px;
+    max-height: 48px;
     border-radius: 10px;
     border: 1px solid transparent;
     background: transparent;
+    padding: 0px;
+    margin: 0px;
 }
 QToolButton[class="nav"]:hover {
     background: __HOVER_BG__;
@@ -643,10 +645,6 @@ QToolButton[class="nav"]:focus {
     border: 1px solid __ACCENT__;
 }
 QToolButton[class="window"] {
-    min-width: 26px;
-    min-height: 26px;
-    max-width: 26px;
-    max-height: 26px;
     border-radius: 10px;
     border: none;
     background: transparent;
@@ -668,6 +666,13 @@ QToolButton[class="window"][role="close"]:hover {
 }
 QToolButton[class="window"][role="close"]:pressed {
     background: __CLOSE_PRESSED__;
+}
+QToolButton[class="window"]:focus {
+    border: none;
+}
+QToolButton[class="window"][role="close"],
+QToolButton[class="window"][role="close"]:focus {
+    border: 1px solid __ACCENT__;
 }
 QToolButton[class="action"] {
     min-width: 26px;

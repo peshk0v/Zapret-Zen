@@ -8615,6 +8615,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         btn.setText(text)
         btn.setProperty("class", "window")
         btn.setProperty("role", role)
+        btn.setFixedSize(28, 28)
         return btn
 
     def _window_hwnd(self) -> int:
@@ -9462,13 +9463,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(8)
 
-        title = QLabel("ZAPRET ZEN")
-        title.setObjectName("DashboardTitle")
-        title.setProperty("class", "dashboardHeading")
-        _set_label_letter_spacing(title, 1.1)
-        self._dashboard_title_label = title
-        left_layout.addWidget(title)
-
+        # The window title bar already shows "Zapret-Zen"; the status block
+        # starts directly with the compact component list.
+        self._dashboard_title_label = None
         self._dashboard_status_list = DashboardStatusList(left_col)
         left_layout.addWidget(self._dashboard_status_list)
 
@@ -10558,6 +10555,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 status, text = "disabled", "DISABLED"
             else:
                 status, text = "disabled", "DISABLED"
+            # Disabled services are intentionally omitted from the compact
+            # Dashboard status list; only active/loading/error rows are shown.
+            if status == "disabled":
+                continue
             items.append({"id": cid, "name": name, "status": status, "state": text})
         return items
 
@@ -10568,7 +10569,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         settings = self.context.settings.get()
         tokens = resolve_design_tokens(settings.theme, settings.accent_color)
         status_list.set_theme_tokens(tokens)
-        status_list.set_items(self._dashboard_status_items(startup_loading=startup_loading))
+        items = self._dashboard_status_items(startup_loading=startup_loading)
+        status_list.set_items(items)
+        status_list.setVisible(bool(items))
 
     def _update_dashboard_power_state(self, state_key: str, text: str) -> None:
         label = getattr(self, "_dashboard_power_state", None)
