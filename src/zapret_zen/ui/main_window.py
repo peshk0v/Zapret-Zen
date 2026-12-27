@@ -96,11 +96,19 @@ from zapret_zen.ui.theme import (
     DEFAULT_ACCENT,
     THEME_MODES,
     accent_foreground,
+    apply_application_theme,
     build_stylesheet,
     generate_palette,
     is_light_theme,
     load_theme_registry,
+    resolve_design_tokens,
     resolve_theme,
+)
+from zapret_zen.ui.design_system import ensure_application_style
+from zapret_zen.ui.typography import (
+    apply_application_typography,
+    base_application_font,
+    load_bundled_fonts,
 )
 from zapret_zen.ui.window_corners import linux_corner_radius, linux_outer_shadow_margin
 from zapret_zen.ui.service_card_base import BaseServiceCard
@@ -1116,7 +1124,7 @@ class ServiceToggleCard(QFrame):
             off_bg = "#c0c0c0"
             off_fg = "#ffffff"
             on_bg = accent
-            on_fg = "#ffffff"
+            on_fg = accent_foreground(accent)
         else:
             off_bg = "#3a3f48" if not light else "#d0d4dc"
             off_fg = "#7a7f88" if not light else "#9a9ea8"
@@ -1664,9 +1672,11 @@ class AnimatedPowerButton(QToolButton):
         self._wave_outward = True
         self._glint_progress = 0.0
         self._burst_progress = 0.0
-        self._on_top = QColor(DEFAULT_ACCENT)
-        self._on_bottom = QColor("#4551cb")
-        self._on_border = QColor("#7b87ff")
+        self._tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self._on_top = QColor(self._tokens.accent)
+        self._on_bottom = QColor(self._tokens.accent_pressed)
+        self._on_border = QColor(self._tokens.accent)
+        self._error_state = False
         self._scale_anim: QPropertyAnimation | None = None
         self._hover_anim: QPropertyAnimation | None = None
         self._wave_progress_anim: QPropertyAnimation | None = None
@@ -1686,15 +1696,25 @@ class AnimatedPowerButton(QToolButton):
         mode = resolve_theme(mode)
         self._theme_name = mode
         self._light_theme = is_light_theme(mode)
+        self._tokens = resolve_design_tokens(mode, accent_color)
         palette = generate_palette(accent_color, mode)
         self._on_top = QColor(palette["on_top"])
         self._on_bottom = QColor(palette["on_bottom"])
         self._on_border = QColor(palette["on_border"])
         self.update()
 
+    def set_error_state(self, error: bool) -> None:
+        error = bool(error)
+        if self._error_state == error:
+            return
+        self._error_state = error
+        self.update()
+
     def set_active_state(self, active: bool, *, animate: bool = True) -> None:
         transitioning_on = active and not self._active
         self._active = active
+        if active:
+            self._error_state = False
         self._visual_mode = "on" if active else "off"
         target = 1.14 if active else 1.0
         if self._scale_anim is not None:
@@ -1899,7 +1919,7 @@ class AnimatedPowerButton(QToolButton):
         painter.restore()
 
     def _paint_spinner_arc(self, painter: QPainter, center: QPointF, radius: float) -> None:
-        pen_width = 4.5
+        pen_width = 3.0
         ring_radius = max(6.0, radius - pen_width / 2)
         rect = QRectF(
             center.x() - ring_radius,
@@ -1911,12 +1931,12 @@ class AnimatedPowerButton(QToolButton):
         path = QPainterPath()
         path.arcMoveTo(rect, self._rotation_angle)
         path.arcTo(rect, self._rotation_angle, arc_len)
-        color = QColor(self._on_border)
+        color = QColor(self._tokens.accent)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         fade = QColor(color)
-        fade.setAlpha(50)
-        pen = QPen(fade, pen_width + 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        fade.setAlpha(46)
+        pen = QPen(fade, pen_width + 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         painter.strokePath(path, pen)
         pen.setWidthF(pen_width)
         pen.setColor(color)
@@ -1924,7 +1944,7 @@ class AnimatedPowerButton(QToolButton):
         painter.restore()
 
     def _paint_partial_segments(self, painter: QPainter, center: QPointF, radius: float) -> None:
-        pen_width = 5.0
+        pen_width = 3.5
         ring_radius = max(8.0, radius - pen_width / 2)
         rect = QRectF(
             center.x() - ring_radius,
@@ -1934,12 +1954,8 @@ class AnimatedPowerButton(QToolButton):
         )
         n = 8
         span = 360.0 / n
-        if self._light_theme:
-            lit_color = QColor("#c77908")
-            dim_color = QColor("#c77908")
-        else:
-            lit_color = QColor("#f0a020")
-            dim_color = QColor("#f0a020")
+        lit_color = QColor(self._tokens.warning)
+        dim_color = QColor(self._tokens.warning)
         dim_color.setAlpha(30)
         phase_deg = self._partial_phase * 360.0
         painter.save()
@@ -1962,118 +1978,90 @@ class AnimatedPowerButton(QToolButton):
             painter.strokePath(path, pen)
         painter.restore()
 
+    def _paint_power_icon(self, painter: QPainter, center: QPointF, size: int, color: QColor) -> None:
+        pixmap = self.icon().pixmap(size, size)
+        if pixmap.isNull():
+            return
+        tinted = QPixmap(pixmap.size())
+        tinted.fill(Qt.GlobalColor.transparent)
+        tinted.setDevicePixelRatio(1.0)
+        tint_painter = QPainter(tinted)
+        tint_painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        tint_painter.drawPixmap(0, 0, pixmap)
+        tint_painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        tint_painter.fillRect(tinted.rect(), color)
+        tint_painter.end()
+        target = QRectF(center.x() - size / 2.0, center.y() - size / 2.0, size, size)
+        painter.drawPixmap(target, tinted, QRectF(0, 0, tinted.width(), tinted.height()))
+
     def paintEvent(self, event: QEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         rect = QRectF(self.rect())
         center = rect.center()
-        base_radius = min(rect.width(), rect.height()) * 0.39
-        radius = base_radius * self._visual_scale
+        radius = min(rect.width(), rect.height()) * 0.40 * self._visual_scale
+        tokens = self._tokens
 
-        if self._light_theme:
-            off_top = QColor("#f7f9ff")
-            off_bottom = QColor("#dfe8f7")
-            off_border = QColor("#bfd2f0")
-            loading_top = QColor("#c7d3e6")
-            loading_bottom = QColor("#9ba8bd")
-            loading_border = QColor("#b9c6db")
-        else:
-            off_top = QColor("#5a5f67")
-            off_bottom = QColor("#3c4148")
-            off_border = QColor("#70757d")
-            loading_top = QColor("#707785")
-            loading_bottom = QColor("#565d69")
-            loading_border = QColor("#8b94a3")
-            if self._theme_name == "night":
-                off_top = QColor("#45506a")
-                off_bottom = QColor("#313a4d")
-                off_border = QColor("#56627d")
-
-        gradient = QRadialGradient(center.x(), center.y() - radius * 0.36, radius * 1.3)
-        if self._visual_mode == "loading":
-            gradient.setColorAt(0.0, loading_top)
-            gradient.setColorAt(1.0, loading_bottom)
-            border = loading_border
+        enabled = self.isEnabled() and not self._diagnostic_inactive
+        if not enabled:
+            fill = QColor(tokens.surface)
+            border = QColor(tokens.border_subtle)
+            icon_color = QColor(tokens.text_disabled)
+            border_width = 1.5
+        elif self._error_state:
+            fill = QColor(tokens.danger_bg)
+            border = QColor(tokens.error)
+            icon_color = QColor(tokens.error)
+            border_width = 1.5
+        elif self._visual_mode == "loading":
+            fill = QColor(tokens.surface_alt)
+            border = QColor(tokens.accent_border)
+            icon_color = QColor(tokens.accent_text)
+            border_width = 1.5
+        elif self._visual_mode == "partial":
+            fill = QColor(tokens.surface_alt)
+            border = QColor(tokens.warning)
+            icon_color = QColor(tokens.warning)
+            border_width = 1.5
         elif self._active:
-            gradient.setColorAt(0.0, self._on_top)
-            gradient.setColorAt(1.0, self._on_bottom)
-            border = self._on_border
+            fill = QColor(tokens.accent)
+            border = QColor(tokens.accent_hover if self._hover_progress > 0.5 else tokens.accent)
+            icon_color = QColor(tokens.accent_fg)
+            border_width = 1.5
         else:
-            gradient.setColorAt(0.0, off_top)
-            gradient.setColorAt(1.0, off_bottom)
-            border = off_border
-        if self._diagnostic_inactive:
-            dim_top = QColor(off_top)
-            dim_top.setAlpha(120)
-            dim_bottom = QColor(off_bottom)
-            dim_bottom.setAlpha(120)
-            dim_border = QColor(off_border)
-            dim_border.setAlpha(90)
-            dim_gradient = QRadialGradient(center.x(), center.y() - radius * 0.36, radius * 1.3)
-            dim_gradient.setColorAt(0.0, dim_top)
-            dim_gradient.setColorAt(1.0, dim_bottom)
-            painter.setPen(QPen(dim_border, 2))
-            painter.setBrush(dim_gradient)
-            painter.drawEllipse(center, radius, radius)
-            icon_size = 50
-            pixmap = self.icon().pixmap(icon_size, icon_size)
-            icon_rect = QRectF(center.x() - icon_size / 2.0, center.y() - icon_size / 2.0, icon_size, icon_size)
-            painter.save()
-            painter.setOpacity(0.5)
-            painter.drawPixmap(icon_rect, pixmap, QRectF(0, 0, pixmap.width(), pixmap.height()))
-            painter.restore()
-            self._paint_spinner_arc(painter, center, radius)
-            self._paint_glint(painter, center, radius)
-            self._paint_burst(painter, center, dim_border)
-            return
+            fill = QColor(tokens.surface_alt)
+            border = QColor(tokens.accent_border if self._hover_progress > 0.5 else tokens.border_strong)
+            icon_color = QColor(tokens.text_muted)
+            border_width = 1.5
 
-        painter.setPen(QPen(border, 2))
-        painter.setBrush(gradient)
+        # restrained accent glow on active/loading/hover; no gradients.
+        if enabled and (self._active or self._visual_mode in ("loading", "partial") or self._hover_progress > 0.01):
+            glow = QColor(tokens.accent)
+            alpha = int((30 if self._active else 18) * (0.45 + 0.55 * self._hover_progress))
+            if self._visual_mode == "partial":
+                glow = QColor(tokens.warning)
+                alpha = int(20 * (0.45 + 0.55 * self._hover_progress))
+            glow.setAlpha(max(0, min(90, alpha)))
+            painter.setPen(QPen(glow, 5.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(center, radius + 2.0, radius + 2.0)
+
+        painter.setPen(QPen(border, border_width))
+        painter.setBrush(fill)
         painter.drawEllipse(center, radius, radius)
 
-        if self._hover_progress > 0.001:
-            if self._light_theme:
-                if self._active or self._visual_mode in ("loading", "partial"):
-                    glow_color = QColor(232, 243, 255, int(62 * self._hover_progress))
-                else:
-                    glow_color = QColor(109, 154, 255, int(34 * self._hover_progress))
-            else:
-                glow_color = QColor(148, 206, 255, int(34 * self._hover_progress))
-            dx = self._glow_pos.x() - center.x()
-            dy = self._glow_pos.y() - center.y()
-            distance = max(1.0, (dx * dx + dy * dy) ** 0.5)
-            max_offset = radius * 0.34
-            focus = QPointF(
-                center.x() + dx / distance * min(distance, max_offset),
-                center.y() + dy / distance * min(distance, max_offset),
-            )
-            button_path = QPainterPath()
-            button_path.addEllipse(center, radius, radius)
-            painter.save()
-            painter.setClipPath(button_path)
-            glow = QRadialGradient(focus, radius * (1.08 if self._light_theme else 0.98))
-            glow.setColorAt(0.0, glow_color)
-            glow.setColorAt(0.65, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), max(0, glow_color.alpha() // 2)))
-            glow.setColorAt(1.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 0))
+        if self._hover_progress > 0.001 and enabled:
+            highlight = QColor(tokens.accent)
+            highlight.setAlpha(int(14 * self._hover_progress))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(glow)
-            painter.drawEllipse(center, radius, radius)
-            painter.restore()
+            painter.setBrush(highlight)
+            painter.drawEllipse(center, radius - 1.0, radius - 1.0)
 
-        icon_size = 54 if self._active else 50
-        if self._visual_mode == "loading":
-            icon_size = 52
-        elif self._visual_mode == "partial":
-            icon_size = 52
-        pixmap = self.icon().pixmap(icon_size, icon_size)
-        target = QRectF(center.x() - icon_size / 2.0, center.y() - icon_size / 2.0, icon_size, icon_size)
-        painter.drawPixmap(target, pixmap, QRectF(0, 0, pixmap.width(), pixmap.height()))
+        icon_size = 50 if self._active else 46
+        self._paint_power_icon(painter, center, icon_size, icon_color)
 
-        on_color = self._on_top if self._active else off_top
-        self._paint_glint(painter, center, radius)
-        self._paint_burst(painter, center, on_color)
-        if self._visual_mode == "loading":
+        if self._visual_mode == "loading" or self._diagnostic_inactive:
             self._paint_spinner_arc(painter, center, radius)
         elif self._visual_mode == "partial":
             self._paint_partial_segments(painter, center, radius)
@@ -2341,6 +2329,314 @@ class PowerAuraWidget(QWidget):
         self._invalidate_status_aura()
 
     statusGlowPresence = Property(float, _get_status_glow_presence, _set_status_glow_presence)
+
+
+class DashboardLoadingSpinner(QWidget):
+    """Small animated SVG spinner whose colour follows the active accent."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(14, 14)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._angle = 0.0
+        self._accent = QColor(DEFAULT_ACCENT)
+        self._renderer: QSvgRenderer | None = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(65)
+        self._timer.timeout.connect(self._advance)
+        self._rebuild_svg()
+
+    def _rebuild_svg(self) -> None:
+        color = self._accent.name(QColor.NameFormat.HexRgb)
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+            f'<circle cx="8" cy="8" r="5.4" fill="none" stroke="{color}" '
+            'stroke-width="1.6" stroke-linecap="round" stroke-dasharray="19 15"/>'
+            '</svg>'
+        )
+        self._renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+        self.update()
+
+    def set_accent_color(self, color: QColor | str) -> None:
+        value = QColor(color) if not isinstance(color, QColor) else QColor(color)
+        if not value.isValid():
+            value = QColor(DEFAULT_ACCENT)
+        if value == self._accent:
+            return
+        self._accent = value
+        self._rebuild_svg()
+
+    def set_running(self, running: bool) -> None:
+        if running:
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+            self._angle = 0.0
+        self.update()
+
+    def isRunning(self) -> bool:
+        return bool(self._timer.isActive())
+
+    def _advance(self) -> None:
+        self._angle = (self._angle + 28.0) % 360.0
+        self.update()
+
+    def paintEvent(self, event: QEvent) -> None:
+        if self._renderer is None or not self._renderer.isValid():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.translate(self.width() / 2.0, self.height() / 2.0)
+        painter.rotate(self._angle)
+        painter.translate(-self.width() / 2.0, -self.height() / 2.0)
+        self._renderer.render(painter, QRectF(0.0, 0.0, float(self.width()), float(self.height())))
+        painter.end()
+
+
+class DashboardStateLabel(QLabel):
+    """Status text with a restrained, accent-coloured painted glow.
+
+    Implemented with QPainter instead of QGraphicsDropShadowEffect because the
+    graphics effect breaks text painting in some Qt 6 styles/offscreen grabs.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._text_color = QColor("#bfc3c9")
+        self._glow_color = QColor(0, 0, 0, 0)
+        self._glow_strength = 1.0
+        self._glow_anim: QVariantAnimation | None = None
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_colors(self, text_color: QColor | str, glow_color: QColor | str | None, *, animate: bool = False) -> None:
+        value = QColor(text_color) if not isinstance(text_color, QColor) else QColor(text_color)
+        if not value.isValid():
+            value = QColor("#bfc3c9")
+        glow = QColor(glow_color) if glow_color is not None and not isinstance(glow_color, QColor) else (QColor(glow_color) if isinstance(glow_color, QColor) else QColor(0, 0, 0, 0))
+        if not glow.isValid():
+            glow = QColor(0, 0, 0, 0)
+        self._text_color = value
+        self._glow_color = glow
+        if self._glow_anim is not None:
+            self._glow_anim.stop()
+            self._glow_anim = None
+        if not animate:
+            self._glow_strength = 1.0 if glow.alpha() > 0 else 0.0
+            self.update()
+            return
+        self._glow_strength = 0.0
+        anim = QVariantAnimation(self)
+        anim.setDuration(180)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0 if glow.alpha() > 0 else 0.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.valueChanged.connect(self._set_glow_strength)
+        anim.start()
+        self._glow_anim = anim
+
+    def _set_glow_strength(self, value: object) -> None:
+        try:
+            self._glow_strength = max(0.0, min(1.0, float(value)))
+        except Exception:
+            self._glow_strength = 0.0
+        self.update()
+
+    def paintEvent(self, event: QEvent) -> None:
+        text = self.text()
+        if not text:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        font = self.font()
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        rect = QRectF(self.rect())
+        if self._glow_color.alpha() > 0 and self._glow_strength > 0.01:
+            glow = QColor(self._glow_color)
+            glow.setAlpha(max(0, min(255, int(glow.alpha() * self._glow_strength))))
+            painter.setPen(glow)
+            for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+                painter.drawText(rect.translated(dx, dy), flags, text)
+        painter.setPen(self._text_color)
+        painter.drawText(rect, flags, text)
+
+
+class DashboardStatusRow(QWidget):
+    """One compact text row of the Dashboard component status list."""
+
+    _SYMBOLS = {
+        "active": "●",
+        "disabled": "○",
+        "error": "×",
+    }
+
+    def __init__(self, component_id: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.component_id = str(component_id or "")
+        self._status = ""
+        self._state_text = ""
+        self._tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.setProperty("class", "dashboardStatusRow")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        self.name_label = QLabel("")
+        self.name_label.setProperty("class", "dashboardRowName")
+        self.name_label.setMinimumWidth(128)
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        _set_label_letter_spacing(self.name_label, 0.6)
+        layout.addWidget(self.name_label)
+
+        self._indicator_host = QWidget(self)
+        self._indicator_host.setFixedSize(16, 16)
+        self._indicator_host.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        indicator_layout = QHBoxLayout(self._indicator_host)
+        indicator_layout.setContentsMargins(0, 0, 0, 0)
+        indicator_layout.setSpacing(0)
+        indicator_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.symbol_label = QLabel("○")
+        self.symbol_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.symbol_label.setFixedSize(16, 16)
+        self.symbol_label.setProperty("class", "dashboardRowState")
+        indicator_layout.addWidget(self.symbol_label)
+
+        self.spinner = DashboardLoadingSpinner(self._indicator_host)
+        self.spinner.hide()
+        indicator_layout.addWidget(self.spinner)
+        layout.addWidget(self._indicator_host, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.state_label = DashboardStateLabel("", self)
+        self.state_label.setProperty("class", "dashboardRowState")
+        _set_label_letter_spacing(self.state_label, 0.6)
+        layout.addWidget(self.state_label, 1, Qt.AlignmentFlag.AlignVCenter)
+
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @property
+    def state_text(self) -> str:
+        return self._state_text
+
+    def set_theme_tokens(self, tokens) -> None:
+        self._tokens = tokens
+        self.spinner.set_accent_color(tokens.accent)
+        self._apply_indicator_colors(animate=False)
+
+    def set_component(self, name: str, status: str, state_text: str) -> None:
+        status = str(status or "disabled").lower()
+        state_text = str(state_text or "")
+        changed = status != self._status or state_text != self._state_text
+        self.name_label.setText(str(name or self.component_id).upper())
+        self._status = status
+        self._state_text = state_text
+        self.state_label.setText(state_text)
+        self.name_label.setProperty("status", status)
+        self.state_label.setProperty("status", status)
+        self.symbol_label.setProperty("status", status)
+        for widget in (self.name_label, self.state_label, self.symbol_label):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        loading = status == "loading"
+        self.spinner.setVisible(loading)
+        if loading:
+            self.spinner.set_running(True)
+        else:
+            self.spinner.set_running(False)
+        self.symbol_label.setVisible(not loading)
+        self.symbol_label.setText(self._SYMBOLS.get(status, "○"))
+        self._apply_indicator_colors(animate=changed)
+
+    def _apply_indicator_colors(self, *, animate: bool) -> None:
+        tokens = self._tokens
+        status = self._status
+        if status in {"active", "loading"}:
+            text_color = tokens.accent_text
+            glow = QColor(tokens.accent)
+            glow.setAlpha(95)
+            symbol_color = tokens.accent
+        elif status == "error":
+            text_color = tokens.error
+            glow = QColor(tokens.error)
+            glow.setAlpha(85)
+            symbol_color = tokens.error
+        else:
+            text_color = tokens.text_subtle
+            glow = QColor(0, 0, 0, 0)
+            symbol_color = tokens.text_subtle
+        self.state_label.set_colors(text_color, glow, animate=animate)
+        symbol = QColor(symbol_color)
+        self.symbol_label.setStyleSheet(
+            f"color: {symbol.name(QColor.NameFormat.HexRgb)}; background: transparent;"
+        )
+
+
+class DashboardStatusList(QWidget):
+    """Compact upper-left component status list for the Dashboard."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("DashboardStatusPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self._tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self.rows: dict[str, DashboardStatusRow] = {}
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(6)
+        self.title_label = QLabel("COMPONENTS")
+        self.title_label.setProperty("class", "dashboardListTitle")
+        _set_label_letter_spacing(self.title_label, 0.8)
+        root.addWidget(self.title_label)
+        self._rows_layout = QVBoxLayout()
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_layout.setSpacing(4)
+        root.addLayout(self._rows_layout)
+
+    def set_title(self, text: str) -> None:
+        self.title_label.setText(str(text or ""))
+
+    def set_theme_tokens(self, tokens) -> None:
+        self._tokens = tokens
+        for row in self.rows.values():
+            row.set_theme_tokens(tokens)
+
+    def set_items(self, items: list[dict[str, str]]) -> None:
+        desired_ids = [str(item.get("id") or "") for item in items]
+        for existing_id in list(self.rows):
+            if existing_id not in desired_ids:
+                row = self.rows.pop(existing_id)
+                self._rows_layout.removeWidget(row)
+                row.deleteLater()
+        ordered_rows: list[DashboardStatusRow] = []
+        for item in items:
+            cid = str(item.get("id") or "")
+            if not cid:
+                continue
+            row = self.rows.get(cid)
+            if row is None:
+                row = DashboardStatusRow(cid, self)
+                row.set_theme_tokens(self._tokens)
+                self.rows[cid] = row
+            row.set_component(str(item.get("name") or cid), str(item.get("status") or "disabled"), str(item.get("state") or ""))
+            ordered_rows.append(row)
+        # Keep the layout order identical to the desired order.
+        for index, row in enumerate(ordered_rows):
+            if self._rows_layout.indexOf(row) != index:
+                self._rows_layout.removeWidget(row)
+                self._rows_layout.insertWidget(index, row)
+
+
+def _set_label_letter_spacing(label: QLabel, spacing: float) -> None:
+    font = label.font()
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, float(spacing))
+    label.setFont(font)
 
 
 class FlowLayout(QLayout):
@@ -2956,25 +3252,13 @@ def _window_surface_color(theme: str, accent: str = "") -> QColor:
 
 
 def _load_ui_font_family(ui_assets_dir: Path) -> str:
-    font_path = ui_assets_dir / "fonts" / "JetBrainsSans[wght]-VF.ttf"
-    family = "JetBrains Sans"
-    if font_path.exists():
-        font_id = QFontDatabase.addApplicationFont(str(font_path))
-        families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-        if families:
-            family = str(families[0])
-    return family
+    """Primary interface font from the centralized typography module."""
+    return load_bundled_fonts(ui_assets_dir).body
 
 
 def _load_headers_font_family(ui_assets_dir: Path) -> str:
-    font_path = ui_assets_dir / "fonts" / "Headers.otf"
-    family = "Headers"
-    if font_path.exists():
-        font_id = QFontDatabase.addApplicationFont(str(font_path))
-        families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-        if families:
-            family = str(families[0])
-    return family
+    """Heading font from the centralized typography module."""
+    return load_bundled_fonts(ui_assets_dir).heading
 
 
 def _onboarding_text_color(theme: str) -> str:
@@ -3307,6 +3591,7 @@ class OnboardingFrame(QFrame):
         super().__init__(parent)
         self._background_color = QColor(0, 0, 0, 0)
         self._onboarding_active = False
+        self._accent_color = QColor(DEFAULT_ACCENT)
         self._glow_x = 0.5
         self._glow_y = 1.18
         self._glow_target = (self._glow_x, self._glow_y)
@@ -3319,6 +3604,15 @@ class OnboardingFrame(QFrame):
     def set_onboarding_background(self, color: QColor, active: bool) -> None:
         self._background_color = QColor(color)
         self._onboarding_active = bool(active)
+        self.update()
+
+    def set_accent_color(self, color: QColor | str) -> None:
+        value = QColor(color) if not isinstance(color, QColor) else QColor(color)
+        if not value.isValid():
+            value = QColor(DEFAULT_ACCENT)
+        if value == self._accent_color:
+            return
+        self._accent_color = value
         self.update()
 
     def set_corner_radius(self, radius: float) -> None:
@@ -3415,19 +3709,20 @@ class OnboardingFrame(QFrame):
                 rect.top() + rect.height() * self._glow_y,
                 max(rect.width() * 0.96, rect.height() * 1.2),
             )
-            if light:
-                center = QColor(92, 140, 255, 60)
-                middle = QColor(92, 140, 255, 35)
-                far = QColor(92, 140, 255, 12)
-            else:
-                center = QColor(76, 128, 235, 48)
-                middle = QColor(76, 128, 235, 25)
-                far = QColor(76, 128, 235, 7)
+            accent = QColor(self._accent_color)
+            center = QColor(accent)
+            center.setAlpha(60 if light else 48)
+            middle = QColor(accent)
+            middle.setAlpha(35 if light else 25)
+            far = QColor(accent)
+            far.setAlpha(12 if light else 7)
+            zero = QColor(accent)
+            zero.setAlpha(0)
             glow.setColorAt(0.0, center)
             glow.setColorAt(0.24, QColor(center.red(), center.green(), center.blue(), max(0, center.alpha() - 5)))
             glow.setColorAt(0.48, middle)
             glow.setColorAt(0.72, far)
-            glow.setColorAt(1.0, QColor(88, 146, 255, 0))
+            glow.setColorAt(1.0, zero)
             painter.fillRect(rect, glow)
             side = QLinearGradient(rect.left(), 0, rect.right(), 0)
             side_color = QColor(70, 118, 210, 10 if not light else 8)
@@ -3451,8 +3746,8 @@ class RoundedProgressBar(QProgressBar):
         super().__init__(parent)
         self._track_color = QColor(0, 0, 0, 0)
         self._border_color = QColor(0, 0, 0, 0)
-        self._chunk_start = QColor("#59c9ff")
-        self._chunk_end = QColor("#46f4ff")
+        self._chunk_start = QColor(DEFAULT_ACCENT)
+        self._chunk_end = QColor(DEFAULT_ACCENT)
         self.setTextVisible(False)
 
     def set_theme_colors(
@@ -3518,6 +3813,7 @@ class OnboardingServiceProgressButton(QPushButton):
         self._morph_anim: QPropertyAnimation | None = None
         self._hover_anim: QPropertyAnimation | None = None
         self._force_light = False
+        self._accent_color = QColor(DEFAULT_ACCENT)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setFlat(True)
         self.setFixedSize(224, 44)
@@ -3526,6 +3822,16 @@ class OnboardingServiceProgressButton(QPushButton):
 
     def set_theme(self, theme: str) -> None:
         self._theme_name = resolve_theme(theme)
+        self.update()
+
+    def set_accent_color(self, color: QColor | str) -> None:
+        value = QColor(color) if not isinstance(color, QColor) else QColor(color)
+        if not value.isValid():
+            value = QColor(DEFAULT_ACCENT)
+        if not hasattr(self, "_accent_color") or value == self._accent_color:
+            self._accent_color = value
+            return
+        self._accent_color = value
         self.update()
 
     def set_force_light(self, force: bool) -> None:
@@ -3598,8 +3904,11 @@ class OnboardingServiceProgressButton(QPushButton):
             track_path = QPainterPath()
             track_path.addRoundedRect(rect, radius, radius)
             gradient = QLinearGradient(fill_rect.left(), fill_rect.top(), fill_rect.right(), fill_rect.bottom())
-            gradient.setColorAt(0.0, QColor("#4f73d9" if light else "#5f8cff"))
-            gradient.setColorAt(1.0, QColor("#2f65d8" if light else "#55d7ff"))
+            accent = QColor(getattr(self, "_accent_color", DEFAULT_ACCENT))
+            accent_end = QColor(accent)
+            accent_end = accent_end.lighter(120) if light else accent_end.darker(112)
+            gradient.setColorAt(0.0, accent)
+            gradient.setColorAt(1.0, accent_end)
             painter.save()
             painter.setClipPath(track_path)
             painter.fillRect(fill_rect, gradient)
@@ -6237,13 +6546,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     ) -> None:
         super().__init__()
         _startup_trace("MainWindow: __init__ start")
-        base_font = QFont(_load_ui_font_family(context.paths.ui_assets_dir), 10)
-        base_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
-        base_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-        self._headers_font_family = _load_headers_font_family(context.paths.ui_assets_dir)
         app = QApplication.instance()
         if app is not None:
-            app.setFont(base_font)
+            ensure_application_style(app)
+        font_families = apply_application_typography(app, context.paths.ui_assets_dir)
+        base_font = base_application_font(font_families)
+        self._headers_font_family = font_families.heading
+        self._body_font_family = font_families.body
         self.setFont(base_font)
         self.context = context
         self._launch_hidden = launch_hidden
@@ -6429,6 +6738,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._taskbar_important_attention = False
 
         self._dashboard_title_label: QLabel | None = None
+        self._dashboard_status_list: DashboardStatusList | None = None
+        self._dashboard_power_state: QLabel | None = None
+        self._dashboard_favorites_title: QLabel | None = None
         self._services_title_label: QLabel | None = None
         self._services_subtitle_label: QLabel | None = None
         self._services_hint_label: QLabel | None = None
@@ -9129,44 +9441,91 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return card, layout
 
     def _build_dashboard_page(self) -> QWidget:
+        """Minimal terminal-inspired dashboard.
+
+        One central power button and a compact text component list in the
+        upper-left.  No service cards or rounded containers are used here.
+        """
         page = QWidget()
+        page.setObjectName("DashboardRoot")
         page.setProperty("class", "pageRoot")
-        root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 12)
-        root.setSpacing(4)
+        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        grid = QGridLayout(page)
+        grid.setContentsMargins(28, 22, 28, 22)
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(10)
 
-        top, top_layout = self._card()
-        top_layout.setContentsMargins(14, 14, 14, 14)
+        left_col = QWidget(page)
+        left_col.setObjectName("DashboardStatusPanel")
+        left_col.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        left_layout = QVBoxLayout(left_col)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(8)
 
-        title = QLabel(self._t("Quick Access"))
+        title = QLabel("ZAPRET ZEN")
         title.setObjectName("DashboardTitle")
-        title.setProperty("class", "title")
+        title.setProperty("class", "dashboardHeading")
+        _set_label_letter_spacing(title, 1.1)
         self._dashboard_title_label = title
-        top_layout.addWidget(title)
+        left_layout.addWidget(title)
 
-        # настройка general перенесена в компоненты
-        general_label = QLabel(self._t("General"))
+        self._dashboard_status_list = DashboardStatusList(left_col)
+        left_layout.addWidget(self._dashboard_status_list)
+
+        fav_panel = QWidget(left_col)
+        fav_panel.setObjectName("DashboardFavoritesPanel")
+        fav_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        fav_layout = QVBoxLayout(fav_panel)
+        fav_layout.setContentsMargins(0, 4, 0, 0)
+        fav_layout.setSpacing(4)
+        fav_title = QLabel(self._t("ИЗБРАННОЕ", "FAVORITES"))
+        fav_title.setProperty("class", "dashboardListTitle")
+        _set_label_letter_spacing(fav_title, 0.8)
+        self._dashboard_favorites_title = fav_title
+        fav_layout.addWidget(fav_title)
+        self._dashboard_favorites_panel = fav_panel
+        self._dashboard_favorites_layout = QVBoxLayout()
+        self._dashboard_favorites_layout.setContentsMargins(0, 0, 0, 0)
+        self._dashboard_favorites_layout.setSpacing(2)
+        fav_layout.addLayout(self._dashboard_favorites_layout)
+        left_layout.addWidget(fav_panel)
+        fav_panel.hide()
+
+        # host for the zapret restart capsule on the dashboard.
+        restart_row = QHBoxLayout()
+        restart_row.setContentsMargins(0, 0, 0, 0)
+        restart_row.setSpacing(8)
+        restart_row.addStretch(1)
+        self._dash_restart_layout = restart_row
+        left_layout.addLayout(restart_row)
+        left_layout.addStretch(1)
+        grid.addWidget(left_col, 0, 0, 3, 1, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
+        # настройка general перенесена в компоненты; combo остаётся скрытым
         self.general_combo = ClickSelectComboBox()
         self.general_combo.currentIndexChanged.connect(self._on_general_selected)
         self.general_combo.hide()
 
-        power_block = QWidget()
+        power_block = QWidget(page)
         power_block.setObjectName("DashboardPowerBlock")
+        power_block.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         power_block_layout = QVBoxLayout(power_block)
         power_block_layout.setContentsMargins(0, 0, 0, 0)
-        power_block_layout.setSpacing(2)
+        power_block_layout.setSpacing(10)
+        power_block_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.power_aura = PowerAuraWidget(top)
-        self.power_aura.set_power_theme(self.context.settings.get().theme)
-        self.power_aura.lower()
+        # PowerAuraWidget was deliberately removed from the new dashboard:
+        # the power button communicates the state by itself with restrained
+        # glow instead of decorative radial waves.
+        self.power_aura = None
+        self._power_aura_host = None
 
         power_stage = QWidget(power_block)
-        power_stage.setFixedSize(224, 188)
+        power_stage.setFixedSize(220, 178)
         power_stage.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         power_stage.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        power_stage.setStyleSheet("background: transparent;")
         power_stage_layout = QVBoxLayout(power_stage)
-        power_stage_layout.setContentsMargins(0, 28, 0, 28)
+        power_stage_layout.setContentsMargins(0, 0, 0, 0)
         power_stage_layout.setSpacing(0)
         power_stage_layout.addStretch(1)
         power_button_row = QHBoxLayout()
@@ -9181,82 +9540,55 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.power_button.setEnabled(False)
         self.power_button.clicked.connect(self._toggle_master_runtime)
         self._attach_button_animations(self.power_button)
-        self.power_button.set_power_theme(self.context.settings.get().theme)
+        self.power_button.set_power_theme(self.context.settings.get().theme, self.context.settings.get().accent_color)
         power_button_row.addWidget(self.power_button, 0, Qt.AlignmentFlag.AlignHCenter)
         power_button_row.addStretch(1)
         power_stage_layout.addLayout(power_button_row)
         power_stage_layout.addStretch(1)
-
         power_block_layout.addWidget(power_stage, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self._power_aura_host = top
-        self._power_block = power_block
-        self._power_stage = power_stage
-        QTimer.singleShot(0, self._sync_power_aura_geometry)
+        self._dashboard_power_state = QLabel("")
+        self._dashboard_power_state.setProperty("class", "dashboardPowerState")
+        self._dashboard_power_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._dashboard_power_state.setProperty("state", "off")
+        _set_label_letter_spacing(self._dashboard_power_state, 0.8)
+        power_block_layout.addWidget(self._dashboard_power_state, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        top_layout.addStretch(1)
-        top_layout.addWidget(power_block, 0, Qt.AlignmentFlag.AlignHCenter)
-        top_layout.addStretch(1)
-
-        self._toggle_status_card = QFrame()
-        self._toggle_status_card.setProperty("class", "modBadge")
+        self._toggle_status_card = QFrame(power_block)
         self._toggle_status_card.setObjectName("ToggleStatusCard")
-        self._toggle_status_card.setFixedHeight(28)
+        self._toggle_status_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self._toggle_status_card.setFixedHeight(24)
         self._toggle_status_card.hide()
         status_layout = QHBoxLayout(self._toggle_status_card)
-        status_layout.setContentsMargins(10, 3, 10, 3)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(6)
+        status_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._toggle_status_dot = QLabel()
         self._toggle_status_dot.setFixedSize(6, 6)
         self._toggle_status_dot.setObjectName("ToggleStatusDot")
         self._toggle_status_label = QLabel("")
-        self._toggle_status_label.setProperty("class", "muted")
+        self._toggle_status_label.setProperty("class", "dashboardPowerState")
         self._toggle_status_label.setObjectName("ToggleStatusLabel")
         status_layout.addWidget(self._toggle_status_dot)
-        status_layout.addSpacing(4)
         status_layout.addWidget(self._toggle_status_label)
+        power_block_layout.addWidget(self._toggle_status_card, 0, Qt.AlignmentFlag.AlignHCenter)
 
+        self._power_block = power_block
+        self._power_stage = power_stage
+        self._dashboard_badges_host = None
         self._profile_carousel_card = None
         self._profile_carousel_label = None
 
-        # Статусная капсула и капсула перезапуска живут поверх карточки и не
-        # участвуют в layout: иначе появление строки статуса сжимает stretch'и
-        # и кнопка питания подпрыгивает вверх при каждом клике.
-        badges_host = QWidget(top)
-        badges_host.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        badges_host.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        badges_host.setStyleSheet("background: transparent;")
-        lw = QHBoxLayout(badges_host)
-        lw.setContentsMargins(0, 0, 0, 0)
-        lw.setSpacing(8)
-        lw.addWidget(self._toggle_status_card)
-        lw.addStretch(1)
-        # Host для капсулы перезапуска zapret на дашборде.
-        self._dash_restart_layout = lw
-        self._dashboard_badges_host = badges_host
-        top.installEventFilter(self)
-        badges_host.raise_()
-        # Компенсирует прежний вертикальный spacing под stretch'ами, чтобы
-        # кнопка питания осталась на той же высоте, что и до выноса оверлея.
-        top_layout.addSpacing(10)
+        grid.addWidget(power_block, 0, 1, 3, 1, Qt.AlignmentFlag.AlignCenter)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 1)
+        grid.setRowStretch(0, 1)
+        grid.setRowStretch(1, 1)
+        grid.setRowStretch(2, 1)
 
-        root.addWidget(top)
-
-        fav_panel = QFrame()
-        fav_panel.setProperty("class", "modBadge")
-        fav_panel.setObjectName("DashboardFavoritesPanel")
-        fav_layout = QVBoxLayout(fav_panel)
-        fav_layout.setContentsMargins(14, 10, 14, 10)
-        fav_layout.setSpacing(8)
-        fav_title = QLabel(self._t("Избранные сервисы", "Favorite services"))
-        fav_title.setProperty("class", "muted")
-        self._dashboard_favorites_title = fav_title
-        fav_layout.addWidget(fav_title)
-        self._dashboard_favorites_panel = fav_panel
-        self._dashboard_favorites_layout = QVBoxLayout()
-        self._dashboard_favorites_layout.setSpacing(6)
-        fav_layout.addLayout(self._dashboard_favorites_layout)
-        root.addWidget(fav_panel)
         self._refresh_dashboard_favorites()
+        self._refresh_dashboard_status_list()
         return page
 
     def _build_status_badge(self, key: str, icon_name: str, title: str) -> QWidget:
@@ -9928,7 +10260,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     icon = ""
             desc_ru = str(service.get("description") or "").strip() or self._t("Маршрутизация сервиса", "Service routing")
             presets[sid] = ServicePreset(
-                sid, name, name, desc_ru, desc_ru, icon, "#7380ff",
+                sid, name, name, desc_ru, desc_ru, icon, DEFAULT_ACCENT,
                 desc_ru, desc_ru,
             )
         if (
@@ -10142,9 +10474,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if panel is not None:
             panel.setVisible(True)
         row_host = QWidget()
-        row = QHBoxLayout(row_host)
+        row = QVBoxLayout(row_host)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
+        row.setSpacing(2)
         selected = set(self._selected_service_ids())
         for sid in favorite_ids:
             preset = presets[sid]
@@ -10152,19 +10484,101 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             mode = self._service_mode_for(sid)
             state = self._t("выбран", "selected") if sid in selected else self._t("не выбран", "not selected")
             availability = self._service_availability_text(sid)
-            btn = QPushButton(f"{name} · {state} · {mode} · {availability}")
+            btn = QPushButton(f"{name} · {state}")
             btn.setToolTip(self._t(
-                f"Доступность: {availability}",
-                f"Availability: {availability}",
+                f"Режим: {mode} · Доступность: {availability}",
+                f"Mode: {mode} · Availability: {availability}",
             ))
             btn.setObjectName(f"FavoriteService_{sid}")
-            btn.setProperty("class", "action")
+            btn.setProperty("class", "dashboardFavorite")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setMinimumHeight(30)
+            btn.setMinimumHeight(22)
             btn.clicked.connect(lambda _=False, service_id=sid: self._show_service_details(service_id))
             row.addWidget(btn)
-        row.addStretch(1)
         layout.addWidget(row_host)
+
+    def _dashboard_status_items(self, *, startup_loading: bool = False) -> list[dict[str, str]]:
+        """Build real component status rows from backend definitions/states."""
+        defs = self._component_defs()
+        states = self._component_states()
+        if not defs:
+            # The bootstrap snapshot is kept in the page payload cache while
+            # the live backend attaches.  Use it when the runtime cache has not
+            # been populated yet, instead of rendering an empty or fake list.
+            cache = getattr(self, "_page_payload_cache", None)
+            cached = cache.get("components") if isinstance(cache, dict) else None
+            updater = getattr(self, "_update_runtime_snapshot_from_payload", None)
+            if isinstance(cached, dict) and callable(updater):
+                updater(cached)
+                defs = self._component_defs()
+                states = self._component_states()
+        preferred = ["zapret", "tg-ws-proxy", "dns-manager"]
+        if defs:
+            ids = [cid for cid in preferred if cid in defs]
+            ids.extend(sorted(cid for cid in defs if cid not in ids))
+        else:
+            # Before the first real snapshot arrives the list shows the known
+            # components as loading; nothing is reported active.
+            ids = list(preferred)
+        active_ids = set(self._master_active_components())
+        loading_global = (
+            startup_loading
+            or not self._startup_snapshot_ready
+            or self._autostart_in_progress
+            or not defs
+        )
+        toggle_loading = bool(self._toggle_in_progress)
+        toggle_connect = self._loading_action == "connect"
+        items: list[dict[str, str]] = []
+        for cid in ids:
+            definition = defs.get(cid)
+            name = self._component_display_name(cid)
+            if definition is not None and str(getattr(definition, "name", "") or "").strip():
+                name = str(definition.name).strip()
+            state = states.get(cid)
+            status_value = str(getattr(state, "status", "") or "").lower()
+            last_error = str(getattr(state, "last_error", "") or "").strip()
+            enabled = bool(getattr(definition, "enabled", True)) if definition is not None else True
+
+            if cid in self._component_loading_buttons:
+                status, text = "loading", "LOADING..."
+            elif loading_global:
+                status, text = "loading", "LOADING..."
+            elif toggle_loading and (cid in active_ids or status_value == "running" or (definition is not None and enabled)):
+                status, text = "loading", ("STARTING..." if toggle_connect else "STOPPING...")
+            elif self._strategy_selection_active and (cid == "zapret" or status_value == "running"):
+                status, text = "loading", "LOADING..."
+            elif last_error or status_value == "error":
+                status, text = "error", "ERROR"
+            elif status_value == "running":
+                status, text = "active", "ACTIVE"
+            elif status_value in {"starting", "stopping", "loading"}:
+                status, text = "loading", "LOADING..."
+            elif definition is not None and not enabled:
+                status, text = "disabled", "DISABLED"
+            else:
+                status, text = "disabled", "DISABLED"
+            items.append({"id": cid, "name": name, "status": status, "state": text})
+        return items
+
+    def _refresh_dashboard_status_list(self, *, startup_loading: bool = False) -> None:
+        status_list = getattr(self, "_dashboard_status_list", None)
+        if status_list is None:
+            return
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        status_list.set_theme_tokens(tokens)
+        status_list.set_items(self._dashboard_status_items(startup_loading=startup_loading))
+
+    def _update_dashboard_power_state(self, state_key: str, text: str) -> None:
+        label = getattr(self, "_dashboard_power_state", None)
+        if label is None:
+            return
+        label.setText(text)
+        label.setProperty("state", state_key)
+        label.style().unpolish(label)
+        label.style().polish(label)
+        label.update()
 
     def _show_service_details(self, service_id: str) -> None:
         service_id = str(service_id or "").strip()
@@ -11339,11 +11753,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             )
             aur_label.setWordWrap(True)
-            aur_label.setProperty("class", "subtitle")
-            aur_label.setStyleSheet(
-                "QLabel { background: rgba(115,128,255,0.12); border: 1px solid rgba(115,128,255,0.35);"
-                " border-radius: 8px; padding: 8px 10px; }"
-            )
+            aur_label.setProperty("class", "infoBanner")
             updates_section.addWidget(aur_label)
         check_upd_cb = QCheckBox(self._t("Auto-update"))
         check_upd_cb.setChecked(bool(settings.auto_update_enabled) and not install_context.managed_by_package_manager)
@@ -14468,6 +14878,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         settings = self.context.settings.get()
         theme = resolve_theme(settings.theme)
         accent = settings.accent_color
+        apply_application_theme(QApplication.instance(), settings.theme, accent)
         self._light_theme = is_light_theme(theme)
         self._icon_cache.clear()
         self._service_icon_cache.clear()
@@ -14482,6 +14893,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             theme, chevron_icon=chevron, check_icon=check, accent=accent
         )
         self._apply_window_corner_css()
+        root_frame = self.findChild(OnboardingFrame, "RootFrame")
+        if root_frame is not None:
+            root_frame.set_accent_color(accent)
         self._update_power_icon()
         if isinstance(self.power_button, AnimatedPowerButton):
             self.power_button.set_power_theme(theme, accent)
@@ -14560,6 +14974,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._refresh_settings_profiles_header(str(accent), theme)
         except Exception:
             pass
+        self._refresh_dashboard_status_list()
+        self._refresh_dashboard_favorites()
         self._refresh_tray_icon()
 
     def _apply_onboarding_style(self) -> None:
@@ -14592,29 +15008,30 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._apply_titlebar_icons(theme)
         if self._onboarding_wrap_widget is not None:
             self._onboarding_wrap_widget.setStyleSheet("background: transparent;")
+        heading_family = f"'{self._headers_font_family}'"
         if self._onboarding_intro_title_label is not None:
             title_color = accent if onboarding_active else text_color
             self._onboarding_intro_title_label.setStyleSheet(
-                f"color: {title_color}; background: transparent; font-size: 28px; font-weight: 820;"
+                f"color: {title_color}; background: transparent; font-family: {heading_family}; font-size: 28px; font-weight: 820;"
             )
         if self._onboarding_intro_desc_label is not None:
             self._onboarding_intro_desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 10.5pt;")
         if self._onboarding_title_label is not None:
             title_size = 28 if self._onboarding_stage == "services" else 28
             self._onboarding_title_label.setStyleSheet(
-                f"color: {text_color}; background: transparent; font-size: {title_size}px; font-weight: 820;"
+                f"color: {text_color}; background: transparent; font-family: {heading_family}; font-size: {title_size}px; font-weight: 820;"
             )
         if self._onboarding_desc_label is not None:
             self._onboarding_desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 10.5pt;")
         if self._onboarding_running_title_label is not None:
             self._onboarding_running_title_label.setStyleSheet(
-                f"color: {text_color}; background: transparent; font-size: 28px; font-weight: 820;"
+                f"color: {text_color}; background: transparent; font-family: {heading_family}; font-size: 28px; font-weight: 820;"
             )
         if self._onboarding_running_desc_label is not None:
             self._onboarding_running_desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 10.5pt;")
         if self._onboarding_result_title_label is not None:
             self._onboarding_result_title_label.setStyleSheet(
-                f"color: {text_color}; background: transparent; font-size: 28px; font-weight: 820;"
+                f"color: {text_color}; background: transparent; font-family: {heading_family}; font-size: 28px; font-weight: 820;"
             )
         if self._onboarding_result_desc_label is not None:
             self._onboarding_result_desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 10.5pt;")
@@ -14636,6 +15053,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
         if self._onboarding_service_action_btn is not None:
             self._onboarding_service_action_btn.set_theme(theme)
+            self._onboarding_service_action_btn.set_accent_color(selected_accent)
             self._onboarding_service_action_btn.set_force_light(True)
         if self._onboarding_result_card is not None:
             self._onboarding_result_card.setStyleSheet(
@@ -14762,15 +15180,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         panel = self._file_search_panel
         if panel is None:
             return
-        theme = self.context.settings.get().theme
+        settings = self.context.settings.get()
+        theme = settings.theme
+        tokens = resolve_design_tokens(theme, settings.accent_color)
         surface = _content_surface_color(theme)
         bg = f"rgba({surface.red()}, {surface.green()}, {surface.blue()}, 0.94)"
-        if is_light_theme(theme):
-            border = "rgba(131, 159, 212, 0.95)"
-            red = "rgba(239, 68, 68, 0.95)"
-        else:
-            border = "rgba(90, 122, 186, 0.95)"
-            red = "rgba(251, 94, 94, 0.95)"
+        border = tokens.accent_border
+        red = tokens.error
         panel.setStyleSheet(
             "QFrame#FileSearchPanel {"
             "background: transparent;"
@@ -14879,7 +15295,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if getattr(self, "_onboarding_back_btn", None) is not None:
             self._onboarding_back_btn.setToolTip(self._t("Back"))
         if self._dashboard_title_label is not None:
-            self._dashboard_title_label.setText(self._t("Quick Access"))
+            self._dashboard_title_label.setText("ZAPRET ZEN")
+        if self._dashboard_favorites_title is not None:
+            self._dashboard_favorites_title.setText(self._t("ИЗБРАННОЕ", "FAVORITES"))
         if self._services_title_label is not None:
             self._services_title_label.setText(self._t("Choose services"))
         if self._services_subtitle_label is not None:
@@ -15529,15 +15947,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 widget.deleteLater()
 
     def _create_file_tag_chip(self, value: str) -> QFrame:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
         chip = QFrame()
         chip.setProperty("class", "modMeta")
         chip.setProperty("tagValue", value)
         chip.setProperty("searchState", "idle")
         chip.setMinimumHeight(42)
         chip.setStyleSheet(
-            "QFrame { border-radius: 14px; border: 1px solid rgba(79, 96, 128, 0.24); background: rgba(79, 96, 128, 0.12); }"
-            "QFrame[searchState=\"match\"] { border-color: rgba(126, 164, 255, 0.62); background: rgba(126, 164, 255, 0.08); }"
-            "QFrame[searchState=\"active\"] { border-color: rgba(88, 101, 242, 0.95); background: rgba(88, 101, 242, 0.18); }"
+            f"QFrame {{ border-radius: 14px; border: 1px solid {tokens.border}; background: {tokens.inset}; }}"
+            f"QFrame[searchState=\"match\"] {{ border-color: {tokens.accent_border}; background: {tokens.accent_soft}; }}"
+            f"QFrame[searchState=\"active\"] {{ border-color: {tokens.accent}; background: {tokens.accent_soft_hover}; }}"
         )
         chip_layout = QHBoxLayout(chip)
         chip_layout.setContentsMargins(12, 6, 8, 6)
@@ -15546,7 +15966,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         label.setStyleSheet("background: transparent; border: none; padding: 0px; margin: 0px;")
         chip_layout.addWidget(label)
-        settings = self.context.settings.get()
         managed = core_bridge.collections_is_managed(
             core_bridge.serialize_paths(
                 self.context.paths, {"tg_proxy_host": settings.tg_proxy_host}
@@ -15570,12 +15989,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return chip
 
     def _create_file_tag_summary_chip(self, text: str) -> QFrame:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
         chip = QFrame()
         chip.setProperty("class", "modMeta")
         chip.setProperty("searchState", "idle")
         chip.setMinimumHeight(42)
         chip.setStyleSheet(
-            "QFrame { border-radius: 14px; border: 1px solid rgba(126, 164, 255, 0.34); background: rgba(126, 164, 255, 0.08); }"
+            f"QFrame {{ border-radius: 14px; border: 1px solid {tokens.accent_border}; background: {tokens.accent_soft}; }}"
         )
         layout = QHBoxLayout(chip)
         layout.setContentsMargins(12, 6, 12, 6)
@@ -15769,6 +16190,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._toggle_in_progress = True
         self.power_button.setEnabled(False)
         if isinstance(self.power_button, AnimatedPowerButton):
+            self.power_button.set_error_state(False)
             self.power_button.play_wave(outward=self._loading_action == "connect")
         if self.power_aura is not None:
             self.power_aura.play_wave(outward=self._loading_action == "connect")
@@ -15853,6 +16275,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.power_aura.set_idle_pulse_enabled(False)
             self.power_aura.set_status_glow_enabled(True)
         self._update_power_icon()
+        loading_text = "STARTING..." if self._loading_action == "connect" else "STOPPING..."
+        self._update_dashboard_power_state("loading", loading_text)
+        self._refresh_dashboard_status_list()
 
     def _start_selected_component(self) -> None:
         component_id = self._selected_component_id()
@@ -16900,11 +17325,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 banner_text_en = "The in-app updater is unavailable. " + str(release.get("error") or "Update manually from the release.")
             banner = QLabel(self._t(banner_text_ru, banner_text_en))
             banner.setWordWrap(True)
-            banner.setProperty("class", "subtitle")
-            banner.setStyleSheet(
-                "QLabel { background: rgba(115,128,255,0.12); border: 1px solid rgba(115,128,255,0.35);"
-                " border-radius: 8px; padding: 8px 10px; }"
-            )
+            banner.setProperty("class", "infoBanner")
             dialog.body_layout.addWidget(banner)
 
         releases = release.get("releases", [])
@@ -17736,6 +18157,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._update_file_search_controls()
 
     def _apply_file_search_highlights(self) -> None:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        accent = QColor(tokens.accent)
+        active_bg = QColor(accent)
+        active_bg.setAlpha(150)
+        active_fg = QColor(tokens.accent_fg)
+        match_bg = QColor(accent)
+        match_bg.setAlpha(70)
         selections: list[QTextEdit.ExtraSelection] = []
         for index, (start, end) in enumerate(self._file_search_matches):
             cursor = self.file_editor.textCursor()
@@ -17745,10 +18174,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             selection.cursor = cursor
             fmt = QTextCharFormat()
             if index == self._file_search_index:
-                fmt.setBackground(QColor(88, 101, 242, 145))
-                fmt.setForeground(QColor("#ffffff"))
+                fmt.setBackground(active_bg)
+                fmt.setForeground(active_fg)
             else:
-                fmt.setBackground(QColor(126, 164, 255, 72))
+                fmt.setBackground(match_bg)
             selection.format = fmt
             selections.append(selection)
         self.file_editor.setExtraSelections(selections)
@@ -18044,6 +18473,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if isinstance(self.power_button, AnimatedPowerButton):
                 self.power_button.set_loading_state(True, animate=not self._page_transition_running)
                 self.power_button.set_spinner_active(True)
+                self.power_button.set_error_state(False)
+            self._update_dashboard_power_state("loading", "INITIALIZING...")
+            self._refresh_dashboard_status_list(startup_loading=True)
             if self.power_aura is not None:
                 self.power_aura.set_idle_pulse_enabled(False)
                 self.power_aura.set_status_glow_enabled(True)
@@ -18055,6 +18487,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if isinstance(self.power_button, AnimatedPowerButton):
                 self.power_button.set_loading_state(True, animate=not self._page_transition_running)
                 self.power_button.set_spinner_active(True)
+                self.power_button.set_error_state(False)
+            self._update_dashboard_power_state("loading", "STARTING...")
+            self._refresh_dashboard_status_list(startup_loading=True)
             if self.power_aura is not None:
                 self.power_aura.set_idle_pulse_enabled(False)
                 self.power_aura.set_status_glow_enabled(True)
@@ -18064,30 +18499,56 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         states = self._component_states()
         components = self._component_defs()
         active_ids = self._master_active_components()
-        zapret_state = states.get("zapret", None)
-        tg_state = states.get("tg-ws-proxy", None)
         running_ids = {cid for cid in active_ids if states.get(cid) and states[cid].status == "running"}
         any_running = len(running_ids) > 0
         fully_running = bool(active_ids) and set(active_ids) == running_ids
 
+        error_ids = {
+            cid for cid in active_ids
+            if states.get(cid) and (
+                str(states[cid].status or "").lower() == "error"
+                or str(states[cid].last_error or "").strip()
+            )
+        }
+        has_error = bool(error_ids) and not fully_running
+
         partially_running = any_running and not fully_running
-        if partially_running:
+        if self._toggle_in_progress:
+            state_str = "loading"
+            power_label = "STARTING..." if self._loading_action == "connect" else "STOPPING..."
+        elif has_error and not partially_running:
+            state_str = "error"
+            power_label = "ERROR"
+        elif partially_running:
             state_str = "partial"
+            power_label = self._t("ЧАСТИЧНО", "PARTIAL")
         elif fully_running:
             state_str = "on"
+            power_label = self._t("АКТИВЕН", "ACTIVE")
         else:
             state_str = "off"
+            power_label = self._t("ОСТАНОВЛЕН", "STOPPED")
         self.power_button.setProperty("state", state_str)
         self._update_power_icon()
         self.power_button.setEnabled(not self._toggle_in_progress)
+        if isinstance(self.power_button, AnimatedPowerButton):
+            animate_power = not self._page_transition_running
+            if self._toggle_in_progress:
+                self.power_button.set_error_state(False)
+                self.power_button.set_loading_state(True, animate=animate_power)
+                self.power_button.set_spinner_active(True)
+            else:
+                self.power_button.set_loading_state(False, animate=animate_power)
+                self.power_button.set_spinner_active(False)
+                self.power_button.set_error_state(has_error and not partially_running)
+                self.power_button.set_active_state(fully_running, animate=animate_power)
+                self.power_button.set_partial_state(partially_running)
+        self._update_dashboard_power_state(state_str, power_label)
         if fully_running and settings.discord_rpc_enabled:
+            self.context.discord_rpc.set_state(self._t("Активен", "Active"))
             self.context.discord_rpc.configure(enabled=True)
         elif not fully_running or not settings.discord_rpc_enabled:
             self.context.discord_rpc.stop()
-        if isinstance(self.power_button, AnimatedPowerButton):
-            animate_power = not self._page_transition_running
-            self.power_button.set_active_state(fully_running, animate=animate_power)
-            self.power_button.set_partial_state(partially_running)
         if partially_running and self._partial_restart_count < 3 and not self._toggle_in_progress:
             if not self._partial_restart_timer.isActive():
                 self._partial_restart_timer.start()
@@ -18096,19 +18557,22 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self.power_aura is not None:
             self.power_aura.set_idle_pulse_enabled(fully_running and not self._toggle_in_progress)
             self.power_aura.set_status_glow_enabled(fully_running or self._toggle_in_progress)
+        self._refresh_dashboard_status_list()
         self._refresh_dashboard_favorites()
         self._refresh_tray_icon()
 
     def _power_status_palette(self, state: str) -> tuple[str, str, int]:
-        theme = self.context.settings.get().theme
-        light = is_light_theme(theme)
-        colors = {
-            "on": ("#132447" if light else "#dce5ff", "#1f4fbf" if light else "#6e8fff", 26),
-            "partial": ("#3d2b08" if light else "#ffe1a0", "#c77908" if light else "#f0a020", 24),
-            "loading": ("#132447" if light else "#dce5ff", "#1f4fbf" if light else "#4fbfe8", 22),
-            "off": ("#334155" if light else "#b4bfcd", "#526071" if light else "#8793a4", 14),
-        }
-        return colors.get(state, colors["off"])
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        if state == "on":
+            return tokens.accent_text, tokens.accent, 26
+        if state == "partial":
+            return tokens.warning, tokens.warning, 24
+        if state == "loading":
+            return tokens.accent_text, tokens.accent, 22
+        if state == "error":
+            return tokens.error, tokens.error, 22
+        return tokens.text_muted, tokens.border_strong, 14
 
     def _set_zapret_restart_active(self, active: bool, *, task_id: str = "") -> None:
         """Показывает/скрывает индикатор перезапуска zapret.
@@ -18231,6 +18695,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 pct = max(0, min(100, int(current * 100.0 / total)))
                 label = f"{label} {pct}%"
             self._toggle_status_label.setText(label)
+            self._update_dashboard_power_state("loading", "INITIALIZING...")
+            self._refresh_dashboard_status_list()
             if not self._toggle_status_card.isVisible():
                 self._toggle_status_card.setVisible(True)
                 self._start_toggle_pulse()
@@ -18243,6 +18709,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._toggle_status_label.setText("")
             self._toggle_status_card.setVisible(False)
             self._stop_toggle_pulse()
+            self._refresh_dashboard_status_list()
             self.refresh_dashboard()
 
     def _update_toggle_status(self, status_key: str) -> None:
@@ -18257,6 +18724,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if status_key not in labels:
             return
         self._toggle_status_label.setText(labels[status_key])
+        if status_key.startswith("start_") or status_key.startswith("stop_"):
+            self._loading_action = "connect" if status_key.startswith("start_") else "disconnect"
+            loading_text = "STARTING..." if self._loading_action == "connect" else "STOPPING..."
+            self._update_dashboard_power_state("loading", loading_text)
+        self._refresh_dashboard_status_list()
         if not self._toggle_status_card.isVisible():
             self._toggle_status_card.setVisible(True)
             self._start_toggle_pulse()
@@ -19408,7 +19880,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             self._onboarding_services_count_label.setText(text)
             good = cat_count >= self._onboarding_services_minimum
-            color = "#4f73d9" if (good and is_light_theme(self.context.settings.get().theme)) else "#b86b4b" if is_light_theme(self.context.settings.get().theme) else "#7ea5ff" if good else "#d18a5e"
+            settings = self.context.settings.get()
+            tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+            color = tokens.accent_text if good else tokens.warning
             self._onboarding_services_count_label.setStyleSheet(
                 f"color: {color}; background: transparent;"
             )
