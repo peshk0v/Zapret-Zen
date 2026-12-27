@@ -312,39 +312,52 @@ powershell -ExecutionPolicy Bypass -File scripts\dev_run.ps1 -Auto
 
 ### Пакеты Linux
 
-Linux-пакеты собираются в изолированном контейнере Fedora 43 (Distrobox), чтобы
-результат не зависел от пакетов Bazzite/хоста:
+Linux-пакеты и AppImage собираются в среде **Ubuntu 22.04 LTS (glibc 2.35)** —
+самом старом ещё поддерживаемом LTS, на котором запускается тестер каталога
+AppImage. Сборка на новом хосте (Ubuntu latest, Fedora 43, Bazzite) даёт
+бинарники, требующие GLIBC 2.38/2.43, и они не запускаются на Ubuntu 22.04 и
+других старых дистрибутивах. В CI используется `runs-on: ubuntu-22.04`;
+локально — контейнер Ubuntu 22.04 с Python 3.11 (тот же `actions/setup-python`
+build для 22.04):
 
 ```bash
-# Один раз: контейнер и Python-окружение
-distrobox create --name zapret-build --image quay.io/fedora/fedora:43
-distrobox enter zapret-build -- bash -lc '
-  sudo dnf install -y python3-devel python3-pip gcc gcc-c++ pkgconf-pkg-config \
-    rpm-build rpmdevtools dpkg dpkg-dev patchelf squashfs-tools desktop-file-utils \
-    bsdtar file binutils libnetfilter_queue-devel libnfnetlink-devel libmnl-devel \
-    libcap-devel luajit-devel zlib-devel libpcap-devel libX11-devel libXext-devel \
-    libGL-devel libxkbcommon-devel libxkbcommon-x11-devel freetype fontconfig \
-    dbus-libs libwayland-cursor xcb-util-cursor xcb-util-image xcb-util-keysyms \
-    xcb-util-renderutil xcb-util-wm libXrender libXi libXrandr libXfixes libXcursor \
-    libXinerama atk cairo cairo-gobject cups-libs gtk3 gdk-pixbuf2 pango \
-    libwayland-egl
-  python3 -m venv /tmp/zapret-zen-venv
-  /tmp/zapret-zen-venv/bin/python -m pip install -e ".[dev]" maturin
+# Один раз: rootfs/контейнер Ubuntu 22.04, Python 3.11 и зависимости
+podman run -d --name zapret-build ubuntu:22.04 sleep infinity
+podman exec zapret-build bash -lc '
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential pkg-config patchelf rpm squashfs-tools desktop-file-utils \
+    libarchive-tools libnetfilter-queue-dev libnfnetlink-dev libmnl-dev \
+    libcap-dev libluajit-5.1-dev zlib1g-dev libpcap-dev python3-dev \
+    libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 \
+    libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-randr0 \
+    libxcb-render-util0 libxcb-xinerama0 libxcb-xfixes0 libsm6 libice6 \
+    libfontconfig1 libfreetype6 libdbus-1-3 libgtk-3-0 libcups2 \
+    libwayland-cursor0 libwayland-egl1
+  # Rust: rustup или пакет rustc/cargo; Python 3.11: actions/setup-python
+  # tarball python-3.11.x-linux-22.04-x64 или deadsnakes.
 '
 
 # Сборка всех форматов
-distrobox enter zapret-build -- bash -lc '
-  cd ~/Проекты/GitHub/Zapret-Zen &&
-  PATH=/tmp/zapret-zen-venv/bin:$PATH \
-  PYTHON=/tmp/zapret-zen-venv/bin/python \
-  VERSION=3.1 PACKAGE_FORMATS=all \
+podman exec zapret-build bash -lc '
+  cd /work &&
+  source /opt/venv/bin/activate &&
+  PYTHON=python VERSION=3.1 PACKAGE_FORMATS=all \
   bash scripts/build_linux_bundle.sh
 '
 ```
 
 На Ubuntu CI те же пакеты ставятся через `apt-get` (см.
 `.github/workflows/release.yml`). Переменные: `PYTHON`, `VERSION`, `ARCH`,
-`OUTPUT_DIR`, `RELEASE_DIR`, `PACKAGE_FORMATS`, `SKIP_NFQWS2`, `APPIMAGETOOL`.
+`OUTPUT_DIR`, `RELEASE_DIR`, `PACKAGE_FORMATS`, `SKIP_NFQWS2`, `APPIMAGETOOL`,
+`APPIMAGE_GLIBC_BASELINE` (по умолчанию `2.35`).
+
+`scripts/package_linux.py` при проверке AppImage сканирует все ELF внутри
+`squashfs-root` (`readelf -V`/`objdump -T`) и **останавливает сборку**, если
+Nuitka-бинарник, `libpython`, PyO3-модуль `zapret_zen_core*.so`, Rust-ядро,
+helper, `nfqws2` или любая собранная библиотека требует GLIBC новее
+`APPIMAGE_GLIBC_BASELINE`. Проверяются и Python-расширения, и нативные
+библиотеки из `usr/lib`.
 
 Скрипт собирает Nuitka-бандл, PyO3-модуль, sidecar `zapret-zen-core` и
 `zapret-zen-privileged`, `nfqws2` и выпускает:
@@ -393,21 +406,57 @@ fontconfig, dbus, xcb, wayland, X11 и т.д.). glibc, libstdc++ и GPU-драй
 вычисляет `APPDIR`/`ZAPRET_ZEN_APP_ROOT` от собственного пути; состояние
 хранится в `~/.zapret-zen`.
 
+Запуск GUI не зависит от сети и привилегий: `AppRun` не вызывает `pkexec` и не
+показывает окно polkit при старте. Окно и иконка трея появляются сразу, даже
+если интернет недоступен, а `pkexec` отсутствует или аутентификация отклонена.
 Привилегированные операции не запускаются из FUSE-монтирования AppImage:
 `pkexec` не может выполнить helper внутри `/tmp/.mount_*` (ошибка доступа и код
 127). Если установлен системный helper
 `/usr/libexec/zapret-zen/zapret-zen-privileged` (deb/rpm/tar/AUR), AppRun
-использует его. Иначе при первом запуске AppImage показывает штатное окно
-политики и устанавливает внешний helper в
+использует его. Иначе helper устанавливается **лениво, при первом
+привилегированном действии** (запуск движка, изменение QUIC/hosts): Python
+показывает штатное окно polkit и устанавливает внешний helper в
 `/opt/zapret-zen-appimage/libexec/zapret-zen-privileged`, а также
 polkit-файлы в `/etc/polkit-1/actions/org.zapretzen.policy` и
-`/etc/polkit-1/rules.d/49-zapret-zen.rules`. Это работает на immutable
-Fedora Atomic/Bazzite, где `/usr` только для чтения, а `/opt` (через
-`/var/opt`) и `/etc` доступны для записи. Повторные запуски не спрашивают
-пароль; при обновлении AppImage helper обновляется при изменении файлов.
-AppImage по-прежнему не получает root автоматически и не обходит polkit.
-Встроенное самообновление для AppImage отключено — скачайте новый файл
-AppImage и замените старый.
+`/etc/polkit-1/rules.d/49-zapret-zen.rules`. Ошибка или отмена аутентификации
+не завершает приложение: пользователь получает понятное сообщение в UI/логе
+(«Не удалось установить привилегированный помощник Zapret-Zen через polkit…»),
+а окно продолжает работать. Повторные запуски не спрашивают пароль; при
+обновлении AppImage helper обновляется при изменении файлов.
+
+Это работает на immutable Fedora Atomic/Bazzite, где `/usr` только для чтения,
+а `/opt` (через `/var/opt`) и `/etc` доступны для записи. Установщик helper
+делает `restorecon` для SELinux и учитывает канонический путь `/var/opt/...`
+в правиле polkit. AppImage по-прежнему не получает root автоматически и не
+обходит polkit. Встроенное самообновление для AppImage отключено — скачайте
+новый файл AppImage и замените старый.
+
+**Fedora Workstation, Fedora Atomic, Bazzite.** AppImage собирается со
+статически слинкованным `type2-runtime` (musl, версия `20251108`), поэтому для
+монтирования **не требуется `libfuse.so.2`/`fuse-libs`** на целевой системе;
+нужен только `fusermount3` из базового пакета `fuse3` (он есть на Fedora
+Workstation и Bazzite; в минимальном контейнере без `fuse3` выбирайте режим
+ниже). Это важно для Fedora Atomic/Bazzite/Silverblue: не нужно выполнять
+`rpm-ostree install fuse-libs` или иным образом менять immutable-систему.
+Если FUSE недоступен по политике (контейнер, sandbox, `noexec`, нет
+`fusermount3`), остаётся штатный режим распаковки без FUSE:
+
+```bash
+chmod +x Zapret-Zen-x86_64.AppImage
+./Zapret-Zen-x86_64.AppImage --appimage-extract-and-run
+# или:
+APPIMAGE_EXTRACT_AND_RUN=1 ./Zapret-Zen-x86_64.AppImage
+```
+
+`AppRun` корректно работает и из распакованного `squashfs-root` (`APPDIR`
+вычисляется от пути к `AppRun`). Права файлов в AppDir нормализуются при
+сборке (`0755` каталоги/исполняемые, `0644` остальные), поэтому AppImage не
+зависит от umask сборочного checkout. Системные библиотеки (glibc, libstdc++,
+libGL/EGL/libdrm/libgbm/vulkan) берутся с хоста, остальные runtime-библиотеки
+Qt/X11/GTK/dbus/wayland собраны в `usr/lib` из Ubuntu 22.04. Для Fedora
+Atomic/Bazzite это означает отсутствие необходимости в `rpm-ostree override`
+или установке пакетов ради запуска AppImage; `pkexec`/`polkit` входят в
+базовую систему.
 
 Проверка AppImage:
 
