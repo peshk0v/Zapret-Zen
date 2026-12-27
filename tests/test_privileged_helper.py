@@ -75,11 +75,24 @@ class PackagingContractTests(unittest.TestCase):
     def test_python_helper_is_gone(self) -> None:
         self.assertFalse(PYTHON_HELPER.exists(), "the Python helper must stay removed")
 
-    def test_appimage_helper_check_does_not_read_protected_rules_dir(self) -> None:
+    def test_appimage_startup_never_runs_pkexec(self) -> None:
         script = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")
-        self.assertIn('APPIMAGE_MANIFEST="/opt/zapret-zen-appimage/manifest.sha256"', script)
-        self.assertNotIn('[ -r "$APPIMAGE_RULES" ]', script)
-        self.assertNotIn('[ -r "$APPIMAGE_POLICY" ]', script)
+        apprun = script.split('APP_RUN_SCRIPT = """', 1)[1].split('"""', 1)[0]
+        self.assertNotIn("pkexec", apprun)
+        self.assertNotIn("install_appimage_helper", apprun)
+        self.assertIn("ZAPRET_ZEN_APPIMAGE=1", apprun)
+
+    def test_appimage_helper_installation_is_lazy_and_reports_errors(self) -> None:
+        compat = (
+            REPO_ROOT / "src" / "zapret_zen" / "services" / "platform_compat.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("def install_appimage_helper()", compat)
+        self.assertIn("last_helper_error()", compat)
+        self.assertIn("APPIMAGE_HELPER_PATH", compat)
+        daemon = (
+            REPO_ROOT / "src" / "zapret_zen" / "services" / "privileged_daemon.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("install_appimage_helper()", daemon)
 
     def test_appimage_polkit_rule_accepts_var_opt_canonical_path(self) -> None:
         script = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")

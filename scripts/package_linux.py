@@ -40,6 +40,21 @@ APPIMAGE_TOOL_SHA256 = (
     "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
 )
 APPIMAGE_TOOL_CACHE = ROOT / ".build" / "appimage-tools"
+# Statically linked type2-runtime (musl). Unlike the runtime bundled in
+# appimagetool 1.9.1 it does not dlopen libfuse.so.2, so the AppImage mounts on
+# Fedora Atomic/Bazzite and other immutable systems without installing
+# fuse-libs or modifying /usr.
+APPIMAGE_RUNTIME_VERSION = "20251108"
+APPIMAGE_RUNTIME_URL = (
+    "https://github.com/AppImage/type2-runtime/releases/download/"
+    f"{APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
+)
+APPIMAGE_RUNTIME_SHA256 = (
+    "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+)
+# Oldest still-supported Ubuntu LTS baseline (22.04, glibc 2.35). The AppImage
+# catalog runs on that system and rejects artifacts that need a newer glibc.
+APPIMAGE_GLIBC_BASELINE = os.environ.get("APPIMAGE_GLIBC_BASELINE", "2.35").strip() or "2.35"
 # The AppImage helper is installed outside the FUSE mount because pkexec cannot
 # execute files from the read-only AppImage mount. /opt is writable on Fedora
 # Atomic (it points to /var/opt), unlike /usr/libexec on immutable systems.
@@ -553,8 +568,17 @@ def build_deb(bundle: Path, version: str, arch: str, out: Path) -> Path:
 
 
 def _rpm_quote(path: str) -> str:
-    # %files не любит пробелы: экранируем обратным слэшем, а % — как макрос.
-    return path.replace("\\", "\\\\").replace("%", "%%").replace(" ", "\\ ")
+    # rpmbuild 4.17 (Ubuntu 22.04) does not treat a backslash-space as one
+    # path in %files, while newer rpmbuild does. Double quotes are understood
+    # by both; escape quotes/backslashes and macros inside them.
+    if any(character.isspace() for character in path) or '"' in path:
+        escaped = (
+            path.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("%", "%%")
+        )
+        return f'"{escaped}"'
+    return path.replace("\\", "\\\\").replace("%", "%%")
 
 
 _RPM_OWNED_DIRS = (
@@ -732,6 +756,46 @@ def _appimage_tool() -> Path:
     return cache
 
 
+def _appimage_runtime() -> Path:
+    override = os.environ.get("APPIMAGE_RUNTIME", "").strip()
+    if override:
+        candidate = Path(override).expanduser()
+        if not candidate.is_file():
+            raise SystemExit(f"APPIMAGE_RUNTIME does not exist: {candidate}")
+        return candidate
+    name = f"runtime-x86_64-{APPIMAGE_RUNTIME_VERSION}"
+    cache = APPIMAGE_TOOL_CACHE / name
+    if cache.is_file():
+        if _sha256_file(cache) == APPIMAGE_RUNTIME_SHA256:
+            cache.chmod(0o755)
+            return cache
+        cache.unlink()
+    APPIMAGE_TOOL_CACHE.mkdir(parents=True, exist_ok=True)
+    part = cache.with_suffix(cache.suffix + ".part")
+    request = urllib.request.Request(
+        APPIMAGE_RUNTIME_URL,
+        headers={"User-Agent": "Zapret-Zen-packager"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response, part.open("wb") as stream:
+            shutil.copyfileobj(response, stream)
+    except Exception as error:  # noqa: BLE001 - report the exact download failure
+        part.unlink(missing_ok=True)
+        raise SystemExit(
+            f"cannot download type2-runtime {APPIMAGE_RUNTIME_VERSION} from "
+            f"{APPIMAGE_RUNTIME_URL}: {error}"
+        ) from error
+    digest = _sha256_file(part)
+    if digest != APPIMAGE_RUNTIME_SHA256:
+        part.unlink(missing_ok=True)
+        raise SystemExit(
+            f"type2-runtime checksum mismatch: expected {APPIMAGE_RUNTIME_SHA256}, got {digest}"
+        )
+    part.replace(cache)
+    cache.chmod(0o755)
+    return cache
+
+
 APP_RUN_SCRIPT = """#!/bin/sh
 set -eu
 
@@ -763,78 +827,19 @@ export PATH="$BUNDLE${PATH:+:$PATH}"
 SYSTEM_HELPER="/usr/libexec/zapret-zen/zapret-zen-privileged"
 LEGACY_SYSTEM_HELPER="/usr/lib/zapret-zen/zapret-zen-privileged"
 APPIMAGE_HELPER="/opt/zapret-zen-appimage/libexec/zapret-zen-privileged"
-APPIMAGE_POLICY="/etc/polkit-1/actions/org.zapretzen.policy"
-APPIMAGE_RULES="/etc/polkit-1/rules.d/49-zapret-zen.rules"
-APPIMAGE_MANIFEST="/opt/zapret-zen-appimage/manifest.sha256"
-BUNDLED_HELPER="$BUNDLE/libexec/zapret-zen-privileged"
-BUNDLED_POLICY="$APPDIR/usr/share/polkit-1/actions/org.zapretzen.policy"
-BUNDLED_RULES="$APPDIR/usr/share/polkit-1/rules.d/49-zapret-zen.rules"
 
-install_appimage_helper() {
-  [ -x "$BUNDLED_HELPER" ] || return 1
-  [ -r "$BUNDLED_POLICY" ] && [ -r "$BUNDLED_RULES" ] || return 1
-  command -v pkexec >/dev/null 2>&1 || return 1
-  # Do not test readability of installed /etc/polkit-1/rules.d/*.rules here:
-  # that directory is root:polkitd 0750 on Fedora/Bazzite, so a normal user
-  # cannot stat/read it even when the rule is installed correctly. The
-  # root-written manifest hash is the contract for the installed helper,
-  # policy and rules files.
-  if [ -x "$APPIMAGE_HELPER" ] && [ -r "$APPIMAGE_MANIFEST" ] && \
-     command -v sha256sum >/dev/null 2>&1 && \
-     [ "$(cat "$APPIMAGE_MANIFEST" 2>/dev/null || true)" = \
-       "$(cat "$BUNDLED_HELPER" "$BUNDLED_POLICY" "$BUNDLED_RULES" | sha256sum)" ]; then
-    return 0
-  fi
-  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/zapret-zen-appimage.XXXXXX")" || return 1
-  chmod 0755 "$STAGE" 2>/dev/null || true
-  if ! cp "$BUNDLED_HELPER" "$STAGE/zapret-zen-privileged" || \
-     ! cp "$BUNDLED_POLICY" "$STAGE/org.zapretzen.policy" || \
-     ! cp "$BUNDLED_RULES" "$STAGE/49-zapret-zen.rules"; then
-    rm -rf "$STAGE"
-    return 1
-  fi
-  chmod 0755 "$STAGE/zapret-zen-privileged"
-  chmod 0644 "$STAGE/org.zapretzen.policy" "$STAGE/49-zapret-zen.rules"
-  if ! pkexec /bin/sh -c '
-      set -eu
-      install -d -m 0755 /opt/zapret-zen-appimage/libexec
-      install -m 0755 "$1" /opt/zapret-zen-appimage/libexec/zapret-zen-privileged
-      install -D -m 0644 "$2" /etc/polkit-1/actions/org.zapretzen.policy
-      install -D -m 0644 "$3" /etc/polkit-1/rules.d/49-zapret-zen.rules
-      {
-        cat "$1" "$2" "$3" | sha256sum > /opt/zapret-zen-appimage/manifest.sha256
-      }
-      chmod 0644 /opt/zapret-zen-appimage/manifest.sha256
-      chown -R root:root /opt/zapret-zen-appimage
-      if command -v restorecon >/dev/null 2>&1; then
-        restorecon -RF /opt/zapret-zen-appimage \
-          /etc/polkit-1/actions/org.zapretzen.policy \
-          /etc/polkit-1/rules.d/49-zapret-zen.rules >/dev/null 2>&1 || true
-      fi
-    ' -- "$STAGE/zapret-zen-privileged" "$STAGE/org.zapretzen.policy" "$STAGE/49-zapret-zen.rules"; then
-    rm -rf "$STAGE"
-    return 1
-  fi
-  rm -rf "$STAGE"
-  [ -x "$APPIMAGE_HELPER" ]
-}
-
+# Never ask polkit for privileges while starting the GUI: the main window must
+# open immediately, offline and without depending on authentication. If the
+# AppImage helper is not installed yet, the application installs it lazily on
+# the first privileged action (see zapret_zen.services.platform_compat) and
+# reports errors there.
 HELPER=""
 if [ -x "$SYSTEM_HELPER" ]; then
   HELPER="$SYSTEM_HELPER"
 elif [ -x "$LEGACY_SYSTEM_HELPER" ]; then
   HELPER="$LEGACY_SYSTEM_HELPER"
-else
-  install_appimage_helper || true
-  if [ -x "$APPIMAGE_HELPER" ]; then
-    HELPER="$APPIMAGE_HELPER"
-  else
-    echo "Zapret-Zen AppImage: privileged helper installation failed; privileged actions will be unavailable." >&2
-    # The bundled helper lives on the read-only FUSE mount and cannot be
-    # executed by pkexec; leave the override empty so the app reports the
-    # missing helper instead of failing on a path pkexec rejects.
-    HELPER=""
-  fi
+elif [ -x "$APPIMAGE_HELPER" ]; then
+  HELPER="$APPIMAGE_HELPER"
 fi
 export ZAPRET_ZEN_HELPER="$HELPER"
 export ZAPRET_ZEN_PRIVILEGED="$HELPER"
@@ -1037,6 +1042,99 @@ def _stage_appdir(bundle: Path, appdir: Path, version: str) -> None:
     apprun = appdir / "AppRun"
     apprun.write_text(APP_RUN_SCRIPT, encoding="utf-8")
     apprun.chmod(0o755)
+    _normalize_tree_permissions(appdir)
+
+
+def _normalize_tree_permissions(root: Path) -> None:
+    """Make the AppDir readable/executable after extraction on any host.
+
+    Immutable systems and AppImage tooling must not trip over files copied
+    from a private build checkout (0600/0700) or over lost executable bits.
+    """
+    for path in [root, *sorted(root.rglob("*"))]:
+        if path.is_symlink():
+            continue
+        try:
+            mode = path.stat().st_mode
+            if path.is_dir():
+                path.chmod(0o755)
+            elif path.is_file():
+                path.chmod(0o755 if mode & 0o100 else 0o644)
+        except OSError as error:
+            raise SystemExit(f"cannot normalise AppDir permissions for {path}: {error}") from error
+
+
+_GLIBC_VERSION_RE = re.compile(r"\bGLIBC_(\d+)\.(\d+)(?:\.(\d+))?\b")
+
+
+def _parse_version_tuple(value: str) -> tuple[int, int, int]:
+    parts = [int(part) for part in re.findall(r"\d+", value)[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return parts[0], parts[1], parts[2]
+
+
+def _format_version_tuple(version: tuple[int, int, int]) -> str:
+    return ".".join(str(part) for part in version)
+
+
+def _elf_glibc_versions(path: Path) -> set[tuple[int, int, int]]:
+    """GLIBC symbol versions referenced by one ELF file (empty if none)."""
+    readelf = shutil.which("readelf")
+    if readelf is not None:
+        result = run([readelf, "-V", str(path)], check=False)
+        text = result.stdout
+        if result.returncode == 0 and text:
+            versions: set[tuple[int, int, int]] = set()
+            for match in re.finditer(r"\bGLIBC_(\d+)\.(\d+)(?:\.(\d+))?\b", text):
+                major, minor, patch = match.groups()
+                versions.add((int(major), int(minor), int(patch or 0)))
+            return versions
+    objdump = shutil.which("objdump")
+    if objdump is None:
+        raise SystemExit(
+            "cannot verify AppImage GLIBC compatibility: neither readelf nor objdump is installed"
+        )
+    result = run([objdump, "-T", str(path)], check=False)
+    versions = set()
+    for match in _GLIBC_VERSION_RE.finditer(result.stdout):
+        major, minor, patch = match.groups()
+        versions.add((int(major), int(minor), int(patch or 0)))
+    return versions
+
+
+def _verify_appimage_glibc(root: Path) -> tuple[int, int, int]:
+    """Fail when any bundled ELF requires glibc newer than the baseline."""
+    baseline = _parse_version_tuple(APPIMAGE_GLIBC_BASELINE)
+    maximum = (0, 0, 0)
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open("rb") as stream:
+                if stream.read(4) != b"\x7fELF":
+                    continue
+        except OSError:
+            continue
+        versions = _elf_glibc_versions(path)
+        if not versions:
+            continue
+        file_max = max(versions)
+        if file_max > maximum:
+            maximum = file_max
+        newer = sorted(version for version in versions if version > baseline)
+        if newer:
+            offenders.append(
+                f"{path.relative_to(root)} ({', '.join('GLIBC_' + _format_version_tuple(v) for v in newer)})"
+            )
+    if offenders:
+        raise SystemExit(
+            f"AppImage requires GLIBC newer than baseline {APPIMAGE_GLIBC_BASELINE}: "
+            + "; ".join(offenders)
+            + ". Build the bundle on Ubuntu 22.04 (glibc 2.35) or an older baseline."
+        )
+    return maximum
 
 
 def _verify_appimage(target: Path) -> None:
@@ -1072,8 +1170,13 @@ def _verify_appimage(target: Path) -> None:
                 "AppImage polkit policy/rules do not point at the installed helper path"
             )
         apprun_text = (root / "AppRun").read_text(encoding="utf-8")
-        if "install_appimage_helper" not in apprun_text or "pkexec" not in apprun_text:
-            raise SystemExit("AppImage AppRun has no privileged helper installer")
+        if "ZAPRET_ZEN_APPIMAGE=1" not in apprun_text:
+            raise SystemExit("AppImage AppRun does not mark the AppImage runtime")
+        if "pkexec" in apprun_text:
+            raise SystemExit(
+                "AppImage AppRun must not invoke pkexec during startup; "
+                "privileged helper installation is handled on demand by the application"
+            )
         if not os.access(root / f"usr/lib/{APP_NAME}/zapret-zen-core", os.X_OK):
             raise SystemExit("AppImage Rust core sidecar lost its executable bit")
         if not any(
@@ -1081,6 +1184,11 @@ def _verify_appimage(target: Path) -> None:
             for path in (root / "usr" / "lib" / APP_NAME).rglob("zapret_zen_core*.so")
         ):
             raise SystemExit("AppImage has no Rust PyO3 module (zapret_zen_core*.so)")
+        maximum_glibc = _verify_appimage_glibc(root)
+        print(
+            f"AppImage GLIBC baseline: {APPIMAGE_GLIBC_BASELINE}; "
+            f"maximum symbol version in bundle: GLIBC_{_format_version_tuple(maximum_glibc)}"
+        )
 
 
 def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
@@ -1095,6 +1203,7 @@ def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     target = out / artifact_name(version, arch, "appimage")
     tool = _appimage_tool()
+    runtime = _appimage_runtime()
     with tempfile.TemporaryDirectory(prefix="zapret-zen-appimage-") as temp:
         temp_root = Path(temp)
         appdir = temp_root / "Zapret-Zen.AppDir"
@@ -1103,7 +1212,15 @@ def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
         command = [str(tool)]
         if _is_appimage_binary(tool):
             command.append("--appimage-extract-and-run")
-        command.extend(["--no-appstream", str(appdir), str(target)])
+        command.extend(
+            [
+                "--no-appstream",
+                "--runtime-file",
+                str(runtime),
+                str(appdir),
+                str(target),
+            ]
+        )
         env = os.environ.copy()
         env["ARCH"] = "x86_64"
         env.setdefault("NO_STRIP", "1")

@@ -217,7 +217,10 @@ jobs:
   build-linux-x64:
     name: Build Linux x86_64
     needs: prepare
-    runs-on: ubuntu-latest
+    # Build on the oldest still-supported Ubuntu LTS (22.04, glibc 2.35).
+    # Building on ubuntu-latest made the AppImage require glibc 2.38/2.43,
+    # which older distributions and the AppImage catalog tester cannot load.
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -303,6 +306,7 @@ jobs:
           PACKAGE_FORMATS: all
           VERSION: ${{ needs.prepare.outputs.version }}
           ZAPRET2_REF: v1.0.9
+          APPIMAGE_GLIBC_BASELINE: "2.35"
         run: bash scripts/build_linux_bundle.sh
 
       - name: Verify Linux artifacts
