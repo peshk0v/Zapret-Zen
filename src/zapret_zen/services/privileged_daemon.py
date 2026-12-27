@@ -165,7 +165,15 @@ def ensure_started(*, force: bool = False) -> bool:
     if not force and ping():
         return True
     helper = platform.find_privileged_helper()
+    if helper is None and platform.is_appimage_runtime() and platform.install_appimage_helper():
+        helper = platform.find_privileged_helper()
     if helper is None:
+        if not platform.last_helper_error():
+            platform.set_helper_error(
+                "Привилегированный помощник zapret-zen-privileged не найден. "
+                "Установите Zapret-Zen пакетом (.deb/.rpm/AUR) или перезапустите "
+                "AppImage, чтобы он установил помощник через polkit."
+            )
         return False
     uid = os.getuid()
     path = socket_path(uid)
@@ -257,7 +265,9 @@ def start_engine(
     cwd: str | Path | None = None,
     log_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    ensure_started()
+    if not ensure_started():
+        detail = platform.last_helper_error() or "привилегированный воркер не запущен"
+        raise DaemonUnavailable(detail)
     return _call(
         {
             "action": "start",

@@ -217,7 +217,10 @@ jobs:
   build-linux-x64:
     name: Build Linux x86_64
     needs: prepare
-    runs-on: ubuntu-latest
+    # Build on the oldest still-supported Ubuntu LTS (22.04, glibc 2.35).
+    # Building on ubuntu-latest made the AppImage require glibc 2.38/2.43,
+    # which older distributions and the AppImage catalog tester cannot load.
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -303,6 +306,7 @@ jobs:
           PACKAGE_FORMATS: all
           VERSION: ${{ needs.prepare.outputs.version }}
           ZAPRET2_REF: v1.0.9
+          APPIMAGE_GLIBC_BASELINE: "2.35"
         run: bash scripts/build_linux_bundle.sh
 
       - name: Verify Linux artifacts
@@ -312,7 +316,10 @@ jobs:
           set -euo pipefail
           BUNDLE="$(cat dist_linux/bundle-path.txt)"
           echo "bundle: $BUNDLE"
-          ls -la "$BUNDLE" | head -40
+          # Avoid `ls | head` under pipefail: ls exits with SIGPIPE once head
+          # closes the pipe and fails the step.
+          ls -la "$BUNDLE" > "$RUNNER_TEMP/bundle-list.txt"
+          head -40 "$RUNNER_TEMP/bundle-list.txt"
           test -x "$BUNDLE/zapret-zen"
           test -x "$BUNDLE/zapret-zen-core"
           test -x "$BUNDLE/libexec/zapret-zen-privileged"
