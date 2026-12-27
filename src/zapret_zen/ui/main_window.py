@@ -34,10 +34,20 @@ from zapret_zen.domain.routing import (
 from zapret_zen.ui.advanced_settings import AdvancedSettingsWindow
 from zapret_zen.ui.smart_autoselect_chart import SmartAutoselectChart
 from zapret_zen.services.service_catalog import (
+    ALWAYS_APPLY_SERVICE_IDS,
     SERVICE_CATEGORIES,
+    SERVICE_PRESET_IDS,
     SERVICE_PRESETS,
     ServiceCategory,
     ServicePreset,
+)
+from zapret_zen.ui.services_view import (
+    ServiceCatalogCategory,
+    ServiceCatalogEntry,
+    ServiceIconFrame,
+    ServicesCatalogWidget,
+    availability_state,
+    route_state,
 )
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, Signal, QPropertyAnimation, QParallelAnimationGroup, Property, QByteArray, QVariantAnimation
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
@@ -4658,8 +4668,33 @@ class _RoutingSettingsMixin:
         self._routing_sections: dict[str, list[str]] = {}
         self._routing_loading = False
 
+        summary = QFrame()
+        summary.setObjectName("RoutingSummary")
+        summary.setProperty("class", "routingSummary")
+        summary_layout = QVBoxLayout(summary)
+        summary_layout.setContentsMargins(16, 12, 16, 12)
+        summary_layout.setSpacing(5)
+        self._routing_summary_title = QLabel(
+            self._t("Обзор маршрутизации", "Routing overview"), summary
+        )
+        self._routing_summary_title.setProperty("class", "routingSummaryTitle")
+        summary_layout.addWidget(self._routing_summary_title)
+        self._routing_mode_summary = QLabel("", summary)
+        self._routing_mode_summary.setProperty("class", "routingSummaryValue")
+        self._routing_mode_summary.setWordWrap(True)
+        summary_layout.addWidget(self._routing_mode_summary)
+        self._routing_routes_summary = QLabel("", summary)
+        self._routing_routes_summary.setProperty("class", "routingSummaryValue")
+        self._routing_routes_summary.setWordWrap(True)
+        summary_layout.addWidget(self._routing_routes_summary)
+        self._routing_status_summary = QLabel("", summary)
+        self._routing_status_summary.setProperty("class", "routingSummaryValue")
+        self._routing_status_summary.setWordWrap(True)
+        summary_layout.addWidget(self._routing_status_summary)
+        layout.addWidget(summary)
+
         section = QFrame()
-        section.setProperty("class", "settingsSection")
+        section.setProperty("class", "routingSection")
         section_layout = QVBoxLayout(section)
         section_layout.setContentsMargins(16, 14, 16, 14)
         section_layout.setSpacing(10)
@@ -4692,7 +4727,7 @@ class _RoutingSettingsMixin:
         section_layout.addLayout(global_row)
 
         checks_section = QFrame()
-        checks_section.setProperty("class", "settingsSection")
+        checks_section.setProperty("class", "routingSection")
         checks_layout = QVBoxLayout(checks_section)
         checks_layout.setContentsMargins(16, 14, 16, 14)
         checks_layout.setSpacing(10)
@@ -4830,6 +4865,34 @@ class _RoutingSettingsMixin:
         section_layout.addWidget(note)
 
         layout.addWidget(section)
+
+        service_modes_section = QFrame()
+        service_modes_section.setObjectName("RoutingServiceModesSection")
+        service_modes_section.setProperty("class", "routingSection")
+        service_modes_layout = QVBoxLayout(service_modes_section)
+        service_modes_layout.setContentsMargins(16, 14, 16, 14)
+        service_modes_layout.setSpacing(8)
+        modes_title = QLabel(
+            self._t("Режимы сервисов", "Service route modes"), service_modes_section
+        )
+        modes_title.setProperty("class", "title")
+        service_modes_layout.addWidget(modes_title)
+        modes_hint = QLabel(
+            self._t(
+                "Сервисы с индивидуальной настройкой (Общий или Свой маршрут). Остальные работают в автоматическом режиме.",
+                "Services with an individual configuration (General or Own route). The rest use the automatic mode.",
+            ),
+            service_modes_section,
+        )
+        modes_hint.setProperty("class", "muted")
+        modes_hint.setWordWrap(True)
+        service_modes_layout.addWidget(modes_hint)
+        self._routing_service_modes_host = QWidget(service_modes_section)
+        self._routing_service_modes_layout = QVBoxLayout(self._routing_service_modes_host)
+        self._routing_service_modes_layout.setContentsMargins(0, 0, 0, 0)
+        self._routing_service_modes_layout.setSpacing(6)
+        service_modes_layout.addWidget(self._routing_service_modes_host)
+        layout.addWidget(service_modes_section)
         layout.addStretch(1)
 
         save_timer = QTimer(page)
@@ -4840,6 +4903,7 @@ class _RoutingSettingsMixin:
 
         self._refresh_routing_page()
         self._load_routing_controls()
+        self._refresh_routing_summary()
         return page, {}
 
     def _populate_routing_global_combo(self) -> None:
@@ -5275,6 +5339,13 @@ class _RoutingSettingsMixin:
         load_controls = getattr(self, "_load_routing_controls", None)
         if callable(load_controls):
             load_controls()
+        self._refresh_routing_summary()
+        refresh_catalog = getattr(self, "_refresh_services_catalog_view", None)
+        if callable(refresh_catalog):
+            try:
+                refresh_catalog()
+            except Exception:
+                pass
 
     def _on_routing_api_config(self, config) -> None:
         self._apply_api_routing_config(config)
@@ -5311,6 +5382,8 @@ class _RoutingSettingsMixin:
                     "bundle": bundle,
                     "bundle_id": str(previous.get("bundle_id", "") or bundle),
                     "path": str(previous.get("path", "") or ""),
+                    "sections": [str(section) for section in (item.get("sections") or []) if str(section).strip()],
+                    "available": bool(item.get("available", True)),
                 }
             )
         if options:
@@ -5320,6 +5393,10 @@ class _RoutingSettingsMixin:
             if isinstance(config, dict) and isinstance(getattr(self, "_routing_table", None), object) and getattr(self, "_routing_table", None) is not None:
                 if hasattr(self._routing_table, "setRowCount"):
                     self._apply_api_routing_config(config)
+            try:
+                self._refresh_services_catalog_view()
+            except Exception:
+                pass
 
     def _on_routing_api_services(self, services) -> None:
         if isinstance(services, list):
@@ -5416,6 +5493,13 @@ class _RoutingSettingsMixin:
         config = state.get("config")
         if isinstance(config, dict):
             self._apply_api_routing_config(config)
+        self._refresh_routing_summary()
+        refresh_catalog = getattr(self, "_refresh_services_catalog_view", None)
+        if callable(refresh_catalog):
+            try:
+                refresh_catalog()
+            except Exception:
+                pass
 
     def _format_check_timestamp(self, value) -> str:
         try:
@@ -6280,7 +6364,14 @@ class _RoutingSettingsMixin:
         name_item.setCheckState(
             Qt.CheckState.Checked if bool(rule.get("enabled", True)) else Qt.CheckState.Unchecked
         )
-        name_item.setToolTip(rule_id)
+        source_kind = str(rule.get("_source") or meta.get("source") or "user").lower()
+        if source_kind == "smart":
+            source_text = self._t("автоматический маршрут", "automatic route")
+        elif source_kind == "migration":
+            source_text = self._t("перенесённый маршрут", "migrated route")
+        else:
+            source_text = self._t("ручной маршрут", "manual route")
+        name_item.setToolTip(f"{rule_id} · {source_text}")
         table.setItem(row, 0, name_item)
 
         domains = rule.get("hostlist") or []
@@ -6463,6 +6554,160 @@ class _RoutingSettingsMixin:
         if missing:
             text += " · " + self._t("Missing strategies: {ids}").format(ids=", ".join(missing))
         label.setText(text)
+        self._refresh_routing_summary()
+
+    def _refresh_routing_summary(self) -> None:
+        mode_label = getattr(self, "_routing_mode_summary", None)
+        routes_label = getattr(self, "_routing_routes_summary", None)
+        status_label = getattr(self, "_routing_status_summary", None)
+        if not any(isinstance(widget, QLabel) for widget in (mode_label, routes_label, status_label)):
+            return
+        config = getattr(self, "_routing_api_config", None)
+        config = config if isinstance(config, dict) else {}
+        global_cfg = config.get("global") if isinstance(config.get("global"), dict) else {}
+        global_strategy = global_cfg.get("strategy") if isinstance(global_cfg.get("strategy"), dict) else {}
+        strategy_id = ""
+        if str(global_strategy.get("kind") or "") == "zapret":
+            strategy_id = str(global_strategy.get("strategy_id") or "")
+        if not strategy_id:
+            try:
+                strategy_id = str(self.context.settings.get().selected_zapret_general or "")
+            except Exception:
+                strategy_id = ""
+        manual_global = bool(global_cfg.get("manual"))
+        if isinstance(mode_label, QLabel):
+            mode_text = self._t("Автоматический", "Automatic") if not manual_global else self._t("Вручную", "Manual")
+            text = self._t("Общий маршрут: ", "General route: ") + (
+                strategy_id or self._t("не выбрана", "not selected")
+            )
+            text += " · " + self._t("режим: ", "mode: ") + mode_text
+            mode_label.setText(text)
+            mode_label.setProperty("state", "active" if strategy_id else "inactive")
+            try:
+                mode_label.style().unpolish(mode_label)
+                mode_label.style().polish(mode_label)
+                mode_label.update()
+            except Exception:
+                pass
+
+        rules = config.get("rules") if isinstance(config.get("rules"), list) else []
+        if not rules:
+            try:
+                rules = [
+                    {"source": "user", "enabled": row.get("enabled"), "hostlist": row.get("hostlist")}
+                    for row in self._routing_rows()
+                ]
+            except Exception:
+                rules = []
+        manual_count = 0
+        automatic_count = 0
+        enabled_count = 0
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            source = str(rule.get("source") or "user").lower()
+            if source == "smart":
+                automatic_count += 1
+            else:
+                manual_count += 1
+            if bool(rule.get("enabled", True)) and (
+                bool(rule.get("hostlist")) or str(rule.get("service_id") or "") or str(rule.get("id") or "").startswith("service:")
+            ):
+                enabled_count += 1
+        if isinstance(routes_label, QLabel):
+            routes_label.setText(
+                self._t(
+                    f"Маршруты: активно {enabled_count} · вручную {manual_count} · автоматически {automatic_count}",
+                    f"Routes: active {enabled_count} · manual {manual_count} · automatic {automatic_count}",
+                )
+            )
+
+        if isinstance(status_label, QLabel):
+            state = getattr(self, "_routing_api_state", None)
+            state = state if isinstance(state, dict) else {}
+            degraded = bool(state.get("degraded"))
+            engine_running = bool(state.get("engine_running"))
+            issues = state.get("issues") if isinstance(state.get("issues"), list) else []
+            last_check = ""
+            formatter = getattr(self, "_format_check_timestamp", None)
+            if callable(formatter):
+                last_check = formatter(state.get("last_check_at_unix_ms"))
+            parts = [
+                self._t("Движок: ", "Engine: ")
+                + (self._t("запущен", "running") if engine_running else self._t("остановлен", "stopped"))
+            ]
+            if last_check:
+                parts.append(self._t("проверка: ", "last check: ") + last_check)
+            if issues:
+                parts.append(self._t(f"проблем: {len(issues)}", f"issues: {len(issues)}"))
+            if degraded:
+                parts.append(self._t("деградация", "degraded"))
+            status_label.setText(" · ".join(parts))
+            status_state = "error" if degraded or issues else ("active" if engine_running else "inactive")
+            status_label.setProperty("state", status_state)
+            try:
+                status_label.style().unpolish(status_label)
+                status_label.style().polish(status_label)
+                status_label.update()
+            except Exception:
+                pass
+
+        host_layout = getattr(self, "_routing_service_modes_layout", None)
+        if isinstance(host_layout, QVBoxLayout):
+            while host_layout.count():
+                item = host_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.setParent(None)
+                    widget.deleteLater()
+            modes = config.get("service_modes") if isinstance(config.get("service_modes"), dict) else {}
+            if not modes:
+                empty = QLabel(
+                    self._t(
+                        "Все сервисы работают в автоматическом режиме.",
+                        "All services use the automatic mode.",
+                    )
+                )
+                empty.setProperty("class", "muted")
+                host_layout.addWidget(empty)
+            else:
+                title_lookup = getattr(self, "_service_title_by_id", None)
+                details_lookup = getattr(self, "_show_service_details", None)
+                for sid in sorted(modes):
+                    entry = modes.get(sid)
+                    if not isinstance(entry, dict):
+                        continue
+                    mode = str(entry.get("mode") or "auto").lower()
+                    strategy = str(entry.get("strategy_id") or "")
+                    row_widget = QWidget()
+                    row = QHBoxLayout(row_widget)
+                    row.setContentsMargins(0, 0, 0, 0)
+                    row.setSpacing(8)
+                    name_text = str(title_lookup(sid)) if callable(title_lookup) else str(sid)
+                    name_label = QLabel(name_text, row_widget)
+                    name_label.setProperty("class", "serviceDetailValue")
+                    row.addWidget(name_label, 1)
+                    mode_text = {
+                        "general": self._t("ОБЩИЙ МАРШРУТ", "GENERAL ROUTE"),
+                        "own": self._t("СВОЙ МАРШРУТ", "OWN ROUTE"),
+                        "auto": self._t("АВТО", "AUTO"),
+                    }.get(mode, mode.upper())
+                    mode_chip = QLabel(mode_text, row_widget)
+                    mode_chip.setProperty("class", "serviceChip")
+                    mode_chip.setProperty("state", "active" if mode in {"general", "own"} else "mode")
+                    row.addWidget(mode_chip)
+                    if strategy:
+                        strategy_label = QLabel(strategy, row_widget)
+                        strategy_label.setProperty("class", "muted")
+                        strategy_label.setWordWrap(True)
+                        row.addWidget(strategy_label, 1)
+                    if callable(details_lookup):
+                        details_btn = QPushButton(self._t("Подробнее", "Details"), row_widget)
+                        details_btn.clicked.connect(
+                            lambda _checked=False, service_id=sid: details_lookup(service_id)
+                        )
+                        row.addWidget(details_btn)
+                    host_layout.addWidget(row_widget)
 
     def _add_routing_rule(self) -> None:
         rows = self._routing_rows()
@@ -6962,6 +7207,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._tray_theme_timer: QTimer | None = None
         self._service_icon_cache: dict[str, QPixmap] = {}
         self._service_check_cache: dict[str, QPixmap] = {}
+        self._service_availability_cache: dict[str, dict] = {}
+        self._service_checking_ids: set[str] = set()
+        self._services_catalog_view: ServicesCatalogWidget | None = None
+        self._services_favorites_entries: list[ServiceCatalogEntry] = []
         self._catalog_services: list[dict] = []
         self._catalog_presets: dict[str, ServicePreset] = {}
         self._category_cards: list[ServiceCategoryCard] = []
@@ -9611,6 +9860,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _build_services_page(self) -> QWidget:
         page = QWidget()
+        page.setObjectName("ServicesPage")
         page.setProperty("class", "pageRoot")
         root = QVBoxLayout(page)
         root.setContentsMargins(1, 0, 1, 0)
@@ -9624,22 +9874,34 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         services_root.setContentsMargins(0, 0, 0, 0)
         services_root.setSpacing(12)
 
-        hero, hero_layout = self._card()
-        hero_layout.setContentsMargins(16, 16, 16, 16)
-        hero_layout.setSpacing(10)
+        hero = QFrame()
+        hero.setObjectName("ServicesHero")
+        hero.setProperty("class", "card")
+        hero_layout = QVBoxLayout(hero)
+        hero_layout.setContentsMargins(16, 14, 16, 14)
+        hero_layout.setSpacing(8)
 
-        title = QLabel(self._t("Choose services"))
-        title.setProperty("class", "title")
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(10)
+        title = QLabel(self._t("Сервисы", "Services"))
+        title.setProperty("class", "servicesHeading")
         self._services_title_label = title
-        hero_layout.addWidget(title)
+        title_row.addWidget(title, 1)
+        count_label = QLabel()
+        count_label.setObjectName("ServicesCountChip")
+        count_label.setProperty("class", "serviceChip")
+        self._services_count_label = count_label
+        title_row.addWidget(count_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hero_layout.addLayout(title_row)
 
         subtitle = QLabel(
             self._t(
-                "Выберите категории сервисов, которыми вы пользуетесь.",
-                "Choose the service categories you actually use.",
+                "Выберите приложения, сайты и сервисы, которыми вы пользуетесь.",
+                "Choose the apps, sites, and services you actually use.",
             )
         )
-        subtitle.setProperty("class", "muted")
+        subtitle.setProperty("class", "servicesSubtitle")
         subtitle.setWordWrap(True)
         self._services_subtitle_label = subtitle
         hero_layout.addWidget(subtitle)
@@ -9647,16 +9909,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         meta_row = QHBoxLayout()
         meta_row.setContentsMargins(0, 2, 0, 0)
         meta_row.setSpacing(10)
-        count_label = QLabel()
-        count_label.setObjectName("ServicesCountChip")
-        count_label.setProperty("class", "modMeta")
-        self._services_count_label = count_label
-        meta_row.addWidget(count_label, 0, Qt.AlignmentFlag.AlignLeft)
-
         hint = QLabel(
             self._t(
-                "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам.",
-                "The app automatically adjusts its behavior to provide access to the selected services.",
+                "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам. Нажмите на сервис, чтобы открыть его настройки и маршрутизацию.",
+                "The app automatically configures itself for the services you select. Click a service to open its details and routing.",
             )
         )
         hint.setProperty("class", "muted")
@@ -9682,20 +9938,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         canvas.setObjectName("ServicesCanvas")
         canvas.setProperty("class", "pageCanvas")
         canvas_layout = QVBoxLayout(canvas)
-        canvas_layout.setContentsMargins(0, 14, 0, 14)
+        canvas_layout.setContentsMargins(0, 14, 8, 14)
         canvas_layout.setSpacing(0)
-        cards_layout = QGridLayout()
-        cards_layout.setContentsMargins(0, 0, 0, 0)
-        cards_layout.setHorizontalSpacing(16)
-        cards_layout.setVerticalSpacing(16)
-        self._services_cards_layout = cards_layout
-        self._category_cards = self._create_category_cards(scope="main")
-        canvas_layout.addLayout(cards_layout)
+        self._services_cards_layout = None
+        self._services_catalog_view = ServicesCatalogWidget(
+            translator=lambda ru, en="": self._t(ru, en),
+            parent=canvas,
+        )
+        self._services_catalog_view.details_requested.connect(self._show_service_details)
+        self._services_catalog_view.selection_toggled.connect(self._on_service_card_toggled)
+        self._services_catalog_view.pin_toggled.connect(self._set_service_favorite)
+        canvas_layout.addWidget(self._services_catalog_view)
         scroll.setWidget(canvas)
         self._register_scroll_fade(scroll, surface_color=_content_surface_color(self.context.settings.get().theme))
         self._register_smooth_scroll(scroll, duration=150, angle_divisor=1.0)
         self._services_scroll = scroll
-        self._layout_category_cards()
         services_root.addWidget(scroll, 1)
 
         self._services_page_widget = page
@@ -9714,7 +9971,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         save_btn.raise_()
 
         root.addWidget(services_content, 1)
-        QTimer.singleShot(0, self._fit_category_cards)
+        QTimer.singleShot(0, self._refresh_services_catalog_view)
         QTimer.singleShot(0, self._position_services_save_button)
         return page
 
@@ -9898,6 +10155,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return 1
 
     def _layout_category_cards(self) -> None:
+        # Legacy category-card grid is only used by the onboarding stage now;
+        # the main Services page uses ServicesCatalogWidget's adaptive grids.
         layout = getattr(self, "_services_cards_layout", None)
         if not isinstance(layout, QGridLayout):
             return
@@ -9951,12 +10210,20 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         scroll = getattr(self, "_services_scroll", None)
         if scroll is None:
             return
-        viewport = scroll.viewport()
-        if viewport is None:
-            return
         self._layout_category_cards()
+        view = getattr(self, "_services_catalog_view", None)
+        if view is not None:
+            for grid in getattr(view, "_grids", []) or []:
+                try:
+                    grid._relayout(force=True)
+                except Exception:
+                    pass
+            view.updateGeometry()
         cards = list(getattr(self, "_category_cards", None) or [])
         if not cards:
+            return
+        viewport = scroll.viewport()
+        if viewport is None:
             return
         avail = viewport.height() - 28  # canvas margins
         self._category_collapsed_height = 200
@@ -10250,19 +10517,29 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if not sid or sid in base_ids:
                 continue
             name = str(service.get("name") or sid).strip() or sid
-            icon = str(service.get("icon") or "").strip() or "document.svg"
-            if icons_dir is not None and not (icons_dir / icon).exists():
-                icon = "mods.svg" if str(sid).startswith("mod:") and (icons_dir / "mods.svg").exists() else "document.svg"
-                if icons_dir is not None and not (icons_dir / icon).exists():
-                    icon = ""
+            raw_icon = str(service.get("icon") or "").strip() or "document.png"
+            icon = raw_icon
+            if icon.lower().endswith(".svg"):
+                icon = icon[:-4] + ".png"
+            candidates = [icon, f"{sid}.png"]
+            resolved = ""
+            if icons_dir is not None:
+                for candidate in candidates:
+                    if candidate and (icons_dir / candidate).exists():
+                        resolved = candidate
+                        break
+                if not resolved:
+                    fallback = "mods.png" if str(sid).startswith("mod:") else "document.png"
+                    resolved = fallback if (icons_dir / fallback).exists() else ""
+            else:
+                resolved = icon or "document.png"
             desc_ru = str(service.get("description") or "").strip() or self._t("Маршрутизация сервиса", "Service routing")
             presets[sid] = ServicePreset(
-                sid, name, name, desc_ru, desc_ru, icon, DEFAULT_ACCENT,
+                sid, name, name, desc_ru, desc_ru, resolved or "document.png", DEFAULT_ACCENT,
                 desc_ru, desc_ru,
             )
         if (
-            getattr(self, "_category_cards", None)
-            and normalized == getattr(self, "_catalog_services", None)
+            normalized == getattr(self, "_catalog_services", None)
             and presets == getattr(self, "_catalog_presets", None)
         ):
             return
@@ -10294,21 +10571,272 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._set_service_catalog(self._augment_services_with_mods(normalized))
 
     def _rebuild_main_service_cards(self) -> None:
-        layout = getattr(self, "_services_cards_layout", None)
-        if layout is None:
-            return
-        while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-        self._category_layout_signature = None
         self._services_refresh_signature = None
-        self._category_cards = self._create_category_cards(scope="main")
-        self._layout_category_cards()
+        view = getattr(self, "_services_catalog_view", None)
+        if view is not None:
+            view._signature = None
+            self._refresh_services_catalog_view()
         self.refresh_services()
         QTimer.singleShot(0, self._fit_category_cards)
+
+    # ── Services catalog data (Stage 2) ──────────────────────────────────────
+
+    def _service_catalog_record(self, service_id: str) -> dict | None:
+        for service in getattr(self, "_catalog_services", None) or []:
+            if isinstance(service, dict) and str(service.get("id") or "") == service_id:
+                return service
+        return None
+
+    def _service_always_apply(self, service_id: str) -> bool:
+        if service_id in ALWAYS_APPLY_SERVICE_IDS:
+            return True
+        record = self._service_catalog_record(service_id)
+        return bool(record.get("always_apply")) if isinstance(record, dict) else False
+
+    def _service_is_supported(self, service_id: str, preset: ServicePreset | None) -> bool:
+        """Whether the current build/catalog can actually route this service.
+
+        Hardcoded category ids that have neither a bundled preset nor a catalog
+        definition are hidden, and catalog entries with no domains, addresses
+        or test targets are treated as unsupported instead of shown as empty
+        cards.
+        """
+        sid = str(service_id or "").strip()
+        if not sid:
+            return False
+        if sid.startswith("mod:"):
+            mod_id = self._mod_id_from_service(sid)
+            return bool(mod_id) and (
+                self._mod_installed_entry(mod_id) is not None
+                or self._service_catalog_record(sid) is not None
+            )
+        record = self._service_catalog_record(sid)
+        if isinstance(record, dict):
+            if bool(record.get("always_apply")):
+                return True
+            for part in record.get("parts") or []:
+                if not isinstance(part, dict):
+                    continue
+                if (
+                    part.get("domains")
+                    or part.get("google_domains")
+                    or part.get("ips")
+                    or part.get("hosts")
+                    or part.get("test_targets")
+                ):
+                    return True
+            # A minimal backend snapshot may omit parts while the catalog
+            # entry itself exists; keep known static presets visible.
+            if preset is not None and sid in SERVICE_PRESET_IDS:
+                return True
+            if preset is not None and (self._service_domains(sid) or self._service_test_targets(sid)):
+                return True
+            return False
+        if preset is None:
+            return False
+        if sid in SERVICE_PRESET_IDS:
+            return True
+        return bool(self._service_domains(sid) or self._service_test_targets(sid))
+
+    def _service_availability_state(self, service_id: str) -> str:
+        checking = service_id in (getattr(self, "_service_checking_ids", None) or set())
+        record = self._service_availability(service_id)
+        error = str((record or {}).get("error") or "") if isinstance(record, dict) else ""
+        return availability_state(record, checking=checking, error=error)
+
+    def _service_last_check_text(self, service_id: str) -> str:
+        record = self._service_availability(service_id)
+        stamp = ""
+        if isinstance(record, dict):
+            raw = record.get("checked_at")
+            if raw in (None, ""):
+                raw = record.get("checked_at_unix_ms")
+            stamp = self._format_check_timestamp(raw) if raw not in (None, "") else ""
+        if not stamp:
+            state = getattr(self, "_routing_api_state", None)
+            if isinstance(state, dict):
+                stamp = self._format_check_timestamp(state.get("last_check_at_unix_ms"))
+        return stamp
+
+    def _service_route_meta(self, service_id: str) -> dict[str, object]:
+        config = getattr(self, "_routing_api_config", None)
+        config = config if isinstance(config, dict) else {}
+        mode = self._service_mode_for(service_id)
+        global_strategy = ""
+        global_manual = False
+        global_cfg = config.get("global") if isinstance(config.get("global"), dict) else {}
+        global_strategy_cfg = global_cfg.get("strategy") if isinstance(global_cfg.get("strategy"), dict) else {}
+        if str(global_strategy_cfg.get("kind") or "") == "zapret":
+            global_strategy = str(global_strategy_cfg.get("strategy_id") or "").strip()
+        global_manual = bool(global_cfg.get("manual"))
+        if not global_strategy:
+            try:
+                global_strategy = str(self.context.settings.get().selected_zapret_general or "").strip()
+            except Exception:
+                global_strategy = ""
+        own_rule: dict | None = None
+        rules = config.get("rules") if isinstance(config.get("rules"), list) else []
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            if (
+                str(rule.get("service_id") or "") == service_id
+                or str(rule.get("id") or "") == f"service:{service_id}"
+            ):
+                own_rule = rule
+                break
+        own_strategy_id = ""
+        own_enabled = False
+        if isinstance(own_rule, dict):
+            own_enabled = bool(own_rule.get("enabled", True))
+            strategy = own_rule.get("strategy") if isinstance(own_rule.get("strategy"), dict) else {}
+            own_strategy_id = str(strategy.get("strategy_id") or own_rule.get("strategy_id") or "").strip()
+        service_modes = config.get("service_modes") if isinstance(config.get("service_modes"), dict) else {}
+        entry = service_modes.get(service_id) if isinstance(service_modes.get(service_id), dict) else None
+        if isinstance(entry, dict):
+            mode = str(entry.get("mode") or mode)
+            if not own_strategy_id:
+                own_strategy_id = str(entry.get("strategy_id") or "").strip()
+        always_apply = self._service_always_apply(service_id)
+        selected = service_id in set(self._selected_service_ids())
+        enabled = bool(selected or always_apply)
+        state = route_state(
+            mode=mode,
+            enabled=enabled,
+            always_apply=always_apply,
+            own_route_enabled=own_enabled,
+            own_strategy_id=own_strategy_id,
+            global_strategy_id=global_strategy,
+        )
+        if mode == "own":
+            strategy_id = own_strategy_id
+        elif mode == "general":
+            strategy_id = global_strategy
+        else:
+            strategy_id = global_strategy or self._routing_default_strategy()
+        return {
+            "mode": mode,
+            "strategy_id": strategy_id,
+            "own_strategy_id": own_strategy_id,
+            "own_route_enabled": own_enabled,
+            "global_strategy_id": global_strategy,
+            "global_manual": global_manual,
+            "route_state": state,
+            "route_active": state == "active",
+            "enabled": enabled,
+            "always_apply": always_apply,
+            "selected": selected,
+        }
+
+    def _service_catalog_entry(self, preset: ServicePreset, category_id: str) -> ServiceCatalogEntry:
+        settings = self.context.settings.get()
+        try:
+            favorites = {str(item) for item in (settings.favorite_service_ids or [])}
+        except Exception:
+            favorites = set()
+        _, description = self._service_card_texts(preset, scope="main")
+        meta = self._service_route_meta(preset.id)
+        state = self._service_availability_state(preset.id)
+        availability_text = self._service_availability_text(preset.id)
+        return ServiceCatalogEntry(
+            id=preset.id,
+            name=self._service_title_by_id(preset.id),
+            description=description,
+            category_id=category_id,
+            icon=preset.icon_file,
+            enabled=bool(meta["enabled"]),
+            always_apply=bool(meta["always_apply"]),
+            favorite=preset.id in favorites,
+            mode=str(meta["mode"]),
+            strategy_id=str(meta["strategy_id"]),
+            availability=state,
+            availability_text=availability_text,
+            last_check=self._service_last_check_text(preset.id),
+            route_state="checking" if preset.id in self._service_checking_ids else str(meta["route_state"]),
+            route_active=bool(meta["route_active"]),
+            checking=preset.id in self._service_checking_ids,
+            error=str((self._service_availability(preset.id) or {}).get("error") or ""),
+            supported=True,
+        )
+
+    def _services_catalog_data(self) -> tuple[list[ServiceCatalogEntry], list[ServiceCatalogCategory]]:
+        preset_map = {
+            preset.id: preset
+            for preset in self._all_service_presets()
+            if self._service_is_supported(preset.id, preset)
+        }
+        entries_by_id: dict[str, ServiceCatalogEntry] = {}
+        categories: list[ServiceCatalogCategory] = []
+        assigned: set[str] = set()
+        for cat in self._all_service_categories():
+            cat_entries: list[ServiceCatalogEntry] = []
+            for sid in cat.member_ids:
+                if sid in assigned or sid not in preset_map:
+                    continue
+                entry = self._service_catalog_entry(preset_map[sid], cat.id)
+                entries_by_id[sid] = entry
+                cat_entries.append(entry)
+                assigned.add(sid)
+            if cat_entries:
+                categories.append(
+                    ServiceCatalogCategory(
+                        id=cat.id,
+                        title=self._t(cat.title_ru, cat.title_en),
+                        description=self._t(cat.description_ru, cat.description_en),
+                        entries=tuple(cat_entries),
+                    )
+                )
+        remaining = [sid for sid in preset_map if sid not in assigned]
+        if remaining:
+            other_entries: list[ServiceCatalogEntry] = []
+            for sid in remaining:
+                entry = self._service_catalog_entry(preset_map[sid], "other")
+                entries_by_id[sid] = entry
+                other_entries.append(entry)
+            categories.append(
+                ServiceCatalogCategory(
+                    id="other",
+                    title=self._t("Другое", "Other"),
+                    description=self._t("Прочие сервисы", "Other services"),
+                    entries=tuple(other_entries),
+                )
+            )
+        try:
+            favorite_ids = [
+                str(item)
+                for item in (self.context.settings.get().favorite_service_ids or [])
+                if str(item)
+            ]
+        except Exception:
+            favorite_ids = []
+        favorites: list[ServiceCatalogEntry] = []
+        seen_fav: set[str] = set()
+        for sid in favorite_ids:
+            if sid in seen_fav or sid not in entries_by_id:
+                continue
+            seen_fav.add(sid)
+            favorites.append(entries_by_id[sid])
+        return favorites, categories
+
+    def _refresh_services_catalog_view(self) -> None:
+        view = getattr(self, "_services_catalog_view", None)
+        if view is None:
+            return
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        view.set_tokens(tokens)
+        favorites, categories = self._services_catalog_data()
+        self._services_favorites_entries = favorites
+        preset_map = {preset.id: preset for preset in self._all_service_presets()}
+
+        def _icon_provider(entry: ServiceCatalogEntry) -> QPixmap:
+            preset = preset_map.get(entry.id)
+            if preset is None:
+                return QPixmap()
+            return self._service_icon_pixmap(preset, 32, selected=bool(entry.enabled or entry.always_apply))
+
+        view.set_data(favorites, categories, icon_provider=_icon_provider)
+        self._update_service_selection_summary()
 
     def _service_mode_for(self, service_id: str) -> str:
         config = getattr(self, "_routing_api_config", None)
@@ -10405,6 +10933,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return params
 
     def _set_service_favorite(self, service_id: str, favorite: bool) -> None:
+        service_id = str(service_id or "").strip()
+        if not service_id:
+            return
         settings = self.context.settings.get()
         current = [str(item) for item in (getattr(settings, "favorite_service_ids", None) or []) if str(item)]
         updated = [item for item in current if item != service_id]
@@ -10412,6 +10943,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             updated.append(service_id)
         self.context.settings.update(favorite_service_ids=updated)
         self._refresh_dashboard_favorites()
+        try:
+            self._refresh_services_catalog_view()
+        except Exception:
+            pass
 
     def _service_availability(self, service_id: str) -> dict | None:
         return (getattr(self, "_service_availability_cache", None) or {}).get(str(service_id))
@@ -10422,16 +10957,25 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             cache = {}
             self._service_availability_cache = cache
         cache[str(service_id)] = dict(result)
+        self._service_checking_ids.discard(str(service_id))
         refresh = getattr(self, "_refresh_dashboard_favorites", None)
         if callable(refresh):
             try:
                 refresh()
             except Exception:
                 pass
+        try:
+            self._refresh_services_catalog_view()
+        except Exception:
+            pass
 
     def _service_availability_text(self, service_id: str) -> str:
+        if service_id in (getattr(self, "_service_checking_ids", None) or set()):
+            return self._t("проверка", "checking")
         record = self._service_availability(service_id)
         if isinstance(record, dict) and record:
+            if str(record.get("status") or "").lower() == "error" or str(record.get("error") or "").strip():
+                return self._t("ошибка проверки", "check error")
             passed = int(record.get("passed_targets", 0) or 0)
             total = int(record.get("total_targets", 0) or 0)
             if total:
@@ -10583,6 +11127,19 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         label.style().polish(label)
         label.update()
 
+    def _set_label_state(self, label: QLabel, text: str, state: str = "") -> None:
+        label.setText(str(text))
+        if state:
+            label.setProperty("state", state)
+        else:
+            label.setProperty("state", "")
+        try:
+            label.style().unpolish(label)
+            label.style().polish(label)
+            label.update()
+        except Exception:
+            pass
+
     def _show_service_details(self, service_id: str) -> None:
         service_id = str(service_id or "").strip()
         if not service_id:
@@ -10590,27 +11147,106 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         preset = next((item for item in self._all_service_presets() if item.id == service_id), None)
         title = self._t(preset.title_ru, preset.title_en) if preset is not None else service_id
         dialog = AppDialog(self, self.context, title)
+        dialog.setObjectName("ServiceDetailsDialog")
+        dialog.setMinimumWidth(560)
         body = dialog.body_layout
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        meta = self._service_route_meta(service_id)
         description = self._t(preset.description_ru, preset.description_en) if preset is not None else ""
+
+        # Header: icon frame + name + pin control.
+        header = QFrame(dialog)
+        header.setProperty("class", "routingSummary")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 12, 14, 12)
+        header_layout.setSpacing(12)
+        icon_frame = ServiceIconFrame(56, header)
+        icon_frame.set_tokens(tokens)
+        if preset is not None:
+            icon_frame.set_icon(
+                self._service_icon_pixmap(preset, 44, selected=bool(meta["enabled"]))
+            )
+            icon_frame.set_selected(bool(meta["enabled"]))
+        header_layout.addWidget(icon_frame, 0, Qt.AlignmentFlag.AlignCenter)
+        header_text = QVBoxLayout()
+        header_text.setContentsMargins(0, 0, 0, 0)
+        header_text.setSpacing(4)
+        name_label = QLabel(title, header)
+        name_label.setProperty("class", "servicesHeading")
+        header_text.addWidget(name_label)
         if description:
-            desc_label = QLabel(description)
+            desc_label = QLabel(description, header)
             desc_label.setProperty("class", "muted")
             desc_label.setWordWrap(True)
-            body.addWidget(desc_label)
+            header_text.addWidget(desc_label)
+        header_layout.addLayout(header_text, 1)
+        favorite_btn = QToolButton(header)
+        favorite_btn.setProperty("class", "servicePin")
+        favorite_btn.setCheckable(True)
+        favorite_btn.setFixedSize(30, 30)
+        favorite_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        favorite_btn.setToolTip(self._t("Закрепить сервис", "Pin service"))
+        try:
+            favorite_btn.setChecked(service_id in (settings.favorite_service_ids or []))
+        except Exception:
+            favorite_btn.setChecked(False)
+        favorite_btn.setText("★" if favorite_btn.isChecked() else "☆")
+
+        def _favorite_changed(checked: bool) -> None:
+            favorite_btn.setText("★" if checked else "☆")
+            self._set_service_favorite(service_id, bool(checked))
+
+        favorite_btn.toggled.connect(_favorite_changed)
+        header_layout.addWidget(favorite_btn, 0, Qt.AlignmentFlag.AlignTop)
+        body.addWidget(header)
+
+        # Status summary: real availability, routing mode/strategy/status.
+        summary = QFrame(dialog)
+        summary.setProperty("class", "routingSummary")
+        summary_layout = QFormLayout(summary)
+        summary_layout.setContentsMargins(14, 10, 14, 10)
+        summary_layout.setHorizontalSpacing(14)
+        summary_layout.setVerticalSpacing(6)
+
+        availability_value = QLabel("", summary)
+        availability_value.setProperty("class", "serviceDetailValue")
+        availability_value.setWordWrap(True)
+        last_check_value = QLabel("", summary)
+        last_check_value.setProperty("class", "serviceDetailValue")
+        mode_value = QLabel("", summary)
+        mode_value.setProperty("class", "serviceDetailValue")
+        strategy_value = QLabel("", summary)
+        strategy_value.setProperty("class", "serviceDetailValue")
+        strategy_value.setWordWrap(True)
+        route_value = QLabel("", summary)
+        route_value.setProperty("class", "serviceDetailValue")
+        for caption, widget in (
+            (self._t("Доступность", "Availability"), availability_value),
+            (self._t("Последняя проверка", "Last check"), last_check_value),
+            (self._t("Режим маршрутизации", "Routing mode"), mode_value),
+            (self._t("Стратегия", "Strategy"), strategy_value),
+            (self._t("Статус маршрута", "Routing status"), route_value),
+        ):
+            caption_label = QLabel(caption, summary)
+            caption_label.setProperty("class", "serviceDetailKey")
+            summary_layout.addRow(caption_label, widget)
+        body.addWidget(summary)
+
         domains = self._service_domains(service_id)
+        targets = self._service_test_targets(service_id)
         domains_label = QLabel(
-            self._t("Домены:", "Domains:") + " "
-            + (", ".join(domains[:24]) + (" …" if len(domains) > 24 else "") if domains else self._t("из каталога", "from catalog"))
+            self._t("Домены и проверки: ", "Domains & checks: ")
+            + (
+                ", ".join(domains[:24]) + (" …" if len(domains) > 24 else "")
+                if domains
+                else self._t("из каталога", "from catalog")
+            )
+            + self._t(f" · проверочных целей: {len(targets)}", f" · test targets: {len(targets)}")
         )
         domains_label.setProperty("class", "muted")
         domains_label.setWordWrap(True)
         body.addWidget(domains_label)
-        availability_label = QLabel(
-            self._t("Доступность: ", "Availability: ") + self._service_availability_text(service_id)
-        )
-        availability_label.setProperty("class", "muted")
-        availability_label.setWordWrap(True)
-        body.addWidget(availability_label)
 
         mod_id = self._mod_id_from_service(service_id)
         mod_entry = self._mod_installed_entry(mod_id) if mod_id else None
@@ -10661,18 +11297,37 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 dialog.exec()
                 return
 
-        favorite_check = QCheckBox(self._t("В избранном", "Favorite"))
-        try:
-            favorite_check.setChecked(service_id in (self.context.settings.get().favorite_service_ids or []))
-        except Exception:
-            favorite_check.setChecked(False)
-        favorite_check.toggled.connect(lambda checked: self._set_service_favorite(service_id, bool(checked)))
-        body.addWidget(favorite_check)
+        # Routing controls.
+        client = self._get_routing_api()
+        api_available = bool(
+            client is not None and callable(getattr(client, "set_service_mode", None))
+        )
+        routing_section = QFrame(dialog)
+        routing_section.setProperty("class", "routingSection")
+        routing_layout = QVBoxLayout(routing_section)
+        routing_layout.setContentsMargins(14, 12, 14, 12)
+        routing_layout.setSpacing(8)
+        routing_title = QLabel(self._t("Маршрутизация сервиса", "Service routing"), routing_section)
+        routing_title.setProperty("class", "routingSummaryTitle")
+        routing_layout.addWidget(routing_title)
+
+        enabled_check = QCheckBox(
+            self._t("Участвует в маршрутизации", "Enabled for routing"), routing_section
+        )
+        enabled_check.setChecked(bool(meta["enabled"]))
+        if bool(meta["always_apply"]):
+            enabled_check.setChecked(True)
+            enabled_check.setEnabled(False)
+            enabled_check.setToolTip(
+                self._t("Сервис применяется всегда", "This service is always applied")
+            )
+        routing_layout.addWidget(enabled_check)
 
         mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
         mode_group = QButtonGroup(dialog)
         mode_buttons: dict[str, QPushButton] = {}
-        current_mode = self._service_mode_for(service_id)
+        current_mode = str(meta["mode"] or "auto")
         if mod_id and current_mode == "auto":
             current_mode = "own"
         for label, value in (
@@ -10680,15 +11335,28 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             (self._t("Общий маршрут", "General Route"), "general"),
             (self._t("Свой маршрут", "Own Route"), "own"),
         ):
-            btn = QPushButton(label)
+            btn = QPushButton(label, routing_section)
+            btn.setProperty("class", "routingModeButton")
             btn.setCheckable(True)
             btn.setChecked(value == current_mode)
+            btn.setEnabled(api_available)
             mode_group.addButton(btn)
             mode_buttons[value] = btn
             mode_row.addWidget(btn)
-        body.addLayout(mode_row)
+        mode_row.addStretch(1)
+        routing_layout.addLayout(mode_row)
 
-        strategy_combo = QComboBox()
+        mode_hint = QLabel("", routing_section)
+        mode_hint.setProperty("class", "muted")
+        mode_hint.setWordWrap(True)
+        routing_layout.addWidget(mode_hint)
+
+        strategy_label = QLabel(
+            self._t("Стратегия для своего маршрута:", "Strategy for Own Route:"), routing_section
+        )
+        strategy_label.setProperty("class", "muted")
+        routing_layout.addWidget(strategy_label)
+        strategy_combo = QComboBox(routing_section)
         options = list(getattr(self, "_routing_strategy_options", None) or [])
         if not options:
             options = list(getattr(self, "_general_options_cache", None) or [])
@@ -10696,35 +11364,215 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if isinstance(option, dict):
                 sid = str(option.get("id") or "")
                 if sid:
-                    strategy_combo.addItem(str(option.get("name") or sid), sid)
-        current_rule = None
+                    name = str(option.get("name") or sid)
+                    if option.get("available") is False:
+                        name += " " + self._t("(недоступна)", "(unavailable)")
+                    strategy_combo.addItem(name, sid)
         config = getattr(self, "_routing_api_config", None)
-        if isinstance(config, dict):
-            for rule in config.get("rules") or []:
-                if isinstance(rule, dict) and str(rule.get("service_id") or "") == service_id:
-                    current_rule = rule
-                    break
-        if current_rule is not None:
-            strategy = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
-            chosen = str(strategy.get("strategy_id") or "")
-            if chosen:
-                index = strategy_combo.findData(chosen)
-                if index >= 0:
-                    strategy_combo.setCurrentIndex(index)
-        strategy_label = QLabel(self._t("Стратегия для своего маршрута:", "Strategy for Own Route:"))
-        strategy_label.setProperty("class", "muted")
-        body.addWidget(strategy_label)
-        body.addWidget(strategy_combo)
+        config = config if isinstance(config, dict) else {}
+        current_rule: dict | None = None
+        for rule in config.get("rules") or []:
+            if not isinstance(rule, dict):
+                continue
+            if (
+                str(rule.get("service_id") or "") == service_id
+                or str(rule.get("id") or "") == f"service:{service_id}"
+            ):
+                current_rule = rule
+                break
+        current_strategy = str(meta.get("own_strategy_id") or "")
+        if not current_strategy and isinstance(current_rule, dict):
+            strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
+            current_strategy = str(strategy_obj.get("strategy_id") or "")
+        initial_sections: list[str] = []
+        if isinstance(current_rule, dict):
+            strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
+            initial_sections = [str(item) for item in (strategy_obj.get("sections") or [])]
+        if not initial_sections:
+            service_modes = config.get("service_modes") if isinstance(config.get("service_modes"), dict) else {}
+            entry = service_modes.get(service_id) if isinstance(service_modes.get(service_id), dict) else None
+            if isinstance(entry, dict):
+                initial_sections = [str(item) for item in (entry.get("sections") or [])]
+        if current_strategy and strategy_combo.findData(current_strategy) < 0:
+            strategy_combo.addItem(
+                self._t(f"(отсутствует) {current_strategy}", f"(missing) {current_strategy}"),
+                current_strategy,
+            )
+        if current_strategy:
+            index = strategy_combo.findData(current_strategy)
+            if index >= 0:
+                strategy_combo.setCurrentIndex(index)
+        elif strategy_combo.count():
+            strategy_combo.setCurrentIndex(0)
+        strategy_combo.setEnabled(api_available and current_mode == "own")
+        routing_layout.addWidget(strategy_combo)
 
-        status_label = QLabel("")
+        sections_label = QLabel(self._t("Профили стратегии:", "Strategy sections:"), routing_section)
+        sections_label.setProperty("class", "muted")
+        sections_host = QWidget(routing_section)
+        sections_layout = QHBoxLayout(sections_host)
+        sections_layout.setContentsMargins(0, 0, 0, 0)
+        sections_layout.setSpacing(10)
+        routing_layout.addWidget(sections_label)
+        routing_layout.addWidget(sections_host)
+        section_checks: list[QCheckBox] = []
+
+        def _current_mode() -> str:
+            return next(
+                (value for value, button in mode_buttons.items() if button.isChecked()),
+                "auto",
+            )
+
+        def _selected_sections() -> list[str]:
+            return [box.text() for box in section_checks if box.isChecked()]
+
+        def _refresh_sections() -> None:
+            while sections_layout.count():
+                item = sections_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            section_checks.clear()
+            if not api_available or _current_mode() != "own":
+                sections_label.hide()
+                sections_host.hide()
+                return
+            chosen = str(strategy_combo.currentData() or "")
+            option = next(
+                (
+                    item
+                    for item in options
+                    if isinstance(item, dict) and str(item.get("id") or "") == chosen
+                ),
+                {},
+            )
+            raw_sections = option.get("sections") if isinstance(option, dict) else []
+            sections = [str(item) for item in (raw_sections or []) if str(item).strip()]
+            if not sections:
+                sections_label.hide()
+                sections_host.hide()
+                return
+            sections_label.show()
+            sections_host.show()
+            for token in sections:
+                box = QCheckBox(token, sections_host)
+                box.setChecked(token in initial_sections or not initial_sections)
+                section_checks.append(box)
+                sections_layout.addWidget(box)
+            sections_layout.addStretch(1)
+
+        def _update_mode_hint() -> None:
+            mode = _current_mode()
+            hints = {
+                "auto": self._t(
+                    "Автоматический маршрут: приложение само выбирает правило для сервиса.",
+                    "Automatic route: the app chooses the route for this service itself.",
+                ),
+                "general": self._t(
+                    "Общий маршрут: сервис использует общую стратегию приложения.",
+                    "General route: the service uses the shared application strategy.",
+                ),
+                "own": self._t(
+                    "Свой маршрут: для сервиса используется отдельная стратегия.",
+                    "Own route: this service uses its own independent strategy.",
+                ),
+            }
+            mode_hint.setText(hints.get(mode, ""))
+            strategy_combo.setEnabled(api_available and mode == "own")
+            strategy_label.setVisible(mode == "own")
+            strategy_combo.setVisible(mode == "own")
+            _refresh_sections()
+
+        def _refresh_details_state() -> None:
+            meta_now = self._service_route_meta(service_id)
+            availability_key = self._service_availability_state(service_id)
+            availability_text = self._service_availability_text(service_id)
+            availability_labels = {
+                "checking": self._t("Проверка…", "Checking…"),
+                "available": self._t("Доступно", "Available"),
+                "unavailable": self._t("Недоступно", "Unavailable"),
+                "error": self._t("Ошибка проверки", "Check error"),
+                "unknown": self._t("Не проверялось", "Not checked"),
+            }
+            detail = availability_text
+            base_label = availability_labels.get(availability_key, availability_labels["unknown"])
+            if detail and detail.lower() not in {base_label.lower(), availability_labels["unknown"].lower()}:
+                base_text = f"{base_label} · {detail}"
+            else:
+                base_text = base_label
+            self._set_label_state(availability_value, base_text, availability_key)
+            last = self._service_last_check_text(service_id)
+            last_check_value.setText(
+                last if last else self._t("ещё не проверялось", "not checked yet")
+            )
+            mode_now = str(meta_now.get("mode") or "auto")
+            mode_text = {
+                "auto": self._t("Авто (автоматически)", "Auto (automatic)"),
+                "general": self._t("Общий маршрут (вручную)", "General route (manual)"),
+                "own": self._t("Свой маршрут (вручную)", "Own route (manual)"),
+            }.get(mode_now, mode_now)
+            mode_value.setText(mode_text)
+            strategy_now = str(meta_now.get("strategy_id") or "")
+            if mode_now == "auto":
+                strategy_text = self._t(
+                    f"Автоматически · {strategy_now}" if strategy_now else "Автоматически",
+                    f"Automatic · {strategy_now}" if strategy_now else "Automatic",
+                )
+            else:
+                strategy_text = strategy_now or self._t("не выбрана", "not selected")
+            strategy_value.setText(strategy_text)
+            route_now = "checking" if service_id in self._service_checking_ids else str(meta_now.get("route_state") or "inactive")
+            route_text = {
+                "active": self._t("МАРШРУТ АКТИВЕН", "ROUTE ACTIVE"),
+                "inactive": self._t("МАРШРУТ НЕАКТИВЕН", "ROUTE INACTIVE"),
+                "error": self._t("ОШИБКА МАРШРУТА", "ROUTE ERROR"),
+                "checking": self._t("ПРОВЕРКА", "CHECKING"),
+            }.get(route_now, self._t("МАРШРУТ НЕАКТИВЕН", "ROUTE INACTIVE"))
+            self._set_label_state(route_value, route_text, route_now)
+            if not bool(meta_now.get("always_apply")):
+                enabled_check.blockSignals(True)
+                enabled_check.setChecked(bool(meta_now.get("enabled")))
+                enabled_check.blockSignals(False)
+            icon_frame.set_selected(bool(meta_now.get("enabled")))
+            icon_frame.set_muted(not bool(meta_now.get("enabled")))
+
+        def _on_enabled_toggled(checked: bool) -> None:
+            self._on_service_card_toggled(service_id, bool(checked))
+            _refresh_details_state()
+
+        enabled_check.toggled.connect(_on_enabled_toggled)
+        mode_group.buttonClicked.connect(lambda _button=None: _update_mode_hint())
+        strategy_combo.currentIndexChanged.connect(lambda _index=0: _refresh_sections())
+        _update_mode_hint()
+        _refresh_details_state()
+        body.addWidget(routing_section)
+
+        status_label = QLabel("", dialog)
         status_label.setProperty("class", "muted")
         status_label.setWordWrap(True)
         body.addWidget(status_label)
+        if not api_available:
+            status_label.setText(
+                self._t("API маршрутизации недоступен", "Routing API is unavailable")
+            )
 
         actions = QHBoxLayout()
-        check_btn = QPushButton(self._t("Проверить доступность", "Check availability"))
+        check_btn = QPushButton(self._t("Проверить доступность", "Check availability"), dialog)
+        check_btn.setEnabled(api_available)
 
         def _start_check() -> None:
+            if not api_available:
+                status_label.setText(
+                    self._t("API маршрутизации недоступен", "Routing API is unavailable")
+                )
+                return
+            self._service_checking_ids.add(service_id)
+            status_label.setText(self._t("Проверка доступности…", "Checking availability…"))
+            _refresh_details_state()
+            try:
+                self._refresh_services_catalog_view()
+            except Exception:
+                pass
             params = self._service_check_params(service_id)
 
             def _progress(progress) -> None:
@@ -10741,8 +11589,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
 
             def _done(result) -> None:
+                self._service_checking_ids.discard(service_id)
                 if not isinstance(result, dict):
                     status_label.setText(self._t("Проверка завершена", "Check finished"))
+                    _refresh_details_state()
                     return
                 passed = int(result.get("passed_targets", 0) or 0)
                 total = int(result.get("total_targets", 0) or 0)
@@ -10759,12 +11609,22 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     "passed_targets": passed,
                     "total_targets": total,
                     "failed_targets": failed,
-                    "checked_at": result.get("checked_at_unix_ms"),
+                    "checked_at": result.get("checked_at_unix_ms") or int(time.time() * 1000),
                 })
-                availability_label.setText(self._t("Доступность: ", "Availability: ") + self._service_availability_text(service_id))
+                _refresh_details_state()
+                self._refresh_dashboard_favorites()
 
             def _error(error) -> None:
-                status_label.setText(str(error))
+                self._service_checking_ids.discard(service_id)
+                text = str(getattr(error, "message", error) or error)
+                status_label.setText(text)
+                self._set_service_availability(service_id, {
+                    "status": "error",
+                    "error": text,
+                    "checked_at": int(time.time() * 1000),
+                })
+                _refresh_details_state()
+                self._refresh_dashboard_favorites()
 
             started = self.start_routing_check_via_api(
                 params,
@@ -10773,13 +11633,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 on_error=_error,
             )
             if started is None and not status_label.text():
+                self._service_checking_ids.discard(service_id)
                 status_label.setText(self._t("API маршрутизации недоступен", "Routing API is unavailable"))
+                _refresh_details_state()
 
         check_btn.clicked.connect(_start_check)
         actions.addWidget(check_btn)
 
-        save_btn = QPushButton(self._t("Сохранить", "Save"))
+        save_btn = QPushButton(self._t("Сохранить", "Save"), dialog)
         save_btn.setProperty("class", "primary")
+        save_btn.setEnabled(api_available)
 
         def _save() -> None:
             mode = next((value for value, button in mode_buttons.items() if button.isChecked()), "auto")
@@ -10787,35 +11650,50 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if mode == "own" and not strategy_id:
                 status_label.setText(self._t("Выберите стратегию", "Choose a strategy"))
                 return
-            client = self._get_routing_api()
-            if client is None or not callable(getattr(client, "set_service_mode", None)):
-                status_label.setText(self._t("API маршрутизации недоступен", "Routing API is unavailable"))
+            if not api_available:
+                status_label.setText(
+                    self._t("API маршрутизации недоступен", "Routing API is unavailable")
+                )
                 return
+            sections = _selected_sections() if mode == "own" else []
+            save_btn.setEnabled(False)
+            status_label.setText(self._t("Сохранение…", "Saving…"))
+
             def _done(result) -> None:
+                save_btn.setEnabled(True)
                 state = result.get("state") if isinstance(result, dict) else None
-                config = state.get("config") if isinstance(state, dict) else None
-                if isinstance(config, dict):
-                    self._apply_api_routing_config(config)
+                config_obj = state.get("config") if isinstance(state, dict) else None
+                if isinstance(config_obj, dict):
+                    self._apply_api_routing_config(config_obj)
                 status_label.setText(self._t("Сохранено", "Saved"))
+                _refresh_details_state()
                 self._refresh_dashboard_favorites()
+                try:
+                    self._refresh_services_catalog_view()
+                except Exception:
+                    pass
+
             def _error(error) -> None:
+                save_btn.setEnabled(True)
                 status_label.setText(str(error))
+
             try:
                 client.set_service_mode(
                     service_id,
                     mode,
                     strategy_id=strategy_id,
-                    sections=[],
+                    sections=sections,
                     expected_revision=getattr(self, "_routing_api_revision", None),
                     on_done=_done,
                     on_error=_error,
                 )
             except Exception as error:  # noqa: BLE001
+                save_btn.setEnabled(True)
                 status_label.setText(str(error))
 
         save_btn.clicked.connect(_save)
         actions.addWidget(save_btn)
-        close_btn = QPushButton(self._t("Закрыть", "Close"))
+        close_btn = QPushButton(self._t("Закрыть", "Close"), dialog)
         close_btn.clicked.connect(dialog.accept)
         actions.addWidget(close_btn)
         body.addLayout(actions)
@@ -10944,49 +11822,58 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 result.append(service_id)
         return result
 
+    def _service_icon_path(self, preset: ServicePreset) -> Path | None:
+        icons_dir = getattr(self, "_service_icons_dir", None)
+        if icons_dir is None:
+            return None
+        candidates: list[str] = []
+        for raw in (preset.icon_file, f"{preset.id}.png"):
+            name = str(raw or "").strip()
+            if not name:
+                continue
+            if name.lower().endswith(".svg"):
+                name = name[:-4] + ".png"
+            if name not in candidates:
+                candidates.append(name)
+        for name in candidates:
+            path = icons_dir / name
+            if path.is_file():
+                return path
+        fallback = icons_dir / "document.png"
+        return fallback if fallback.is_file() else None
+
     def _service_icon_pixmap(self, preset: ServicePreset, size: int, *, selected: bool, onboarding: bool = False) -> QPixmap:
         settings = self.context.settings.get()
-        tint = QColor(str(settings.accent_color or "") or DEFAULT_ACCENT)
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        tint = QColor(tokens.accent_text if selected else tokens.text_muted)
+        if not tint.isValid():
+            tint = QColor(str(settings.accent_color or "") or DEFAULT_ACCENT)
         if not tint.isValid():
             tint = QColor(DEFAULT_ACCENT)
         dpr = self._service_icon_device_ratio()
-        cache_key = f"{preset.icon_file}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
+        cache_key = f"{preset.icon_file}|{preset.id}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
         cached = self._service_icon_cache.get(cache_key)
         if cached is not None and not cached.isNull():
             return cached
-        icon_path = self._service_icons_dir / preset.icon_file
+        icon_path = self._service_icon_path(preset)
         pixmap = QPixmap()
         physical_px = max(64, int(round(size * dpr)))
-        if icon_path.exists():
-            if icon_path.suffix.lower() == ".svg":
-                renderer = QSvgRenderer(str(icon_path))
-                if renderer.isValid():
-                    image = QImage(physical_px, physical_px, QImage.Format.Format_ARGB32_Premultiplied)
-                    image.fill(Qt.GlobalColor.transparent)
-                    painter = QPainter(image)
-                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                    renderer.render(painter, QRectF(0, 0, physical_px, physical_px))
-                    painter.end()
-                    image = self._trim_transparent_bounds(image, padding=max(2, physical_px // 10))
-                    pixmap = QPixmap.fromImage(image)
+        if icon_path is not None and icon_path.is_file():
+            image = QImage(str(icon_path))
+            if not image.isNull():
+                image = self._trim_transparent_bounds(image, padding=max(2, physical_px // 10))
+                scaled = image.scaled(
+                    physical_px,
+                    physical_px,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                pixmap = QPixmap.fromImage(scaled)
+                pixmap.setDevicePixelRatio(dpr)
+            else:
+                pixmap = QIcon(str(icon_path)).pixmap(QSize(physical_px, physical_px))
+                if not pixmap.isNull() and pixmap.devicePixelRatio() < dpr:
                     pixmap.setDevicePixelRatio(dpr)
-            if pixmap.isNull():
-                image = QImage(str(icon_path))
-                if not image.isNull():
-                    image = self._trim_transparent_bounds(image, padding=max(2, physical_px // 10))
-                    scaled = image.scaled(
-                        physical_px,
-                        physical_px,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                    pixmap = QPixmap.fromImage(scaled)
-                    pixmap.setDevicePixelRatio(dpr)
-                else:
-                    pixmap = QIcon(str(icon_path)).pixmap(QSize(physical_px, physical_px))
-                    if not pixmap.isNull() and pixmap.devicePixelRatio() < dpr:
-                        pixmap.setDevicePixelRatio(dpr)
         if pixmap.isNull():
             pixmap = self._fallback_service_icon_pixmap(preset, size)
         if not pixmap.isNull():
@@ -15302,7 +16189,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._dashboard_favorites_title is not None:
             self._dashboard_favorites_title.setText(self._t("ИЗБРАННОЕ", "FAVORITES"))
         if self._services_title_label is not None:
-            self._services_title_label.setText(self._t("Choose services"))
+            self._services_title_label.setText(self._t("Сервисы", "Services"))
         if self._services_subtitle_label is not None:
             self._services_subtitle_label.setText(
                 self._t(
@@ -15311,12 +16198,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             )
         if self._services_hint_label is not None:
-                self._services_hint_label.setText(
-                    self._t(
-                        "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам.",
-                        "The app automatically adjusts its behavior to provide access to the selected services.",
-                    )
+            self._services_hint_label.setText(
+                self._t(
+                    "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам. Нажмите на сервис, чтобы открыть его настройки и маршрутизацию.",
+                    "The app automatically configures itself for the services you select. Click a service to open its details and routing.",
                 )
+            )
         if self._mods_title_label is not None:
             self._mods_title_label.setText(self._t("Mods"))
         if self._mods_subtitle_label is not None:
@@ -19754,7 +20641,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._show_service_details(service_id)
                 return
         current = set(self._selected_service_ids())
-        selected = service_id not in current
+        selected = bool(selected)
         if selected:
             current.add(service_id)
         else:
@@ -19855,17 +20742,28 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     card.blockSignals(False)
                 except Exception:
                     pass
+        try:
+            self._refresh_services_catalog_view()
+        except Exception:
+            pass
 
     def _update_service_selection_summary(self) -> None:
         selected = set(self._selected_service_ids())
         categories = self._all_service_categories()
         cat_count = sum(1 for cat in categories if any(sid in selected for sid in cat.member_ids))
         total_cats = len(categories)
+        supported = [
+            preset
+            for preset in self._all_service_presets()
+            if self._service_is_supported(preset.id, preset)
+        ]
+        supported_ids = {preset.id for preset in supported}
+        selected_supported = len([sid for sid in selected if sid in supported_ids])
         if self._services_count_label is not None:
             self._services_count_label.setText(
                 self._t(
-                    f"Выбрано: {cat_count} из {total_cats}",
-                    f"Selected: {cat_count} of {total_cats}",
+                    f"Выбрано: {selected_supported} из {len(supported)}",
+                    f"Selected: {selected_supported} of {len(supported)}",
                 )
             )
         if self._onboarding_services_count_label is not None:
@@ -19916,7 +20814,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         theme = settings.theme
         accent = settings.accent_color
         selected = set(self._selected_service_ids())
-        cards = self._all_category_cards()
+        cards = list(getattr(self, "_onboarding_category_cards", None) or []) + list(
+            getattr(self, "_category_cards", None) or []
+        )
         signature = (
             theme,
             str(accent),
@@ -19924,8 +20824,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             str(getattr(settings, "language", "")),
             tuple(id(card) for card in cards),
             int(getattr(self, "_service_catalog_revision", 0)),
+            int(getattr(self, "_routing_api_revision", 0) or 0),
+            tuple(sorted(self._service_checking_ids)),
+            tuple(
+                (sid, str((record or {}).get("status", "")), (record or {}).get("passed_targets"), (record or {}).get("total_targets"))
+                for sid, record in sorted((getattr(self, "_service_availability_cache", None) or {}).items())
+                if isinstance(record, dict)
+            ),
         )
         if signature == getattr(self, "_services_refresh_signature", None):
+            self._refresh_services_catalog_view()
             self._update_service_selection_summary()
             return
         preset_map = {preset.id: preset for preset in self._all_service_presets()}
@@ -19940,7 +20848,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 card.set_icon_pixmap(self._category_card_icon_pixmap(cat, 28, selected=is_selected))
                 card.set_check_pixmap(self._service_check_pixmap(10))
                 card.set_selected(is_selected)
-                cat_presets = [preset_map[sid] for sid in cat.member_ids if sid in preset_map]
+                cat_presets = [
+                    preset_map[sid]
+                    for sid in cat.member_ids
+                    if sid in preset_map and self._service_is_supported(sid, preset_map[sid])
+                ]
                 pixmaps: dict[str, QPixmap] = {}
                 for preset in cat_presets:
                     pixmaps[preset.id] = self._service_icon_pixmap(preset, 24, selected=preset.id in selected)
@@ -19951,6 +20863,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 except Exception:
                     pass
         self._services_refresh_signature = signature
+        self._refresh_services_catalog_view()
         self._update_service_selection_summary()
 
     def _refresh_category_cards(self) -> None:

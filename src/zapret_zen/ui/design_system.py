@@ -1332,6 +1332,209 @@ QPushButton[class="dashboardFavorite"]:hover {
 QPushButton[class="dashboardFavorite"]:focus {
     border: 1px solid __ACCENT_BORDER__;
 }
+
+/* Services catalog (Stage 2): structured catalog, terminal-inspired chips. */
+QLabel[class="servicesHeading"] {
+    font-family: __FONT_HEADING__;
+    font-size: 16pt;
+    font-weight: 700;
+    color: __TEXT__;
+    background: transparent;
+}
+QLabel[class="servicesSubtitle"] {
+    color: __TEXT_MUTED__;
+    background: transparent;
+}
+QLabel[class="serviceSectionTitle"] {
+    font-family: __FONT_HEADING__;
+    font-size: 10pt;
+    font-weight: 700;
+    color: __TEXT_MUTED__;
+    letter-spacing: 1px;
+    background: transparent;
+}
+QLabel[class="serviceSectionCount"] {
+    color: __TEXT_SUBTLE__;
+    font-family: __FONT_BODY__;
+    font-size: 9pt;
+    background: transparent;
+}
+QLabel[class="serviceSectionDescription"] {
+    color: __TEXT_SUBTLE__;
+    font-size: 9pt;
+    background: transparent;
+}
+QLabel[class="serviceTileName"] {
+    font-family: __FONT_HEADING__;
+    font-size: 10.5pt;
+    font-weight: 600;
+    color: __TEXT__;
+    background: transparent;
+}
+QLabel[class="serviceTileDesc"] {
+    color: __TEXT_MUTED__;
+    font-size: 9pt;
+    background: transparent;
+}
+QLabel[class="serviceChip"] {
+    font-family: __FONT_BODY__;
+    font-size: 8pt;
+    font-weight: 600;
+    color: __TEXT_SUBTLE__;
+    background: __INSET__;
+    border: 1px solid __BORDER__;
+    border-radius: 6px;
+    padding: 1px 6px;
+}
+QLabel[class="serviceChip"][state="active"],
+QLabel[class="serviceChip"][state="available"],
+QLabel[class="serviceChip"][state="checking"] {
+    color: __ACCENT_TEXT__;
+    background: __ACCENT_SOFT__;
+    border: 1px solid __ACCENT_BORDER__;
+}
+QLabel[class="serviceChip"][state="inactive"],
+QLabel[class="serviceChip"][state="disabled"],
+QLabel[class="serviceChip"][state="unknown"],
+QLabel[class="serviceChip"][state="mode"] {
+    color: __TEXT_MUTED__;
+    background: __INSET__;
+    border: 1px solid __BORDER__;
+}
+QLabel[class="serviceChip"][state="unavailable"] {
+    color: __WARNING__;
+    background: __INSET__;
+    border: 1px solid __BORDER_STRONG__;
+}
+QLabel[class="serviceChip"][state="error"] {
+    color: __ERROR__;
+    background: __DANGER_BG__;
+    border: 1px solid __DANGER_BORDER__;
+}
+QToolButton[class="servicePin"] {
+    border: none;
+    background: transparent;
+    color: __TEXT_SUBTLE__;
+    font-size: 13pt;
+    padding: 0px;
+    margin: 0px;
+}
+QToolButton[class="servicePin"]:hover,
+QToolButton[class="servicePin"]:checked {
+    color: __ACCENT_TEXT__;
+    background: transparent;
+    border: none;
+}
+QToolButton[class="serviceToggle"] {
+    background: __INSET__;
+    color: __TEXT_MUTED__;
+    border: 1px solid __BORDER__;
+    border-radius: 7px;
+    font-family: __FONT_BODY__;
+    font-size: 8pt;
+    font-weight: 700;
+    padding: 2px 6px;
+}
+QToolButton[class="serviceToggle"]:hover {
+    border: 1px solid __ACCENT_BORDER__;
+    color: __TEXT__;
+}
+QToolButton[class="serviceToggle"]:checked {
+    background: __ACCENT__;
+    border: 1px solid __ACCENT__;
+    color: __ACCENT_FG__;
+}
+QToolButton[class="serviceToggle"]:disabled {
+    background: __ACCENT_SOFT__;
+    border: 1px solid __ACCENT_BORDER__;
+    color: __ACCENT_TEXT__;
+}
+QLabel[class="serviceDetailValue"] {
+    color: __TEXT__;
+    font-family: __FONT_BODY__;
+    background: transparent;
+}
+QLabel[class="serviceDetailValue"][state="active"],
+QLabel[class="serviceDetailValue"][state="available"],
+QLabel[class="serviceDetailValue"][state="checking"] {
+    color: __ACCENT_TEXT__;
+    font-weight: 600;
+}
+QLabel[class="serviceDetailValue"][state="inactive"],
+QLabel[class="serviceDetailValue"][state="unknown"] {
+    color: __TEXT_MUTED__;
+}
+QLabel[class="serviceDetailValue"][state="unavailable"] {
+    color: __WARNING__;
+}
+QLabel[class="serviceDetailValue"][state="error"] {
+    color: __ERROR__;
+}
+QLabel[class="serviceDetailKey"] {
+    color: __TEXT_SUBTLE__;
+    font-family: __FONT_BODY__;
+    font-size: 9pt;
+    background: transparent;
+}
+QFrame[class="routingSummary"] {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: 12px;
+}
+QFrame[class="routingSection"] {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: 12px;
+}
+QLabel[class="routingSummaryTitle"] {
+    font-family: __FONT_HEADING__;
+    font-size: 10pt;
+    font-weight: 700;
+    color: __TEXT__;
+    background: transparent;
+}
+QLabel[class="routingSummaryValue"] {
+    font-family: __FONT_BODY__;
+    font-size: 9pt;
+    color: __TEXT_MUTED__;
+    background: transparent;
+}
+QLabel[class="routingSummaryValue"][state="active"] {
+    color: __ACCENT_TEXT__;
+}
+QLabel[class="routingSummaryValue"][state="error"] {
+    color: __ERROR__;
+}
+QLabel[class="routingSummaryValue"][state="inactive"] {
+    color: __TEXT_SUBTLE__;
+}
+QPushButton[class="routingModeButton"] {
+    background: __INSET__;
+    border: 1px solid __BORDER__;
+    border-radius: 7px;
+    color: __TEXT_MUTED__;
+    font-size: 9pt;
+    padding: 5px 12px;
+}
+QPushButton[class="routingModeButton"]:hover {
+    background: __HOVER_BG__;
+    color: __TEXT__;
+}
+QPushButton[class="routingModeButton"]:checked {
+    background: __ACCENT__;
+    border: 1px solid __ACCENT__;
+    color: __ACCENT_FG__;
+}
+QPushButton[class="routingModeButton"]:disabled {
+    background: __DISABLED_BG__;
+    border: 1px solid __BORDER_SUBTLE__;
+    color: __TEXT_DISABLED__;
+}
+QPushButton[class="routingModeButton"]:checked:disabled {
+    background: __ACCENT_SOFT__;
+    border: 1px solid __ACCENT_BORDER__;
+    color: __ACCENT_TEXT__;
+}
 """
 
 
