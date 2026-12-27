@@ -339,7 +339,10 @@ jobs:
           set -euo pipefail
           BUNDLE="$(cat dist_linux/bundle-path.txt)"
           echo "bundle: $BUNDLE"
-          ls -la "$BUNDLE" | head -40
+          # Avoid `ls | head` under pipefail: ls exits with SIGPIPE once head
+          # closes the pipe and fails the step.
+          ls -la "$BUNDLE" > "$RUNNER_TEMP/bundle-list.txt"
+          head -40 "$RUNNER_TEMP/bundle-list.txt"
           ls -la release/
           test -x "$BUNDLE/zapret-zen"
           test -f "$BUNDLE/runtime/zapret2-linux/lib/libnetfilter_queue.so.1"
