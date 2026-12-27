@@ -112,7 +112,7 @@ class AdvancedSettingsWindow(QDialog):
         self._theme_background = "#181a1d"
         self._theme_text = "#d9e0f0"
         self._theme_border = "#2e333b"
-        self._theme_accent = (115, 128, 255)
+        self._theme_accent = (191, 195, 201)
         self._app_stylesheet = ""
         self._icon_dir = self._resolve_icon_dir(parent)
         self._corner_radius = (
@@ -172,7 +172,7 @@ class AdvancedSettingsWindow(QDialog):
         self.sidebar.setStyleSheet(
             "QListWidget { border: none; padding: 6px; background: transparent; }"
             "QListWidget::item { padding: 10px 8px; border-radius: 8px; }"
-            "QListWidget::item:selected { background: rgba(115, 128, 255, 0.18); }"
+            "QListWidget::item:selected { background: rgba(191, 195, 201, 0.18); }"
         )
         body_layout.addWidget(self.sidebar)
 
