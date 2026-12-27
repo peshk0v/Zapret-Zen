@@ -725,7 +725,7 @@ def build_catalog(source: Path, version: str, commit: str) -> tuple[dict, list[s
                 "id": service_id,
                 "name": service_name,
                 "group": service_group,
-                "icon": f"{service_id}.svg",
+                "icon": f"{service_id}.png",
                 "always_apply": False,
                 "parts": [],
                 "provenance": {
