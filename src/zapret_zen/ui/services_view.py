@@ -11,10 +11,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -98,7 +97,6 @@ class ServiceCatalogEntry:
     name: str
     description: str = ""
     category_id: str = ""
-    icon: str = ""
     enabled: bool = False
     always_apply: bool = False
     favorite: bool = False
@@ -112,6 +110,7 @@ class ServiceCatalogEntry:
     checking: bool = False
     error: str = ""
     supported: bool = True
+    search_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -120,91 +119,6 @@ class ServiceCatalogCategory:
     title: str
     description: str = ""
     entries: tuple[ServiceCatalogEntry, ...] = field(default_factory=tuple)
-
-
-class ServiceIconFrame(QWidget):
-    """Rounded icon frame adapting to the current theme and accent colour."""
-
-    def __init__(self, size: int = 44, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._size = max(24, int(size))
-        self.setFixedSize(self._size, self._size)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._pixmap = QPixmap()
-        self._tokens: DesignTokens | None = None
-        self._selected = False
-        self._muted = False
-
-    def set_tokens(self, tokens: DesignTokens) -> None:
-        self._tokens = tokens
-        self.update()
-
-    def set_icon(self, pixmap: QPixmap | None) -> None:
-        self._pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
-        self.update()
-
-    def set_selected(self, selected: bool) -> None:
-        selected = bool(selected)
-        if self._selected != selected:
-            self._selected = selected
-            self.update()
-
-    def set_muted(self, muted: bool) -> None:
-        muted = bool(muted)
-        if self._muted != muted:
-            self._muted = muted
-            self.update()
-
-    def paintEvent(self, event: QEvent) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        tokens = self._tokens or resolve_tokens("dark", DEFAULT_ACCENT_COLOR)
-        size = float(self._size)
-        radius = max(8.0, size * 0.26)
-        rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
-        accent = QColor(tokens.accent)
-        if self._selected:
-            # Subtle accent glow around the selected frame.
-            for spread, alpha in ((3.0, 22), (1.5, 34)):
-                glow = QColor(accent)
-                glow.setAlpha(alpha)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(glow)
-                painter.drawRoundedRect(
-                    rect.adjusted(-spread, -spread, spread, spread),
-                    radius + spread,
-                    radius + spread,
-                )
-        if self._selected:
-            fill = QColor(tokens.accent_soft)
-            border = QColor(tokens.accent_border)
-        elif self._muted:
-            fill = QColor(tokens.surface_alt)
-            border = QColor(tokens.border_subtle)
-        else:
-            fill = QColor(tokens.surface_alt)
-            border = QColor(tokens.border)
-        painter.setPen(QPen(border, 1.0))
-        painter.setBrush(fill)
-        painter.drawRoundedRect(rect, radius, radius)
-        if not self._pixmap.isNull():
-            painter.save()
-            box = rect.adjusted(size * 0.20, size * 0.20, -size * 0.20, -size * 0.20)
-            source_rect = QRectF(0, 0, float(self._pixmap.width()), float(self._pixmap.height()))
-            if source_rect.width() > 0 and source_rect.height() > 0:
-                scale = min(box.width() / source_rect.width(), box.height() / source_rect.height())
-                width = source_rect.width() * scale
-                height = source_rect.height() * scale
-                target = QRectF(
-                    box.center().x() - width / 2.0,
-                    box.center().y() - height / 2.0,
-                    width,
-                    height,
-                )
-                painter.drawPixmap(target, self._pixmap, source_rect)
-            painter.restore()
-        painter.end()
 
 
 class ServiceStatusSpinner(QWidget):
@@ -271,12 +185,50 @@ def _repolish(widget: QWidget) -> None:
         pass
 
 
+class ElidedLabel(QLabel):
+    """Single-line label that elides text without hiding it from tooltips."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._full_text = ""
+        self.setWordWrap(False)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.set_full_text(text)
+
+    def full_text(self) -> str:
+        return self._full_text
+
+    def set_full_text(self, text: str) -> None:
+        self._full_text = str(text or "")
+        self.setToolTip(self._full_text)
+        self.setAccessibleName(self._full_text)
+        self._refresh_elision()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._refresh_elision()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._refresh_elision()
+
+    def _refresh_elision(self) -> None:
+        width = self.contentsRect().width()
+        if width <= 0:
+            super().setText(self._full_text)
+            return
+        metrics = QFontMetrics(self.font())
+        super().setText(
+            metrics.elidedText(self._full_text, Qt.TextElideMode.ElideRight, width)
+        )
+
+
 class ServiceTile(QFrame):
-    """One clickable service entry in the catalog or pinned section."""
+    """One clickable compact service entry (name, description and statuses)."""
 
     details_requested = Signal(str)
     selection_toggled = Signal(str, bool)
-    pin_toggled = Signal(str, bool)
 
     def __init__(
         self,
@@ -295,155 +247,89 @@ class ServiceTile(QFrame):
         self.setProperty("class", "serviceTile")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(118)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumSize(140, 120)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(12)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(6)
 
-        self._icon_frame = ServiceIconFrame(44, self)
-        root.addWidget(self._icon_frame, 0, Qt.AlignmentFlag.AlignTop)
-
-        text_box = QVBoxLayout()
-        text_box.setContentsMargins(0, 0, 0, 0)
-        text_box.setSpacing(3)
-
-        top_row = QHBoxLayout()
-        top_row.setContentsMargins(0, 0, 0, 0)
-        top_row.setSpacing(6)
-        self._name_label = QLabel(entry.name, self)
+        self._name_label = ElidedLabel(entry.name, self)
         self._name_label.setProperty("class", "serviceTileName")
-        self._name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        top_row.addWidget(self._name_label, 1)
-        self._mode_chip = QLabel(self)
-        self._mode_chip.setProperty("class", "serviceChip")
-        self._mode_chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        top_row.addWidget(self._mode_chip, 0, Qt.AlignmentFlag.AlignRight)
-        text_box.addLayout(top_row)
+        root.addWidget(self._name_label)
 
-        self._desc_label = QLabel(entry.description, self)
+        self._desc_label = ElidedLabel(entry.description, self)
         self._desc_label.setProperty("class", "serviceTileDesc")
-        self._desc_label.setWordWrap(False)
-        self._desc_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        text_box.addWidget(self._desc_label)
+        root.addWidget(self._desc_label)
+        root.addStretch(1)
 
-        status_row_one = QHBoxLayout()
-        status_row_one.setContentsMargins(0, 1, 0, 0)
-        status_row_one.setSpacing(5)
-        self._state_chip = QLabel(self)
-        self._state_chip.setProperty("class", "serviceChip")
-        self._route_chip = QLabel(self)
-        self._route_chip.setProperty("class", "serviceChip")
-        status_row_one.addWidget(self._state_chip)
-        status_row_one.addWidget(self._route_chip)
-        status_row_one.addStretch(1)
-        text_box.addLayout(status_row_one)
-
-        status_row_two = QHBoxLayout()
-        status_row_two.setContentsMargins(0, 0, 0, 0)
-        status_row_two.setSpacing(5)
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(5)
         self._spinner = ServiceStatusSpinner(self)
         self._spinner.hide()
+        footer.addWidget(self._spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._availability_dot = QLabel(self)
+        self._availability_dot.setProperty("class", "serviceAvailabilityDot")
+        self._availability_dot.setFixedSize(6, 6)
+        footer.addWidget(self._availability_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         self._availability_chip = QLabel(self)
-        self._availability_chip.setProperty("class", "serviceChip")
-        status_row_two.addWidget(self._spinner)
-        status_row_two.addWidget(self._availability_chip)
-        status_row_two.addStretch(1)
-        text_box.addLayout(status_row_two)
-
-        root.addLayout(text_box, 1)
-
-        actions = QVBoxLayout()
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(4)
-        self._pin_btn = QToolButton(self)
-        self._pin_btn.setObjectName(f"ServicePinButton_{entry.id}")
-        self._pin_btn.setProperty("class", "servicePin")
-        self._pin_btn.setCheckable(True)
-        self._pin_btn.setFixedSize(26, 26)
-        self._pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._pin_btn.clicked.connect(self._on_pin_clicked)
-        actions.addWidget(self._pin_btn, 0, Qt.AlignmentFlag.AlignRight)
-
+        self._availability_chip.setProperty("class", "serviceAvailability")
+        self._availability_chip.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        footer.addWidget(self._availability_chip, 1, Qt.AlignmentFlag.AlignVCenter)
         self._toggle_btn = QToolButton(self)
         self._toggle_btn.setObjectName(f"ServiceEnableButton_{entry.id}")
         self._toggle_btn.setProperty("class", "serviceToggle")
         self._toggle_btn.setCheckable(True)
-        self._toggle_btn.setFixedSize(58, 24)
+        self._toggle_btn.setFixedSize(50, 26)
         self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._toggle_btn.clicked.connect(self._on_toggle_clicked)
-        actions.addWidget(self._toggle_btn, 0, Qt.AlignmentFlag.AlignRight)
-        actions.addStretch(1)
-        root.addLayout(actions, 0)
+        footer.addWidget(self._toggle_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(footer)
 
         self.set_tokens(resolve_tokens("dark", DEFAULT_ACCENT_COLOR))
-        self.set_entry(entry, None)
+        self.set_entry(entry)
 
     def _t(self, ru: str, en: str = "") -> str:
         return self._translator(ru, en or ru)
 
     def set_tokens(self, tokens: DesignTokens) -> None:
         self._tokens = tokens
-        self._icon_frame.set_tokens(tokens)
         self._spinner.set_accent_color(tokens.accent)
         self.update()
 
     def entry(self) -> ServiceCatalogEntry:
         return self._entry
 
-    def set_entry(self, entry: ServiceCatalogEntry, icon_pixmap: QPixmap | None) -> None:
+    def set_entry(self, entry: ServiceCatalogEntry) -> None:
         self._entry = entry
         self.service_id = entry.id
         self.setObjectName(f"ServiceTile_{entry.id}")
-        self._name_label.setText(entry.name)
-        self._name_label.setToolTip(entry.name)
-        self._desc_label.setText(entry.description)
-        self._desc_label.setToolTip(entry.description)
-        self._icon_frame.set_icon(icon_pixmap)
-        self._icon_frame.set_selected(bool(entry.enabled or entry.always_apply))
-        self._icon_frame.set_muted(not bool(entry.enabled or entry.always_apply))
-
-        mode = str(entry.mode or "auto").lower()
-        mode_text = {"own": "OWN", "general": "GENERAL", "auto": "AUTO"}.get(mode, mode.upper())
-        self._mode_chip.setText(self._t(*{
-            "own": ("СВОЙ", "OWN"),
-            "general": ("ОБЩИЙ", "GENERAL"),
-            "auto": ("АВТО", "AUTO"),
-        }.get(mode, (mode_text, mode_text))))
-        self._mode_chip.setProperty("state", "mode")
-        _repolish(self._mode_chip)
+        self._name_label.set_full_text(entry.name)
+        self._desc_label.set_full_text(entry.description or self._t("Без описания", "No description"))
 
         enabled = bool(entry.enabled or entry.always_apply)
-        self._state_chip.setText(
-            self._t("ВКЛЮЧЕН", "ENABLED") if enabled else self._t("ВЫКЛЮЧЕН", "DISABLED")
-        )
-        self._state_chip.setProperty("state", "active" if enabled else "disabled")
-        _repolish(self._state_chip)
-
-        route_text, route_key = self._route_text(entry)
-        self._route_chip.setText(route_text)
-        self._route_chip.setProperty("state", route_key)
-        _repolish(self._route_chip)
-
         availability_text, availability_key = self._availability_text(entry)
         self._availability_chip.setText(availability_text)
         self._availability_chip.setProperty("state", availability_key)
+        self._availability_chip.setToolTip(
+            self._t("Доступность: ", "Availability: ")
+            + (entry.availability_text or availability_text)
+        )
         _repolish(self._availability_chip)
+        self._availability_dot.setProperty("state", availability_key)
+        _repolish(self._availability_dot)
 
-        checking = bool(entry.checking or entry.availability == "checking" or entry.route_state == "checking")
+        checking = bool(
+            entry.checking
+            or entry.availability == "checking"
+            or entry.route_state == "checking"
+        )
         self._spinner.setVisible(checking)
         self._spinner.set_running(checking)
-
-        self._pin_btn.blockSignals(True)
-        self._pin_btn.setChecked(bool(entry.favorite))
-        self._pin_btn.setText("★" if entry.favorite else "☆")
-        self._pin_btn.setToolTip(
-            self._t("Убрать из избранного", "Unpin service")
-            if entry.favorite
-            else self._t("Закрепить сервис", "Pin service")
-        )
-        self._pin_btn.blockSignals(False)
+        self._availability_dot.setVisible(not checking)
 
         self._toggle_btn.blockSignals(True)
         if entry.always_apply:
@@ -467,8 +353,8 @@ class ServiceTile(QFrame):
         details_tooltip = [
             entry.name,
             entry.description,
-            self._t("Режим: ", "Mode: ") + mode_text,
-            self._t("Доступность: ", "Availability: ") + (entry.availability_text or availability_text),
+            self._t("Доступность: ", "Availability: ")
+            + (entry.availability_text or availability_text),
         ]
         if entry.last_check:
             details_tooltip.append(self._t("Последняя проверка: ", "Last check: ") + entry.last_check)
@@ -481,31 +367,20 @@ class ServiceTile(QFrame):
     def _availability_text(self, entry: ServiceCatalogEntry) -> tuple[str, str]:
         key = entry.availability or "unknown"
         if key == "checking":
-            return self._t("ПРОВЕРКА", "CHECKING"), "checking"
+            return self._t("Проверка", "Checking"), "checking"
         if key == "error":
-            return self._t("ОШИБКА", "ERROR"), "error"
-        if entry.availability_text:
-            return entry.availability_text.upper(), key if key in {"available", "unavailable"} else "unknown"
-        mapping = {
-            "available": ("ДОСТУПНО", "AVAILABLE"),
-            "unavailable": ("НЕДОСТУПНО", "UNAVAILABLE"),
-            "unknown": ("НЕ ПРОВЕРЯЛОСЬ", "NOT CHECKED"),
-        }
-        ru, en = mapping.get(key, mapping["unknown"])
-        return self._t(ru, en), key if key in mapping else "unknown"
-
-    def _route_text(self, entry: ServiceCatalogEntry) -> tuple[str, str]:
-        state = entry.route_state or ("active" if entry.route_active else "inactive")
-        if state == "checking":
-            return self._t("ПРОВЕРКА", "CHECKING"), "checking"
-        if state == "error":
-            return self._t("ОШИБКА МАРШРУТА", "ROUTE ERROR"), "error"
-        if state == "active":
-            return self._t("МАРШРУТ АКТИВЕН", "ROUTE ACTIVE"), "active"
-        return self._t("МАРШРУТ НЕАКТИВЕН", "ROUTE INACTIVE"), "inactive"
-
-    def _on_pin_clicked(self) -> None:
-        self.pin_toggled.emit(self.service_id, not bool(self._entry.favorite))
+            return self._t("Ошибка", "Error"), "error"
+        if key in {"available", "unavailable"}:
+            return self._t(
+                "Доступно" if key == "available" else "Недоступно",
+                "Available" if key == "available" else "Unavailable",
+            ), key
+        custom = str(entry.availability_text or "").strip().casefold()
+        if custom.startswith(("проверено", "checked")):
+            return self._t("Проверено", "Checked"), "unknown"
+        if custom in {"проверка", "checking"}:
+            return self._t("Проверка", "Checking"), "checking"
+        return self._t("Не проверено", "Not checked"), "unknown"
 
     def _on_toggle_clicked(self) -> None:
         if self._entry.always_apply:
@@ -533,78 +408,105 @@ class ServiceTile(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         tokens = self._tokens or resolve_tokens("dark", DEFAULT_ACCENT_COLOR)
-        rect = QRectF(self.rect()).adjusted(4.0, 4.0, -4.0, -4.0)
-        radius = 12.0
+        rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        radius = 14.0
         selected = bool(self._entry.enabled or self._entry.always_apply)
-        accent = QColor(tokens.accent)
-        if selected or self._hovered:
-            # Subtle accent-coloured shadow/glow.
-            for spread, alpha in ((4.0, 14 if selected else 8), (2.0, 22 if selected else 12)):
-                glow = QColor(accent)
-                glow.setAlpha(alpha)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(glow)
-                painter.drawRoundedRect(
-                    rect.adjusted(-spread, -spread, spread, spread),
-                    radius + spread,
-                    radius + spread,
-                )
+        base = QColor(tokens.surface_alt)
         if selected:
-            fill = QColor(tokens.surface_hover)
-            border = QColor(tokens.accent_border)
+            accent = QColor(tokens.accent)
+            fill = QColor(
+                int(base.red() * 0.86 + accent.red() * 0.14),
+                int(base.green() * 0.86 + accent.green() * 0.14),
+                int(base.blue() * 0.86 + accent.blue() * 0.14),
+            )
+            border = QColor(tokens.accent)
+            border.setAlpha(190 if self._hovered else 150)
         elif self._hovered:
-            fill = QColor(tokens.surface_alt)
+            fill = QColor(tokens.surface_hover)
             border = QColor(tokens.border_strong)
         else:
-            fill = QColor(tokens.surface)
+            fill = base
             border = QColor(tokens.border)
-        painter.setPen(QPen(border, 1.3 if selected else 1.0))
+        painter.setPen(QPen(border, 1.2 if selected else 1.0))
         painter.setBrush(fill)
         painter.drawRoundedRect(rect, radius, radius)
         painter.end()
 
 
 class AdaptiveServiceGrid(QWidget):
-    """Responsive grid that reflows service tiles by available width."""
+    """Responsive grid of square service tiles that reflows by width."""
 
-    def __init__(self, parent: QWidget | None = None, *, min_tile_width: int = 300) -> None:
+    _SPACING = 12
+    _TARGET_TILE = 188
+    _MIN_TILE = 150
+    _MAX_TILE = 236
+    _HEIGHT_RATIO = 0.82
+
+    def __init__(self, parent: QWidget | None = None, *, min_tile_width: int = _TARGET_TILE) -> None:
         super().__init__(parent)
-        self._min_tile_width = max(200, int(min_tile_width))
+        self._target_tile = max(120, int(min_tile_width))
         self._layout = QGridLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setHorizontalSpacing(12)
-        self._layout.setVerticalSpacing(12)
+        self._layout.setHorizontalSpacing(self._SPACING)
+        self._layout.setVerticalSpacing(self._SPACING)
         self._tiles: list[ServiceTile] = []
         self._columns = 0
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._tile_side = 0
+        self.setMinimumWidth(1)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
     def tiles(self) -> list[ServiceTile]:
         return list(self._tiles)
 
+    def tile_side(self) -> int:
+        return self._tile_side
+
+    def column_count(self) -> int:
+        return self._columns
+
     def set_tiles(self, tiles: list[ServiceTile]) -> None:
+        next_tiles = list(tiles)
+        if (
+            len(next_tiles) == len(self._tiles)
+            and all(a is b for a, b in zip(next_tiles, self._tiles))
+            and self._layout.count() == len(next_tiles)
+        ):
+            return
         while self._layout.count():
             item = self._layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.setParent(None)
-        self._tiles = list(tiles)
+        self._tiles = next_tiles
         for tile in self._tiles:
             tile.setParent(self)
         self._columns = 0
+        self._tile_side = 0
         self._relayout(force=True)
 
     def clear_tiles(self) -> None:
         for tile in self._tiles:
             tile.setParent(None)
-            tile.deleteLater()
         self._tiles = []
         while self._layout.count():
             self._layout.takeAt(0)
         self._columns = 0
+        self._tile_side = 0
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._relayout()
+
+    def _grid_metrics(self, width: int) -> tuple[int, int]:
+        spacing = self._SPACING
+        columns = max(1, int(round((width + spacing) / (self._target_tile + spacing))))
+        side = max(1, int((width - spacing * (columns - 1)) / columns))
+        while columns > 1 and side < self._MIN_TILE:
+            columns -= 1
+            side = max(1, int((width - spacing * (columns - 1)) / columns))
+        if columns == 1:
+            side = max(self._MIN_TILE, min(side, self._MAX_TILE))
+        return columns, side
 
     def _relayout(self, *, force: bool = False) -> None:
         count = len(self._tiles)
@@ -613,33 +515,43 @@ class AdaptiveServiceGrid(QWidget):
                 while self._layout.count():
                     self._layout.takeAt(0)
             self._columns = 0
+            self._tile_side = 0
             return
         width = max(1, self.width())
-        columns = max(1, width // self._min_tile_width)
-        columns = max(1, min(columns, 3, count))
+        grid_columns, side = self._grid_metrics(width)
+        columns = max(1, min(grid_columns, count))
         if (
             not force
             and columns == self._columns
+            and side == self._tile_side
             and self._layout.count() == count
         ):
             return
         while self._layout.count():
             self._layout.takeAt(0)
-        for row in range(self._layout.rowCount() + 1):
+        for row in range(max(1, self._layout.rowCount()) + 1):
             self._layout.setRowStretch(row, 0)
-        for col in range(4):
+        for col in range(max(1, self._layout.columnCount()) + 1):
             self._layout.setColumnStretch(col, 0)
+        card_height = max(120, int(round(side * self._HEIGHT_RATIO)))
+        for tile in self._tiles:
+            tile.setFixedSize(side, card_height)
         for index, tile in enumerate(self._tiles):
-            self._layout.addWidget(tile, index // columns, index % columns)
-        for col in range(columns):
-            self._layout.setColumnStretch(col, 1)
-        self._layout.setRowStretch((count + columns - 1) // columns, 0)
+            self._layout.addWidget(
+                tile,
+                index // columns,
+                index % columns,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            )
+        self._layout.setColumnStretch(columns, 1)
+        self._layout.setRowStretch((count + columns - 1) // columns, 1)
         self._columns = columns
+        self._tile_side = side
         self.updateGeometry()
 
 
 class ServicesCatalogWidget(QWidget):
-    """Structured services view: pinned section + category sections."""
+    """Structured services view: pinned section, categories and live filter."""
 
     details_requested = Signal(str)
     selection_toggled = Signal(str, bool)
@@ -658,10 +570,13 @@ class ServicesCatalogWidget(QWidget):
         self._tiles: dict[str, list[ServiceTile]] = {}
         self._grids: list[AdaptiveServiceGrid] = []
         self._sections: list[QWidget] = []
+        self._section_records: list[dict] = []
+        self._empty_label: QLabel | None = None
+        self._filter_text = ""
         self._signature: tuple | None = None
         self._root = QVBoxLayout(self)
         self._root.setContentsMargins(0, 4, 0, 4)
-        self._root.setSpacing(18)
+        self._root.setSpacing(16)
         self.setObjectName("ServicesCatalogWidget")
 
     def _t(self, ru: str, en: str = "") -> str:
@@ -673,12 +588,13 @@ class ServicesCatalogWidget(QWidget):
             for tile in tiles:
                 tile.set_tokens(tokens)
 
+    def filter_text(self) -> str:
+        return self._filter_text
+
     def set_data(
         self,
         favorites: list[ServiceCatalogEntry],
         categories: list[ServiceCatalogCategory],
-        *,
-        icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None = None,
     ) -> None:
         signature = (
             tuple(entry.id for entry in favorites),
@@ -694,15 +610,53 @@ class ServicesCatalogWidget(QWidget):
             entries[entry.id] = entry
         self._entries = entries
         if signature != self._signature:
-            self._rebuild(favorites, categories, icon_provider=icon_provider)
+            self._rebuild(favorites, categories)
             self._signature = signature
+            self._apply_filter_to_sections()
             return
         for service_id, entry in entries.items():
-            icon = icon_provider(entry) if icon_provider is not None else None
             for tile in self._tiles.get(service_id, []):
-                tile.set_entry(entry, icon)
+                tile.set_entry(entry)
+        self._apply_filter_to_sections()
+
+    def set_filter(self, text: str) -> None:
+        query = " ".join(str(text or "").strip().casefold().split())
+        if query == self._filter_text:
+            return
+        self._filter_text = query
+        self._apply_filter_to_sections()
+
+    def _entry_matches(self, entry: ServiceCatalogEntry, query: str) -> bool:
+        if not query:
+            return True
+        haystack = " ".join(
+            item for item in (entry.id, entry.name, entry.description, entry.search_text) if item
+        ).casefold()
+        return all(token in haystack for token in query.split())
+
+    def _apply_filter_to_sections(self) -> None:
+        query = self._filter_text
+        any_visible = False
+        for record in self._section_records:
+            section = record["section"]
+            grid = record["grid"]
+            all_tiles = record["tiles"]
+            matches = [tile for tile in all_tiles if self._entry_matches(tile.entry(), query)]
+            grid.set_tiles(matches)
+            section.setVisible(bool(matches))
+            count_label = record.get("count_label")
+            if isinstance(count_label, QLabel):
+                count_label.setText(str(len(matches) if query else len(all_tiles)))
+            if matches:
+                any_visible = True
+        if isinstance(self._empty_label, QLabel):
+            self._empty_label.setVisible(bool(query) and not any_visible)
 
     def _clear_sections(self) -> None:
+        for tiles in self._tiles.values():
+            for tile in tiles:
+                tile.setParent(None)
+                tile.deleteLater()
         for grid in self._grids:
             grid.clear_tiles()
         for section in self._sections:
@@ -710,21 +664,17 @@ class ServicesCatalogWidget(QWidget):
             section.deleteLater()
         self._grids = []
         self._sections = []
+        self._section_records = []
         self._tiles = {}
+        self._empty_label = None
 
-    def _make_tile(
-        self,
-        entry: ServiceCatalogEntry,
-        icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None,
-    ) -> ServiceTile:
+    def _make_tile(self, entry: ServiceCatalogEntry) -> ServiceTile:
         tile = ServiceTile(entry, translator=self._translator)
         if self._tokens is not None:
             tile.set_tokens(self._tokens)
-        icon = icon_provider(entry) if icon_provider is not None else None
-        tile.set_entry(entry, icon)
+        tile.set_entry(entry)
         tile.details_requested.connect(self.details_requested.emit)
         tile.selection_toggled.connect(self.selection_toggled.emit)
-        tile.pin_toggled.connect(self.pin_toggled.emit)
         self._tiles.setdefault(entry.id, []).append(tile)
         return tile
 
@@ -736,13 +686,12 @@ class ServicesCatalogWidget(QWidget):
         count: int,
         description: str,
         entries: list[ServiceCatalogEntry],
-        icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None,
     ) -> QWidget:
         section = QWidget(self)
         section.setObjectName(object_name)
         layout = QVBoxLayout(section)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
@@ -761,25 +710,31 @@ class ServicesCatalogWidget(QWidget):
             layout.addWidget(desc_label)
         grid = AdaptiveServiceGrid(section)
         grid.setObjectName(f"{object_name}_Grid")
-        tiles = [self._make_tile(entry, icon_provider) for entry in entries]
+        tiles = [self._make_tile(entry) for entry in entries]
         grid.set_tiles(tiles)
         layout.addWidget(grid)
         self._grids.append(grid)
         self._sections.append(section)
+        self._section_records.append(
+            {
+                "section": section,
+                "grid": grid,
+                "tiles": tiles,
+                "count_label": count_label,
+            }
+        )
         return section
 
     def _rebuild(
         self,
         favorites: list[ServiceCatalogEntry],
         categories: list[ServiceCatalogCategory],
-        *,
-        icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None,
     ) -> None:
         self._clear_sections()
         while self._root.count():
             item = self._root.takeAt(0)
             widget = item.widget()
-            if widget is not None and widget not in self._sections:
+            if widget is not None:
                 widget.setParent(None)
                 widget.deleteLater()
         if favorites:
@@ -792,7 +747,6 @@ class ServicesCatalogWidget(QWidget):
                     "Quick access to the services you pinned.",
                 ),
                 entries=favorites,
-                icon_provider=icon_provider,
             )
             self._root.addWidget(favorite_section)
         for category in categories:
@@ -804,9 +758,16 @@ class ServicesCatalogWidget(QWidget):
                 count=len(category.entries),
                 description=category.description,
                 entries=list(category.entries),
-                icon_provider=icon_provider,
             )
             self._root.addWidget(section)
+        self._empty_label = QLabel(
+            self._t("Ничего не найдено", "No services found"), self
+        )
+        self._empty_label.setObjectName("ServicesEmptySearchLabel")
+        self._empty_label.setProperty("class", "muted")
+        self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_label.hide()
+        self._root.addWidget(self._empty_label)
         self._root.addStretch(1)
 
     def tile_for(self, service_id: str) -> ServiceTile | None:

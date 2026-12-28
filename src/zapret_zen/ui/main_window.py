@@ -44,7 +44,6 @@ from zapret_zen.services.service_catalog import (
 from zapret_zen.ui.services_view import (
     ServiceCatalogCategory,
     ServiceCatalogEntry,
-    ServiceIconFrame,
     ServicesCatalogWidget,
     availability_state,
     route_state,
@@ -1024,24 +1023,18 @@ class ServiceToggleCard(QFrame):
         self._preset = preset
         self._display_name = display_name
         self._selected = False
-        self._pixmap = QPixmap()
         self._hovered = False
         self._accent_color = QColor(DEFAULT_ACCENT)
         self._theme_name = "night"
 
-        self.setFixedHeight(42)
+        self.setFixedHeight(36)
         self.setMinimumWidth(0)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 0, 10, 0)
-        layout.setSpacing(10)
-
-        self._icon_label = QLabel()
-        self._icon_label.setFixedSize(28, 28)
-        self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self._icon_label)
+        layout.setContentsMargins(10, 0, 8, 0)
+        layout.setSpacing(8)
 
         self._name_label = QLabel(display_name)
         self._name_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -1068,21 +1061,17 @@ class ServiceToggleCard(QFrame):
         self._toggle_switch.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._toggle_switch)
 
+    def set_display_name(self, display_name: str) -> None:
+        self._display_name = str(display_name or "")
+        self._name_label.setText(self._display_name)
+        self._name_label.setToolTip(self._display_name)
+
     def set_selected(self, selected: bool) -> None:
         selected = bool(selected)
         if self._selected == selected:
             return
         self._selected = selected
         self._sync_style()
-        self.update()
-
-    def set_pixmap(self, pixmap: QPixmap) -> None:
-        if self._pixmap is pixmap:
-            return
-        self._pixmap = pixmap
-        if not pixmap.isNull():
-            scaled = pixmap.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            self._icon_label.setPixmap(scaled)
         self.update()
 
     def set_accent_color(self, color: QColor | str) -> None:
@@ -1546,7 +1535,7 @@ class ServiceCategoryCard(BaseServiceCard):
 
         if self._expanded:
             count = self._services_grid.count()
-            target = count * 44 + 6
+            target = count * 38 + 6
             target = max(target, 1)
             toggle.show()
             sep.show()
@@ -1575,10 +1564,17 @@ class ServiceCategoryCard(BaseServiceCard):
             self._separator.hide()
             self._services_toggle_widget.setMaximumHeight(16777215)
 
-    def set_service_toggles(self, presets: list[ServicePreset], pixmaps: dict[str, QPixmap], selected_ids: set[str]) -> None:
+    def set_service_toggles(
+        self,
+        presets: list[ServicePreset],
+        pixmaps: dict[str, QPixmap] | None,
+        selected_ids: set[str],
+        display_names: dict[str, str] | None = None,
+    ) -> None:
+        names = display_names or {}
         for preset in presets:
-            toggle = ServiceToggleCard(preset, preset.title_en, self._services_container)
-            toggle.set_pixmap(pixmaps.get(preset.id, QPixmap()))
+            display_name = str(names.get(preset.id) or preset.title_ru or preset.title_en or preset.id)
+            toggle = ServiceToggleCard(preset, display_name, self._services_container)
             toggle.set_selected(preset.id in selected_ids)
             toggle.set_accent_color(self._current_accent)
             toggle.set_theme(self._theme)
@@ -1590,7 +1586,7 @@ class ServiceCategoryCard(BaseServiceCard):
 
     def _apply_toggle_count_limits(self) -> None:
         count = self._services_grid.count()
-        target = max(1, count * 44 + 6)
+        target = max(1, count * 38 + 6)
         toggle = self._services_toggle_widget
         anim = self._expand_anim
         if anim is not None and anim.state() == QAbstractAnimation.State.Running and self._expanded:
@@ -1601,17 +1597,22 @@ class ServiceCategoryCard(BaseServiceCard):
             toggle.show()
             self._separator.show()
 
-    def refresh_service_toggles(self, pixmaps: dict[str, QPixmap], selected_ids: set[str]) -> None:
+    def refresh_service_toggles(
+        self,
+        pixmaps: dict[str, QPixmap] | None,
+        selected_ids: set[str],
+        display_names: dict[str, str] | None = None,
+    ) -> None:
+        names = display_names or {}
         for i in range(self._services_grid.count()):
             item = self._services_grid.itemAt(i)
             w = item.widget()
             if isinstance(w, ServiceToggleCard):
-                pix = pixmaps.get(w._preset.id)
-                if pix is not None:
-                    w.set_pixmap(pix)
-                    w.set_selected(w._preset.id in selected_ids)
-                    w.set_accent_color(self._current_accent)
-                    w.set_theme(self._theme)
+                if w._preset.id in names:
+                    w.set_display_name(names[w._preset.id])
+                w.set_selected(w._preset.id in selected_ids)
+                w.set_accent_color(self._current_accent)
+                w.set_theme(self._theme)
 
     def _on_service_toggle_clicked(self, service_id: str, selected: bool) -> None:
         self.service_toggled.emit(service_id, selected)
@@ -4264,13 +4265,16 @@ class AppDialog(QDialog):
         title_row.addStretch(1)
 
         close_btn = QToolButton()
+        close_btn.setObjectName("DialogCloseButton")
         close_btn.setProperty("class", "window")
         close_btn.setProperty("role", "close")
         suffix = "light" if is_light_theme(context.settings.get().theme) else "dark"
         close_btn.setIcon(QIcon(str(context.paths.ui_assets_dir / "icons" / f"window_close_{suffix}.svg")))
-        close_btn.setIconSize(QSize(14, 14))
+        close_btn.setIconSize(QSize(13, 13))
+        close_btn.setFixedSize(24, 24)
+        close_btn.setToolTip("Закрыть" if context.settings.get().language == "ru" else "Close")
         close_btn.clicked.connect(self.reject)
-        title_row.addWidget(close_btn)
+        title_row.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         root_layout.addWidget(title_bar)
         self.body = QWidget()
@@ -6990,6 +6994,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._services_subtitle_label: QLabel | None = None
         self._services_hint_label: QLabel | None = None
         self._services_count_label: QLabel | None = None
+        self._services_search_input: QLineEdit | None = None
         self._services_scroll: QScrollArea | None = None
         self._mods_title_label: QLabel | None = None
         self._mods_subtitle_label: QLabel | None = None
@@ -7199,7 +7204,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.context.settings.add_on_save_callback(self._save_active_profile_snapshot)
 
         self._icons_dir = self.context.paths.ui_assets_dir / "icons"
-        self._service_icons_dir = self.context.paths.ui_assets_dir / "service_icons"
         self._icon_cache: dict[str, QIcon] = {}
         self._tray_icon_cache_key: tuple[str, int] | None = None
         self._tray_icon_cache: QIcon | None = None
@@ -8864,7 +8868,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         btn.setText(text)
         btn.setProperty("class", "window")
         btn.setProperty("role", role)
-        btn.setFixedSize(28, 28)
+        btn.setFixedSize(24, 24)
         return btn
 
     def _window_hwnd(self) -> int:
@@ -9342,8 +9346,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         body.setObjectName("ContentSurface")
         self._content_surface = body
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(12, 12, 12, 0)
-        body_layout.setSpacing(8)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
         self._content_surface_layout = body_layout
 
         pages_shell = QWidget()
@@ -9701,7 +9705,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         page.setProperty("class", "pageRoot")
         page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         grid = QGridLayout(page)
-        grid.setContentsMargins(28, 22, 28, 22)
+        grid.setContentsMargins(28, 20, 28, 20)
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(10)
 
@@ -9863,7 +9867,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         page.setObjectName("ServicesPage")
         page.setProperty("class", "pageRoot")
         root = QVBoxLayout(page)
-        root.setContentsMargins(1, 0, 1, 0)
+        root.setContentsMargins(28, 20, 28, 20)
         root.setSpacing(10)
 
         self._services_mode_bar = None
@@ -9905,6 +9909,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         subtitle.setWordWrap(True)
         self._services_subtitle_label = subtitle
         hero_layout.addWidget(subtitle)
+
+        search_input = QLineEdit(hero)
+        search_input.setObjectName("ServicesSearchInput")
+        search_input.setPlaceholderText(
+            self._t("Поиск по сервисам…", "Search services…")
+        )
+        search_input.setClearButtonEnabled(True)
+        search_input.setMinimumHeight(34)
+        search_input.textChanged.connect(self._on_services_search_changed)
+        self._services_search_input = search_input
+        hero_layout.addWidget(search_input)
 
         meta_row = QHBoxLayout()
         meta_row.setContentsMargins(0, 2, 0, 0)
@@ -9974,6 +9989,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         QTimer.singleShot(0, self._refresh_services_catalog_view)
         QTimer.singleShot(0, self._position_services_save_button)
         return page
+
+    def _on_services_search_changed(self, text: str) -> None:
+        view = getattr(self, "_services_catalog_view", None)
+        if view is not None:
+            view.set_filter(text)
+        scroll = getattr(self, "_services_scroll", None)
+        if scroll is not None:
+            bar = scroll.verticalScrollBar()
+            if bar is not None:
+                bar.setValue(0)
 
     def _position_services_save_button(self) -> None:
         button = getattr(self, "_services_save_btn", None)
@@ -10124,22 +10149,28 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         selected = set(self._selected_service_ids())
         preset_map = {preset.id: preset for preset in self._all_service_presets()}
         for cat in self._all_service_categories():
+            cat_presets = [
+                preset_map[sid]
+                for sid in cat.member_ids
+                if sid in preset_map and self._service_is_supported(sid, preset_map[sid])
+            ]
+            if not cat_presets:
+                continue
             card = ServiceCategoryCard(cat)
             card.set_visual_scope(scope)
             card.set_headers_font(self._headers_font_family)
             is_selected = any(sid in selected for sid in cat.member_ids)
-            card.set_texts(cat.title_en, self._t(cat.description_ru, cat.description_en))
+            card.set_texts(self._t(cat.title_ru, cat.title_en), self._t(cat.description_ru, cat.description_en))
             card.set_icon_pixmap(self._category_card_icon_pixmap(cat, 28, selected=is_selected, onboarding=scope == "onboarding"))
             card.set_check_pixmap(self._service_check_pixmap(10))
             card.set_theme(theme)
             card.set_accent_color(accent)
             card.set_selected(is_selected)
             card.toggled.connect(self._on_category_card_toggled)
-            cat_presets = [preset_map[sid] for sid in cat.member_ids if sid in preset_map]
-            pixmaps: dict[str, QPixmap] = {}
-            for preset in cat_presets:
-                pixmaps[preset.id] = self._service_icon_pixmap(preset, 24, selected=preset.id in selected)
-            card.set_service_toggles(cat_presets, pixmaps, selected)
+            display_names = {
+                preset.id: self._t(preset.title_ru, preset.title_en) for preset in cat_presets
+            }
+            card.set_service_toggles(cat_presets, None, selected, display_names)
             card.service_toggled.connect(self._on_service_card_toggled)
             card.service_details_requested.connect(self._show_service_details)
             card.expand_changed.connect(lambda expanded, c=card: self._on_category_expand_changed(c, expanded))
@@ -10511,31 +10542,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         normalized = [item for item in services if isinstance(item, dict)]
         base_ids = {preset.id for preset in SERVICE_PRESETS}
         presets: dict[str, ServicePreset] = {}
-        icons_dir = getattr(self, "_service_icons_dir", None)
         for service in normalized:
             sid = str(service.get("id") or "").strip()
             if not sid or sid in base_ids:
                 continue
             name = str(service.get("name") or sid).strip() or sid
-            raw_icon = str(service.get("icon") or "").strip() or "document.png"
-            icon = raw_icon
-            if icon.lower().endswith(".svg"):
-                icon = icon[:-4] + ".png"
-            candidates = [icon, f"{sid}.png"]
-            resolved = ""
-            if icons_dir is not None:
-                for candidate in candidates:
-                    if candidate and (icons_dir / candidate).exists():
-                        resolved = candidate
-                        break
-                if not resolved:
-                    fallback = "mods.png" if str(sid).startswith("mod:") else "document.png"
-                    resolved = fallback if (icons_dir / fallback).exists() else ""
-            else:
-                resolved = icon or "document.png"
             desc_ru = str(service.get("description") or "").strip() or self._t("Маршрутизация сервиса", "Service routing")
             presets[sid] = ServicePreset(
-                sid, name, name, desc_ru, desc_ru, resolved or "document.png", DEFAULT_ACCENT,
+                sid, name, name, desc_ru, desc_ru, "", DEFAULT_ACCENT,
                 desc_ru, desc_ru,
             )
         if (
@@ -10738,12 +10752,24 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         meta = self._service_route_meta(preset.id)
         state = self._service_availability_state(preset.id)
         availability_text = self._service_availability_text(preset.id)
+        search_text = " ".join(
+            item
+            for item in (
+                preset.id,
+                preset.title_ru,
+                preset.title_en,
+                preset.description_ru,
+                preset.description_en,
+                preset.short_description_ru,
+                preset.short_description_en,
+            )
+            if item
+        )
         return ServiceCatalogEntry(
             id=preset.id,
             name=self._service_title_by_id(preset.id),
             description=description,
             category_id=category_id,
-            icon=preset.icon_file,
             enabled=bool(meta["enabled"]),
             always_apply=bool(meta["always_apply"]),
             favorite=preset.id in favorites,
@@ -10757,6 +10783,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             checking=preset.id in self._service_checking_ids,
             error=str((self._service_availability(preset.id) or {}).get("error") or ""),
             supported=True,
+            search_text=search_text,
         )
 
     def _services_catalog_data(self) -> tuple[list[ServiceCatalogEntry], list[ServiceCatalogCategory]]:
@@ -10827,15 +10854,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         view.set_tokens(tokens)
         favorites, categories = self._services_catalog_data()
         self._services_favorites_entries = favorites
-        preset_map = {preset.id: preset for preset in self._all_service_presets()}
-
-        def _icon_provider(entry: ServiceCatalogEntry) -> QPixmap:
-            preset = preset_map.get(entry.id)
-            if preset is None:
-                return QPixmap()
-            return self._service_icon_pixmap(preset, 32, selected=bool(entry.enabled or entry.always_apply))
-
-        view.set_data(favorites, categories, icon_provider=_icon_provider)
+        view.set_data(favorites, categories)
         self._update_service_selection_summary()
 
     def _service_mode_for(self, service_id: str) -> str:
@@ -11151,24 +11170,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         dialog.setMinimumWidth(560)
         body = dialog.body_layout
         settings = self.context.settings.get()
-        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
         meta = self._service_route_meta(service_id)
         description = self._t(preset.description_ru, preset.description_en) if preset is not None else ""
 
-        # Header: icon frame + name + pin control.
+        # Header: name + description + pin control (no service icons).
         header = QFrame(dialog)
         header.setProperty("class", "routingSummary")
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(14, 12, 14, 12)
         header_layout.setSpacing(12)
-        icon_frame = ServiceIconFrame(56, header)
-        icon_frame.set_tokens(tokens)
-        if preset is not None:
-            icon_frame.set_icon(
-                self._service_icon_pixmap(preset, 44, selected=bool(meta["enabled"]))
-            )
-            icon_frame.set_selected(bool(meta["enabled"]))
-        header_layout.addWidget(icon_frame, 0, Qt.AlignmentFlag.AlignCenter)
         header_text = QVBoxLayout()
         header_text.setContentsMargins(0, 0, 0, 0)
         header_text.setSpacing(4)
@@ -11184,7 +11194,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         favorite_btn = QToolButton(header)
         favorite_btn.setProperty("class", "servicePin")
         favorite_btn.setCheckable(True)
-        favorite_btn.setFixedSize(30, 30)
+        favorite_btn.setFixedSize(38, 38)
         favorite_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         favorite_btn.setToolTip(self._t("Закрепить сервис", "Pin service"))
         try:
@@ -11235,13 +11245,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         domains = self._service_domains(service_id)
         targets = self._service_test_targets(service_id)
+        if domains:
+            shown_domains = ", ".join(domains[:5])
+            remaining_domains = len(domains) - 5
+            if remaining_domains > 0:
+                shown_domains += " " + self._t(
+                    f"и ещё {remaining_domains}", f"and {remaining_domains} more"
+                )
+        else:
+            shown_domains = self._t("из каталога", "from catalog")
         domains_label = QLabel(
-            self._t("Домены и проверки: ", "Domains & checks: ")
-            + (
-                ", ".join(domains[:24]) + (" …" if len(domains) > 24 else "")
-                if domains
-                else self._t("из каталога", "from catalog")
-            )
+            self._t("Домены: ", "Domains: ")
+            + shown_domains
             + self._t(f" · проверочных целей: {len(targets)}", f" · test targets: {len(targets)}")
         )
         domains_label.setProperty("class", "muted")
@@ -11533,8 +11548,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 enabled_check.blockSignals(True)
                 enabled_check.setChecked(bool(meta_now.get("enabled")))
                 enabled_check.blockSignals(False)
-            icon_frame.set_selected(bool(meta_now.get("enabled")))
-            icon_frame.set_muted(not bool(meta_now.get("enabled")))
 
         def _on_enabled_toggled(checked: bool) -> None:
             self._on_service_card_toggled(service_id, bool(checked))
@@ -11822,102 +11835,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 result.append(service_id)
         return result
 
-    def _service_icon_path(self, preset: ServicePreset) -> Path | None:
-        icons_dir = getattr(self, "_service_icons_dir", None)
-        if icons_dir is None:
-            return None
-        candidates: list[str] = []
-        for raw in (preset.icon_file, f"{preset.id}.png"):
-            name = str(raw or "").strip()
-            if not name:
-                continue
-            if name.lower().endswith(".svg"):
-                name = name[:-4] + ".png"
-            if name not in candidates:
-                candidates.append(name)
-        for name in candidates:
-            path = icons_dir / name
-            if path.is_file():
-                return path
-        fallback = icons_dir / "document.png"
-        return fallback if fallback.is_file() else None
-
-    def _service_icon_pixmap(self, preset: ServicePreset, size: int, *, selected: bool, onboarding: bool = False) -> QPixmap:
-        settings = self.context.settings.get()
-        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
-        tint = QColor(tokens.accent_text if selected else tokens.text_muted)
-        if not tint.isValid():
-            tint = QColor(str(settings.accent_color or "") or DEFAULT_ACCENT)
-        if not tint.isValid():
-            tint = QColor(DEFAULT_ACCENT)
-        dpr = self._service_icon_device_ratio()
-        cache_key = f"{preset.icon_file}|{preset.id}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
-        cached = self._service_icon_cache.get(cache_key)
-        if cached is not None and not cached.isNull():
-            return cached
-        icon_path = self._service_icon_path(preset)
-        pixmap = QPixmap()
-        physical_px = max(64, int(round(size * dpr)))
-        if icon_path is not None and icon_path.is_file():
-            image = QImage(str(icon_path))
-            if not image.isNull():
-                image = self._trim_transparent_bounds(image, padding=max(2, physical_px // 10))
-                scaled = image.scaled(
-                    physical_px,
-                    physical_px,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                pixmap = QPixmap.fromImage(scaled)
-                pixmap.setDevicePixelRatio(dpr)
-            else:
-                pixmap = QIcon(str(icon_path)).pixmap(QSize(physical_px, physical_px))
-                if not pixmap.isNull() and pixmap.devicePixelRatio() < dpr:
-                    pixmap.setDevicePixelRatio(dpr)
-        if pixmap.isNull():
-            pixmap = self._fallback_service_icon_pixmap(preset, size)
-        if not pixmap.isNull():
-            source = QPixmap(physical_px, physical_px)
-            source.fill(Qt.GlobalColor.transparent)
-            source.setDevicePixelRatio(dpr)
-            source_painter = QPainter(source)
-            source_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            source_painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            if hasattr(QPainter.RenderHint, "LosslessImageRendering"):
-                source_painter.setRenderHint(QPainter.RenderHint.LosslessImageRendering, True)
-            source_size = pixmap.deviceIndependentSize() if hasattr(pixmap, "deviceIndependentSize") else QSizeF(
-                float(pixmap.width()) / max(1.0, float(pixmap.devicePixelRatio())),
-                float(pixmap.height()) / max(1.0, float(pixmap.devicePixelRatio())),
-            )
-            target_width = float(source_size.width())
-            target_height = float(source_size.height())
-            max_box = float(size) * 0.84
-            if target_width > 0.0 and target_height > 0.0:
-                scale = min(max_box / target_width, max_box / target_height, 1.0)
-                target_width *= scale
-                target_height *= scale
-            source_painter.drawPixmap(
-                QRectF((size - target_width) / 2.0, (size - target_height) / 2.0, target_width, target_height),
-                pixmap,
-                QRectF(0, 0, pixmap.width(), pixmap.height()),
-            )
-            source_painter.end()
-            tinted = QPixmap(source.size())
-            tinted.fill(Qt.GlobalColor.transparent)
-            tinted.setDevicePixelRatio(dpr)
-            painter = QPainter(tinted)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            if hasattr(QPainter.RenderHint, "LosslessImageRendering"):
-                painter.setRenderHint(QPainter.RenderHint.LosslessImageRendering, True)
-            painter.drawPixmap(0, 0, source)
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-            painter.fillRect(tinted.rect(), tint)
-            painter.end()
-            pixmap = tinted
-        self._service_icon_cache[cache_key] = pixmap
-        return pixmap
-
     def _service_check_pixmap(self, size: int) -> QPixmap:
         theme = self.context.settings.get().theme
         dpr = self._service_icon_device_ratio()
@@ -11982,27 +11899,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         right = min(width - 1, right + pad)
         bottom = min(height - 1, bottom + pad)
         return candidate.copy(left, top, right - left + 1, bottom - top + 1)
-
-    def _fallback_service_icon_pixmap(self, preset: ServicePreset, size: int) -> QPixmap:
-        settings = self.context.settings.get()
-        fill = QColor(str(settings.accent_color or "") or DEFAULT_ACCENT)
-        if not fill.isValid():
-            fill = QColor(DEFAULT_ACCENT)
-        pixmap = QPixmap(size, size)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(QRectF(0, 0, size, size), max(6.0, size * 0.28), max(6.0, size * 0.28))
-        painter.setPen(QColor("#ffffff"))
-        font = painter.font()
-        font.setBold(True)
-        font.setPointSizeF(max(8.0, size * 0.34))
-        painter.setFont(font)
-        painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, (preset.title_en or preset.title_ru or "?")[0].upper())
-        painter.end()
-        return pixmap
 
     def _build_components_group_page(self, component_id: str) -> tuple[QWidget, QWidget]:
         wrapper = QWidget()
@@ -12446,7 +12342,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         canvas = QWidget()
         canvas.setObjectName("SettingsCanvas")
         layout = QVBoxLayout(canvas)
-        layout.setContentsMargins(24, 12, 24, 24)
+        layout.setContentsMargins(0, 0, 8, 0)
         layout.setSpacing(16)
         scroll.setWidget(canvas)
         root = QVBoxLayout(page)
@@ -13500,7 +13396,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         page.setObjectName("SettingsPage")
 
         root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(28, 20, 28, 20)
         root.setSpacing(0)
 
         self._settings_tab_bar = None
@@ -16203,6 +16099,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам. Нажмите на сервис, чтобы открыть его настройки и маршрутизацию.",
                     "The app automatically configures itself for the services you select. Click a service to open its details and routing.",
                 )
+            )
+        if self._services_search_input is not None:
+            self._services_search_input.setPlaceholderText(
+                self._t("Поиск по сервисам…", "Search services…")
             )
         if self._mods_title_label is not None:
             self._mods_title_label.setText(self._t("Mods"))
@@ -19898,12 +19798,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._page_transition_started_at = 0.0
         self._page_transition_target = self.pages.currentIndex() if hasattr(self, "pages") else -1
         if self._content_surface_layout is not None:
-            if visible:
-                self._content_surface_layout.setContentsMargins(0, 0, 0, 0)
-                self._content_surface_layout.setSpacing(0)
-            else:
-                self._content_surface_layout.setContentsMargins(12, 12, 12, 0)
-                self._content_surface_layout.setSpacing(8)
+            self._content_surface_layout.setContentsMargins(0, 0, 0, 0)
+            self._content_surface_layout.setSpacing(0)
         if self._sidebar_widget is not None:
             self._sidebar_widget.setVisible(not visible)
         if not visible and self._onboarding_service_action_btn is not None:
@@ -20730,13 +20626,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     if sid in preset_map and sid in changed_ids
                 ]
                 if changed_presets:
-                    pixmaps = {
-                        preset.id: self._service_icon_pixmap(
-                            preset, 24, selected=preset.id in selected
-                        )
+                    display_names = {
+                        preset.id: self._t(preset.title_ru, preset.title_en)
                         for preset in changed_presets
                     }
-                    card.refresh_service_toggles(pixmaps, selected)
+                    card.refresh_service_toggles(None, selected, display_names)
             finally:
                 try:
                     card.blockSignals(False)
@@ -20844,7 +20738,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 card.blockSignals(True)
                 card.set_theme(theme)
                 card.set_accent_color(accent)
-                card.set_texts(cat.title_en, self._t(cat.description_ru, cat.description_en))
+                card.set_texts(self._t(cat.title_ru, cat.title_en), self._t(cat.description_ru, cat.description_en))
                 card.set_icon_pixmap(self._category_card_icon_pixmap(cat, 28, selected=is_selected))
                 card.set_check_pixmap(self._service_check_pixmap(10))
                 card.set_selected(is_selected)
@@ -20853,10 +20747,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     for sid in cat.member_ids
                     if sid in preset_map and self._service_is_supported(sid, preset_map[sid])
                 ]
-                pixmaps: dict[str, QPixmap] = {}
-                for preset in cat_presets:
-                    pixmaps[preset.id] = self._service_icon_pixmap(preset, 24, selected=preset.id in selected)
-                card.refresh_service_toggles(pixmaps, selected)
+                display_names = {
+                    preset.id: self._t(preset.title_ru, preset.title_en) for preset in cat_presets
+                }
+                card.refresh_service_toggles(None, selected, display_names)
             finally:
                 try:
                     card.blockSignals(False)
@@ -20881,12 +20775,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 card.set_check_pixmap(self._service_check_pixmap(10))
                 card.set_selected(is_selected)
                 cat_presets = [preset_map[sid] for sid in cat.member_ids if sid in preset_map]
-                pixmaps: dict[str, QPixmap] = {}
-                for preset in cat_presets:
-                    if changed_ids and preset.id not in changed_ids:
-                        continue
-                    pixmaps[preset.id] = self._service_icon_pixmap(preset, 24, selected=preset.id in selected)
-                card.refresh_service_toggles(pixmaps, selected)
+                display_names = {
+                    preset.id: self._t(preset.title_ru, preset.title_en)
+                    for preset in cat_presets
+                    if not changed_ids or preset.id in changed_ids
+                }
+                card.refresh_service_toggles(None, selected, display_names)
             finally:
                 try:
                     card.blockSignals(False)

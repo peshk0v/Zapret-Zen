@@ -29,6 +29,7 @@ try:
         QPushButton,
         QToolButton,
         QVBoxLayout,
+        QWidget,
     )
 except Exception as error:  # pragma: no cover - depends on environment
     QT_ERROR = error
@@ -41,7 +42,6 @@ else:
         from zapret_zen.ui.services_view import (
             ServiceCatalogCategory,
             ServiceCatalogEntry,
-            ServiceIconFrame,
             ServicesCatalogWidget,
             availability_state,
             route_state,
@@ -183,11 +183,6 @@ class _DetailsHarness(_CatalogHarness):
     def _all_service_presets(self) -> list[ServicePreset]:
         return list(self._presets)
 
-    def _service_icon_pixmap(self, preset, size, *, selected, onboarding=False):
-        pixmap = QPixmap(16, 16)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        return pixmap
-
     def _apply_api_routing_config(self, config) -> None:
         self.applied_configs.append(dict(config))
         self._routing_api_config = dict(config)
@@ -290,18 +285,20 @@ class ServicesCatalogWidgetTests(unittest.TestCase):
         youtube_tile = widget.tile_for("youtube")
         self.assertIsNotNone(discord_tile)
         self.assertIsNotNone(youtube_tile)
-        self.assertEqual(discord_tile._state_chip.text(), "ENABLED")
-        self.assertEqual(discord_tile._route_chip.text(), "ROUTE ACTIVE")
-        self.assertEqual(discord_tile._mode_chip.text(), "OWN")
-        self.assertEqual(discord_tile._availability_chip.text(), "AVAILABLE 2/2")
-        self.assertEqual(youtube_tile._state_chip.text(), "DISABLED")
-        self.assertEqual(youtube_tile._route_chip.text(), "ROUTE INACTIVE")
-        self.assertEqual(youtube_tile._availability_chip.text(), "UNAVAILABLE")
-        self.assertEqual(discord_tile._icon_frame._tokens.accent, "#3b82f6")
+        self.assertEqual(discord_tile._availability_chip.text(), "Available")
+        self.assertEqual(youtube_tile._availability_chip.text(), "Unavailable")
+        self.assertFalse(hasattr(discord_tile, "_icon_frame"))
+        self.assertFalse(hasattr(discord_tile, "_state_chip"))
+        self.assertFalse(hasattr(discord_tile, "_route_chip"))
+        self.assertFalse(hasattr(discord_tile, "_mode_chip"))
+        self.assertFalse(hasattr(discord_tile, "_pin_btn"))
+        self.assertTrue(discord_tile._toggle_btn.isChecked())
+        self.assertEqual(discord_tile._toggle_btn.text(), "ON")
+        self.assertEqual(discord_tile._tokens.accent, "#3b82f6")
         light = resolve_design_tokens("light", "#22c55e")
         widget.set_tokens(light)
-        self.assertEqual(widget.tile_for("discord")._icon_frame._tokens.accent, "#22c55e")
-        self.assertEqual(widget.tile_for("discord")._icon_frame._tokens.is_light, True)
+        self.assertEqual(widget.tile_for("discord")._tokens.accent, "#22c55e")
+        self.assertEqual(widget.tile_for("discord")._tokens.is_light, True)
         # In-place updates keep the same tile and update its status.
         updated = ServiceCatalogEntry(
             id="discord", name="Discord", description="Voice", category_id="socials",
@@ -316,9 +313,9 @@ class ServicesCatalogWidgetTests(unittest.TestCase):
             ],
         )
         self.assertIs(widget.tile_for("discord"), discord_tile)
-        self.assertEqual(discord_tile._state_chip.text(), "DISABLED")
-        self.assertEqual(discord_tile._route_chip.text(), "ROUTE ERROR")
-        self.assertEqual(discord_tile._availability_chip.text(), "ERROR")
+        self.assertFalse(discord_tile._toggle_btn.isChecked())
+        self.assertEqual(discord_tile._toggle_btn.text(), "OFF")
+        self.assertEqual(discord_tile._availability_chip.text(), "Error")
 
     def test_tile_controls_emit_real_actions(self) -> None:
         widget = ServicesCatalogWidget()
@@ -330,37 +327,148 @@ class ServicesCatalogWidgetTests(unittest.TestCase):
         tile = widget.tile_for("discord")
         self.assertIsNotNone(tile)
         selection_events: list[tuple[str, bool]] = []
-        pin_events: list[tuple[str, bool]] = []
         details_events: list[str] = []
         widget.selection_toggled.connect(lambda sid, val: selection_events.append((sid, val)))
-        widget.pin_toggled.connect(lambda sid, val: pin_events.append((sid, val)))
         widget.details_requested.connect(lambda sid: details_events.append(sid))
         tile._toggle_btn.click()
-        tile._pin_btn.click()
         self.assertEqual(selection_events, [("discord", True)])
-        self.assertEqual(pin_events, [("discord", True)])
         QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
         self.assertEqual(details_events, ["discord"])
 
-    def test_icon_assets_are_local_png_and_all_supported_services_have_one(self) -> None:
-        icons_dir = ROOT / "ui_assets" / "service_icons"
-        self.assertEqual(list(icons_dir.glob("*.svg")), [])
-        for preset in SERVICE_PRESETS:
-            self.assertTrue(preset.icon_file.endswith(".png"), preset.icon_file)
-            path = icons_dir / preset.icon_file
-            self.assertTrue(path.is_file(), path)
-            pixmap = QPixmap(str(path))
-            self.assertFalse(pixmap.isNull(), path)
-            self.assertEqual(pixmap.width(), pixmap.height())
-        catalog = json.loads((ROOT / "core-rs" / "data" / "service_catalog_netzapret.json").read_text())
-        for service in catalog.get("services", []):
-            self.assertTrue((icons_dir / f"{service['id']}.png").is_file(), service["id"])
-        for name in ("document.png", "mods.png", "cloudflare.png", "clouds.png"):
-            self.assertTrue((icons_dir / name).is_file(), name)
-        frame = ServiceIconFrame(44)
-        frame.set_tokens(resolve_design_tokens("dark", "#bfc3c9"))
-        frame.set_icon(QPixmap(str(icons_dir / "discord.png")))
-        self.assertFalse(frame._pixmap.isNull())
+    def test_service_cards_are_square_with_only_core_content(self) -> None:
+        widget = ServicesCatalogWidget()
+        entries = [
+            ServiceCatalogEntry(
+                id=f"service-{index}",
+                name=f"Service {index}",
+                description="Short description",
+                category_id="socials",
+                enabled=index % 2 == 0,
+                favorite=True,
+                availability="available" if index % 2 == 0 else "unavailable",
+            )
+            for index in range(8)
+        ]
+        widget.set_data(
+            [],
+            [ServiceCatalogCategory("socials", "Social", "", tuple(entries))],
+        )
+        tile = widget.tile_for("service-0")
+        self.assertIsNotNone(tile)
+        self.assertFalse(hasattr(tile, "_icon_frame"))
+        self.assertLess(tile.height(), tile.width())
+        self.assertGreaterEqual(tile.height(), int(tile.width() * 0.78))
+        self.assertLessEqual(tile.height(), int(tile.width() * 0.86))
+        self.assertGreaterEqual(tile.width(), 150)
+        for removed in ("_pin_btn", "_mode_chip", "_state_chip", "_route_chip"):
+            self.assertFalse(hasattr(tile, removed))
+        self.assertTrue(tile._name_label.full_text().startswith("Service"))
+        self.assertEqual(tile._desc_label.full_text(), "Short description")
+        self.assertEqual(tile._availability_chip.text(), "Available")
+        self.assertEqual(tile._toggle_btn.text(), "ON")
+
+    def test_long_description_is_single_line_with_full_text_in_tooltip(self) -> None:
+        widget = ServicesCatalogWidget()
+        long_description = (
+            "Очень длинное описание сервиса, которое не должно переноситься "
+            "на несколько строк внутри компактной карточки"
+        )
+        entry = ServiceCatalogEntry(
+            id="long-desc",
+            name="Long description service",
+            description=long_description,
+            category_id="socials",
+        )
+        widget.set_data([], [ServiceCatalogCategory("socials", "Social", "", (entry,))])
+        tile = widget.tile_for("long-desc")
+        self.assertIsNotNone(tile)
+        self.assertFalse(tile._desc_label.wordWrap())
+        self.assertEqual(tile._desc_label.full_text(), long_description)
+        self.assertEqual(tile._desc_label.toolTip(), long_description)
+        tile._desc_label.resize(80, 18)
+        tile._desc_label._refresh_elision()
+        self.assertLessEqual(
+            tile._desc_label.fontMetrics().horizontalAdvance(tile._desc_label.text()),
+            80,
+        )
+        self.assertNotEqual(tile._desc_label.text(), long_description)
+
+    def test_adaptive_grid_adds_columns_when_width_grows(self) -> None:
+        widget = ServicesCatalogWidget()
+        entries = [
+            ServiceCatalogEntry(
+                id=f"service-{index}",
+                name=f"Service {index}",
+                description="Description",
+                category_id="socials",
+            )
+            for index in range(12)
+        ]
+        widget.set_data(
+            [],
+            [ServiceCatalogCategory("socials", "Social", "", tuple(entries))],
+        )
+        grid = widget.findChild(QWidget, "ServicesCategory_socials_Grid")
+        self.assertIsNotNone(grid)
+        grid.resize(360, 600)
+        grid._relayout(force=True)
+        narrow_columns = grid.column_count()
+        narrow_side = grid.tile_side()
+        self.assertEqual(grid.tiles()[0].width(), narrow_side)
+        self.assertLess(grid.tiles()[0].height(), grid.tiles()[0].width())
+        grid.resize(900, 600)
+        grid._relayout(force=True)
+        wide_columns = grid.column_count()
+        wide_side = grid.tile_side()
+        self.assertGreater(wide_columns, narrow_columns)
+        self.assertGreater(narrow_columns, 1)
+        self.assertEqual(grid.tiles()[0].width(), wide_side)
+        self.assertLess(grid.tiles()[0].height(), grid.tiles()[0].width())
+
+    def test_live_filter_searches_all_sections_and_restores_catalog(self) -> None:
+        widget = ServicesCatalogWidget()
+        entries = [
+            ServiceCatalogEntry(id="discord", name="Discord", description="Voice chat", category_id="socials", favorite=True),
+            ServiceCatalogEntry(id="youtube", name="YouTube", description="Video hosting", category_id="media", search_text="видео"),
+            ServiceCatalogEntry(id="github", name="GitHub", description="Code hosting", category_id="dev"),
+        ]
+        widget.set_data(
+            [entries[0]],
+            [
+                ServiceCatalogCategory("socials", "Social", "Chat", (entries[0],)),
+                ServiceCatalogCategory("media", "Media", "Video", (entries[1],)),
+                ServiceCatalogCategory("dev", "Dev", "Code", (entries[2],)),
+            ],
+        )
+        socials = widget.section_for("ServicesCategory_socials")
+        media = widget.section_for("ServicesCategory_media")
+        dev = widget.section_for("ServicesCategory_dev")
+        favorites = widget.section_for("ServicesFavoritesSection")
+        self.assertTrue(all(section is not None for section in (socials, media, dev, favorites)))
+        widget.set_filter("you")
+        self.assertFalse(media.isHidden())
+        self.assertTrue(socials.isHidden())
+        self.assertTrue(dev.isHidden())
+        self.assertTrue(favorites.isHidden())
+        self.assertIsNotNone(widget.tile_for("youtube").parent())
+        self.assertIsNone(widget.tile_for("discord").parent())
+        # Russian search text from the preset aliases also matches.
+        widget.set_filter("видео")
+        self.assertFalse(media.isHidden())
+        self.assertTrue(socials.isHidden())
+        # No matches show an explicit empty state and hide every section.
+        widget.set_filter("no-such-service")
+        self.assertTrue(socials.isHidden() and media.isHidden() and dev.isHidden())
+        empty_label = widget.findChild(QLabel, "ServicesEmptySearchLabel")
+        self.assertIsNotNone(empty_label)
+        self.assertFalse(empty_label.isHidden())
+        widget.set_filter("")
+        self.assertFalse(socials.isHidden())
+        self.assertFalse(media.isHidden())
+        self.assertFalse(dev.isHidden())
+        self.assertIsNotNone(widget.tile_for("discord").parent())
+        self.assertTrue(empty_label.isHidden())
+        self.assertEqual(widget.filter_text(), "")
 
 
 @unittest.skipIf(QT_ERROR is not None, f"Qt UI is unavailable: {QT_ERROR}")
@@ -508,6 +616,30 @@ class ServiceDetailsTests(unittest.TestCase):
         self.assertTrue(harness.applied_configs)
         self.assertGreaterEqual(harness.refreshed, 1)
 
+    def test_details_truncate_long_domain_lists_and_have_no_service_icon(self) -> None:
+        harness = _DetailsHarness(api_available=True)
+        harness._catalog_services = [
+            {
+                "id": "discord",
+                "name": "Discord",
+                "parts": [
+                    {
+                        "domains": [f"domain{i}.discord.test" for i in range(9)],
+                        "test_targets": [{"name": "Discord", "url": "https://discord.com"}],
+                    }
+                ],
+            }
+        ]
+        dialog = self._open(harness)
+        texts = [label.text() for label in dialog.findChildren(QLabel)]
+        domains_text = next((text for text in texts if text.startswith("Domains:")), "")
+        self.assertTrue(domains_text)
+        self.assertIn("domain0.discord.test", domains_text)
+        self.assertIn("domain4.discord.test", domains_text)
+        self.assertNotIn("domain5.discord.test", domains_text)
+        self.assertIn("and 4 more", domains_text)
+        self.assertFalse(any("Icon" in type(widget).__name__ for widget in dialog.findChildren(QToolButton)))
+
     def test_own_route_sends_strategy_and_sections(self) -> None:
         harness = _DetailsHarness(api_available=True)
         dialog = self._open(harness)
@@ -637,6 +769,48 @@ class RoutingSummaryTests(unittest.TestCase):
         self.assertTrue(buttons)
         buttons[0].click()
         self.assertTrue(hasattr(harness, "opened"))
+
+
+@unittest.skipIf(QT_ERROR is not None, f"Qt UI is unavailable: {QT_ERROR}")
+class DialogAndOnboardingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        app = QApplication.instance()
+        if app is None:
+            app = QApplication([])
+        elif not isinstance(app, QApplication):
+            raise unittest.SkipTest("a QCoreApplication already owns this process")
+        cls.app = app
+
+    def test_dialog_close_button_has_no_offcentre_padding(self) -> None:
+        from zapret_zen.ui.theme import build_stylesheet
+        css = build_stylesheet("dark", accent="#bfc3c9")
+        self.assertIn('QToolButton[class="window"][role="close"]', css)
+        self.assertNotIn("padding: 0px 1px 1px 0px;", css)
+        self.assertNotIn("padding: 0px 1px 2px 0px;", css)
+        self.assertIn("border-radius: 12px;", css)
+        self.assertIn("font-size: 20pt;", css)
+
+    def test_onboarding_service_toggle_has_no_icon_and_uses_localized_name(self) -> None:
+        from zapret_zen.services.service_catalog import ServiceCategory
+        from zapret_zen.ui.main_window import ServiceCategoryCard, ServiceToggleCard
+        preset = next(p for p in SERVICE_PRESETS if p.id == "discord")
+        toggle = ServiceToggleCard(preset, "Discord")
+        self.assertFalse(hasattr(toggle, "_icon_label"))
+        self.assertEqual(toggle.height(), 36)
+        toggle.set_display_name("Discord RU")
+        self.assertEqual(toggle._name_label.text(), "Discord RU")
+        category = ServiceCategory(
+            "socials", "Соцсети", "Social", "Описание", "Description", "socials.svg", ("discord",)
+        )
+        card = ServiceCategoryCard(category)
+        card.set_texts("Соцсети", "Описание")
+        card.set_service_toggles([preset], None, set(), {"discord": "Discord RU"})
+        self.assertEqual(card._services_grid.count(), 1)
+        toggle_in_card = card._services_grid.itemAt(0).widget()
+        self.assertIsInstance(toggle_in_card, ServiceToggleCard)
+        self.assertEqual(toggle_in_card._name_label.text(), "Discord RU")
+        self.assertFalse(hasattr(toggle_in_card, "_icon_label"))
 
 
 if __name__ == "__main__":

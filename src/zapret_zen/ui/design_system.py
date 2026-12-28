@@ -645,7 +645,11 @@ QToolButton[class="nav"]:focus {
     border: 1px solid __ACCENT__;
 }
 QToolButton[class="window"] {
-    border-radius: 10px;
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
+    border-radius: 12px;
     border: none;
     background: transparent;
     padding: 0px;
@@ -653,10 +657,12 @@ QToolButton[class="window"] {
 }
 QToolButton[class="window"][role="min"],
 QToolButton[class="window"][role="close"] {
-    padding: 0px 1px 2px 0px;
+    padding: 0px;
+    margin: 0px;
 }
 QToolButton[class="window"][role="close"] {
-    padding: 0px 1px 1px 0px;
+    padding: 0px;
+    margin: 0px;
 }
 QToolButton[class="window"]:hover {
     background: __HOVER_BG__;
@@ -1373,7 +1379,7 @@ QLabel[class="serviceTileName"] {
 }
 QLabel[class="serviceTileDesc"] {
     color: __TEXT_MUTED__;
-    font-size: 9pt;
+    font-size: 8.5pt;
     background: transparent;
 }
 QLabel[class="serviceChip"] {
@@ -1411,11 +1417,46 @@ QLabel[class="serviceChip"][state="error"] {
     background: __DANGER_BG__;
     border: 1px solid __DANGER_BORDER__;
 }
+QLabel[class="serviceAvailability"] {
+    font-family: __FONT_BODY__;
+    font-size: 8pt;
+    font-weight: 500;
+    color: __TEXT_MUTED__;
+    background: transparent;
+    border: none;
+    padding: 0px;
+}
+QLabel[class="serviceAvailability"][state="available"],
+QLabel[class="serviceAvailability"][state="checking"] {
+    color: __ACCENT_TEXT__;
+}
+QLabel[class="serviceAvailability"][state="unavailable"] {
+    color: __WARNING__;
+}
+QLabel[class="serviceAvailability"][state="error"] {
+    color: __ERROR__;
+}
+QLabel[class="serviceAvailabilityDot"] {
+    background: __TEXT_SUBTLE__;
+    border: none;
+    border-radius: 3px;
+}
+QLabel[class="serviceAvailabilityDot"][state="available"],
+QLabel[class="serviceAvailabilityDot"][state="checking"] {
+    background: __ACCENT__;
+}
+QLabel[class="serviceAvailabilityDot"][state="unavailable"] {
+    background: __WARNING__;
+}
+QLabel[class="serviceAvailabilityDot"][state="error"] {
+    background: __ERROR__;
+}
 QToolButton[class="servicePin"] {
     border: none;
     background: transparent;
     color: __TEXT_SUBTLE__;
-    font-size: 13pt;
+    font-size: 20pt;
+    font-weight: 600;
     padding: 0px;
     margin: 0px;
 }
@@ -1425,15 +1466,26 @@ QToolButton[class="servicePin"]:checked {
     background: transparent;
     border: none;
 }
+QLineEdit#ServicesSearchInput {
+    background: __INPUT_BG__;
+    border: 1px solid __BORDER__;
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: __TEXT__;
+    font-family: __FONT_BODY__;
+}
+QLineEdit#ServicesSearchInput:focus {
+    border: 1px solid __ACCENT_BORDER__;
+}
 QToolButton[class="serviceToggle"] {
-    background: __INSET__;
+    background: transparent;
     color: __TEXT_MUTED__;
     border: 1px solid __BORDER__;
-    border-radius: 7px;
+    border-radius: 13px;
     font-family: __FONT_BODY__;
     font-size: 8pt;
     font-weight: 700;
-    padding: 2px 6px;
+    padding: 0px 4px;
 }
 QToolButton[class="serviceToggle"]:hover {
     border: 1px solid __ACCENT_BORDER__;
