@@ -76,7 +76,7 @@ SERVICE_CATEGORIES: tuple[ServiceCategory, ...] = (
         title_en="AI",
         description_ru="Нейросети и AI-сервисы",
         description_en="Neural networks and AI services",
-        icon_file="ai.png",
+        icon_file="ai.svg",
         member_ids=(
             "ai", "chatgpt", "claude", "deepseek", "gemini",
             "grok", "huggingface", "mistral", "perplexity",
