@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -64,6 +67,88 @@ class ModsCatalogTests(unittest.TestCase):
         self.assertTrue(_is_excluded_mod("Shizapret-Mod"))
         self.assertTrue(_is_excluded_mod("", "shizapret_mod_hub", "SHIZAPRET MOD"))
         self.assertFalse(_is_excluded_mod("Canva", "canva_hub", "Canva Fix"))
+
+
+class ModsCatalogCacheTests(unittest.TestCase):
+    def _manager(self, cache_dir: Path, *, index_url: str = "") -> tuple[object, dict[Path, object]]:
+        from zapret_zen.services.mods import ModsManager
+
+        files: dict[Path, object] = {}
+
+        def write_json(path: Path, payload: object) -> None:
+            files[Path(path)] = payload
+
+        def read_json(path: Path, default: object = None) -> object:
+            return files.get(Path(path), default)
+
+        storage = SimpleNamespace(
+            paths=SimpleNamespace(cache_dir=cache_dir),
+            write_json=write_json,
+            read_json=read_json,
+        )
+        logging = SimpleNamespace(log=lambda *args, **kwargs: None)
+        settings = SimpleNamespace(
+            get=lambda: SimpleNamespace(mods_index_url=index_url)
+        )
+        manager = object.__new__(ModsManager)
+        manager.storage = storage
+        manager.logging = logging
+        manager.settings = settings
+        manager._repo_catalog = {}
+        return manager, files
+
+    def test_first_run_seeds_embedded_catalog_into_the_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            manager, files = self._manager(cache_dir)
+            embedded = {
+                "mods": [
+                    {
+                        "id": "canva",
+                        "name": "Canva Fix",
+                        "folder": "Canva",
+                        "description": "Canva",
+                        "version": "1.0.0",
+                        "core": "zapret2",
+                    }
+                ]
+            }
+            with mock.patch(
+                "zapret_zen.services.core_bridge.mods_catalog_json",
+                return_value=json.dumps(embedded),
+            ):
+                manager._ensure_catalog_cache()
+        index = files.get(cache_dir / "mods_index.json")
+        self.assertIsInstance(index, list)
+        self.assertEqual(index[0]["id"], "canva")
+        self.assertIn("canva", files.get(cache_dir / "mods_catalog.json", {}))
+
+    def test_existing_cache_and_remote_index_url_are_not_overwritten(self) -> None:
+        for index_url in ("", "https://example.invalid/mods.json"):
+            with self.subTest(index_url=index_url), tempfile.TemporaryDirectory() as tmp:
+                cache_dir = Path(tmp)
+                manager, files = self._manager(cache_dir, index_url=index_url)
+                existing = [{"id": "local", "name": "Local"}]
+                files[cache_dir / "mods_index.json"] = existing
+                with mock.patch(
+                    "zapret_zen.services.core_bridge.mods_catalog_json",
+                    side_effect=AssertionError("must not seed"),
+                ):
+                    manager._ensure_catalog_cache()
+                self.assertEqual(files[cache_dir / "mods_index.json"], existing)
+
+    def test_remote_index_url_does_not_seed_an_empty_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            manager, files = self._manager(
+                cache_dir, index_url="https://example.invalid/mods.json"
+            )
+            with mock.patch(
+                "zapret_zen.services.core_bridge.mods_catalog_json",
+                side_effect=AssertionError("must not seed"),
+            ):
+                manager._ensure_catalog_cache()
+            self.assertNotIn(cache_dir / "mods_index.json", files)
 
 
 if __name__ == "__main__":

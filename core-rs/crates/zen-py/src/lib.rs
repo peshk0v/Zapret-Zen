@@ -763,12 +763,15 @@ fn check_app_update_json(
 
 /// `prepare_update`: download, verify and unpack a release asset.
 #[pyfunction]
+#[pyo3(signature = (paths_json, release_json, method, arch, progress=None, is_cancelled=None))]
 fn prepare_app_update_json(
     py: Python<'_>,
     paths_json: &str,
     release_json: &str,
     method: &str,
     arch: &str,
+    progress: Option<Py<PyAny>>,
+    is_cancelled: Option<Py<PyAny>>,
 ) -> PyResult<String> {
     let paths = paths_from_json(paths_json)?;
     let release: Value = serde_json::from_str(release_json.trim_start_matches('\u{feff}'))
@@ -777,7 +780,28 @@ fn prepare_app_update_json(
     let parsed_arch = TargetArch::parse(arch).unwrap_or(TargetArch::X86_64);
     let prepared = py
         .detach(|| {
-            let mut emit = |_stage: &str, _detail: &str| {};
+            let mut emit = |stage: &str,
+                            detail: &str,
+                            fraction: Option<f64>,
+                            received: u64,
+                            total: u64|
+             -> bool {
+                Python::attach(|py| {
+                    if let Some(callback) = &is_cancelled {
+                        if let Ok(value) = callback.bind(py).call0() {
+                            if value.is_truthy().unwrap_or(false) {
+                                return false;
+                            }
+                        }
+                    }
+                    if let Some(callback) = &progress {
+                        let _ = callback
+                            .bind(py)
+                            .call1((stage, detail, fraction, received, total));
+                    }
+                    true
+                })
+            };
             zen_supervisor::app_update::prepare_app_update(
                 &paths,
                 &release,

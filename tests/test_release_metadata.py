@@ -6,6 +6,7 @@ so the workflow contract is checked without touching the real tags.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -16,6 +17,16 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "resolve_release.py"
+LABEL_SCRIPT = REPO_ROOT / ".github" / "scripts" / "label_release_assets.py"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -227,6 +238,106 @@ class ReleaseChannelTests(unittest.TestCase):
         )
         self.assertNotEqual(code, 0)
         self.assertIn("is not on origin/main", log)
+
+    def test_dispatched_stable_release_finds_prev_tag_without_git_identity(self) -> None:
+        self._git("config", "--unset-all", "user.name")
+        self._git("config", "--unset-all", "user.email")
+        home = self.root / "empty-home"
+        home.mkdir()
+        code, values, log = self._resolve(
+            EVENT_NAME="workflow_dispatch",
+            REF_NAME="main",
+            GITHUB_SHA=self.main_sha,
+            INPUT_VERSION="3.2",
+            HOME=str(home),
+            GIT_CONFIG_GLOBAL="/dev/null",
+            GIT_CONFIG_NOSYSTEM="1",
+        )
+        self.assertEqual(code, 0, log)
+        self.assertEqual(values["tag"], "3.2")
+        self.assertEqual(values["create_tag"], "true")
+        self.assertEqual(values["prev_tag"], "3.0")
+        self.assertEqual(self._git("tag", "--list", "3.2").stdout.strip(), "")
+
+
+class ReleaseAssetWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.labels_script = _load_module("label_release_assets", LABEL_SCRIPT)
+
+    def test_asset_labels_and_order_are_windows_then_linux(self) -> None:
+        labels = self.labels_script.release_asset_labels("3.2b2")
+        self.assertEqual(
+            list(labels.items()),
+            [
+                ("install_zapretzen_3.2b2_universal.exe", "Windows Installer"),
+                ("zapret_zen_3.2b2_portable_win_x64.zip", "Windows Portable x64"),
+                ("zapret_zen_3.2b2_portable_win_arm64.zip", "Windows Portable ARM64"),
+                ("install.sh", "Linux Installer"),
+                ("zapret-zen-v3.2b2-linux-x86_64.deb", "Linux DEB"),
+                ("zapret-zen-v3.2b2-linux-x86_64.rpm", "Linux RPM"),
+                ("zapret-zen-v3.2b2-linux-x86_64.tar.gz", "Linux TAR GZ"),
+                ("Zapret-Zen-x86_64.AppImage", "Linux APPIMAGE"),
+            ],
+        )
+
+    def test_apply_asset_labels_patches_every_release_asset(self) -> None:
+        version = "3.2b2"
+        labels = self.labels_script.release_asset_labels(version)
+        calls: list[tuple[str, str, dict | None]] = []
+        assets = [
+            {"id": 100 + index, "name": name}
+            for index, name in enumerate(labels)
+        ]
+
+        def fake_request(url: str, *, token: str, method: str = "GET", payload=None):
+            self.assertEqual(token, "test-token")
+            calls.append((method, url, payload))
+            if method == "GET":
+                return {"assets": assets}
+            return {"label": payload["label"]}
+
+        labeled = self.labels_script.apply_asset_labels(
+            "https://api.example.test/",
+            "owner/repo",
+            "3.2b2",
+            version,
+            "test-token",
+            request_json=fake_request,
+        )
+        self.assertEqual(labeled, list(labels))
+        self.assertEqual(calls[0][0], "GET")
+        self.assertTrue(calls[0][1].endswith("/repos/owner/repo/releases/tags/3.2b2"))
+        patch_calls = [call for call in calls if call[0] == "PATCH"]
+        self.assertEqual(len(patch_calls), len(labels))
+        for index, (asset_name, label) in enumerate(labels.items()):
+            method, url, payload = patch_calls[index]
+            self.assertEqual(method, "PATCH")
+            self.assertTrue(url.endswith(f"/releases/assets/{100 + index}"))
+            self.assertEqual(payload, {"label": label})
+
+    def test_release_workflow_orders_windows_before_linux_and_labels_assets(self) -> None:
+        text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("preserve_order: true", text)
+        self.assertIn("python3 .github/scripts/label_release_assets.py", text)
+        section = text[text.index("Publish release with all assets"):]
+        order = [
+            line.strip()
+            for line in section.splitlines()
+            if line.strip().startswith("dist/")
+        ]
+        expected = [
+            "dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe",
+            "dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip",
+            "dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip",
+            "dist/install.sh",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.deb",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz",
+            "dist/Zapret-Zen-x86_64.AppImage",
+            "dist/SHA256SUMS.txt",
+            "dist/README_RELEASE.txt",
+        ]
+        self.assertEqual(order, expected)
 
 
 if __name__ == "__main__":

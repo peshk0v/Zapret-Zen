@@ -347,6 +347,43 @@ class AurUpdateTests(unittest.TestCase):
         self.assertEqual(prepared["version"], "3.1b13")
         self.assertTrue(progress_calls)
         prepare.assert_called_once()
+        kwargs = prepare.call_args.kwargs
+        self.assertTrue(callable(kwargs.get("progress")))
+        self.assertTrue(callable(kwargs.get("is_cancelled")))
+
+    def test_prepare_update_forwards_progress_stage_and_cancel(self) -> None:
+        manager = self._manager(InstallMethod.WINDOWS)
+        progress_calls: list[tuple[object, ...]] = []
+
+        def fake_prepare(paths, release, method, arch, progress=None, is_cancelled=None):
+            decoded = json.loads(release) if isinstance(release, str) else release
+            self.assertTrue(callable(progress))
+            self.assertTrue(callable(is_cancelled))
+            self.assertTrue(progress("download", str(decoded.get("asset_name", "")), 0.5, 50, 100))
+            self.assertFalse(is_cancelled())
+            return '{"version": "3.1b13", "kind": "windows_zip"}'
+
+        with mock.patch.object(
+            core_bridge,
+            "prepare_app_update_json",
+            side_effect=fake_prepare,
+        ):
+            prepared = manager.prepare_update(
+                {
+                    "latest_version": "3.1b13",
+                    "current_version": "3.1b12",
+                    "asset_name": "update.zip",
+                    "asset_url": "https://example.invalid/update.zip",
+                },
+                progress=lambda *args: progress_calls.append(args),
+                is_cancelled=lambda: False,
+            )
+        self.assertEqual(prepared["version"], "3.1b13")
+        self.assertTrue(any(call[3] == "download-github" for call in progress_calls))
+        self.assertTrue(any(call[4] == "update.zip" for call in progress_calls))
+        fractional = [call for call in progress_calls if isinstance(call[0], float)]
+        self.assertTrue(fractional)
+        self.assertEqual(fractional[-1][3], "download-github")
 
     def test_tar_launch_delegates_to_the_rust_updater(self) -> None:
         manager = self._manager(InstallMethod.LINUX_TAR_GZ)

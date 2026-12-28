@@ -228,7 +228,7 @@ Zapret-Zen распространяется под лицензией [MIT](LICE
 в [Wiki: Лицензии и сторонние компоненты](https://github.com/peshk0v/Zapret-Zen/wiki/Лицензии-и-сторонние-компоненты).
 
 Zapret-Zen — модификация проекта Zapret Hub (автор goshkow; публичное зеркало:
-<https://github.com/Jolids/Zapret-Hub>). Права авторов upstream-компонентов
+<https://github.com/klondike0x/Zapret-Hub>). Права авторов upstream-компонентов
 сохраняются; приложение не присваивает себе авторство встроенных утилит,
 оригинального интерфейса и менеджера.
 

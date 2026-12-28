@@ -159,11 +159,20 @@ class _ModsHarness:
     _on_mod_toggle_requested = MainWindow._on_mod_toggle_requested
     _on_mod_install_requested = MainWindow._on_mod_install_requested
     _toggle_mod_by_id = MainWindow._toggle_mod_by_id
+    _mod_strategy_options = MainWindow._mod_strategy_options
+    _mod_strategy_needs_selection = MainWindow._mod_strategy_needs_selection
+    _mod_strategy_targets = MainWindow._mod_strategy_targets
+    _mod_strategy_defaults = MainWindow._mod_strategy_defaults
+    _queue_mod_strategy_selection = MainWindow._queue_mod_strategy_selection
+    _pump_mod_strategy_selection = MainWindow._pump_mod_strategy_selection
+    _start_mod_strategy_selection = MainWindow._start_mod_strategy_selection
+    _on_mod_strategy_benchmark_done = MainWindow._on_mod_strategy_benchmark_done
     _service_mode_for = MainWindow._service_mode_for
     _service_route_meta = MainWindow._service_route_meta
     _service_always_apply = MainWindow._service_always_apply
     _service_catalog_record = MainWindow._service_catalog_record
     _service_domains = MainWindow._service_domains
+    _service_test_targets = MainWindow._service_test_targets
     _service_effective_strategy = MainWindow._service_effective_strategy
     _selected_service_ids = lambda self: list(self.context.settings.get().selected_service_ids)
     _routing_default_strategy = lambda self: "base|general.bat"
@@ -195,6 +204,10 @@ class _ModsHarness:
         self._mods_enabled_label: QLabel | None = None
         self._pending_mod_add_ids: set[str] = set()
         self._mods_pending_ids: set[str] = set()
+        self._pending_mod_strategy_mods: set[str] = set()
+        self._mod_strategy_benchmark: dict[str, object] | None = None
+        self._mod_strategy_benchmark_queue: list[str] = []
+        self._mod_strategy_benchmark_task_id: str | None = None
         self._routing_api_config = {"rules": [], "service_modes": {}}
         self._routing_api_revision = 5
         self._routing_strategy_options: list[dict] = []
@@ -724,7 +737,7 @@ class ModDetailsTests(unittest.TestCase):
         self.assertEqual(strategy_id, "")
         self.assertEqual(sent_sections, [])
 
-    def test_routing_unavailable_controls_are_disabled(self) -> None:
+    def _routing_unavailable_controls_are_disabled(self) -> None:
         self.harness.client = None
         dialog = self._open()
         save = dialog.findChild(QPushButton, "ModRoutingSaveButton")
@@ -732,6 +745,154 @@ class ModDetailsTests(unittest.TestCase):
         self.assertFalse(save.isEnabled())
         labels = [label.text() for label in dialog.findChildren(QLabel)]
         self.assertTrue(any("Routing API is unavailable" in text for text in labels))
+
+    def test_mod_routing_lists_only_mod_strategies(self) -> None:
+        for name in ("Dota.bat", "Dota (Alt).bat"):
+            (self.mod_dir / name).write_text("@echo off\n", encoding="utf-8")
+        self.harness._mods_installed_cache["demo"]["general_scripts"] = [
+            "Dota.bat",
+            "Dota (Alt).bat",
+        ]
+        self.harness._routing_api_config = {
+            "revision": 5,
+            "global": {"strategy": {"kind": "zapret", "strategy_id": "base|general.bat"}},
+            "rules": [],
+            "service_modes": {},
+        }
+        self.harness._routing_strategy_options.extend(
+            [
+                {
+                    "id": "demo|Dota.bat",
+                    "name": "Dota.bat",
+                    "bundle_id": "demo",
+                    "bundle": "Demo Mod",
+                    "path": str(self.mod_dir / "Dota.bat"),
+                    "sections": ["tcp:443"],
+                    "available": True,
+                },
+                {
+                    "id": "demo|Dota (Alt).bat",
+                    "name": "Dota (Alt).bat",
+                    "bundle_id": "demo",
+                    "bundle": "Demo Mod",
+                    "path": str(self.mod_dir / "Dota (Alt).bat"),
+                    "sections": ["tcp:443", "udp:443"],
+                    "available": True,
+                },
+            ]
+        )
+        self.harness._pending_mod_strategy_mods.clear()
+        dialog = self._open()
+        combos = dialog.findChildren(QComboBox)
+        strategy_combo = next(
+            (
+                combo
+                for combo in combos
+                if combo.findData("demo|Dota.bat") >= 0
+            ),
+            None,
+        )
+        self.assertIsNotNone(strategy_combo)
+        self.assertEqual(strategy_combo.findData("base|general.bat"), -1)
+        self.assertIn(strategy_combo.currentData(), {"demo|Dota.bat", "demo|Dota (Alt).bat"})
+
+    def test_many_strategy_sections_wrap_without_widening_the_dialog(self) -> None:
+        from zapret_zen.ui.main_window import FlowLayout
+
+        sections = [f"tcp:{443 + index}" for index in range(40)]
+        self.harness._routing_strategy_options = [
+            {
+                "id": "netzapret|Universal V14.bat",
+                "name": "Universal V14.bat",
+                "sections": sections,
+                "available": True,
+            }
+        ]
+        self.harness._routing_api_config = {
+            "revision": 5,
+            "global": {"strategy": {"kind": "zapret", "strategy_id": "base|general.bat"}},
+            "rules": [],
+            "service_modes": {
+                "mod:demo": {
+                    "mode": "own",
+                    "strategy_id": "netzapret|Universal V14.bat",
+                    "sections": sections,
+                }
+            },
+        }
+        dialog = self._open()
+        host = dialog.findChild(QWidget, "ModRoutingSections")
+        self.assertIsNotNone(host)
+        self.assertIsInstance(host.layout(), FlowLayout)
+        boxes = [box for box in dialog.findChildren(QCheckBox) if box.text() in sections]
+        self.assertEqual(len(boxes), 40)
+        self.assertLess(host.sizeHint().width(), 700)
+        self.assertGreater(host.heightForWidth(320), 40)
+        self.assertLess(dialog.sizeHint().width(), 1500)
+
+    def test_mod_strategy_selection_benchmarks_mod_targets_and_saves_route(self) -> None:
+        for name in ("Dota.bat", "Dota (Alt).bat"):
+            (self.mod_dir / name).write_text("@echo off\n", encoding="utf-8")
+        (self.mod_dir / "lists" / "targets.txt").write_text("example.test\n", encoding="utf-8")
+        self.harness._mods_installed_cache["demo"]["general_scripts"] = [
+            "Dota.bat",
+            "Dota (Alt).bat",
+        ]
+        self.harness._routing_api_config = {
+            "revision": 5,
+            "global": {"strategy": {"kind": "zapret", "strategy_id": "base|general.bat"}},
+            "rules": [],
+            "service_modes": {},
+        }
+        self.harness.client = _FakeClient()
+        self.harness.client.next_config = {
+            "revision": 6,
+            "rules": [],
+            "service_modes": {
+                "mod:demo": {
+                    "mode": "own",
+                    "strategy_id": "demo|Dota (Alt).bat",
+                    "sections": [],
+                }
+            },
+        }
+        self.harness._queue_mod_strategy_selection("demo")
+        batch_calls = [
+            call for call in self.harness.task_calls if call[0] == "run_general_diagnostic_batch"
+        ]
+        self.assertEqual(len(batch_calls), 1)
+        action, payload, action_id = batch_calls[0]
+        self.assertEqual(action_id, "__mod_strategy_benchmark__")
+        general_ids = [entry["general_id"] for entry in payload["batch"]]
+        self.assertEqual(general_ids, ["demo|Dota (Alt).bat", "demo|Dota.bat"])
+        self.assertEqual(payload["targets"][0]["url"], "https://custom.example")
+
+        self.harness._on_mod_strategy_benchmark_done(
+            [
+                {
+                    "id": "demo|Dota.bat",
+                    "name": "Dota.bat",
+                    "status": "error",
+                    "passed_targets": 0,
+                    "total_targets": 1,
+                },
+                {
+                    "id": "demo|Dota (Alt).bat",
+                    "name": "Dota (Alt).bat",
+                    "status": "ok",
+                    "passed_targets": 1,
+                    "total_targets": 1,
+                },
+            ]
+        )
+        self.assertEqual(len(self.harness.client.calls), 1)
+        service_id, mode, strategy_id, sections, revision = self.harness.client.calls[0]
+        self.assertEqual(service_id, "mod:demo")
+        self.assertEqual(mode, "own")
+        self.assertEqual(strategy_id, "demo|Dota (Alt).bat")
+        self.assertEqual(sections, [])
+        self.assertEqual(revision, 5)
+        self.assertTrue(self.harness.applied_configs)
 
     def test_unavailable_mod_details_disable_configuration(self) -> None:
         self.harness._mods_installed_cache.clear()

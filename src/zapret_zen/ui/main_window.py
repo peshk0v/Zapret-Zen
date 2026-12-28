@@ -2680,6 +2680,12 @@ class DashboardStatusRow(QWidget):
 
         self.state_label = DashboardStateLabel("", self)
         self.state_label.setProperty("class", "dashboardRowState")
+        # Status texts change in width ("ACTIVE" -> "LOADING...").  If the label
+        # contributes to the row's minimum width, the whole left Dashboard
+        # column resizes and the centered power button jumps sideways during
+        # start/stop animations.
+        self.state_label.setMinimumWidth(0)
+        self.state_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         _set_label_letter_spacing(self.state_label, 0.6)
         layout.addWidget(self.state_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
@@ -7191,6 +7197,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._update_stage_in_progress = False
         self._update_prepare_dialog: AppDialog | None = None
         self._update_prepare_cancelled = False
+        self._update_prepare_token: object | None = None
+        self._update_prepare_cancel_event: threading.Event | None = None
         self._update_prepare_status_label: QLabel | None = None
         self._update_prepare_detail_label: QLabel | None = None
         self._update_prepare_bar: QProgressBar | None = None
@@ -7300,6 +7308,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._mods_installed_cache: dict[str, object] = {}
         self._mods_catalog_loading = True
         self._pending_mod_add_ids: set[str] = set()
+        self._pending_mod_strategy_mods: set[str] = set()
+        self._mod_strategy_benchmark: dict[str, object] | None = None
+        self._mod_strategy_benchmark_queue: list[str] = []
+        self._mod_strategy_benchmark_task_id: str | None = None
         self._startup_snapshot_ready = False
         self._page_blur_effect: QGraphicsBlurEffect | None = None
         self._page_opacity_effect: QGraphicsOpacityEffect | None = None
@@ -9987,6 +9999,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._toggle_status_card.setObjectName("ToggleStatusCard")
         self._toggle_status_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self._toggle_status_card.setFixedHeight(24)
+        # Reserve the slot even while empty; otherwise showing the loading/restart
+        # capsule makes the centered power block taller and shifts the button up.
+        toggle_policy = self._toggle_status_card.sizePolicy()
+        toggle_policy.setRetainSizeWhenHidden(True)
+        self._toggle_status_card.setSizePolicy(toggle_policy)
         self._toggle_status_card.hide()
         status_layout = QHBoxLayout(self._toggle_status_card)
         status_layout.setContentsMargins(0, 0, 0, 0)
@@ -11675,6 +11692,426 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.refresh_mods()
         self._install_mod_from_catalog(mod_id)
 
+    def _mod_strategy_options(self, mod_id: str) -> list[dict[str, object]]:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id:
+            return []
+        entry = self._mods_installed_cache.get(mod_id)
+        mod_path: Path | None = None
+        raw_path = self._obj_field(entry, "path", "") if entry is not None else ""
+        if raw_path:
+            try:
+                mod_path = Path(str(raw_path))
+            except Exception:
+                mod_path = None
+        mod_name = str(self._obj_field(entry, "name", "") or "").strip() if entry is not None else ""
+
+        def belongs(option: object) -> bool:
+            if not isinstance(option, dict):
+                return False
+            strategy_id = str(option.get("id", "") or "").strip()
+            if not strategy_id:
+                return False
+            bundle_id = str(option.get("bundle_id", "") or "").strip()
+            if bundle_id == mod_id or strategy_id.startswith(f"{mod_id}|"):
+                return True
+            path_text = str(option.get("path", "") or "").strip()
+            if path_text and mod_path is not None:
+                try:
+                    Path(path_text).resolve().relative_to(mod_path.resolve())
+                    return True
+                except Exception:
+                    pass
+            bundle = str(option.get("bundle", "") or "").strip()
+            return bool(mod_name and bundle == mod_name)
+
+        merged: dict[str, dict[str, object]] = {}
+        for source in ("_general_options_cache", "_routing_strategy_options"):
+            for option in getattr(self, source, None) or []:
+                if not belongs(option):
+                    continue
+                strategy_id = str(option.get("id", "") or "")
+                current = dict(merged.get(strategy_id, {}))
+                current.update(option)
+                merged[strategy_id] = current
+        if mod_path is not None and entry is not None:
+            scripts = self._obj_field(entry, "general_scripts", [])
+            if isinstance(scripts, (list, tuple)):
+                for raw_name in scripts:
+                    script_name = str(raw_name or "").strip()
+                    if not script_name:
+                        continue
+                    strategy_id = f"{mod_id}|{script_name}"
+                    if strategy_id not in merged:
+                        script_path = mod_path / script_name
+                        merged[strategy_id] = {
+                            "id": strategy_id,
+                            "name": script_name,
+                            "bundle": mod_name or mod_id,
+                            "bundle_id": mod_id,
+                            "path": str(script_path),
+                            "available": script_path.is_file(),
+                        }
+        options = list(merged.values())
+        options.sort(key=lambda item: str(item.get("name", "") or item.get("id", "")).lower())
+        return options
+
+    def _mod_strategy_needs_selection(self, mod_id: str) -> bool:
+        entry = self._mods_installed_cache.get(mod_id)
+        if entry is None or not bool(self._obj_field(entry, "enabled", False)):
+            return False
+        options = self._mod_strategy_options(mod_id)
+        if not options:
+            return False
+        option_ids = {
+            str(option.get("id", "") or "")
+            for option in options
+            if isinstance(option, dict) and str(option.get("id", "") or "")
+        }
+        if not option_ids:
+            return False
+        service_id = f"mod:{mod_id}"
+        config = getattr(self, "_routing_api_config", None)
+        if isinstance(config, dict):
+            modes = config.get("service_modes")
+            mode_entry = modes.get(service_id) if isinstance(modes, dict) else None
+            if isinstance(mode_entry, dict):
+                mode = str(mode_entry.get("mode") or "").strip().lower()
+                strategy_id = str(mode_entry.get("strategy_id") or "").strip()
+                if mode == "general":
+                    return False
+                if mode == "own" and strategy_id in option_ids:
+                    return False
+            for rule in config.get("rules") or []:
+                if not isinstance(rule, dict):
+                    continue
+                if (
+                    str(rule.get("service_id") or "") != service_id
+                    and str(rule.get("id") or "") != f"service:{service_id}"
+                ):
+                    continue
+                strategy_obj = rule.get("strategy") if isinstance(rule.get("strategy"), dict) else {}
+                strategy_id = str(
+                    strategy_obj.get("strategy_id") or rule.get("strategy_id") or ""
+                ).strip()
+                if strategy_id in option_ids:
+                    return False
+        return True
+
+    def _mod_strategy_targets(self, mod_id: str) -> list[dict[str, str]]:
+        targets = self._service_test_targets(f"mod:{mod_id}")
+        if targets:
+            return targets
+        entry = self._mods_installed_cache.get(mod_id)
+        raw_path = self._obj_field(entry, "path", "") if entry is not None else ""
+        mod_path: Path | None = None
+        if raw_path:
+            try:
+                mod_path = Path(str(raw_path))
+            except Exception:
+                mod_path = None
+        if mod_path is not None:
+            converter = getattr(getattr(self.context, "processes", None), "_convert_test_target", None)
+            for candidate in (
+                mod_path / "utils" / "targets.txt",
+                mod_path / "targets.txt",
+                mod_path / "lists" / "targets.txt",
+            ):
+                if not candidate.is_file():
+                    continue
+                try:
+                    lines = candidate.read_text(encoding="utf-8", errors="ignore").splitlines()
+                except Exception:
+                    continue
+                parsed: list[dict[str, str]] = []
+                for raw in lines:
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    match = re.match(r'^\s*(.+?)\s*=\s*"(.+)"\s*$', line)
+                    if match:
+                        name = match.group(1).strip()
+                        value = match.group(2).strip()
+                    else:
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            name = parts[0].strip()
+                            value = parts[1].strip()
+                        else:
+                            name = ""
+                            value = line
+                    converted: object = None
+                    if callable(converter):
+                        try:
+                            converted = converter(name or value, value)
+                        except Exception:
+                            converted = None
+                    if not isinstance(converted, dict) and value:
+                        url = value if value.startswith(("http://", "https://")) else f"https://{value}"
+                        converted = {"name": name or value, "url": url}
+                    if isinstance(converted, dict) and converted.get("url"):
+                        parsed.append(
+                            {
+                                "name": str(converted.get("name") or name or value),
+                                "url": str(converted.get("url")),
+                            }
+                        )
+                if parsed:
+                    return parsed
+        loader = getattr(getattr(self.context, "processes", None), "_load_standard_test_targets", None)
+        if callable(loader):
+            try:
+                fallback = [
+                    {
+                        "name": str(item.get("name") or item.get("url") or ""),
+                        "url": str(item.get("url") or ""),
+                    }
+                    for item in loader()
+                    if isinstance(item, dict) and item.get("url")
+                ]
+                if fallback:
+                    return fallback
+            except Exception:
+                pass
+        return []
+
+    def _mod_strategy_defaults(self, mod_id: str) -> tuple[str, str]:
+        ipset_mode = "loaded"
+        game_mode = "tcpudp"
+        try:
+            settings = self.context.settings.get()
+            ipset_mode = str(getattr(settings, "zapret_ipset_mode", "loaded") or "loaded")
+            game_mode = str(getattr(settings, "zapret_game_filter_mode", "tcpudp") or "tcpudp")
+        except Exception:
+            pass
+        try:
+            manifest, _error = self._mod_manifest(mod_id)
+            raw_settings = manifest.get("settings") if isinstance(manifest, dict) else {}
+            if isinstance(raw_settings, dict):
+                for raw_key, raw_value in raw_settings.items():
+                    key = str(raw_key or "").strip()
+                    normalized = str(raw_value or "").strip().lower()
+                    if key in {"ipset_mode", "zapret_ipset_mode"} and normalized in {"loaded", "none", "any"}:
+                        ipset_mode = normalized
+                    elif key in {"game_mode", "game_filter_mode", "zapret_game_filter_mode"}:
+                        if normalized in {"disabled", "tcp", "udp", "tcpudp", "all"}:
+                            game_mode = "tcpudp" if normalized == "all" else normalized
+        except Exception:
+            pass
+        return ipset_mode, game_mode
+
+    def _queue_mod_strategy_selection(self, mod_id: str) -> None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id:
+            return
+        active = getattr(self, "_mod_strategy_benchmark", None)
+        if isinstance(active, dict) and str(active.get("mod_id", "")) == mod_id:
+            return
+        queue = getattr(self, "_mod_strategy_benchmark_queue", None)
+        if not isinstance(queue, list):
+            queue = []
+            self._mod_strategy_benchmark_queue = queue
+        if mod_id not in queue:
+            queue.append(mod_id)
+        self._pump_mod_strategy_selection()
+
+    def _pump_mod_strategy_selection(self) -> None:
+        if getattr(self, "_mod_strategy_benchmark", None) is not None:
+            return
+        queue = getattr(self, "_mod_strategy_benchmark_queue", None)
+        if not isinstance(queue, list):
+            return
+        while queue:
+            mod_id = str(queue.pop(0) or "").strip()
+            if not mod_id:
+                continue
+            if self._start_mod_strategy_selection(mod_id):
+                return
+
+    def _start_mod_strategy_selection(self, mod_id: str) -> bool:
+        try:
+            if not self._mod_strategy_needs_selection(mod_id):
+                return False
+            options = [
+                option
+                for option in self._mod_strategy_options(mod_id)
+                if isinstance(option, dict)
+                and bool(option.get("available", True))
+                and str(option.get("id", "") or "").strip()
+            ]
+            if not options:
+                return False
+            targets = self._mod_strategy_targets(mod_id)
+            if not targets:
+                self.context.logging.log(
+                    "warning",
+                    "Mod strategy benchmark has no test targets",
+                    mod_id=mod_id,
+                )
+                return False
+            ipset_mode, game_mode = self._mod_strategy_defaults(mod_id)
+            batch = [
+                {
+                    "general_id": str(option.get("id", "") or ""),
+                    "ipset_mode": ipset_mode,
+                    "game_mode": game_mode,
+                }
+                for option in options
+            ]
+            entry = self._mods_installed_cache.get(mod_id)
+            mod_name = str(self._obj_field(entry, "name", mod_id) or mod_id)
+            self._mod_strategy_benchmark = {
+                "mod_id": mod_id,
+                "name": mod_name,
+                "started_at": time.time(),
+                "option_ids": [str(option.get("id", "") or "") for option in options],
+            }
+            self._mod_strategy_benchmark_task_id = None
+            self._toast_notification(
+                "info",
+                self._t("Подбор стратегии", "Strategy selection"),
+                self._t(
+                    f"Запущен подбор стратегии для мода «{mod_name}»...",
+                    f'Strategy selection started for the mod "{mod_name}"...',
+                ),
+            )
+            self._mod_strategy_benchmark_task_id = self._submit_backend_task(
+                "run_general_diagnostic_batch",
+                {"batch": batch, "targets": targets},
+                action_id="__mod_strategy_benchmark__",
+            )
+            return True
+        except Exception as error:
+            self.context.logging.log(
+                "error",
+                "Mod strategy benchmark failed to start",
+                mod_id=mod_id,
+                error=str(error),
+            )
+            self._mod_strategy_benchmark = None
+            self._mod_strategy_benchmark_task_id = None
+            return False
+
+    def _on_mod_strategy_benchmark_done(self, results: object) -> None:
+        benchmark = getattr(self, "_mod_strategy_benchmark", None)
+        self._mod_strategy_benchmark = None
+        self._mod_strategy_benchmark_task_id = None
+        if not isinstance(benchmark, dict):
+            self._pump_mod_strategy_selection()
+            return
+        mod_id = str(benchmark.get("mod_id", "") or "")
+        mod_name = str(benchmark.get("name", mod_id) or mod_id)
+        ranked = [item for item in (results if isinstance(results, list) else []) if isinstance(item, dict)]
+        working = [item for item in ranked if str(item.get("status", "")) == "ok"]
+        chosen = next(iter(working), None)
+        if chosen is None and ranked:
+            chosen = max(ranked, key=lambda item: int(item.get("passed_targets", 0) or 0))
+        chosen_id = str(chosen.get("id", "") or "") if isinstance(chosen, dict) else ""
+        option_ids = {
+            str(item)
+            for item in (benchmark.get("option_ids") or [])
+            if str(item)
+        }
+        if not chosen_id or (option_ids and chosen_id not in option_ids):
+            self.context.logging.log(
+                "warning",
+                "Mod strategy benchmark returned no usable results",
+                mod_id=mod_id,
+            )
+            self._toast_notification(
+                "error",
+                self._t("Подбор стратегии", "Strategy selection"),
+                self._t(
+                    f"Не удалось подобрать стратегию для мода «{mod_name}»: все стратегии неработоспособны.",
+                    f'Could not select a strategy for the mod "{mod_name}": all strategies are unusable.',
+                ),
+            )
+            self._pump_mod_strategy_selection()
+            return
+        entry = self._mods_installed_cache.get(mod_id)
+        if entry is None or not bool(self._obj_field(entry, "enabled", False)):
+            self._pump_mod_strategy_selection()
+            return
+        passed = int(chosen.get("passed_targets", 0) or 0)
+        total = int(chosen.get("total_targets", 0) or 0)
+        chosen_label = str(chosen.get("name", "") or chosen_id)
+        client = self._get_routing_api() if hasattr(self, "_get_routing_api") else None
+        if client is None or not callable(getattr(client, "set_service_mode", None)):
+            self.context.logging.log(
+                "warning",
+                "Mod strategy benchmark cannot apply route: routing API unavailable",
+                mod_id=mod_id,
+                strategy=chosen_id,
+            )
+            self._pump_mod_strategy_selection()
+            return
+        service_id = f"mod:{mod_id}"
+
+        def _done(result: object) -> None:
+            state = result.get("state") if isinstance(result, dict) else None
+            config = state.get("config") if isinstance(state, dict) else None
+            if isinstance(config, dict):
+                try:
+                    self._apply_api_routing_config(config)
+                except Exception:
+                    pass
+            self.context.logging.log(
+                "info",
+                "Mod strategy selected",
+                mod_id=mod_id,
+                strategy=chosen_id,
+                passed=passed,
+                total=total,
+            )
+            self._toast_notification(
+                "success",
+                self._t("Подбор стратегии", "Strategy selection"),
+                self._t(
+                    f"Для мода «{mod_name}» выбрана стратегия {chosen_label} ({passed}/{total}).",
+                    f'Strategy {chosen_label} ({passed}/{total}) was selected for the mod "{mod_name}".',
+                ),
+            )
+            try:
+                self._refresh_services_catalog_view()
+            except Exception:
+                pass
+            try:
+                self.refresh_mods()
+            except Exception:
+                pass
+            self._pump_mod_strategy_selection()
+
+        def _error(error: object) -> None:
+            self.context.logging.log(
+                "warning",
+                "Mod strategy route save failed",
+                mod_id=mod_id,
+                strategy=chosen_id,
+                error=str(error),
+            )
+            self._toast_notification(
+                "error",
+                self._t("Подбор стратегии", "Strategy selection"),
+                self._t(
+                    f"Не удалось сохранить стратегию для мода «{mod_name}»: {error}",
+                    f'Could not save the strategy for the mod "{mod_name}": {error}',
+                ),
+            )
+            self._pump_mod_strategy_selection()
+
+        try:
+            client.set_service_mode(
+                service_id,
+                "own",
+                strategy_id=chosen_id,
+                sections=[],
+                expected_revision=getattr(self, "_routing_api_revision", None),
+                on_done=_done,
+                on_error=_error,
+            )
+        except Exception as error:
+            _error(error)
+
     def _show_mod_details(self, mod_id: str) -> None:
         mod_id = str(mod_id or "").strip()
         if not mod_id:
@@ -11950,6 +12387,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             install_btn.clicked.connect(_install_action)
 
         # Mod-specific routing: own/general/auto strategy for mod:<id>.
+        mod_strategy_options = self._mod_strategy_options(mod_id)
         client = self._get_routing_api() if hasattr(self, "_get_routing_api") else None
         api_available = bool(
             client is not None and callable(getattr(client, "set_service_mode", None))
@@ -11984,6 +12422,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             try:
                 current_strategy = str(self._service_effective_strategy(service_id) or "")
             except Exception:
+                current_strategy = ""
+        if mod_strategy_options and current_strategy:
+            mod_strategy_ids = {
+                str(option.get("id", "") or "")
+                for option in mod_strategy_options
+                if isinstance(option, dict)
+            }
+            if current_strategy not in mod_strategy_ids:
                 current_strategy = ""
         initial_sections: list[str] = []
         if isinstance(mode_entry, dict):
@@ -12045,7 +12491,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         strategy_label.setProperty("class", "muted")
         routing_layout.addWidget(strategy_label)
         strategy_combo = QComboBox(routing_section)
-        options = list(getattr(self, "_routing_strategy_options", None) or [])
+        options = list(mod_strategy_options)
+        if not options:
+            options = list(getattr(self, "_routing_strategy_options", None) or [])
         if not options:
             options = list(getattr(self, "_general_options_cache", None) or [])
         for option in options:
@@ -12072,9 +12520,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         sections_label = QLabel(self._t("Профили стратегии:", "Strategy sections:"), routing_section)
         sections_label.setProperty("class", "muted")
         sections_host = QWidget(routing_section)
-        sections_layout = QHBoxLayout(sections_host)
-        sections_layout.setContentsMargins(0, 0, 0, 0)
-        sections_layout.setSpacing(10)
+        sections_host.setObjectName("ModRoutingSections")
+        sections_layout = FlowLayout(sections_host, margin=0, spacing=10)
+        sections_host.setLayout(sections_layout)
+        sections_policy = sections_host.sizePolicy()
+        sections_policy.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
+        sections_policy.setVerticalPolicy(QSizePolicy.Policy.Minimum)
+        sections_policy.setHeightForWidth(True)
+        sections_host.setSizePolicy(sections_policy)
         routing_layout.addWidget(sections_label)
         routing_layout.addWidget(sections_host)
         section_checks: list[QCheckBox] = []
@@ -12121,7 +12574,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 box.setChecked(token in initial_sections or not initial_sections)
                 section_checks.append(box)
                 sections_layout.addWidget(box)
-            sections_layout.addStretch(1)
 
         def _update_mode_hint() -> None:
             mode = _current_mode()
@@ -12218,6 +12670,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         routing_save_btn.clicked.connect(_save_routing)
         body.addWidget(routing_section)
+        if (
+            controls_enabled
+            and mod_strategy_options
+            and current_mode != "general"
+            and self._mod_strategy_needs_selection(mod_id)
+        ):
+            QTimer.singleShot(50, lambda mid=mod_id: self._queue_mod_strategy_selection(mid))
 
         # Mod-specific domains (stored in mod.json and read by the Rust catalog).
         domains_section = QFrame(dialog)
@@ -12778,9 +13237,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         sections_label = QLabel(self._t("Профили стратегии:", "Strategy sections:"), routing_section)
         sections_label.setProperty("class", "muted")
         sections_host = QWidget(routing_section)
-        sections_layout = QHBoxLayout(sections_host)
-        sections_layout.setContentsMargins(0, 0, 0, 0)
-        sections_layout.setSpacing(10)
+        sections_host.setObjectName("ServiceRoutingSections")
+        sections_layout = FlowLayout(sections_host, margin=0, spacing=10)
+        sections_host.setLayout(sections_layout)
+        sections_policy = sections_host.sizePolicy()
+        sections_policy.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
+        sections_policy.setVerticalPolicy(QSizePolicy.Policy.Minimum)
+        sections_policy.setHeightForWidth(True)
+        sections_host.setSizePolicy(sections_policy)
         routing_layout.addWidget(sections_label)
         routing_layout.addWidget(sections_host)
         section_checks: list[QCheckBox] = []
@@ -12827,7 +13291,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 box.setChecked(token in initial_sections or not initial_sections)
                 section_checks.append(box)
                 sections_layout.addWidget(box)
-            sections_layout.addStretch(1)
 
         def _update_mode_hint() -> None:
             mode = _current_mode()
@@ -14127,15 +14590,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
         ctrl["autostart"] = autostart_cb
         app_section.addWidget(autostart_cb)
-        autostart_hint = QLabel(
-            self._t(
-                "Запуск при входе в систему, сворачивание в трей и автозапуск компонентов управляются одним переключателем.",
-                "System startup, start minimized to tray and auto-starting components are controlled together.",
-            )
-        )
-        autostart_hint.setProperty("class", "settingsHint")
-        autostart_hint.setWordWrap(True)
-        app_section.addWidget(autostart_hint)
         tray_notif_cb = QCheckBox(self._t("Tray notifications"))
         tray_notif_cb.setChecked(settings.tray_notifications_enabled)
         ctrl["tray_notifications"] = tray_notif_cb
@@ -17154,22 +17608,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 btn.setChecked(i == index)
             self._sync_nav_highlight(animated=True)
             if index == 1:
-                self.refresh_services()
                 if self._services_scroll is not None:
-                    QTimer.singleShot(0, self._fit_category_cards)
                     QTimer.singleShot(0, lambda: self._services_scroll.verticalScrollBar().setValue(0))
                 QTimer.singleShot(0, self._position_services_save_button)
-                self._sync_mod_services_from_mods()
             elif index == 2:
-                self.refresh_mods()
                 if self._mods_scroll is not None:
                     QTimer.singleShot(0, lambda: self._mods_scroll.verticalScrollBar().setValue(0))
-            elif index == 0:
-                self.refresh_dashboard()
-                self._sync_power_aura_geometry()
-            elif index == 3:
-                self._reload_settings_page()
-                self.refresh_dashboard()
             self._animate_glow_for_page(index)
             if index != self.pages.currentIndex():
                 self._prepare_page_geometry_for_index(index)
@@ -17181,6 +17625,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     self.pages.setCurrentIndex(index)
                     if self._pages_shell is not None:
                         self._pages_shell.show()
+                    self._refresh_switched_page(index)
             self._set_logs_live_enabled(False)
             section_map = {
                 0: "dashboard",
@@ -17266,6 +17711,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         effect = self._page_opacity_effect
         if effect is None:
             self.pages.setCurrentIndex(index)
+            self._refresh_switched_page(index)
             return
         if self._page_transition_running:
             self._cancel_page_transition()
@@ -17281,27 +17727,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         fade_out.setEasingCurve(QEasingCurve.Type.InOutCubic)
 
         def _finish() -> None:
-            if self.pages.currentIndex() == 0:
-                self.refresh_dashboard()
-                self._sync_power_aura_geometry()
-            elif self.pages.currentIndex() == 1:
-                self.refresh_services()
-                self._fit_category_cards()
-            elif self.pages.currentIndex() == 2:
-                self.refresh_mods()
-            elif self.pages.currentIndex() == 3:
-                self._sync_settings_components_if_visible()
-                self._schedule_files_page_geometry()
             self._page_transition_running = False
             self._page_transition_started_at = 0.0
             self._page_transition_target = self.pages.currentIndex()
             self._page_transition_out = None
             self._page_transition_in = None
+            self._refresh_switched_page(index)
 
         def _start_fade_in() -> None:
             self.pages.setCurrentIndex(index)
-            if index == 0:
-                self.refresh_dashboard()
             self._prepare_page_geometry_for_index(index)
             fade_in = QPropertyAnimation(effect, b"opacity", self)
             fade_in.setDuration(110)
@@ -17317,6 +17751,35 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         fade_out.finished.connect(_start_fade_in)
         fade_out.start()
         return
+
+    def _refresh_switched_page(self, index: int) -> None:
+        """Refresh page content once, after the transition has finished."""
+        try:
+            if index == 0:
+                self.refresh_dashboard()
+                self._sync_power_aura_geometry()
+            elif index == 1:
+                self._sync_mod_services_from_mods()
+                self.refresh_services()
+                self._fit_category_cards()
+                self._position_services_save_button()
+            elif index == 2:
+                self.refresh_mods()
+                self._request_page_refresh("mods")
+            elif index == 3:
+                self._reload_settings_page()
+                self._sync_settings_components_if_visible()
+                self._schedule_files_page_geometry()
+        except Exception as error:
+            self.context.logging.log(
+                "error",
+                "refresh_switched_page_failed",
+                index=index,
+                error=str(error),
+            )
+        section = {0: "dashboard", 1: "services", 2: "mods"}.get(index)
+        if section:
+            self._refresh_dirty_sections.discard(section)
 
     def _animate_window_fade(self, *, showing: bool, action: str | None = None) -> None:
         if self._window_opacity_animation is not None:
@@ -17745,6 +18208,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.refresh_services()
             self.refresh_mods()
             self._mark_dirty("dashboard", "services", "mods", "files", "logs", "tray")
+            if isinstance(payload, dict):
+                toggled_id = str(payload.get("mod_id", "") or "")
+                pending = getattr(self, "_pending_mod_strategy_mods", None)
+                if toggled_id and isinstance(pending, set) and toggled_id in pending:
+                    pending.discard(toggled_id)
+                    toggled_entry = self._mods_installed_cache.get(toggled_id)
+                    if toggled_entry is not None and bool(self._obj_field(toggled_entry, "enabled", False)):
+                        QTimer.singleShot(
+                            0,
+                            lambda mid=toggled_id: self._queue_mod_strategy_selection(mid),
+                        )
             return
         if action in {"install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
             if isinstance(payload, dict):
@@ -17784,10 +18258,19 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.refresh_files(files_payload)
             return
         if action == "load_components_payload":
+            self._page_refresh_in_progress.discard("components")
             if isinstance(payload, dict):
                 self._page_payload_cache["components"] = payload
                 if self.pages.currentIndex() == 3 and self._showing_components_settings_tab():
                     self.refresh_components(payload)
+            return
+        if action == "load_mods_payload":
+            self._page_refresh_in_progress.discard("mods")
+            if isinstance(payload, dict):
+                self._page_payload_cache["mods"] = payload
+                self._update_mods_cache_from_payload(payload, refresh=False)
+            self._mods_catalog_loading = False
+            self.refresh_mods(payload if isinstance(payload, dict) else None)
             return
         if action == "write_file_text":
             saved_path = str(payload.get("path", "") or "")
@@ -17830,6 +18313,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         if action == "run_general_diagnostic_batch":
             results = payload.get("results", []) if isinstance(payload, dict) else []
+            if action_id == "__mod_strategy_benchmark__":
+                self._on_mod_strategy_benchmark_done(results)
+                return
             self._general_test_results = list(results) if isinstance(results, list) else []
             self._ui_signals.general_test_done.emit(self._general_test_results)
             return
@@ -17876,6 +18362,25 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 except Exception as error:  # noqa: BLE001
                     self.context.logging.log("warning", "Backend error callback failed", error=str(error))
             return
+        if action_id == "__mod_strategy_benchmark__":
+            self._mod_strategy_benchmark = None
+            self._mod_strategy_benchmark_task_id = None
+            error_text = str(message.get("error", self._t("Unknown error.")))
+            self.context.logging.log(
+                "warning",
+                "Mod strategy benchmark failed",
+                error=error_text,
+            )
+            self._toast_notification(
+                "error",
+                self._t("Подбор стратегии", "Strategy selection"),
+                self._t(
+                    f"Не удалось завершить подбор стратегии: {error_text}",
+                    f"Could not complete strategy selection: {error_text}",
+                ),
+            )
+            self._pump_mod_strategy_selection()
+            return
         source = self._backend_error_source(action, str(message.get("source", "") or ""))
         raw_error = str(message.get("error", self._t("Unknown error.")))
         error = self._friendly_backend_error(raw_error, source=source, action=action)
@@ -17883,8 +18388,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.context.logging.log("error", "startup_snapshot_failed", error=error)
             self._ensure_local_runtime_snapshot()
             self._startup_snapshot_ready = True
-            self._mark_dirty("dashboard", "components", "tray")
+            self._mods_catalog_loading = False
+            self._mark_dirty("dashboard", "components", "mods", "tray")
             return
+        if action in {"load_mods_payload", "load_components_payload"}:
+            section = "mods" if action == "load_mods_payload" else "components"
+            self._page_refresh_in_progress.discard(section)
+            if section == "mods":
+                self._mods_catalog_loading = False
+                self.refresh_mods()
         if action in {"toggle_master_runtime", "start_enabled_components", "select_general"}:
             self._profile_restart_pending = False
             self._ui_signals.toggle_done.emit()
@@ -18085,6 +18597,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         payload = message.get("payload", {})
         if isinstance(payload, dict) and payload.get("zapret_restart"):
             self._set_zapret_restart_active(True, task_id=task_id)
+        if (
+            action == "run_general_diagnostic_batch"
+            and self._backend_tasks.get(task_id) == "__mod_strategy_benchmark__"
+        ):
+            return
         if action == "toggle_master_runtime" and isinstance(payload, dict):
             status = payload.get("status", "")
             if status:
@@ -20164,6 +20681,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         self._update_prepare_cancelled = False
         self._update_prepare_last_fraction = 0.0
+        cancel_event = threading.Event()
+        token = object()
+        self._update_prepare_cancel_event = cancel_event
+        self._update_prepare_token = token
         dialog = AppDialog(self, self.context, self._t("Preparing update"))
         label = QLabel(self._t("Preparing update from file..."))
         label.setWordWrap(True)
@@ -20177,11 +20698,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         cancel_btn.setMinimumHeight(36)
         cancel_btn.clicked.connect(lambda: self._cancel_update_prepare(dialog))
         dialog.body_layout.addWidget(cancel_btn)
+        dialog.rejected.connect(lambda: self._on_update_prepare_rejected(dialog))
         dialog.prepare_and_center()
         dialog.show()
         self._update_prepare_dialog = dialog
-        is_cancelled = lambda: self._update_prepare_cancelled
-        thread = threading.Thread(target=self._run_local_update_prepare_worker, args=(path,), kwargs={"is_cancelled": is_cancelled}, daemon=True)
+        is_cancelled = cancel_event.is_set
+        thread = threading.Thread(target=self._run_local_update_prepare_worker, args=(path,), kwargs={"is_cancelled": is_cancelled, "token": token}, daemon=True)
         thread.start()
 
     def _check_updates_on_start(self) -> None:
@@ -20476,18 +20998,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     if cid == "application":
                         branch = self.context.settings.get().update_branch
                         release = self.context.updates.fetch_latest_application_release(update_branch=branch)
-                        info = {
-                            "current_version": __version__,
-                            "latest_version": str(release.get("latest_version", __version__)),
-                            "status": str(release.get("status", "error")),
-                            "body": str(release.get("body", "")),
-                            "html_url": str(release.get("html_url", "")),
-                            "install_method": str(release.get("install_method", "")),
-                            "managed_by_package_manager": bool(release.get("managed_by_package_manager")),
-                            "self_update_allowed": bool(release.get("self_update_allowed", True)),
-                            "package_manager_hint": str(release.get("package_manager_hint", "")),
-                            "error": str(release.get("error", "")),
-                        }
+                        info = dict(release) if isinstance(release, dict) else {}
+                        info.setdefault("current_version", __version__)
+                        info.setdefault("latest_version", str(info.get("latest_version", __version__)))
+                        info.setdefault("status", "error")
+                        info.setdefault("body", "")
+                        info.setdefault("html_url", "")
+                        info.setdefault("install_method", "")
+                        info.setdefault("managed_by_package_manager", False)
+                        info.setdefault("self_update_allowed", True)
+                        info.setdefault("package_manager_hint", "")
+                        info.setdefault("error", "")
+                        info.setdefault("releases", list(release.get("releases", [])) if isinstance(release, dict) else [])
                 except Exception as exc:
                     info = {"current_version": "—", "latest_version": "—", "status": "error", "error": str(exc)}
                 self._update_manager_results[cid] = info
@@ -20676,13 +21198,51 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if show_version_list:
                 versions_list.addItem(row_item)
 
+        selected = {
+            "version": str(release.get("latest_version", "")),
+            "body": str(release.get("body", "")),
+            "html_url": str(release.get("html_url", "")),
+            "current_version": str(release.get("current_version", __version__)),
+            "latest_version": str(release.get("latest_version", "")),
+            "install_method": str(release.get("install_method", "")),
+            "is_hotfix": bool(release.get("is_hotfix")),
+            "is_latest": True,
+            "hotfix_id": str(release.get("hotfix_id", "")),
+            "asset_name": str(release.get("asset_name", "")),
+            "asset_url": str(release.get("asset_url", "")),
+            "asset_digest": str(release.get("asset_digest", "")),
+            "managed_by_package_manager": bool(release.get("managed_by_package_manager")),
+            "self_update_allowed": bool(release.get("self_update_allowed", True)),
+            "package_manager_hint": str(release.get("package_manager_hint", "")),
+            "error": str(release.get("error", "")),
+        }
+        if show_version_list:
+            selected = {**selected, "version": str(release_list[0].get("version", ""))}
+
+        def _merge_prompt_release(item: dict[str, object]) -> dict[str, object]:
+            merged = dict(release)
+            merged.update(item)
+            version = str(merged.get("version", "") or release.get("latest_version", ""))
+            merged["version"] = version
+            merged["current_version"] = str(release.get("current_version", __version__))
+            merged["latest_version"] = version or str(release.get("latest_version", ""))
+            merged["is_hotfix"] = bool(item.get("is_hotfix", False))
+            merged["is_latest"] = bool(item.get("is_latest", False))
+            merged["hotfix_id"] = str(item.get("hotfix_id", "") or "")
+            merged["managed_by_package_manager"] = bool(release.get("managed_by_package_manager"))
+            merged["self_update_allowed"] = bool(release.get("self_update_allowed", True))
+            return merged
+
         def _render_release(payload: object) -> None:
             if not isinstance(payload, dict):
                 notes.clear()
                 return
-            version = str(payload.get("version", "")).strip()
-            body = str(payload.get("body", "")).strip()
-            html_url = str(payload.get("html_url", "")).strip()
+            nonlocal selected
+            merged = _merge_prompt_release(payload)
+            selected = merged
+            version = str(merged.get("version", "")).strip()
+            body = str(merged.get("body", "")).strip()
+            html_url = str(merged.get("html_url", "")).strip()
             parts = [f"v{version}"] if version else []
             if html_url:
                 parts.append(html_url)
@@ -20694,6 +21254,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         def _select_release(item: QListWidgetItem | None) -> None:
             _render_release(item.data(Qt.ItemDataRole.UserRole) if item is not None else {})
+
+        def _selected_release() -> dict[str, object]:
+            return {**selected}
 
         if show_version_list:
             versions_list.currentItemChanged.connect(_select_release)
@@ -20716,7 +21279,24 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._attach_button_animations(close_btn)
         self._attach_button_animations(link_btn)
         close_btn.clicked.connect(dialog.reject)
-        link_btn.clicked.connect(lambda: self._open_update_link(str(release.get("html_url", ""))))
+
+        def _update_link_button() -> None:
+            chosen = _selected_release()
+            url = str(chosen.get("html_url", "") or "").strip()
+            link_btn.setVisible(bool(url))
+            if url:
+                link_btn.setText(self._t("Open ", "Open ") + str(chosen.get("version", "") or ""))
+
+        def _open_link_for_selection() -> None:
+            chosen = _selected_release()
+            url = str(chosen.get("html_url", "") or "").strip()
+            if url:
+                self._open_update_link(url)
+
+        link_btn.clicked.connect(_open_link_for_selection)
+        if versions_list.count() > 0:
+            versions_list.currentItemChanged.connect(lambda _cur=None: _update_link_button())
+        _update_link_button()
         row.addWidget(close_btn)
         row.addWidget(link_btn)
         if self_update_allowed:
@@ -20735,7 +21315,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             next_launch_checkbox.toggled.connect(lambda _checked=False: _sync_update_button())
             update_btn.clicked.connect(
                 lambda: self._start_update_apply(
-                    dialog, release, schedule_only=next_launch_checkbox.isChecked()
+                    dialog,
+                    _selected_release(),
+                    schedule_only=next_launch_checkbox.isChecked(),
                 )
             )
             row.addWidget(update_btn)
@@ -20785,8 +21367,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         self._update_prepare_cancelled = False
         self._update_prepare_last_fraction = 0.0
+        cancel_event = threading.Event()
+        token = object()
+        self._update_prepare_cancel_event = cancel_event
+        self._update_prepare_token = token
+        status_key = "download-github"
+        try:
+            status_key = self.context.updates.download_status_for_release(release)
+        except Exception:
+            pass
         dialog = AppDialog(self, self.context, self._t("Preparing update"))
-        status_label = QLabel(self._update_status_text("download-github", ""))
+        status_label = QLabel(self._update_status_text(status_key, ""))
         status_label.setWordWrap(True)
         dialog.body_layout.addWidget(status_label)
         bar = QProgressBar()
@@ -20803,37 +21394,81 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         cancel_btn.setMinimumHeight(36)
         cancel_btn.clicked.connect(lambda: self._cancel_update_prepare(dialog))
         dialog.body_layout.addWidget(cancel_btn)
+        dialog.rejected.connect(lambda: self._on_update_prepare_rejected(dialog))
         dialog.prepare_and_center()
         dialog.show()
         self._update_prepare_dialog = dialog
         self._update_prepare_status_label = status_label
         self._update_prepare_detail_label = detail_label
         self._update_prepare_bar = bar
-        thread = threading.Thread(target=self._run_update_prepare_worker, args=(release,), daemon=True)
+        thread = threading.Thread(
+            target=self._run_update_prepare_worker,
+            args=(release, cancel_event, token),
+            daemon=True,
+        )
         thread.start()
 
-    def _cancel_update_prepare(self, dialog: AppDialog) -> None:
+    def _cancel_update_prepare(self, dialog: AppDialog | None = None) -> None:
         self._update_prepare_cancelled = True
-        try:
-            dialog.reject()
-        except Exception:
-            pass
+        event = getattr(self, "_update_prepare_cancel_event", None)
+        if event is not None:
+            event.set()
+        current = self._update_prepare_dialog
+        if current is not None and (dialog is None or dialog is current):
+            self._update_prepare_dialog = None
+            self._update_prepare_status_label = None
+            self._update_prepare_detail_label = None
+            self._update_prepare_bar = None
+            self._update_prepare_last_fraction = 0.0
+            self._update_prepare_token = None
+            self._update_prepare_cancel_event = None
+            try:
+                if current.isVisible():
+                    current.reject()
+            except Exception:
+                pass
+        elif dialog is not None:
+            try:
+                if dialog.isVisible():
+                    dialog.reject()
+            except Exception:
+                pass
 
-    def _run_update_prepare_worker(self, release: dict[str, str]) -> None:
+    def _on_update_prepare_rejected(self, dialog: AppDialog) -> None:
+        if self._update_prepare_dialog is dialog:
+            self._cancel_update_prepare(dialog)
+
+    def _run_update_prepare_worker(
+        self,
+        release: dict[str, str],
+        cancel_event: threading.Event | None = None,
+        token: object | None = None,
+    ) -> None:
         def emit_progress(fraction: float | None, received: int, total: int, status: str, detail: str = "") -> None:
             self._ui_signals.update_prepare_progress.emit(
                 {"fraction": fraction, "received": received, "total": total, "status": status, "detail": detail}
             )
 
+        is_cancelled = cancel_event.is_set if cancel_event is not None else (lambda: self._update_prepare_cancelled)
         try:
             prepared = self.context.updates.prepare_update(
                 release,
                 progress=emit_progress,
-                is_cancelled=lambda: self._update_prepare_cancelled,
+                is_cancelled=is_cancelled,
             )
-            self._ui_signals.update_prepare_done.emit({"ok": True, "prepared": prepared})
+            self._ui_signals.update_prepare_done.emit(
+                {"ok": True, "prepared": prepared, "token": token}
+            )
         except Exception as error:
-            self._ui_signals.update_prepare_done.emit({"ok": False, "error": str(error)})
+            cancelled = bool(cancel_event is not None and cancel_event.is_set())
+            self._ui_signals.update_prepare_done.emit(
+                {
+                    "ok": False,
+                    "error": str(error),
+                    "token": token,
+                    "cancelled": cancelled,
+                }
+            )
 
     def _on_update_prepare_progress(self, payload: object) -> None:
         if not isinstance(payload, dict):
@@ -20856,7 +21491,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             else:
                 self._update_prepare_bar.setRange(0, 0)
         if self._update_prepare_detail_label is not None:
-            if status in ("download-github", "download-sourceforge", "download-codeberg", "download-zapret"):
+            if status in ("download", "download-github", "download-sourceforge", "download-codeberg", "download-zapret"):
                 if total > 0:
                     percent = int(round(received / total * 100)) if total else 0
                     self._update_prepare_detail_label.setText(
@@ -20897,6 +21532,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return self._t(
                 "GitHub и SourceForge недоступны. Проверка зеркала на Codeberg...",
                 "GitHub and SourceForge are unreachable. Checking the Codeberg mirror...",
+            )
+        if status == "download":
+            return self._t(
+                "Скачивание обновления...",
+                "Downloading the update...",
             )
         if status == "download-github":
             return self._t(
@@ -20960,37 +21600,81 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
         return self._t("Подготовка обновления...", "Preparing the update...")
 
-    def _run_local_update_prepare_worker(self, zip_path: str, *, is_cancelled: Callable[[], bool] | None = None) -> None:
+    def _run_local_update_prepare_worker(
+        self,
+        zip_path: str,
+        *,
+        is_cancelled: Callable[[], bool] | None = None,
+        token: object | None = None,
+    ) -> None:
         try:
             prepared = self.context.updates.prepare_local_update(zip_path)
-            self._ui_signals.update_prepare_done.emit({"ok": True, "prepared": prepared})
+            self._ui_signals.update_prepare_done.emit(
+                {"ok": True, "prepared": prepared, "token": token}
+            )
         except Exception as error:
-            self._ui_signals.update_prepare_done.emit({"ok": False, "error": str(error)})
+            cancelled = bool(callable(is_cancelled) and is_cancelled())
+            self._ui_signals.update_prepare_done.emit(
+                {
+                    "ok": False,
+                    "error": str(error),
+                    "token": token,
+                    "cancelled": cancelled,
+                }
+            )
 
     def _on_update_prepare_done(self, payload: object) -> None:
-        if getattr(self, "_update_prepare_cancelled", False):
+        payload_token = payload.get("token") if isinstance(payload, dict) and "token" in payload else None
+        current_token = getattr(self, "_update_prepare_token", None)
+        if payload_token is not None and payload_token is not current_token:
+            return
+        cancelled = bool(payload.get("cancelled")) if isinstance(payload, dict) else False
+        if getattr(self, "_update_prepare_cancelled", False) or cancelled:
             self._update_prepare_cancelled = False
             self._update_prepare_dialog = None
             self._update_prepare_status_label = None
             self._update_prepare_detail_label = None
             self._update_prepare_bar = None
             self._update_prepare_last_fraction = 0.0
+            self._update_prepare_token = None
+            self._update_prepare_cancel_event = None
             return
-        if self._update_prepare_dialog is not None:
-            self._update_prepare_dialog.accept()
-            self._update_prepare_dialog = None
-        self._update_prepare_status_label = None
-        self._update_prepare_detail_label = None
-        self._update_prepare_bar = None
-        self._update_prepare_last_fraction = 0.0
         if not isinstance(payload, dict) or not payload.get("ok"):
             message = str((payload or {}).get("error", self._t("Failed to prepare the update."))) if isinstance(payload, dict) else self._t("Failed to prepare the update.")
+            dialog = self._update_prepare_dialog
+            self._update_prepare_dialog = None
+            self._update_prepare_status_label = None
+            self._update_prepare_detail_label = None
+            self._update_prepare_bar = None
+            self._update_prepare_last_fraction = 0.0
+            self._update_prepare_token = None
+            self._update_prepare_cancel_event = None
+            if dialog is not None:
+                try:
+                    if dialog.isVisible():
+                        dialog.close()
+                except Exception:
+                    pass
             self._toast_notification("error", self._t("Updates"), message)
             self._show_error(
                 self._t("Updates"),
                 message,
             )
             return
+        dialog = self._update_prepare_dialog
+        self._update_prepare_dialog = None
+        self._update_prepare_status_label = None
+        self._update_prepare_detail_label = None
+        self._update_prepare_bar = None
+        self._update_prepare_last_fraction = 0.0
+        self._update_prepare_token = None
+        self._update_prepare_cancel_event = None
+        if dialog is not None:
+            try:
+                if dialog.isVisible():
+                    dialog.accept()
+            except Exception:
+                pass
         prepared = payload.get("prepared")
         if not isinstance(prepared, dict):
             self._show_error(self._t("Updates"), self._t("Invalid update package."))
@@ -21694,6 +22378,30 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "warning", "Files refresh skipped: backend unavailable", section="files"
             )
             return
+        if section == "mods":
+            cached = self._page_payload_cache.get(section)
+            if cached is not None:
+                self.refresh_mods(cached)
+            if self.context.backend is not None:
+                if section in self._page_refresh_in_progress:
+                    return
+                self._page_refresh_in_progress.add(section)
+                try:
+                    self._submit_backend_task("load_mods_payload", action_id="__mods_payload__")
+                except Exception as error:
+                    self._page_refresh_in_progress.discard(section)
+                    self._mods_catalog_loading = False
+                    self.context.logging.log(
+                        "warning",
+                        "Mods refresh skipped: backend unavailable",
+                        section="mods",
+                        error=str(error),
+                    )
+                    self.refresh_mods()
+                return
+            self._mods_catalog_loading = False
+            self.refresh_mods()
+            return
         if section == "components" and self.context.backend is not None:
             try:
                 self._submit_backend_task("load_components_payload", action_id="__components_payload__")
@@ -21843,7 +22551,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.power_button.set_partial_state(partially_running)
         self._update_dashboard_power_state(state_str, power_label)
         if fully_running and settings.discord_rpc_enabled:
-            self.context.discord_rpc.set_state(self._t("Активен", "Active"))
+            self.context.discord_rpc.set_state(
+                self._t(
+                    "Использует для обхода блокировок",
+                    "Used to work around blocks",
+                )
+            )
             self.context.discord_rpc.configure(enabled=True)
         elif not fully_running or not settings.discord_rpc_enabled:
             self.context.discord_rpc.stop()
@@ -24926,6 +25639,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 else:
                     target.enabled = not was_enabled
                 self._mods_installed_cache = installed
+                pending = getattr(self, "_pending_mod_strategy_mods", None)
+                if not isinstance(pending, set):
+                    pending = set()
+                    self._pending_mod_strategy_mods = pending
+                if was_enabled:
+                    pending.discard(mod_id)
+                else:
+                    pending.add(mod_id)
                 self._sync_mod_services_from_mods()
                 self.refresh_services()
         except Exception:

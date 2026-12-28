@@ -991,12 +991,39 @@ pub fn compose_release_result_for(
                 || (*index == 0 && hotfix)
         })
         .map(|(index, item)| {
+            let release_assets = assets_by_index.get(index).cloned().unwrap_or_default();
+            let release_asset = pick_release_asset(&release_assets, method, arch);
+            let release_asset_name = release_asset
+                .and_then(|asset| asset.get("name").map(crate::jsonio::python_str))
+                .unwrap_or_default();
+            let release_asset_url = release_asset
+                .and_then(|asset| {
+                    asset
+                        .get("browser_download_url")
+                        .map(crate::jsonio::python_str)
+                })
+                .unwrap_or_default();
+            let release_asset_digest = release_asset
+                .and_then(|asset| asset.get("digest").map(crate::jsonio::python_str))
+                .map(|value| {
+                    value
+                        .trim()
+                        .trim_start_matches("sha256:")
+                        .to_ascii_lowercase()
+                })
+                .filter(|value| install::is_sha256_hex(value))
+                .unwrap_or_default();
+            let item_hotfix = index == 0 && hotfix;
             json!({
                 "version": item.version,
                 "body": item.body,
                 "html_url": item.html_url,
                 "is_latest": index == 0,
-                "is_hotfix": index == 0 && hotfix,
+                "is_hotfix": item_hotfix,
+                "hotfix_id": if item_hotfix { hotfix_id.clone() } else { String::new() },
+                "asset_name": release_asset_name,
+                "asset_url": release_asset_url,
+                "asset_digest": release_asset_digest,
             })
         })
         .collect();
