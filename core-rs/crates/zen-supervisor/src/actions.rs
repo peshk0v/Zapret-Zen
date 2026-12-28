@@ -1152,13 +1152,16 @@ impl Registry {
             if mod_id.is_empty() {
                 return Ok(Value::Object(Default::default()));
             }
-            let domains = payload.get("domains").and_then(Value::as_array).map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<String>>()
-            });
+            let domains = payload
+                .get("domains")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<String>>()
+                });
             let settings = payload.get("settings").and_then(Value::as_object).cloned();
             let updated = reconfigure(supervisor, |supervisor| {
                 supervisor.update_mod_config(&mod_id, domains, settings.as_ref())

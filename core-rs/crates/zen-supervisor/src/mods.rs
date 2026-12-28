@@ -849,7 +849,12 @@ mod tests {
             .find_service(&format!("mod:{id}"))
             .expect("mod service");
         assert!(service.parts[0].domains.iter().any(|d| d == "example.com"));
-        assert!(service.parts[0].domains.iter().any(|d| d == "cdn.example.com"));
+        assert!(
+            service.parts[0]
+                .domains
+                .iter()
+                .any(|d| d == "cdn.example.com")
+        );
     }
 
     #[test]
