@@ -535,14 +535,6 @@ fn strategy_variables(
             read_youtube_ws_mode(&context.script_dir.join("utils").join(YOUTUBE_WS_FILENAME))
         });
     let (youtube_options, youtube_profile) = resolve_youtube_ws_args(&youtube_mode, posix);
-    if posix && youtube_mode != "disabled" {
-        warnings.push(format!(
-            "youtube ws mode '{youtube_mode}' is Windows-only and is not applied to nfqws2: \
-             the GooglevideoWS profile is matched first and would pre-empt the strategy's own \
-             TLS-desync profile for googlevideo.com"
-        ));
-    }
-
     let mut variables = HashMap::new();
     variables.insert(
         "%~dp0".to_string(),
@@ -572,11 +564,19 @@ fn strategy_variables(
     variables
 }
 
-fn compiled_executable(context: &CompileContext, options: &CommandOptions) -> PathBuf {
-    options
-        .executable
-        .clone()
-        .unwrap_or_else(|| context.bin_dir.join(WINWS2_EXE))
+fn compiled_executable(
+    context: &CompileContext,
+    options: &CommandOptions,
+    dialect: Dialect,
+) -> PathBuf {
+    options.executable.clone().unwrap_or_else(|| {
+        let engine = if dialect == Dialect::Windows {
+            WINWS2_EXE
+        } else {
+            NFQWS2_EXE
+        };
+        context.bin_dir.join(engine)
+    })
 }
 
 fn apply_vpn_priority(
@@ -656,12 +656,12 @@ pub fn compile(
     let (executable, mut argv) = if let Some(base) = &options.base_command {
         match base.split_first() {
             Some((executable, argv)) => (PathBuf::from(executable), argv.to_vec()),
-            None => (compiled_executable(&context, options), Vec::new()),
+            None => (compiled_executable(&context, options, dialect), Vec::new()),
         }
     } else {
         let text = read_text_lossy(&context.script_path)?;
         let variables = strategy_variables(&context, &settings, options, dialect, &mut warnings);
-        let executable = compiled_executable(&context, options);
+        let executable = compiled_executable(&context, options, dialect);
         match strategy::parse_strategy_text(&text, &variables) {
             Some(command) => (executable, command.argv),
             None => {
@@ -762,6 +762,7 @@ mod tests {
                 std::fs::create_dir_all(root.join(folder)).unwrap();
             }
             std::fs::write(root.join("bin").join(WINWS2_EXE), b"").unwrap();
+            std::fs::write(root.join("bin").join(NFQWS2_EXE), b"").unwrap();
             Self { root }
         }
 
@@ -1002,9 +1003,29 @@ mod tests {
         assert!(!plan.argv.iter().any(|arg| arg == "--wf-tcp-empty=1"));
         assert!(plan.argv.iter().any(|arg| arg == YOUTUBE_WS_IPCACHE));
         assert!(
-            plan.warnings
+            !plan
+                .warnings
                 .iter()
-                .any(|line| line.contains("Windows-only") && line.contains("ws-disorder"))
+                .any(|line| line.contains("youtube ws mode")),
+            "the default WS mode must not warn on every Linux launch: {:?}",
+            plan.warnings
+        );
+    }
+
+    #[test]
+    fn linux_plan_checks_nfqws2_not_winws2() {
+        let fixture = Fixture::new();
+        std::fs::remove_file(fixture.root.join("bin").join(WINWS2_EXE)).unwrap();
+        fixture.write("general.bat", "\"%BIN%winws2.exe\" --filter-tcp=443\n");
+        let plan = fixture.compile(Dialect::Linux, "{}", &fixture.options());
+        assert!(plan.executable.ends_with(NFQWS2_EXE));
+        assert!(
+            !plan
+                .warnings
+                .iter()
+                .any(|line| line.contains("executable does not exist")),
+            "{:?}",
+            plan.warnings
         );
     }
 
