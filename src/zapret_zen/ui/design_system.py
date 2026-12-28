@@ -529,6 +529,67 @@ QFrame[class="settingsSection"] {
     border: none;
     border-radius: 12px;
 }
+QLabel[class="settingsPageTitle"] {
+    font-family: __FONT_HEADING__;
+    font-size: 16pt;
+    font-weight: 700;
+    color: __TEXT__;
+    background: transparent;
+}
+QLabel[class="settingsPageSubtitle"] {
+    color: __TEXT_MUTED__;
+    font-size: 10pt;
+    background: transparent;
+}
+QLabel[class="settingsSectionTitle"] {
+    font-family: __FONT_HEADING__;
+    font-size: 11pt;
+    font-weight: 700;
+    color: __TEXT__;
+    background: transparent;
+}
+QLabel[class="settingsFieldLabel"] {
+    color: __TEXT__;
+    font-size: 9.5pt;
+    font-weight: 600;
+    background: transparent;
+}
+QLabel[class="settingsHint"] {
+    color: __TEXT_MUTED__;
+    font-size: 9pt;
+    background: transparent;
+}
+QLabel[class="settingsMeta"] {
+    color: __TEXT_SUBTLE__;
+    font-size: 9pt;
+    background: transparent;
+}
+QLabel[class="settingsComponentTitle"] {
+    font-family: __FONT_HEADING__;
+    font-size: 11pt;
+    font-weight: 600;
+    color: __TEXT__;
+    background: transparent;
+}
+QLabel[class="fieldError"] {
+    color: __ERROR__;
+    font-size: 9pt;
+    background: transparent;
+}
+QFrame[class="settingsComponentStatus"] {
+    background: transparent;
+    border: none;
+}
+QScrollArea#AdvancedSettingsScroll,
+QScrollArea#AdvancedSettingsScroll > QWidget#qt_scrollarea_viewport,
+QWidget#AdvancedSettingsCanvas,
+QScrollArea#SettingsScroll,
+QScrollArea#SettingsScroll > QWidget#qt_scrollarea_viewport,
+QWidget#SettingsCanvas,
+QStackedWidget#SettingsStack {
+    background: transparent;
+    border: none;
+}
 #SettingsDivider {
     background: __BORDER__;
     border: none;
@@ -824,17 +885,42 @@ QPushButton[class="settingsSegment"]:hover {
     color: __TEXT__;
 }
 QPushButton[class="settingsSegment"]:checked {
-    background: __ACCENT__ !important;
-    color: __ACCENT_FG__ !important;
-    border-color: __ACCENT__ !important;
+    background: __ACCENT__;
+    color: __ACCENT_FG__;
+    border: 1px solid __ACCENT__;
+}
+QPushButton[class="settingsSegment"]:checked:hover {
+    background: __ACCENT_HOVER__;
+    border: 1px solid __ACCENT_HOVER__;
+    color: __ACCENT_FG__;
 }
 QPushButton[class="settingsSegment"]:focus {
     border: 1px solid __ACCENT__;
 }
-QFrame[class="autostartGroup"] {
-    background: __INSET__;
-    border: 1px solid __BORDER__;
-    border-radius: 10px;
+QPushButton[class="settingsSegment"]:disabled {
+    background: __DISABLED_BG__;
+    border: 1px solid __BORDER_SUBTLE__;
+    color: __TEXT_DISABLED__;
+}
+QPushButton[class="settingsSegment"]:checked:disabled {
+    background: __ACCENT_SOFT__;
+    border: 1px solid __ACCENT_BORDER__;
+    color: __ACCENT_TEXT__;
+}
+QPushButton[class="accentSwatch"] {
+    background: __SURFACE_ALT__;
+    border-radius: 8px;
+    border: 2px solid __BORDER__;
+    padding: 0px;
+}
+QPushButton[class="accentSwatch"]:hover {
+    border: 2px solid __ACCENT__;
+}
+QPushButton[class="accentSwatch"]:checked {
+    border: 3px solid __TEXT__;
+}
+QPushButton[class="accentSwatch"]:focus {
+    border: 2px solid __ACCENT__;
 }
 
 /* Inputs */

@@ -16,6 +16,39 @@ if platform.IS_WINDOWS:
     import winreg
 
 
+# One user-facing "Autostart" checkbox controls the complete startup
+# behaviour: the OS login entry (``autostart_windows``), hiding the window to
+# the tray on an autostart launch (``start_in_tray``) and starting the enabled
+# application components with the autostart launch (``auto_run_components``).
+# The individual keys stay in settings.json so existing profiles keep working.
+AUTOSTART_SETTING_KEYS: tuple[str, ...] = (
+    "autostart_windows",
+    "start_in_tray",
+    "auto_run_components",
+)
+
+
+def combined_autostart_enabled(settings: object, *, os_enabled: bool | None = None) -> bool:
+    """Return whether the combined Autostart switch is enabled.
+
+    ``autostart_windows`` is the stored OS login-entry flag (the historical
+    name is kept for configuration compatibility).  The tray/component flags
+    are part of the combined startup behaviour and are written together when
+    the single checkbox changes, while legacy profiles that only set some of
+    them are not silently rewritten on unrelated settings saves.
+    """
+    enabled = bool(getattr(settings, "autostart_windows", False))
+    if os_enabled is not None:
+        return enabled and bool(os_enabled)
+    return enabled
+
+
+def autostart_settings_payload(enabled: bool) -> dict[str, bool]:
+    """Settings keys written when the single Autostart checkbox changes."""
+    state = bool(enabled)
+    return {key: state for key in AUTOSTART_SETTING_KEYS}
+
+
 def _is_python_executable(path: Path) -> bool:
     name = path.name.lower()
     return name.startswith("python") or name in {"py", "pypy", "pypy3"}

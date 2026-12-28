@@ -52,7 +52,8 @@ class AdvancedSettingsWindowFeatureTests(unittest.TestCase):
         self.assertIn("34, 170, 136", sidebar_css)
         window_css = window.styleSheet()
         self.assertIn("AdvancedSettingsWindow", window_css)
-        self.assertIn("#f5f8ff", window_css)
+        # Light surface comes from the centralized design tokens.
+        self.assertIn("#f3f6fd", window_css)
         window.apply_appearance(theme="system", accent_color="#bfc3c9", stylesheet="")
         self.assertIn("#181a1d", window.styleSheet())
         self.assertNotIn("#000000", window.styleSheet())

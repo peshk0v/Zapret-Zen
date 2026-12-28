@@ -17,6 +17,7 @@ import subprocess
 import time
 import threading
 import webbrowser
+from urllib.parse import urlparse
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -115,6 +116,11 @@ from PySide6.QtWidgets import (
 
 from zapret_zen.bootstrap import ApplicationContext
 from zapret_zen.services import core_bridge, platform_compat
+from zapret_zen.services.autostart import (
+    AUTOSTART_SETTING_KEYS,
+    autostart_settings_payload,
+    combined_autostart_enabled,
+)
 from zapret_zen.services.routing_api import ApiError, RoutingApiClient
 from zapret_zen.ui.theme import (
     ACCENT_PALETTE,
@@ -4690,15 +4696,33 @@ class _RoutingSettingsMixin:
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         canvas = QWidget()
-        canvas.setObjectName("SettingsCanvas")
+        canvas.setObjectName("AdvancedSettingsCanvas")
+        canvas.setProperty("class", "pageCanvas")
         layout = QVBoxLayout(canvas)
-        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setContentsMargins(28, 24, 28, 24)
         layout.setSpacing(16)
         scroll.setWidget(canvas)
+        scroll.setObjectName("AdvancedSettingsScroll")
         root = QVBoxLayout(page)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(scroll, 1)
+
+        page_title = QLabel(
+            self._t("Сервисы и маршрутизация", "Services & Routing"), canvas
+        )
+        page_title.setProperty("class", "settingsPageTitle")
+        layout.addWidget(page_title)
+        page_subtitle = QLabel(
+            self._t(
+                "Общий маршрут, режимы отдельных сервисов, правила домена и проверки оптимизации.",
+                "General route, per-service modes, domain rules and optimization checks.",
+            ),
+            canvas,
+        )
+        page_subtitle.setProperty("class", "settingsPageSubtitle")
+        page_subtitle.setWordWrap(True)
+        layout.addWidget(page_subtitle)
 
         self._routing_strategy_options = [
             dict(option)
@@ -4709,52 +4733,54 @@ class _RoutingSettingsMixin:
 
         summary = QFrame()
         summary.setObjectName("RoutingSummary")
-        summary.setProperty("class", "routingSummary")
+        summary.setProperty("class", "settingsSection")
         summary_layout = QVBoxLayout(summary)
-        summary_layout.setContentsMargins(16, 12, 16, 12)
-        summary_layout.setSpacing(5)
+        summary_layout.setContentsMargins(0, 0, 0, 0)
+        summary_layout.setSpacing(6)
         self._routing_summary_title = QLabel(
             self._t("Обзор маршрутизации", "Routing overview"), summary
         )
-        self._routing_summary_title.setProperty("class", "routingSummaryTitle")
+        self._routing_summary_title.setProperty("class", "settingsSectionTitle")
         summary_layout.addWidget(self._routing_summary_title)
         self._routing_mode_summary = QLabel("", summary)
-        self._routing_mode_summary.setProperty("class", "routingSummaryValue")
+        self._routing_mode_summary.setProperty("class", "settingsMeta")
         self._routing_mode_summary.setWordWrap(True)
         summary_layout.addWidget(self._routing_mode_summary)
         self._routing_routes_summary = QLabel("", summary)
-        self._routing_routes_summary.setProperty("class", "routingSummaryValue")
+        self._routing_routes_summary.setProperty("class", "settingsMeta")
         self._routing_routes_summary.setWordWrap(True)
         summary_layout.addWidget(self._routing_routes_summary)
         self._routing_status_summary = QLabel("", summary)
-        self._routing_status_summary.setProperty("class", "routingSummaryValue")
+        self._routing_status_summary.setProperty("class", "settingsMeta")
         self._routing_status_summary.setWordWrap(True)
         summary_layout.addWidget(self._routing_status_summary)
         layout.addWidget(summary)
 
         section = QFrame()
-        section.setProperty("class", "routingSection")
+        section.setProperty("class", "settingsSection")
         section_layout = QVBoxLayout(section)
-        section_layout.setContentsMargins(16, 14, 16, 14)
+        section_layout.setContentsMargins(0, 0, 0, 0)
         section_layout.setSpacing(10)
 
-        title = QLabel(self._t("Routing"))
-        title.setProperty("class", "title")
+        title = QLabel(self._t("Правила маршрутизации", "Routing rules"))
+        title.setProperty("class", "settingsSectionTitle")
         section_layout.addWidget(title)
 
         hint = QLabel(
             self._t(
-                "Routing hint"
+                "Каждая строка отправляет свои домены в отдельный профиль выбранной стратегии. "
+                "Движок проверяет профили сверху вниз, поэтому узкие списки доменов держите выше широких.",
+                "Each row sends its domains to a separate strategy profile. The engine checks profiles from top to bottom, so keep narrow domain lists above broad ones.",
             )
         )
-        hint.setProperty("class", "muted")
+        hint.setProperty("class", "settingsHint")
         hint.setWordWrap(True)
         section_layout.addWidget(hint)
 
         global_row = QHBoxLayout()
         global_row.setSpacing(8)
         global_label = QLabel(self._t("Общая стратегия:", "General strategy:"))
-        global_label.setProperty("class", "muted")
+        global_label.setProperty("class", "settingsFieldLabel")
         global_row.addWidget(global_label)
         self._routing_global_combo = QComboBox()
         self._routing_global_combo.setMinimumWidth(260)
@@ -4766,13 +4792,24 @@ class _RoutingSettingsMixin:
         section_layout.addLayout(global_row)
 
         checks_section = QFrame()
-        checks_section.setProperty("class", "routingSection")
+        checks_section.setProperty("class", "settingsSection")
         checks_layout = QVBoxLayout(checks_section)
-        checks_layout.setContentsMargins(16, 14, 16, 14)
+        checks_layout.setContentsMargins(0, 0, 0, 0)
         checks_layout.setSpacing(10)
         checks_title = QLabel(self._t("Проверки и оптимизация", "Checks & optimization"))
-        checks_title.setProperty("class", "title")
+        checks_title.setProperty("class", "settingsSectionTitle")
         checks_layout.addWidget(checks_title)
+        checks_hint = QLabel(
+            self._t(
+                "Проверки оценивают доступность и могут применять безопасные улучшения автоматически. "
+                "Отдельные правила и режимы сервисов сохраняют собственные стратегии.",
+                "Checks evaluate availability and can apply safe improvements automatically. "
+                "Individual rules and service modes keep their own strategies.",
+            )
+        )
+        checks_hint.setProperty("class", "settingsHint")
+        checks_hint.setWordWrap(True)
+        checks_layout.addWidget(checks_hint)
 
         self._routing_controls_loading = False
         self._routing_check_on_startup = QCheckBox(
@@ -4786,11 +4823,12 @@ class _RoutingSettingsMixin:
 
         interval_row = QHBoxLayout()
         interval_label = QLabel(self._t("Интервал проверок, минут:", "Check interval, minutes:"))
-        interval_label.setProperty("class", "muted")
+        interval_label.setProperty("class", "settingsFieldLabel")
         interval_row.addWidget(interval_label)
         self._routing_interval_spin = QSpinBox()
         self._routing_interval_spin.setRange(5, 1440)
         self._routing_interval_spin.setSuffix(" min")
+        self._routing_interval_spin.setMinimumWidth(110)
         self._routing_interval_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self._routing_interval_spin.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         self._routing_interval_spin.setValue(60)
@@ -4907,23 +4945,25 @@ class _RoutingSettingsMixin:
 
         service_modes_section = QFrame()
         service_modes_section.setObjectName("RoutingServiceModesSection")
-        service_modes_section.setProperty("class", "routingSection")
+        service_modes_section.setProperty("class", "settingsSection")
         service_modes_layout = QVBoxLayout(service_modes_section)
-        service_modes_layout.setContentsMargins(16, 14, 16, 14)
+        service_modes_layout.setContentsMargins(0, 0, 0, 0)
         service_modes_layout.setSpacing(8)
         modes_title = QLabel(
             self._t("Режимы сервисов", "Service route modes"), service_modes_section
         )
-        modes_title.setProperty("class", "title")
+        modes_title.setProperty("class", "settingsSectionTitle")
         service_modes_layout.addWidget(modes_title)
         modes_hint = QLabel(
             self._t(
-                "Сервисы с индивидуальной настройкой (Общий или Свой маршрут). Остальные работают в автоматическом режиме.",
-                "Services with an individual configuration (General or Own route). The rest use the automatic mode.",
+                "Авто — приложение выбирает маршрут само; Общий маршрут — используется общая стратегия приложения; "
+                "Свой маршрут — у сервиса собственная независимая стратегия.",
+                "Auto — the app chooses the route itself; General route uses the shared application strategy; "
+                "Own route keeps an independent strategy for the service.",
             ),
             service_modes_section,
         )
-        modes_hint.setProperty("class", "muted")
+        modes_hint.setProperty("class", "settingsHint")
         modes_hint.setWordWrap(True)
         service_modes_layout.addWidget(modes_hint)
         self._routing_service_modes_host = QWidget(service_modes_section)
@@ -13088,25 +13128,129 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return candidate.copy(left, top, right - left + 1, bottom - top + 1)
 
     def _build_components_group_page(self, component_id: str) -> tuple[QWidget, QWidget]:
+        titles = {
+            "zapret": self._t("Zapret", "Zapret"),
+            "dns": self._t("DNS", "DNS"),
+            "proxy": self._t("TG Proxy", "TG Proxy"),
+        }
+        subtitles = {
+            "zapret": self._t(
+                "Движок Zapret, общая конфигурация и параметры фильтрации.",
+                "The Zapret engine, shared configuration and filtering parameters.",
+            ),
+            "dns": self._t(
+                "DNS-сервер, пресеты и пользовательский DNS-over-HTTPS.",
+                "DNS server, presets and a custom DNS-over-HTTPS endpoint.",
+            ),
+            "proxy": self._t(
+                "Локальный Telegram Proxy: подключение, мост и параметры буфера.",
+                "Local Telegram Proxy: connection, bridge and buffer parameters.",
+            ),
+        }
         wrapper = QWidget()
         wrapper.setProperty("class", "pageRoot")
         root = QVBoxLayout(wrapper)
-        root.setContentsMargins(1, 0, 1, 0)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        page = ComponentsPage(self)
-        page.setObjectName(f"ComponentsPage_{component_id}")
-        root.addWidget(page, 1)
-        self._component_group_pages[component_id] = page
-        self._component_group_layouts[component_id] = page._cards_layout
-        self._component_group_scrolls[component_id] = page._scroll
-        if component_id == "zapret" or self._components_cards_layout is None:
-            self._components_page = page
-            self._components_scroll = page._scroll
-            self._components_cards_root = page._cards_root
-            self._components_cards_layout = page._cards_layout
-            self._components_card_by_id = page._card_by_id
-            self._components_scroll_target_component_id = page._scroll_target_component_id
-        return wrapper, page
+
+        scroll = QScrollArea()
+        scroll.setObjectName("AdvancedSettingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        canvas = QWidget()
+        canvas.setObjectName(f"ComponentsCanvas_{component_id}")
+        canvas.setProperty("class", "pageCanvas")
+        layout = QVBoxLayout(canvas)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+
+        title = QLabel(titles[component_id], canvas)
+        title.setProperty("class", "settingsPageTitle")
+        layout.addWidget(title)
+        subtitle = QLabel(subtitles[component_id], canvas)
+        subtitle.setProperty("class", "settingsPageSubtitle")
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+
+        status_section = QFrame(canvas)
+        status_section.setProperty("class", "settingsSection")
+        status_section_layout = QVBoxLayout(status_section)
+        status_section_layout.setContentsMargins(0, 0, 0, 0)
+        status_section_layout.setSpacing(10)
+        status_title = QLabel(self._t("Компонент", "Component"), status_section)
+        status_title.setProperty("class", "settingsSectionTitle")
+        status_section_layout.addWidget(status_title)
+        status_host = QWidget(status_section)
+        status_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        status_layout = QVBoxLayout(status_host)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(8)
+        status_section_layout.addWidget(status_host)
+        layout.addWidget(status_section)
+
+        ctrl = self._components_settings_ctrl()
+        if not isinstance(ctrl, dict):
+            ctrl = {}
+            self._components_settings_ctrl_dict = ctrl
+
+        settings_section = QFrame(canvas)
+        settings_section.setProperty("class", "settingsSection")
+        settings_layout = QVBoxLayout(settings_section)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
+        settings_layout.setSpacing(10)
+        settings_title = QLabel(
+            {
+                "zapret": self._t("Параметры Zapret", "Zapret settings"),
+                "dns": self._t("Параметры DNS", "DNS settings"),
+                "proxy": self._t("Параметры TG Proxy", "TG Proxy settings"),
+            }[component_id],
+            settings_section,
+        )
+        settings_title.setProperty("class", "settingsSectionTitle")
+        settings_layout.addWidget(settings_title)
+        if component_id == "zapret":
+            self._build_zapret_card_settings(settings_layout, ctrl)
+        elif component_id == "dns":
+            self._build_dns_settings(settings_layout, ctrl)
+        elif component_id == "proxy":
+            telegram_link = QLabel()
+            telegram_link.setProperty("class", "settingsHint")
+            tokens = resolve_design_tokens(
+                str(self.context.settings.get().theme or "system"),
+                str(self.context.settings.get().accent_color or DEFAULT_ACCENT),
+            )
+            telegram_link.setText(
+                f'<a style="color:{tokens.accent_text};" href="tg-download://telegram-desktop">{self._t("Download Telegram Desktop")}</a>'
+            )
+            telegram_link.setTextFormat(Qt.TextFormat.RichText)
+            telegram_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+            telegram_link.setOpenExternalLinks(False)
+            telegram_link.linkActivated.connect(self._open_external_url)
+            settings_layout.addWidget(telegram_link)
+            connect_btn = QPushButton(self._t("Connect to Telegram"))
+            connect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            connect_btn.clicked.connect(self._prompt_tg_proxy_connect)
+            self._attach_button_animations(connect_btn)
+            settings_layout.addWidget(connect_btn)
+            self._build_tg_card_settings(settings_layout, ctrl)
+        layout.addWidget(settings_section)
+        layout.addStretch(1)
+        scroll.setWidget(canvas)
+        root.addWidget(scroll, 1)
+
+        self._component_group_pages[component_id] = wrapper
+        self._component_group_layouts[component_id] = status_layout
+        self._component_group_scrolls[component_id] = scroll
+        if component_id == "zapret" or getattr(self, "_components_cards_layout", None) is None:
+            self._components_page = wrapper
+            self._components_scroll = scroll
+            self._components_cards_root = canvas
+            self._components_cards_layout = status_layout
+            self._components_card_by_id = {}
+            self._components_scroll_target_component_id = ""
+        return wrapper, wrapper
 
     def _component_layout_mapping(self) -> dict[str, QVBoxLayout]:
         mapping = getattr(self, "_component_group_layouts", None)
@@ -13516,6 +13660,56 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     # ── Settings sub-tab builders ───────────────────────────────────────────────
 
+    def _autostart_state_for_ui(self, settings=None) -> bool:
+        """Combined Autostart state shown by the single checkbox.
+
+        The stored keys describe the complete startup behaviour; when an
+        AutostartManager is available, the real login entry is taken into
+        account as well so the checkbox never claims an entry exists when it
+        was removed outside the application.
+        """
+        current = settings if settings is not None else self.context.settings.get()
+        enabled = combined_autostart_enabled(current)
+        manager = getattr(getattr(self, "context", None), "autostart", None)
+        if enabled and manager is not None and callable(getattr(manager, "is_enabled", None)):
+            try:
+                enabled = bool(manager.is_enabled())
+            except Exception:
+                pass
+        return enabled
+
+    def _sync_autostart_entry(self) -> bool:
+        """Apply the combined Autostart state to the OS login entry."""
+        settings = self.context.settings.get()
+        desired = combined_autostart_enabled(settings)
+        manager = getattr(getattr(self, "context", None), "autostart", None)
+        if manager is None or not callable(getattr(manager, "set_enabled", None)):
+            return desired
+        try:
+            actual = bool(manager.is_enabled()) if callable(getattr(manager, "is_enabled", None)) else None
+            if actual == desired:
+                return desired
+            actual = bool(manager.set_enabled(desired))
+            if actual != desired:
+                self.context.settings.update(autostart_windows=actual)
+                try:
+                    self._toast_notification(
+                        "error",
+                        self._t("Autostart"),
+                        self._t(*platform_compat.autostart_error_hint()),
+                    )
+                except Exception:
+                    pass
+            return actual
+        except Exception as error:
+            logging = getattr(getattr(self, "context", None), "logging", None)
+            if logging is not None:
+                try:
+                    logging.log("warning", "autostart_sync_failed", error=str(error))
+                except Exception:
+                    pass
+            return desired
+
     def _build_app_settings_page(self) -> tuple[QWidget, dict]:
         page = QWidget()
         scroll = QScrollArea()
@@ -13568,7 +13762,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             fl.setSpacing(10)
             if title:
                 lbl = QLabel(title)
-                lbl.setProperty("class", "title")
+                lbl.setProperty("class", "settingsSectionTitle")
                 fl.addWidget(lbl)
             layout.addWidget(frame)
             return fl
@@ -13582,7 +13776,23 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         settings = self.context.settings.get()
         ui_language = settings.language
 
-        app_section = _section(self._t("Основные", "General"))
+        page_title = QLabel(self._t("Настройки", "Settings"), canvas)
+        page_title.setObjectName("SettingsPageTitle")
+        page_title.setProperty("class", "settingsPageTitle")
+        layout.addWidget(page_title)
+        page_subtitle = QLabel(
+            self._t(
+                "Оформление, поведение приложения, обновления и вход в расширенные настройки.",
+                "Appearance, application behaviour, updates and access to advanced settings.",
+            ),
+            canvas,
+        )
+        page_subtitle.setObjectName("SettingsPageSubtitle")
+        page_subtitle.setProperty("class", "settingsPageSubtitle")
+        page_subtitle.setWordWrap(True)
+        layout.addWidget(page_subtitle)
+
+        appearance_section = _section(self._t("Оформление", "Appearance"))
         current_theme_mode = (
             str(settings.theme)
             if str(settings.theme) in THEME_MODES
@@ -13616,11 +13826,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             btn.setCheckable(True)
             btn.setChecked(hex_color == settings.accent_color)
             btn._palette_value = hex_color
-            is_sel = hex_color == settings.accent_color
-            btn.setStyleSheet(
-                f"QPushButton {{ background: {hex_color}; border-radius: 8px; border: {3 if is_sel else 2}px solid {'white' if is_sel else 'transparent'}; }}"
-                f"QPushButton:hover {{ border: 3px solid white; }}"
-            )
+            btn.setProperty("class", "accentSwatch")
+            btn.setToolTip(hex_color)
+            btn.setAccessibleName(hex_color)
+            # Only the swatch fill is dynamic; border, focus and checked state
+            # come from the centralized stylesheet (design_system.py).
+            btn.setStyleSheet(f"QPushButton {{ background: {hex_color}; }}")
             palette_group.addButton(btn, i)
             palette_layout.addWidget(btn, 1)
         palette_group.setExclusive(True)
@@ -13644,45 +13855,38 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         appearance_layout.addWidget(mode_w)
         appearance_layout.addWidget(arrow_lbl)
         appearance_layout.addWidget(palette_row, 1)
-        app_section.addWidget(QLabel(self._t("Theme")))
-        app_section.addWidget(appearance_row)
+        appearance_section.addWidget(QLabel(self._t("Theme")))
+        appearance_section.addWidget(appearance_row)
         lang_items = [(_language_display_name(l, ui_language), l) for l in ("ru", "en")]
         lang_w, _ = _segment(lang_items, settings.language, "language")
-        app_section.addWidget(QLabel(self._t("Language")))
-        app_section.addWidget(lang_w)
+        appearance_section.addWidget(QLabel(self._t("Language")))
+        appearance_section.addWidget(lang_w)
 
-        # Блок остальных чекбокс-опций — под заголовком, как Тема/Язык.
-        app_section.addWidget(QLabel(self._t("Options")))
-        autostart_group = QFrame()
-        autostart_group.setProperty("class", "autostartGroup")
-        autostart_layout = QVBoxLayout(autostart_group)
-        autostart_layout.setContentsMargins(12, 10, 12, 10)
-        autostart_layout.setSpacing(8)
-        autostart_title = QLabel(self._t("Autostart"))
-        autostart_title.setProperty("class", "groupTitle")
-        autostart_layout.addWidget(autostart_title)
-        autostart_cb = QCheckBox(
-            self._t("Запускать вместе с системой", "Launch at system startup")
-        )
-        autostart_cb.setChecked(settings.autostart_windows)
-        ctrl["autostart"] = autostart_cb
-        autostart_layout.addWidget(autostart_cb)
-        tray_cb = QCheckBox(
-            self._t("Запускать свёрнутым в системный трей", "Start minimized to system tray")
-        )
-        tray_cb.setChecked(settings.start_in_tray)
-        ctrl["tray"] = tray_cb
-        autostart_layout.addWidget(tray_cb)
-        auto_comp_cb = QCheckBox(
+        _divider()
+
+        app_section = _section(self._t("Поведение приложения", "Application behaviour"))
+        autostart_cb = QCheckBox(self._t("Autostart"))
+        autostart_cb.setObjectName("AutostartCheckBox")
+        initial_autostart = self._autostart_state_for_ui(settings)
+        autostart_cb.setChecked(initial_autostart)
+        autostart_cb._combined_state = initial_autostart
+        autostart_cb.setToolTip(
             self._t(
-                "Автоматически запускать компоненты приложения",
-                "Automatically start application components",
+                "Включает запуск приложения при входе в систему, сворачивание в трей и автоматический запуск компонентов.",
+                "Starts Zapret Zen with the system, hides it to the tray and starts enabled components automatically.",
             )
         )
-        auto_comp_cb.setChecked(settings.auto_run_components)
-        ctrl["auto_components"] = auto_comp_cb
-        autostart_layout.addWidget(auto_comp_cb)
-        app_section.addWidget(autostart_group)
+        ctrl["autostart"] = autostart_cb
+        app_section.addWidget(autostart_cb)
+        autostart_hint = QLabel(
+            self._t(
+                "Запуск при входе в систему, сворачивание в трей и автозапуск компонентов управляются одним переключателем.",
+                "System startup, start minimized to tray and auto-starting components are controlled together.",
+            )
+        )
+        autostart_hint.setProperty("class", "settingsHint")
+        autostart_hint.setWordWrap(True)
+        app_section.addWidget(autostart_hint)
         tray_notif_cb = QCheckBox(self._t("Tray notifications"))
         tray_notif_cb.setChecked(settings.tray_notifications_enabled)
         ctrl["tray_notifications"] = tray_notif_cb
@@ -13691,6 +13895,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         discord_rpc_cb.setChecked(settings.discord_rpc_enabled)
         ctrl["discord_rpc"] = discord_rpc_cb
         app_section.addWidget(discord_rpc_cb)
+        discord_hint = QLabel(
+            self._t(
+                "Отображает статус «Watching Zapret Zen» в Discord. Определение игр Discord не изменяется.",
+                "Shows “Watching Zapret Zen” in Discord. Discord game detection is left untouched.",
+            )
+        )
+        discord_hint.setProperty("class", "settingsHint")
+        discord_hint.setWordWrap(True)
+        app_section.addWidget(discord_hint)
 
         telegram_connect_btn = QPushButton(
             self._t("Подключить Telegram", "Connect Telegram")
@@ -14008,6 +14221,162 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             elif isinstance(widget, QComboBox):
                 widget.currentIndexChanged.connect(self._schedule_settings_save)
 
+    @staticmethod
+    def _field_label(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setProperty("class", "settingsFieldLabel")
+        label.setWordWrap(True)
+        return label
+
+    @staticmethod
+    def _hint_label(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setProperty("class", "settingsHint")
+        label.setWordWrap(True)
+        return label
+
+    def _field_error_label(self) -> QLabel:
+        label = QLabel("")
+        label.setProperty("class", "fieldError")
+        label.setWordWrap(True)
+        label.hide()
+        return label
+
+    @staticmethod
+    def _set_field_error(label: object, message: str) -> bool:
+        if not isinstance(label, QLabel):
+            return not message
+        text = str(message or "")
+        label.setText(text)
+        label.setVisible(bool(text))
+        return not text
+
+    def _validate_int_text(
+        self,
+        value: str,
+        *,
+        minimum: int,
+        maximum: int | None = None,
+    ) -> int | None:
+        text = str(value or "").strip()
+        if not text.isdigit():
+            return None
+        number = int(text)
+        if number < minimum:
+            return None
+        if maximum is not None and number > maximum:
+            return None
+        return number
+
+    def _validate_zapret_fields(self, ctrl: dict) -> bool:
+        error = ctrl.get("udp_exclude_error")
+        widget = ctrl.get("udp_exclude")
+        if not isinstance(widget, QLineEdit):
+            return True
+        text = widget.text().strip()
+        valid = not text or bool(re.fullmatch(r"[0-9,\s-]+", text))
+        return self._set_field_error(
+            error,
+            ""
+            if valid
+            else self._t(
+                "Укажите порты через запятую или диапазоны, например 51820 или 5000-5010.",
+                "Use comma-separated ports or ranges, for example 51820 or 5000-5010.",
+            ),
+        )
+
+    def _validate_tg_fields(self, ctrl: dict) -> bool:
+        ok = True
+        host_widget = ctrl.get("tg_host")
+        if isinstance(host_widget, QLineEdit):
+            host = host_widget.text().strip()
+            ok = self._set_field_error(
+                ctrl.get("tg_host_error"),
+                "" if host else self._t("Укажите адрес узла прокси.", "Enter the proxy host."),
+            ) and ok
+        port_widget = ctrl.get("tg_port")
+        if isinstance(port_widget, QLineEdit):
+            ok = self._set_field_error(
+                ctrl.get("tg_port_error"),
+                ""
+                if self._validate_int_text(port_widget.text(), minimum=1, maximum=65535) is not None
+                else self._t("Порт должен быть числом от 1 до 65535.", "Port must be a number between 1 and 65535."),
+            ) and ok
+        buf_widget = ctrl.get("tg_buf")
+        if isinstance(buf_widget, QLineEdit):
+            ok = self._set_field_error(
+                ctrl.get("tg_buf_error"),
+                ""
+                if self._validate_int_text(buf_widget.text(), minimum=1) is not None
+                else self._t("Размер буфера должен быть положительным числом.", "Buffer size must be a positive number."),
+            ) and ok
+        pool_widget = ctrl.get("tg_pool")
+        if isinstance(pool_widget, QLineEdit):
+            ok = self._set_field_error(
+                ctrl.get("tg_pool_error"),
+                ""
+                if self._validate_int_text(pool_widget.text(), minimum=1) is not None
+                else self._t("Размер пула должен быть положительным числом.", "Pool size must be a positive number."),
+            ) and ok
+        dc_widget = ctrl.get("tg_dc")
+        if isinstance(dc_widget, QTextEdit):
+            lines = [line.strip() for line in dc_widget.toPlainText().splitlines() if line.strip()]
+            malformed = []
+            for line in lines:
+                if ":" not in line:
+                    malformed.append(line)
+                    continue
+                dc_id, address = (part.strip() for part in line.split(":", 1))
+                if not dc_id.isdigit() or not address:
+                    malformed.append(line)
+            ok = self._set_field_error(
+                ctrl.get("tg_dc_error"),
+                ""
+                if not malformed
+                else self._t(
+                    "Формат строки: DC:IP, например 2:149.154.167.220.",
+                    "Use DC:IP per line, for example 2:149.154.167.220.",
+                ),
+            ) and ok
+        return ok
+
+    def _validate_dns_fields(self, ctrl: dict) -> bool:
+        custom_cb = ctrl.get("dns_custom")
+        doh_input = ctrl.get("dns_custom_doh")
+        error = ctrl.get("dns_custom_doh_error")
+        if not isinstance(doh_input, QLineEdit):
+            return True
+        custom_on = bool(custom_cb.isChecked()) if isinstance(custom_cb, QCheckBox) else True
+        if not custom_on:
+            return self._set_field_error(error, "")
+        text = doh_input.text().strip()
+        if not text:
+            message = self._t(
+                "Укажите адрес DNS-over-HTTPS, например https://dns.example/dns-query.",
+                "Enter a DNS-over-HTTPS address, for example https://dns.example/dns-query.",
+            )
+        else:
+            parsed = urlparse(text)
+            valid = parsed.scheme.lower() == "https" and bool(parsed.netloc) and " " not in text
+            message = "" if valid else self._t(
+                "Адрес должен начинаться с https:// и содержать домен.",
+                "The address must start with https:// and include a host.",
+            )
+        return self._set_field_error(error, message)
+
+    def _validate_mods_url(self, widget: object, error: object) -> bool:
+        if not isinstance(widget, QLineEdit):
+            return True
+        text = widget.text().strip()
+        if not text:
+            return self._set_field_error(error, "")
+        parsed = urlparse(text)
+        valid = parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc) and " " not in text
+        return self._set_field_error(
+            error,
+            "" if valid else self._t("Укажите корректный http(s)-адрес каталога.", "Enter a valid http(s) catalog URL."),
+        )
+
     def _schedule_settings_save(self) -> None:
         marker = getattr(self, "_mark_advanced_settings_dirty", None)
         if callable(marker):
@@ -14046,7 +14415,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _build_zapret_card_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
         settings = self.context.settings.get()
         ipset_current = self._current_settings_value(ctrl, "ipset_mode", settings.zapret_ipset_mode)
-        layout.addWidget(QLabel(self._t("IPSet mode")))
+        layout.addWidget(self._field_label(self._t("IPSet mode")))
         layout.addWidget(
             self._settings_segment(
                 [("loaded", "loaded"), ("none", "none"), ("any", "any")],
@@ -14055,13 +14424,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 ctrl,
             )
         )
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "Определяет, какой IPSet передаётся движку: загруженный список, без списка или любой доступный.",
+                    "Selects the IPSet passed to the engine: loaded list, no list or any available one.",
+                )
+            )
+        )
         game_items = [
             (self._t("disabled"), "disabled"),
             (self._t("tcp + udp"), "tcpudp"),
             (self._t("tcp only"), "tcp"),
             (self._t("udp only"), "udp"),
         ]
-        layout.addWidget(QLabel(self._t("Gaming mode")))
+        layout.addWidget(self._field_label(self._t("Gaming mode")))
         layout.addWidget(
             self._settings_segment(
                 game_items,
@@ -14073,14 +14450,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         udp_excl = QLineEdit()
         udp_excl.setText(str(self._current_settings_value(ctrl, "udp_exclude", settings.zapret_udp_exclude_ports or "") or ""))
         ctrl["udp_exclude"] = udp_excl
-        layout.addWidget(QLabel(self._t("Exclude UDP ports")))
+        layout.addWidget(self._field_label(self._t("Exclude UDP ports")))
         layout.addWidget(udp_excl)
+        udp_error = self._field_error_label()
+        ctrl["udp_exclude_error"] = udp_error
+        layout.addWidget(udp_error)
         quic_cb = QCheckBox(self._t("Block QUIC (UDP 443)"))
         quic_cb.setChecked(bool(self._current_settings_value(ctrl, "block_quic", settings.zapret_block_quic)))
         ctrl["block_quic"] = quic_cb
         layout.addWidget(quic_cb)
 
-        ws_label = QLabel(self._t("Youtube WS"))
+        ws_label = self._field_label(self._t("Youtube WS"))
         ws_hint_text = self._t(
             "Trades a little speed for stable YouTube video buffering. "
             "Enabled by default upstream (zapret-discord-youtube 2.0.0); "
@@ -14103,35 +14483,54 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         ctrl["youtube_ws_mode"] = ws_combo
         layout.addWidget(ws_label)
         layout.addWidget(ws_combo)
-        ws_hint = QLabel(ws_hint_text)
-        ws_hint.setProperty("class", "muted")
-        ws_hint.setWordWrap(True)
-        layout.addWidget(ws_hint)
+        layout.addWidget(self._hint_label(ws_hint_text))
         self._wire_component_settings_widgets(ctrl["ipset_mode"], ctrl["gaming_mode"], udp_excl, quic_cb, ws_combo)
+        udp_excl.textChanged.connect(lambda _text="": self._validate_zapret_fields(ctrl))
+        self._validate_zapret_fields(ctrl)
 
     def _build_tg_card_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
         settings = self.context.settings.get()
         tg_host = QLineEdit()
         tg_host.setText(str(self._current_settings_value(ctrl, "tg_host", settings.tg_proxy_host or "") or ""))
+        tg_host.setPlaceholderText("127.0.0.1")
         ctrl["tg_host"] = tg_host
-        layout.addWidget(QLabel(self._t("Host")))
+        layout.addWidget(self._field_label(self._t("Host")))
         layout.addWidget(tg_host)
+        tg_host_error = self._field_error_label()
+        ctrl["tg_host_error"] = tg_host_error
+        layout.addWidget(tg_host_error)
+
         tg_port = QLineEdit()
         tg_port.setText(str(self._current_settings_value(ctrl, "tg_port", settings.tg_proxy_port or "") or ""))
+        tg_port.setPlaceholderText("1443")
         ctrl["tg_port"] = tg_port
-        layout.addWidget(QLabel(self._t("Port")))
+        layout.addWidget(self._field_label(self._t("Port")))
         layout.addWidget(tg_port)
+        tg_port_error = self._field_error_label()
+        ctrl["tg_port_error"] = tg_port_error
+        layout.addWidget(tg_port_error)
+
         tg_secret = QLineEdit()
         tg_secret.setText(str(self._current_settings_value(ctrl, "tg_secret", settings.tg_proxy_secret or "") or ""))
+        tg_secret.setPlaceholderText("dd0123456789abcdef…")
         ctrl["tg_secret"] = tg_secret
-        layout.addWidget(QLabel(self._t("Secret")))
+        layout.addWidget(self._field_label(self._t("Secret")))
         layout.addWidget(tg_secret)
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "Секрет берётся из ссылки на прокси Telegram; он хранится только в локальных настройках.",
+                    "The secret comes from the Telegram proxy link and stays in local settings only.",
+                )
+            )
+        )
+
         tg_media_items = [
             (self._t("Default"), "default"),
             (self._t("Media fix"), "media_fix"),
             (self._t("No DC override"), "empty"),
         ]
-        layout.addWidget(QLabel(self._t("Media mode")))
+        layout.addWidget(self._field_label(self._t("Media mode")))
         layout.addWidget(
             self._settings_segment(
                 tg_media_items,
@@ -14141,11 +14540,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
         )
         tg_dc = QTextEdit()
-        tg_dc.setFixedHeight(72)
+        tg_dc.setFixedHeight(76)
         tg_dc.setText(str(self._current_settings_value(ctrl, "tg_dc", settings.tg_proxy_dc_ip or "") or ""))
+        tg_dc.setPlaceholderText("2:149.154.167.220\n4:149.154.167.220")
         ctrl["tg_dc"] = tg_dc
-        layout.addWidget(QLabel(self._t("DC -> IP")))
+        layout.addWidget(self._field_label(self._t("DC -> IP")))
         layout.addWidget(tg_dc)
+        tg_dc_error = self._field_error_label()
+        ctrl["tg_dc_error"] = tg_dc_error
+        layout.addWidget(tg_dc_error)
+
         tg_cf_cb = QCheckBox(self._t("Cloudflare fallback"))
         tg_cf_cb.setChecked(bool(self._current_settings_value(ctrl, "tg_cfproxy", settings.tg_proxy_cfproxy_enabled)))
         ctrl["tg_cfproxy"] = tg_cf_cb
@@ -14157,23 +14561,31 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tg_cf_domain = QLineEdit()
         tg_cf_domain.setText(str(self._current_settings_value(ctrl, "tg_cf_domain", settings.tg_proxy_cfproxy_domain or "") or ""))
         ctrl["tg_cf_domain"] = tg_cf_domain
-        layout.addWidget(QLabel(self._t("CF domain")))
+        layout.addWidget(self._field_label(self._t("CF domain")))
         layout.addWidget(tg_cf_domain)
         tg_fake_tls = QLineEdit()
         tg_fake_tls.setText(str(self._current_settings_value(ctrl, "tg_fake_tls", settings.tg_proxy_fake_tls_domain or "") or ""))
         ctrl["tg_fake_tls"] = tg_fake_tls
-        layout.addWidget(QLabel(self._t("Fake TLS domain")))
+        layout.addWidget(self._field_label(self._t("Fake TLS domain")))
         layout.addWidget(tg_fake_tls)
+
         tg_buf = QLineEdit()
         tg_buf.setText(str(self._current_settings_value(ctrl, "tg_buf", settings.tg_proxy_buf_kb or "") or ""))
         ctrl["tg_buf"] = tg_buf
-        layout.addWidget(QLabel(self._t("Buffer, KB")))
+        layout.addWidget(self._field_label(self._t("Buffer, KB")))
         layout.addWidget(tg_buf)
+        tg_buf_error = self._field_error_label()
+        ctrl["tg_buf_error"] = tg_buf_error
+        layout.addWidget(tg_buf_error)
+
         tg_pool = QLineEdit()
         tg_pool.setText(str(self._current_settings_value(ctrl, "tg_pool", settings.tg_proxy_pool_size or "") or ""))
         ctrl["tg_pool"] = tg_pool
-        layout.addWidget(QLabel(self._t("Pool size")))
+        layout.addWidget(self._field_label(self._t("Pool size")))
         layout.addWidget(tg_pool)
+        tg_pool_error = self._field_error_label()
+        ctrl["tg_pool_error"] = tg_pool_error
+        layout.addWidget(tg_pool_error)
 
         media_grp = ctrl["tg_media_mode"]
 
@@ -14209,6 +14621,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tune_full_btn.clicked.connect(lambda: self._start_tg_proxy_tuning_from_settings("full"))
         tune_layout.addWidget(tune_full_btn, 1)
         layout.addWidget(tune_row)
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "Подбор проверяет варианты моста и заполняет поля выше. Настройки применяются при следующем запуске TG Proxy.",
+                    "The picker tests bridge options and fills the fields above. Settings apply the next time TG Proxy starts.",
+                )
+            )
+        )
 
         self._wire_component_settings_widgets(
             ctrl["tg_media_mode"],
@@ -14223,6 +14643,101 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             tg_buf,
             tg_pool,
         )
+        for widget in (tg_host, tg_port, tg_dc, tg_buf, tg_pool):
+            widget.textChanged.connect(lambda _text="": self._validate_tg_fields(ctrl))
+        self._validate_tg_fields(ctrl)
+
+    def _populate_dns_preset_combo(self, ctrl: dict | None = None) -> None:
+        ctrl = ctrl if isinstance(ctrl, dict) else (self._components_settings_ctrl() or {})
+        combo = ctrl.get("dns_preset") if isinstance(ctrl, dict) else None
+        if not isinstance(combo, QComboBox):
+            return
+        settings = self.context.settings.get()
+        selected = str(getattr(settings, "selected_dns_preset", "") or "")
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            presets = list(getattr(self, "_dns_presets_cache", []) or [])
+            if presets:
+                for preset in presets:
+                    if not isinstance(preset, dict):
+                        continue
+                    name = str(preset.get("name", preset.get("id", "")) or "")
+                    pid = str(preset.get("id", "") or "")
+                    if not pid:
+                        continue
+                    doh = str(preset.get("doh", "") or "")
+                    label = f"{name} — {doh}" if doh else name
+                    combo.addItem(label, pid)
+                if not selected:
+                    selected = str(combo.itemData(0) or "")
+                index = combo.findData(selected)
+                combo.setCurrentIndex(index if index >= 0 else 0)
+                custom_cb = ctrl.get("dns_custom")
+                custom_on = bool(custom_cb.isChecked()) if isinstance(custom_cb, QCheckBox) else False
+                combo.setEnabled(not custom_on)
+            else:
+                combo.addItem(self._t("Пресеты DNS недоступны", "DNS presets are unavailable"), "")
+                combo.setEnabled(False)
+        finally:
+            combo.blockSignals(False)
+
+    def _build_dns_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
+        settings = self.context.settings.get()
+        layout.addWidget(self._field_label(self._t("DNS server", "DNS server")))
+        dns_combo = ClickSelectComboBox()
+        dns_combo.setObjectName("DnsPresetCombo")
+        ctrl["dns_preset"] = dns_combo
+        layout.addWidget(dns_combo)
+        custom_cb = QCheckBox(self._t("Свой DNS-сервер", "Custom server"))
+        custom_cb.setChecked(bool(getattr(settings, "dns_custom_server", False)))
+        ctrl["dns_custom"] = custom_cb
+        layout.addWidget(custom_cb)
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "Свой сервер использует указанный DNS-over-HTTPS адрес вместо выбранного пресета.",
+                    "The custom server uses the DNS-over-HTTPS address below instead of the selected preset.",
+                )
+            )
+        )
+        doh_label = self._field_label(self._t("Адрес DNS-over-HTTPS", "DNS-over-HTTPS address"))
+        doh_input = QLineEdit()
+        doh_input.setObjectName("DnsCustomDohInput")
+        doh_input.setPlaceholderText("https://…/dns-query")
+        doh_input.setText(str(getattr(settings, "dns_custom_doh", "") or ""))
+        ctrl["dns_custom_doh"] = doh_input
+        ctrl["dns_custom_doh_label"] = doh_label
+        layout.addWidget(doh_label)
+        layout.addWidget(doh_input)
+        doh_error = self._field_error_label()
+        ctrl["dns_custom_doh_error"] = doh_error
+        layout.addWidget(doh_error)
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "DNS Manager применяет настройки при запуске компонента. Платформенная поддержка зависит от доступности компонента DNS Manager.",
+                    "DNS Manager applies these settings when the component starts. Platform support depends on DNS Manager availability.",
+                )
+            )
+        )
+
+        def _sync_dns_custom_ui() -> None:
+            custom_on = custom_cb.isChecked()
+            if isinstance(dns_combo, QComboBox):
+                dns_combo.setEnabled(not custom_on and dns_combo.count() > 0 and bool(dns_combo.itemData(0)))
+            doh_label.setVisible(custom_on)
+            doh_input.setVisible(custom_on)
+            doh_error.setVisible(custom_on and bool(doh_error.text()))
+            self._validate_dns_fields(ctrl)
+
+        custom_cb.stateChanged.connect(lambda _state=0: _sync_dns_custom_ui())
+        doh_input.textChanged.connect(lambda _text="": self._validate_dns_fields(ctrl))
+        dns_combo.currentIndexChanged.connect(self._schedule_settings_save)
+        self._wire_component_settings_widgets(custom_cb, doh_input)
+        self._populate_dns_preset_combo(ctrl)
+        _sync_dns_custom_ui()
+        self._validate_dns_fields(ctrl)
 
     def _build_files_settings_page(self) -> tuple[QWidget, dict]:
         return self._build_files_page(), {}
@@ -14237,7 +14752,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             "zapret": self._t("Zapret", "Zapret"),
             "dns": self._t("DNS", "DNS"),
             "proxy": self._t("TG Proxy", "TG Proxy"),
-            "routing": self._t("Маршрутизация и каталог", "Routing & Catalog"),
+            "routing": self._t("Сервисы и маршрутизация", "Services & Routing"),
+            "mods": self._t("Моды", "Mods"),
             "system": self._t("Система", "System"),
             "updates": self._t("Обновления и бэкапы", "Updates & Backups"),
             "diagnostics": self._t("Диагностика", "Diagnostics"),
@@ -14269,6 +14785,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._advanced_pages["routing"] = (routing_page, routing_ctrl if isinstance(routing_ctrl, dict) else {})
         except Exception as error:  # noqa: BLE001
             self.context.logging.log("error", "advanced_routing_page_failed", error=str(error))
+        try:
+            mods_page = self._build_advanced_mods_page()
+            pages.append(("mods", labels["mods"], mods_page))
+            self._advanced_pages["mods"] = (mods_page, self._components_settings_ctrl_dict)
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_mods_page_failed", error=str(error))
         try:
             pages.append(("system", labels["system"], self._build_advanced_system_page()))
         except Exception as error:  # noqa: BLE001
@@ -14302,6 +14824,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             on_page_changed=self._on_advanced_settings_page_changed,
         )
         window = self._advanced_settings_window
+        window.set_sidebar_title(self._t("РАСШИРЕННЫЙ РЕЖИМ", "ADVANCED MODE"))
         window.set_save_text(self._t("Сохранить", "Save"))
         window.set_save_handler(self._save_advanced_settings)
         self._wire_advanced_settings_dirty_tracking(window)
@@ -14391,6 +14914,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._load_routing_controls()
             except Exception:
                 pass
+        elif key == "mods":
+            try:
+                self._refresh_advanced_mods_summary()
+            except Exception:
+                pass
         elif key in {"files", "logs"}:
             try:
                 if key == "logs":
@@ -14432,6 +14960,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._load_routing_controls()
             except Exception:
                 pass
+        elif window.current_key == "mods":
+            try:
+                self._refresh_advanced_mods_summary()
+            except Exception:
+                pass
 
     def _save_advanced_window_geometry(self) -> None:
         window = getattr(self, "_advanced_settings_window", None)
@@ -14444,45 +14977,225 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         except Exception:
             pass
 
-    def _advanced_page_shell(self, title_text: str) -> tuple[QWidget, QVBoxLayout]:
+    def _advanced_page_shell(
+        self,
+        title_text: str,
+        subtitle_text: str = "",
+    ) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()
+        page.setProperty("class", "pageRoot")
         root = QVBoxLayout(page)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(12)
-        title = QLabel(title_text)
-        title.setProperty("class", "title")
-        root.addWidget(title)
-        return page, root
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setObjectName("AdvancedSettingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        canvas = QWidget()
+        canvas.setObjectName("AdvancedSettingsCanvas")
+        canvas.setProperty("class", "pageCanvas")
+        layout = QVBoxLayout(canvas)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+        title = QLabel(title_text, canvas)
+        title.setProperty("class", "settingsPageTitle")
+        layout.addWidget(title)
+        if subtitle_text:
+            subtitle = QLabel(subtitle_text, canvas)
+            subtitle.setProperty("class", "settingsPageSubtitle")
+            subtitle.setWordWrap(True)
+            layout.addWidget(subtitle)
+        scroll.setWidget(canvas)
+        root.addWidget(scroll, 1)
+        return page, layout
+
+    def _advanced_section(
+        self,
+        layout: QVBoxLayout,
+        title_text: str,
+        hint_text: str = "",
+    ) -> QVBoxLayout:
+        section = QFrame()
+        section.setProperty("class", "settingsSection")
+        section_layout = QVBoxLayout(section)
+        section_layout.setContentsMargins(0, 0, 0, 0)
+        section_layout.setSpacing(10)
+        title = QLabel(title_text, section)
+        title.setProperty("class", "settingsSectionTitle")
+        section_layout.addWidget(title)
+        if hint_text:
+            hint = QLabel(hint_text, section)
+            hint.setProperty("class", "settingsHint")
+            hint.setWordWrap(True)
+            section_layout.addWidget(hint)
+        layout.addWidget(section)
+        return section_layout
 
     def _advanced_tool_button(self, layout: QVBoxLayout, text: str, slot) -> QPushButton:
         btn = QPushButton(text)
         btn.setMinimumHeight(34)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(slot)
         layout.addWidget(btn)
         return btn
 
+    def _build_advanced_mods_page(self) -> QWidget:
+        page, layout = self._advanced_page_shell(
+            self._t("Моды", "Mods"),
+            self._t(
+                "Источник каталога модов и сводка установленных модификаций. Отдельные настройки и маршрутизация модов открываются в менеджере модов.",
+                "Mod catalog source and a summary of installed modifications. Per-mod settings and routing live in the Mods Manager.",
+            ),
+        )
+        catalog_layout = self._advanced_section(
+            layout,
+            self._t("Каталог модов", "Mod catalog"),
+            self._t(
+                "URL каталога используется при обновлении списка модов. Пустое значение включает встроенный каталог.",
+                "The catalog URL is used when refreshing the mod list. Leave it empty to use the bundled catalog.",
+            ),
+        )
+        url_label = self._field_label(self._t("Источник каталога модов (URL)", "Mods catalog source URL"))
+        url_edit = QLineEdit()
+        url_edit.setObjectName("AdvancedModsUrlEdit")
+        url_edit.setPlaceholderText("https://…/mods_catalog.json")
+        url_edit.setText(str(getattr(self.context.settings.get(), "mods_index_url", "") or ""))
+        error_label = self._field_error_label()
+        ctrl = self._components_settings_ctrl()
+        if isinstance(ctrl, dict):
+            ctrl["mods_index_url"] = url_edit
+            ctrl["mods_index_url_error"] = error_label
+        self._advanced_mods_url_edit = url_edit
+        catalog_layout.addWidget(url_label)
+        catalog_layout.addWidget(url_edit)
+        catalog_layout.addWidget(error_label)
+        summary = QLabel("")
+        summary.setProperty("class", "settingsMeta")
+        summary.setWordWrap(True)
+        self._advanced_mods_summary = summary
+        catalog_layout.addWidget(summary)
+        url_edit.textChanged.connect(lambda _text="": self._validate_mods_url(url_edit, error_label))
+        url_edit.textChanged.connect(self._schedule_settings_save)
+        self._validate_mods_url(url_edit, error_label)
+
+        actions_layout = self._advanced_section(
+            layout,
+            self._t("Менеджер модов", "Mods Manager"),
+            self._t(
+                "Устанавливайте, включайте и настраивайте моды, задавайте их домены и маршрутизацию.",
+                "Install, enable and configure mods, and set their domains and routing.",
+            ),
+        )
+        open_btn = QPushButton(self._t("Открыть менеджер модов", "Open Mods Manager"))
+        open_btn.setProperty("class", "primary")
+        open_btn.setMinimumHeight(36)
+        open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def _open_mods_manager() -> None:
+            window = getattr(self, "_advanced_settings_window", None)
+            if window is not None:
+                try:
+                    self._save_advanced_window_geometry()
+                    window.hide()
+                except Exception:
+                    pass
+            try:
+                self._switch_page(2)
+            except Exception:
+                pass
+
+        open_btn.clicked.connect(_open_mods_manager)
+        actions_layout.addWidget(open_btn)
+        layout.addStretch(1)
+        self._refresh_advanced_mods_summary()
+        return page
+
+    def _refresh_advanced_mods_summary(self) -> None:
+        label = getattr(self, "_advanced_mods_summary", None)
+        if not isinstance(label, QLabel):
+            return
+        installed_raw = getattr(self, "_mods_installed_cache", {}) or {}
+        installed_list = list(installed_raw.values()) if isinstance(installed_raw, dict) else list(installed_raw)
+        installed = len(installed_list)
+        enabled = 0
+        for entry in installed_list:
+            if bool(self._obj_field(entry, "enabled", False)):
+                enabled += 1
+        catalog = len(list(getattr(self, "_mods_index_cache", []) or []))
+        label.setText(
+            self._t(
+                f"Установлено: {installed} · включено: {enabled} · в каталоге: {catalog}",
+                f"Installed: {installed} · enabled: {enabled} · in catalog: {catalog}",
+            )
+        )
+
     def _build_advanced_diagnostics_page(self) -> QWidget:
-        page, layout = self._advanced_page_shell(self._t("Диагностика", "Diagnostics"))
-        self._advanced_tool_button(layout, self._t("Find best configuration"), self._run_general_tests_popup)
-        self._advanced_tool_button(layout, self._t("Умный автоподбор", "Smart auto-select"), self._run_smart_autoselect_popup)
-        self._advanced_tool_button(layout, self._t("Find best settings"), self._run_settings_diagnostics_popup)
-        self._advanced_tool_button(layout, self._t("Run diagnostics"), self._run_diagnostics_popup)
+        page, layout = self._advanced_page_shell(
+            self._t("Диагностика", "Diagnostics"),
+            self._t(
+                "Проверьте конфигурацию, подберите стратегию и запустите диагностику сети.",
+                "Check the configuration, pick a strategy and run network diagnostics.",
+            ),
+        )
+        tools = self._advanced_section(
+            layout,
+            self._t("Инструменты диагностики", "Diagnostic tools"),
+            self._t(
+                "Каждый инструмент открывает отдельное окно с ходом проверки и результатами.",
+                "Each tool opens its own window with progress and results.",
+            ),
+        )
+        self._advanced_tool_button(tools, self._t("Find best configuration"), self._run_general_tests_popup)
+        self._advanced_tool_button(tools, self._t("Умный автоподбор", "Smart auto-select"), self._run_smart_autoselect_popup)
+        self._advanced_tool_button(tools, self._t("Find best settings"), self._run_settings_diagnostics_popup)
+        self._advanced_tool_button(tools, self._t("Run diagnostics"), self._run_diagnostics_popup)
         layout.addStretch(1)
         return page
 
     def _build_advanced_updates_page(self) -> QWidget:
-        page, layout = self._advanced_page_shell(self._t("Обновления и бэкапы", "Updates & Backups"))
-        self._advanced_tool_button(layout, self._t("Check updates"), self._check_updates_popup)
-        self._advanced_tool_button(layout, self._t("Install from file"), self._update_from_file)
-        self._advanced_tool_button(layout, self._t("Откат к бэкапу", "Rollback to backup"), self._show_rollback_backup_dialog)
-        self._advanced_tool_button(layout, self._t("Менеджер обновлений", "Update Manager"), self._show_update_manager)
+        page, layout = self._advanced_page_shell(
+            self._t("Обновления и бэкапы", "Updates & Backups"),
+            self._t(
+                "Проверка обновлений приложения и управление резервными копиями.",
+                "Application update checks and backup management.",
+            ),
+        )
+        updates = self._advanced_section(
+            layout,
+            self._t("Обновления приложения", "Application updates"),
+            self._t(
+                "Автоматическая загрузка и ветка обновлений настраиваются в основных настройках приложения.",
+                "Automatic downloads and the update branch are configured in the application settings.",
+            ),
+        )
+        self._advanced_tool_button(updates, self._t("Check updates"), self._check_updates_popup)
+        self._advanced_tool_button(updates, self._t("Install from file"), self._update_from_file)
+        self._advanced_tool_button(updates, self._t("Менеджер обновлений", "Update Manager"), self._show_update_manager)
+
+        backups = self._advanced_section(
+            layout,
+            self._t("Резервные копии", "Backups"),
+            self._t(
+                "Количество сохраняемых копий задаётся в основных настройках приложения.",
+                "How many copies are kept is configured in the application settings.",
+            ),
+        )
+        self._advanced_tool_button(backups, self._t("Откат к бэкапу", "Rollback to backup"), self._show_rollback_backup_dialog)
         layout.addStretch(1)
         return page
 
     def _build_advanced_system_page(self) -> QWidget:
-        page, layout = self._advanced_page_shell(self._t("Система", "System"))
+        page, layout = self._advanced_page_shell(
+            self._t("Система", "System"),
+            self._t(
+                "Обслуживание среды выполнения, окно приложения и завершение работы.",
+                "Runtime maintenance, the application window and exiting the app.",
+            ),
+        )
         status = QLabel("")
-        status.setProperty("class", "muted")
+        status.setProperty("class", "settingsMeta")
         status.setWordWrap(True)
         self._advanced_system_status_label = status
 
@@ -14502,18 +15215,35 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:
                 status.setText(str(error))
 
-        self._advanced_tool_button(
+        runtime = self._advanced_section(
             layout,
+            self._t("Среда выполнения", "Runtime"),
+            self._t(
+                "Пересборка объединённой среды и обновление состояния всех разделов приложения.",
+                "Rebuild the merged runtime and refresh the state of every application section.",
+            ),
+        )
+        self._advanced_tool_button(
+            runtime,
             self._t("Rebuild merged", "Rebuild merged"),
             lambda: _run(self._rebuild_runtime, self._t("Пересборка запущена", "Rebuild started")),
         )
         self._advanced_tool_button(
-            layout,
+            runtime,
             self._t("Refresh all", "Refresh all"),
             lambda: _run(self._refresh_all_from_advanced, self._t("Обновлено", "Refreshed")),
         )
-        self._advanced_tool_button(
+
+        window_section = self._advanced_section(
             layout,
+            self._t("Окно и мастер настройки", "Window & setup wizard"),
+            self._t(
+                "Сбросьте размер окна или заново пройдите мастер первоначальной настройки.",
+                "Reset the window size or run the initial setup wizard again.",
+            ),
+        )
+        self._advanced_tool_button(
+            window_section,
             self._t("Вернуть стандартный размер окна", "Reset window size"),
             lambda: _run(self._reset_window_size, self._t("Размер окна сброшен", "Window size reset")),
         )
@@ -14528,8 +15258,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         restart_btn = QPushButton(self._t("Configure again", "Configure again"))
         restart_btn.setObjectName("RestartOnboardingButton")
         restart_btn.setMinimumHeight(38)
+        restart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         restart_btn.clicked.connect(_configure_again)
-        layout.addWidget(restart_btn)
+        window_section.addWidget(restart_btn)
+
+        exit_section = self._advanced_section(
+            layout,
+            self._t("Завершение работы", "Exit"),
+            self._t(
+                "Завершает приложение и останавливает запущенные компоненты.",
+                "Closes the application and stops running components.",
+            ),
+        )
 
         def _exit_app() -> None:
             _hide_advanced_window()
@@ -14538,17 +15278,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:
                 self._show_error(self._t("Система", "System"), str(error))
 
-        self._advanced_tool_button(layout, self._t("Exit", "Exit"), _exit_app)
-        layout.addWidget(status)
+        self._advanced_tool_button(exit_section, self._t("Exit", "Exit"), _exit_app)
+        exit_section.addWidget(status)
         credits = QLabel(
             self._t(
                 "Данное приложения является fork версией Zapret-Hub от goshkow.",
                 "This application is a fork version of Zapret-Hub by goshkow.",
             )
         )
-        credits.setProperty("class", "muted")
+        credits.setProperty("class", "settingsHint")
         credits.setWordWrap(True)
-        layout.addWidget(credits)
+        exit_section.addWidget(credits)
         layout.addStretch(1)
         return page
 
@@ -14695,7 +15435,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         lang_grp = all_ctrl.get("language")
         if isinstance(lang_grp, QButtonGroup):
             lang_grp.idClicked.connect(_lang_changed)
-        for key in ("autostart", "tray", "auto_components", "check_updates", "tray_notifications", "tg_cfproxy", "tg_cfproxy_priority", "discord_rpc"):
+        for key in ("autostart", "check_updates", "tray_notifications", "tg_cfproxy", "tg_cfproxy_priority", "discord_rpc"):
             cb = all_ctrl.get(key)
             if isinstance(cb, QCheckBox):
                 cb.stateChanged.connect(_ctrl_changed)
@@ -14761,6 +15501,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if page is None:
             return
         ctrl = dict(getattr(page, "_settings_ctrl", {}) or {})
+        components_ctrl = getattr(self, "_components_settings_ctrl_dict", None)
+        if isinstance(components_ctrl, dict):
+            ctrl = {
+                **{
+                    key: value
+                    for key, value in components_ctrl.items()
+                    if self._qt_object_alive(value)
+                },
+                **ctrl,
+            }
         if not ctrl:
             return
         settings = self.context.settings.get()
@@ -14789,21 +15539,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 is_selected = hex_color == settings.accent_color
                 if is_selected:
                     btn.setChecked(True)
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: {hex_color}; border-radius: 8px; border: {3 if is_selected else 2}px solid {'white' if is_selected else 'transparent'}; }}"
-                    f"QPushButton:hover {{ border: 3px solid white; }}"
-                )
+                btn.setStyleSheet(f"QPushButton {{ background: {hex_color}; }}")
             pal_grp.blockSignals(False)
         _set_seg("language", settings.language)
         cb = ctrl.get("autostart")
         if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.autostart_windows)
-        cb = ctrl.get("tray")
-        if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.start_in_tray)
-        cb = ctrl.get("auto_components")
-        if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.auto_run_components)
+            cb.blockSignals(True)
+            autostart_state = self._autostart_state_for_ui(settings)
+            cb.setChecked(autostart_state)
+            cb._combined_state = autostart_state
+            cb.blockSignals(False)
         cb = ctrl.get("check_updates")
         if isinstance(cb, QCheckBox):
             cb.setChecked(settings.auto_update_enabled)
@@ -14825,72 +15570,90 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             accent_color = QColor(settings.accent_color)
             tab_bar.set_accent(accent_color)
 
+        def _set_silently(widget, setter, value) -> None:
+            if widget is None:
+                return
+            blocked = widget.blockSignals(True)
+            try:
+                setter(value)
+            finally:
+                widget.blockSignals(blocked)
+
         _set_seg("ipset_mode", settings.zapret_ipset_mode)
         _set_seg("gaming_mode", settings.zapret_game_filter_mode)
         _set_seg("tg_media_mode", settings.tg_proxy_media_mode)
         combo = ctrl.get("youtube_ws_mode")
         if isinstance(combo, QComboBox):
-            combo.blockSignals(True)
             ws_index = combo.findData(str(settings.youtube_ws_mode or "ws-disorder"))
             if ws_index >= 0:
-                combo.setCurrentIndex(ws_index)
-            combo.blockSignals(False)
+                _set_silently(combo, combo.setCurrentIndex, ws_index)
         inp = ctrl.get("udp_exclude")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.zapret_udp_exclude_ports or "")
+            _set_silently(inp, inp.setText, settings.zapret_udp_exclude_ports or "")
         cb = ctrl.get("block_quic")
         if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.zapret_block_quic)
+            _set_silently(cb, cb.setChecked, settings.zapret_block_quic)
 
         inp = ctrl.get("tg_host")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.tg_proxy_host or "")
+            _set_silently(inp, inp.setText, settings.tg_proxy_host or "")
         inp = ctrl.get("tg_port")
         if isinstance(inp, QLineEdit):
-            inp.setText(str(settings.tg_proxy_port or ""))
+            _set_silently(inp, inp.setText, str(settings.tg_proxy_port or ""))
         inp = ctrl.get("tg_secret")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.tg_proxy_secret or "")
+            _set_silently(inp, inp.setText, settings.tg_proxy_secret or "")
         inp = ctrl.get("tg_dc")
         if isinstance(inp, QTextEdit):
-            inp.setPlainText(settings.tg_proxy_dc_ip or "")
+            _set_silently(inp, inp.setPlainText, settings.tg_proxy_dc_ip or "")
         cb = ctrl.get("tg_cfproxy")
         if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.tg_proxy_cfproxy_enabled)
+            _set_silently(cb, cb.setChecked, settings.tg_proxy_cfproxy_enabled)
         cb = ctrl.get("tg_cfproxy_priority")
         if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.tg_proxy_cfproxy_priority)
+            _set_silently(cb, cb.setChecked, settings.tg_proxy_cfproxy_priority)
         inp = ctrl.get("tg_cf_domain")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.tg_proxy_cfproxy_domain or "")
+            _set_silently(inp, inp.setText, settings.tg_proxy_cfproxy_domain or "")
         inp = ctrl.get("tg_fake_tls")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.tg_proxy_fake_tls_domain or "")
+            _set_silently(inp, inp.setText, settings.tg_proxy_fake_tls_domain or "")
         inp = ctrl.get("tg_buf")
         if isinstance(inp, QLineEdit):
-            inp.setText(str(settings.tg_proxy_buf_kb or ""))
+            _set_silently(inp, inp.setText, str(settings.tg_proxy_buf_kb or ""))
         inp = ctrl.get("tg_pool")
         if isinstance(inp, QLineEdit):
-            inp.setText(str(settings.tg_proxy_pool_size or ""))
+            _set_silently(inp, inp.setText, str(settings.tg_proxy_pool_size or ""))
 
+        self._populate_dns_preset_combo(ctrl)
         combo = ctrl.get("dns_preset")
         if isinstance(combo, QComboBox):
-            combo.blockSignals(True)
             for i in range(combo.count()):
                 if str(combo.itemData(i) or "") == settings.selected_dns_preset:
-                    combo.setCurrentIndex(i)
+                    _set_silently(combo, combo.setCurrentIndex, i)
                     break
-            combo.blockSignals(False)
         cb = ctrl.get("dns_custom")
         if isinstance(cb, QCheckBox):
-            cb.blockSignals(True)
-            cb.setChecked(settings.dns_custom_server)
-            cb.blockSignals(False)
+            _set_silently(cb, cb.setChecked, settings.dns_custom_server)
         inp = ctrl.get("dns_custom_doh")
         if isinstance(inp, QLineEdit):
-            inp.blockSignals(True)
-            inp.setText(settings.dns_custom_doh or "")
-            inp.blockSignals(False)
+            _set_silently(inp, inp.setText, settings.dns_custom_doh or "")
+        custom_on = bool(cb.isChecked()) if isinstance(cb, QCheckBox) else False
+        doh_label = ctrl.get("dns_custom_doh_label")
+        if isinstance(doh_label, QLabel):
+            doh_label.setVisible(custom_on)
+        if isinstance(inp, QLineEdit):
+            inp.setVisible(custom_on)
+        if isinstance(combo, QComboBox):
+            combo.setEnabled(not custom_on and combo.count() > 0 and bool(combo.itemData(0)))
+        self._validate_dns_fields(ctrl)
+
+        inp = ctrl.get("mods_index_url")
+        if isinstance(inp, QLineEdit):
+            _set_silently(inp, inp.setText, str(getattr(settings, "mods_index_url", "") or ""))
+            self._validate_mods_url(inp, ctrl.get("mods_index_url_error"))
+        self._validate_zapret_fields(ctrl)
+        self._validate_tg_fields(ctrl)
 
         for btn in page.findChildren(QPushButton):
             if btn.property("class") == "settingsSegment":
@@ -14917,6 +15680,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not ctrl:
             return
         payload: dict[str, object] = {}
+        zapret_fields_valid = self._validate_zapret_fields(ctrl)
+        self._validate_tg_fields(ctrl)
+        self._validate_dns_fields(ctrl)
 
         def _read_seg(key: str) -> str | None:
             grp = ctrl.get(key)
@@ -14936,13 +15702,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             payload["language"] = val
         cb = ctrl.get("autostart")
         if isinstance(cb, QCheckBox):
-            payload["autostart_windows"] = cb.isChecked()
-        cb = ctrl.get("tray")
-        if isinstance(cb, QCheckBox):
-            payload["start_in_tray"] = cb.isChecked()
-        cb = ctrl.get("auto_components")
-        if isinstance(cb, QCheckBox):
-            payload["auto_run_components"] = cb.isChecked()
+            checked = cb.isChecked()
+            previous = getattr(cb, "_combined_state", None)
+            if previous is None or checked != previous:
+                payload.update(autostart_settings_payload(checked))
+                cb._combined_state = checked
         cb = ctrl.get("check_updates")
         if isinstance(cb, QCheckBox):
             payload["auto_update_enabled"] = cb.isChecked()
@@ -14966,8 +15730,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if val:
             payload["zapret_game_filter_mode"] = val
         inp = ctrl.get("udp_exclude")
-        if isinstance(inp, QLineEdit):
-            payload["zapret_udp_exclude_ports"] = inp.text()
+        if isinstance(inp, QLineEdit) and zapret_fields_valid:
+            payload["zapret_udp_exclude_ports"] = inp.text().strip()
         cb = ctrl.get("block_quic")
         if isinstance(cb, QCheckBox):
             payload["zapret_block_quic"] = cb.isChecked()
@@ -14978,17 +15742,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 payload["youtube_ws_mode"] = ws_mode
 
         inp = ctrl.get("tg_host")
-        if isinstance(inp, QLineEdit):
-            payload["tg_proxy_host"] = inp.text()
+        if isinstance(inp, QLineEdit) and inp.text().strip():
+            payload["tg_proxy_host"] = inp.text().strip()
         inp = ctrl.get("tg_port")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_port"] = inp.text()
+            port = self._validate_int_text(inp.text(), minimum=1, maximum=65535)
+            if port is not None:
+                payload["tg_proxy_port"] = port
         inp = ctrl.get("tg_secret")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_secret"] = inp.text()
-        inp = ctrl.get("tg_dc")
-        if isinstance(inp, QTextEdit):
-            payload["tg_proxy_dc_ip"] = inp.toPlainText()
+            payload["tg_proxy_secret"] = inp.text().strip()
+        dc_error = ctrl.get("tg_dc_error")
+        if not (isinstance(dc_error, QLabel) and dc_error.text().strip()):
+            inp = ctrl.get("tg_dc")
+            if isinstance(inp, QTextEdit):
+                payload["tg_proxy_dc_ip"] = inp.toPlainText()
         cb = ctrl.get("tg_cfproxy")
         if isinstance(cb, QCheckBox):
             payload["tg_proxy_cfproxy_enabled"] = cb.isChecked()
@@ -14997,29 +15765,44 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             payload["tg_proxy_cfproxy_priority"] = cb.isChecked()
         inp = ctrl.get("tg_cf_domain")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_cfproxy_domain"] = inp.text()
+            payload["tg_proxy_cfproxy_domain"] = inp.text().strip()
         inp = ctrl.get("tg_fake_tls")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_fake_tls_domain"] = inp.text()
+            payload["tg_proxy_fake_tls_domain"] = inp.text().strip()
         inp = ctrl.get("tg_buf")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_buf_kb"] = inp.text()
+            buf = self._validate_int_text(inp.text(), minimum=1)
+            if buf is not None:
+                payload["tg_proxy_buf_kb"] = buf
         inp = ctrl.get("tg_pool")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_pool_size"] = inp.text()
+            pool = self._validate_int_text(inp.text(), minimum=1)
+            if pool is not None:
+                payload["tg_proxy_pool_size"] = pool
         val = _read_seg("tg_media_mode")
         if val:
             payload["tg_proxy_media_mode"] = val
 
         combo = ctrl.get("dns_preset")
         if isinstance(combo, QComboBox):
-            payload["selected_dns_preset"] = str(combo.currentData() or "")
+            preset = str(combo.currentData() or "")
+            if preset:
+                payload["selected_dns_preset"] = preset
         cb = ctrl.get("dns_custom")
         if isinstance(cb, QCheckBox):
             payload["dns_custom_server"] = cb.isChecked()
+        doh_error = ctrl.get("dns_custom_doh_error")
+        doh_valid = not (isinstance(doh_error, QLabel) and doh_error.text().strip())
         inp = ctrl.get("dns_custom_doh")
-        if isinstance(inp, QLineEdit):
-            payload["dns_custom_doh"] = inp.text()
+        if isinstance(inp, QLineEdit) and doh_valid:
+            payload["dns_custom_doh"] = inp.text().strip()
+
+        mods_url = ctrl.get("mods_index_url")
+        if isinstance(mods_url, QLineEdit):
+            mods_error = ctrl.get("mods_index_url_error")
+            self._validate_mods_url(mods_url, mods_error)
+            if not (isinstance(mods_error, QLabel) and mods_error.text().strip()):
+                payload["mods_index_url"] = mods_url.text().strip()
 
         cb = ctrl.get("discord_rpc")
         if isinstance(cb, QCheckBox):
@@ -16099,6 +16882,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.context.discord_rpc.configure(enabled=True)
             else:
                 self.context.discord_rpc.stop()
+        if any(key in effective_payload for key in AUTOSTART_SETTING_KEYS):
+            # When the backend is present it returns autostart_changed and the
+            # OS entry is updated on its response.  Without a backend (tests,
+            # offline storage mode) reflect the change immediately.
+            if getattr(self.context, "backend", None) is None:
+                self._sync_autostart_entry()
         if theme_changed:
             self._apply_theme()
         if language_changed:
@@ -16382,17 +17171,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._mark_dirty("dashboard", "services", "components", "mods", "files", "tray")
             return
         if action == "apply_settings":
-            desired_autostart = bool(self.context.settings.get().autostart_windows)
-            actual_autostart = self.context.autostart.is_enabled()
-            if bool(payload.get("autostart_changed")) or desired_autostart != actual_autostart:
-                actual_autostart = self.context.autostart.set_enabled(desired_autostart)
-                if actual_autostart != desired_autostart:
-                    self.context.settings.update(autostart_windows=actual_autostart)
-                    self._toast_notification(
-                        "error",
-                        self._t("Autostart"),
-                        self._t(*platform_compat.autostart_error_hint()),
-                    )
+            self._sync_autostart_entry()
             if bool(payload.get("theme_changed")):
                 self._apply_theme()
             if bool(payload.get("language_changed")):
@@ -17282,12 +18061,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                                 rebuilt.restoreGeometry(geometry)
                         except Exception:
                             pass
+                        rebuilt.set_sidebar_title(self._t("РАСШИРЕННЫЙ РЕЖИМ", "ADVANCED MODE"))
                         rebuilt.set_save_text(self._t("Сохранить", "Save"))
                         if current_key:
                             rebuilt.show_page(current_key)
                         rebuilt.show()
                 else:
                     advanced_window.set_labels(self._advanced_settings_labels())
+                    advanced_window.set_sidebar_title(self._t("РАСШИРЕННЫЙ РЕЖИМ", "ADVANCED MODE"))
                     try:
                         advanced_window.set_save_text(self._t("Сохранить", "Save"))
                     except Exception:
@@ -23139,8 +23920,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
 
         component_ctrl = self._components_settings_ctrl()
-        if isinstance(component_ctrl, dict):
-            component_ctrl.clear()
+        if not isinstance(component_ctrl, dict):
+            component_ctrl = {}
+            self._components_settings_ctrl_dict = component_ctrl
         for target_layout in layouts:
             while target_layout.count():
                 layout_item = target_layout.takeAt(0)
@@ -23150,16 +23932,20 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         if not components:
             for target_layout in layouts:
-                empty, empty_layout = self._card()
-                empty_title = QLabel(self._t("Components are currently unavailable"))
-                empty_title.setProperty("class", "title")
+                empty = QWidget()
+                empty.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+                empty_layout = QVBoxLayout(empty)
+                empty_layout.setContentsMargins(0, 0, 0, 0)
+                empty_layout.setSpacing(4)
+                empty_title = QLabel(self._t("Компонент недоступен", "Component unavailable"))
+                empty_title.setProperty("class", "settingsComponentTitle")
                 empty_text = QLabel(
                     self._t(
-                        "Данные ещё подгружаются. Попробуйте открыть вкладку ещё раз через секунду.",
-                        "Data is still loading. Try opening this tab again in a second.",
+                        "Данные компонента ещё загружаются или компонент не установлен. Настройки ниже можно редактировать и сохранять.",
+                        "Component data is still loading or the component is not installed. The settings below can still be edited and saved.",
                     )
                 )
-                empty_text.setProperty("class", "muted")
+                empty_text.setProperty("class", "settingsHint")
                 empty_text.setWordWrap(True)
                 empty_layout.addWidget(empty_title)
                 empty_layout.addWidget(empty_text)
@@ -23190,15 +23976,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             state = states.get(component.id)
             status_text, _status_icon = self._component_badge_state(component, state, any_running=False)
             display_name = {"zapret": "Zapret", "dns-manager": "DNS Manager", "tg-ws-proxy": "TG Proxy"}.get(component.id, component.name)
-            card, card_layout = self._card()
-            card.setMinimumWidth(360)
+            card = QFrame()
+            card.setObjectName(f"ComponentStatus_{component.id}")
+            card.setProperty("class", "settingsComponentStatus")
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(0, 0, 0, 0)
+            card_layout.setSpacing(6)
             self._components_card_by_id[component.id] = card
-            self._add_component_card_heading(card_layout, component.id, display_name)
+            heading_label = QLabel(display_name)
+            heading_label.setProperty("class", "settingsComponentTitle")
+            card_layout.addWidget(heading_label)
 
             description_text = descriptions.get(component.id, component.description)
             desc = QLabel(description_text)
-            desc.setProperty("class", "muted")
+            desc.setProperty("class", "settingsHint")
             desc.setWordWrap(True)
             card_layout.addWidget(desc)
 
@@ -23207,11 +23999,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 component.source.rstrip("/").split("/")[-1] if "/" in component.source else component.source,
             )
             details = QLabel(
-                f"{self._t('Author')}: {source_author}\n"
-                f"{self._t('Status')}: {status_text}\n"
+                f"{self._t('Author')}: {source_author} · "
+                f"{self._t('Status')}: {status_text} · "
                 f"{self._t('Version')}: {component.version}"
             )
-            details.setProperty("class", "muted")
+            details.setProperty("class", "settingsMeta")
             details.setWordWrap(True)
             card_layout.addWidget(details)
 
@@ -23274,111 +24066,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 config_row.addWidget(favorite_btn, 0)
                 card_layout.addLayout(config_row)
                 card_layout.addWidget(config_status)
-                self._build_zapret_card_settings(card_layout, settings_ctrl)
-
-            if component.id == "tg-ws-proxy":
-                telegram_link = QLabel()
-                telegram_link.setProperty("class", "muted")
-                link_color = "#2563eb" if is_light_theme(self.context.settings.get().theme) else "#60a5fa"
-                telegram_link.setText(
-                    f'<a style="color:{link_color};" href="tg-download://telegram-desktop">{self._t("Download Telegram Desktop")}</a>'
-                )
-                telegram_link.setTextFormat(Qt.TextFormat.RichText)
-                telegram_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-                telegram_link.setOpenExternalLinks(False)
-                telegram_link.linkActivated.connect(self._open_external_url)
-                telegram_link.setContentsMargins(0, 6, 0, 0)
-                card_layout.addWidget(telegram_link)
-                connect_btn = QPushButton(self._t("Connect to Telegram"))
-                connect_btn.clicked.connect(self._prompt_tg_proxy_connect)
-                self._attach_button_animations(connect_btn)
-                card_layout.addWidget(connect_btn)
-                self._build_tg_card_settings(card_layout, settings_ctrl)
-
-            if component.id == "dns-manager":
-                settings_dns = self.context.settings.get()
-                dns_presets = self._dns_presets_cache
-                config_label = QLabel(self._t("DNS Server"))
-                config_label.setProperty("class", "muted")
-                config_label.setContentsMargins(0, 6, 0, 0)
-                card_layout.addWidget(config_label)
-                if dns_presets:
-                    dns_combo = ClickSelectComboBox()
-                    config_status = QLabel("")
-                    config_status.setProperty("class", "muted")
-                    config_status.hide()
-                    selected = str(
-                        self._current_settings_value(
-                            settings_ctrl, "dns_preset", getattr(settings_dns, "selected_dns_preset", "") or ""
-                        )
-                        or ""
-                    )
-                    first_id = ""
-                    for preset in dns_presets:
-                        name = str(preset.get("name", preset.get("id", "")))
-                        pid = str(preset.get("id", ""))
-                        doh = str(preset.get("doh", "") or "")
-                        label = f"{name} — {doh}" if doh else name
-                        dns_combo.addItem(label, pid)
-                        if not first_id:
-                            first_id = pid
-                    if not selected:
-                        selected = first_id
-                    picked_index = 0
-                    for i in range(dns_combo.count()):
-                        if dns_combo.itemData(i) == selected:
-                            picked_index = i
-                            break
-                    dns_combo.setCurrentIndex(picked_index)
-                    card_layout.addWidget(dns_combo)
-                    card_layout.addWidget(config_status)
-                    custom_dns_cb = QCheckBox(self._t("Свой DNS-сервер", "Custom server"))
-                    custom_dns_cb.setChecked(
-                        bool(
-                            self._current_settings_value(
-                                settings_ctrl,
-                                "dns_custom",
-                                bool(getattr(settings_dns, "dns_custom_server", False)),
-                            )
-                        )
-                    )
-                    custom_doh_label = QLabel(self._t("Адрес DNS-over-HTTPS", "DNS-over-HTTPS address"))
-                    custom_doh_label.setProperty("class", "muted")
-                    custom_doh_label.setContentsMargins(0, 6, 0, 0)
-                    custom_doh_input = QLineEdit()
-                    custom_doh_input.setPlaceholderText("https://…/dns-query")
-                    custom_doh_input.setText(
-                        str(
-                            self._current_settings_value(
-                                settings_ctrl,
-                                "dns_custom_doh",
-                                getattr(settings_dns, "dns_custom_doh", "") or "",
-                            )
-                            or ""
-                        )
-                    )
-                    def _sync_dns_custom_ui() -> None:
-                        custom_on = custom_dns_cb.isChecked()
-                        dns_combo.setEnabled(not custom_on)
-                        custom_doh_label.setVisible(custom_on)
-                        custom_doh_input.setVisible(custom_on)
-
-                    custom_dns_cb.stateChanged.connect(lambda _=0: _sync_dns_custom_ui())
-                    _sync_dns_custom_ui()
-                    card_layout.addWidget(custom_dns_cb)
-                    card_layout.addWidget(custom_doh_label)
-                    card_layout.addWidget(custom_doh_input)
-                    settings_ctrl["dns_preset"] = dns_combo
-                    settings_ctrl["dns_custom"] = custom_dns_cb
-                    settings_ctrl["dns_custom_doh"] = custom_doh_input
-                    self._wire_component_settings_widgets(dns_combo, custom_dns_cb, custom_doh_input)
 
             if state is not None and getattr(state, "last_error", ""):
                 error_label = QLabel(str(getattr(state, "last_error", "")))
-                error_label.setProperty("class", "muted")
+                error_label.setProperty("class", "fieldError")
                 error_label.setWordWrap(True)
                 card_layout.addWidget(error_label)
 
+            toggle_row = QHBoxLayout()
+            toggle_row.setContentsMargins(0, 4, 0, 0)
             toggle_btn = QPushButton(
                 self._t("Disable component")
                 if component.enabled
@@ -23387,9 +24083,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             toggle_btn.setProperty("class", "danger" if component.enabled else "primary")
             toggle_btn.clicked.connect(lambda _=False, cid=component.id, btn=toggle_btn: self._toggle_component_card(cid, btn))
             self._attach_button_animations(toggle_btn)
-            card_layout.addWidget(toggle_btn)
+            toggle_row.addWidget(toggle_btn)
+            toggle_row.addStretch(1)
+            card_layout.addLayout(toggle_row)
             component_cards.append(card)
             self._add_component_card(card, component.id)
+        if hasattr(self, "_populate_dns_preset_combo"):
+            self._populate_dns_preset_combo(component_ctrl)
         self._sync_component_card_layout(component_cards)
         if self._components_scroll_target_component_id:
             QTimer.singleShot(0, self._ensure_components_scroll_target_visible)
@@ -23661,23 +24361,23 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 layout.activate()
             except Exception:
                 pass
-        pages = getattr(self, "_component_group_pages", None)
-        if isinstance(pages, dict) and pages:
-            for page in pages.values():
-                try:
-                    root = getattr(page, "_cards_root", None)
-                    if root is not None:
-                        root.updateGeometry()
-                    scroll = getattr(page, "_scroll", None)
-                    if scroll is not None and scroll.viewport() is not None:
-                        scroll.viewport().update()
-                except Exception:
-                    continue
-            return
+        scrolls = list((getattr(self, "_component_group_scrolls", None) or {}).values())
+        if self._components_scroll is not None and self._components_scroll not in scrolls:
+            scrolls.append(self._components_scroll)
+        for scroll in scrolls:
+            try:
+                if scroll is not None and scroll.viewport() is not None:
+                    widget = scroll.widget()
+                    if widget is not None:
+                        widget.updateGeometry()
+                    scroll.viewport().update()
+            except Exception:
+                continue
         if self._components_cards_root is not None:
-            self._components_cards_root.updateGeometry()
-        if self._components_scroll is not None and self._components_scroll.viewport() is not None:
-            self._components_scroll.viewport().update()
+            try:
+                self._components_cards_root.updateGeometry()
+            except Exception:
+                pass
 
     def _sync_mod_card_layout(self) -> None:
         scroll = getattr(self, "mods_scroll", None)
