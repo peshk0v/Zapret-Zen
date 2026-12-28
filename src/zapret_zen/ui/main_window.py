@@ -48,6 +48,21 @@ from zapret_zen.ui.services_view import (
     availability_state,
     route_state,
 )
+from zapret_zen.ui.mods_view import (
+    MOD_CATEGORY_LABELS,
+    MOD_CATEGORY_ORDER,
+    MOD_STATE_LABELS,
+    MOD_SETTING_ENUM_OPTIONS,
+    MOD_SETTING_ALIASES,
+    ModCatalogCategory,
+    ModCatalogEntry,
+    ModIconFrame,
+    ModStatusSpinner,
+    ModsCatalogWidget,
+    mod_category_id,
+    normalize_mod_domain_list,
+    split_mod_domains_text,
+)
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, Signal, QPropertyAnimation, QParallelAnimationGroup, Property, QByteArray, QVariantAnimation
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtSvg import QSvgRenderer
@@ -78,6 +93,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QSizePolicy,
     QScrollArea,
+    QPlainTextEdit,
     QSlider,
     QSpinBox,
     QStackedLayout,
@@ -139,6 +155,25 @@ def _startup_trace(message: str) -> None:
 
 _HOME_PROFILE_WIDTH = 140
 _HOME_PROFILE_HEIGHT = 32
+
+# Mods Manager (Stage 3): settings declared by mod manifests and accepted by
+# the Rust core (aliases match services/mods.py and zen-core::mods).
+MOD_SETTING_ALIASES: dict[str, str] = dict(MOD_SETTING_ALIASES)
+MOD_SETTING_ENUM_OPTIONS: dict[str, tuple[str, ...]] = dict(MOD_SETTING_ENUM_OPTIONS)
+MOD_SETTING_BOOLS = {"tg_proxy_cfproxy_enabled", "tg_proxy_cfproxy_priority"}
+MOD_SETTING_TEXT_KEYS = {
+    "zapret_udp_exclude_ports",
+    "tg_proxy_host",
+    "tg_proxy_dc_ip",
+    "tg_proxy_cfproxy_domain",
+    "tg_proxy_fake_tls_domain",
+    "tg_proxy_port",
+    "tg_proxy_buf_kb",
+    "tg_proxy_pool_size",
+}
+MOD_SETTING_SUPPORTED_KEYS = (
+    set(MOD_SETTING_ENUM_OPTIONS) | MOD_SETTING_BOOLS | MOD_SETTING_TEXT_KEYS
+)
 
 
 class WindowsTaskbarIntegration:
@@ -6999,6 +7034,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._mods_title_label: QLabel | None = None
         self._mods_subtitle_label: QLabel | None = None
         self._mods_add_btn: QPushButton | None = None
+        self._mods_search_input: QLineEdit | None = None
+        self._mods_scroll: QScrollArea | None = None
+        self._mods_count_label: QLabel | None = None
+        self._mods_enabled_label: QLabel | None = None
+        self._mods_catalog_view: ModsCatalogWidget | None = None
+        self._mods_pending_ids: set[str] = set()
         self.power_aura: PowerAuraWidget | None = None
         self._editor_title_label: QLabel | None = None
         self._logs_page: QWidget | None = None
@@ -7229,6 +7270,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._nav_items = [
             NavItem("home", "home.svg", self._t("Dashboard")),
             NavItem("services", "services.svg", self._t("Services")),
+            NavItem("mods", "mods.svg", self._t("Mods")),
             NavItem("settings", "settings.svg", self._t("Settings")),
         ]
 
@@ -7751,12 +7793,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if snapshot_states:
                 self._component_states_cache = snapshot_states
 
-    def _update_mods_cache_from_payload(self, payload: object) -> None:
+    def _update_mods_cache_from_payload(self, payload: object, *, refresh: bool = True) -> None:
         if not isinstance(payload, dict):
             return
         raw_index = payload.get("index")
         raw_installed = payload.get("installed")
-        if "index" in payload:
+        if "index" in payload or "installed" in payload:
             self._mods_catalog_loading = False
         if isinstance(raw_index, list):
             self._mods_index_cache = list(raw_index)
@@ -7773,6 +7815,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._sync_mod_services_from_mods()
         except Exception:
             pass
+        if refresh and getattr(self, "_mods_catalog_view", None) is not None:
+            try:
+                self._refresh_mods_catalog_view()
+            except Exception:
+                pass
 
     def _update_general_options_from_payload(self, payload: object) -> None:
         if not isinstance(payload, dict):
@@ -7941,10 +7988,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             _startup_trace("MainWindow: post-show sync")
             self._sync_power_aura_geometry()
             self._sync_nav_highlight(animated=self._nav_highlight_initialized)
-            if hasattr(self, "pages") and self.pages.currentIndex() == 1:
-                self.refresh_services()
-            elif hasattr(self, "pages") and self.pages.currentIndex() == 2:
-                self._sync_settings_components_if_visible()
+        if hasattr(self, "pages") and self.pages.currentIndex() == 1:
+            self.refresh_services()
+        elif hasattr(self, "pages") and self.pages.currentIndex() == 2:
+            self.refresh_mods()
+        elif hasattr(self, "pages") and self.pages.currentIndex() == 3:
+            self._sync_settings_components_if_visible()
 
         QTimer.singleShot(0, _sync)
         QTimer.singleShot(120, _sync)
@@ -7961,7 +8010,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 QTimer.singleShot(250, _refresh_current)
                 return
             current_index = self.pages.currentIndex() if hasattr(self, "pages") else 0
-            section_map = {0: "dashboard", 1: "services", 2: "settings"}
+            section_map = {0: "dashboard", 1: "services", 2: "mods", 3: "settings"}
             current = section_map.get(current_index, "dashboard")
             self._mark_dirty(current, "tray")
 
@@ -8208,7 +8257,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.refresh_services()
             self._fit_category_cards()
         elif index == 2:
-            self._sync_component_card_layout()
+            self.refresh_mods()
         elif index == 3:
             self._sync_settings_components_if_visible()
             self._schedule_files_page_geometry()
@@ -8325,6 +8374,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if hasattr(self, "pages") and self.pages.currentIndex() == 1:
             self._defer_resize_refresh(self._fit_category_cards)
         elif hasattr(self, "pages") and self.pages.currentIndex() == 2:
+            self._defer_resize_refresh(self.refresh_mods)
+        elif hasattr(self, "pages") and self.pages.currentIndex() == 3:
             self._defer_resize_refresh(self._sync_settings_components_if_visible)
         if self._file_mode_stack is not None:
             if self._file_mode_stack.currentIndex() == 0:
@@ -9322,6 +9373,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.refresh_services()
             self._fit_category_cards()
         elif index == 2:
+            self.refresh_mods()
+        elif index == 3:
             self._sync_settings_components_if_visible()
 
     def _sync_sidebar_for_width(self) -> None:
@@ -9374,6 +9427,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.pages.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self.pages.addWidget(self._build_dashboard_page())
         self.pages.addWidget(self._build_services_page())
+        self.pages.addWidget(self._build_mods_page())
         self.pages.addWidget(self._build_settings_page())
         self._page_blur_effect = None
         pages_host_layout.addWidget(self.pages)
@@ -9989,6 +10043,131 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         QTimer.singleShot(0, self._refresh_services_catalog_view)
         QTimer.singleShot(0, self._position_services_save_button)
         return page
+
+    def _build_mods_page(self) -> QWidget:
+        """Dedicated Mods Manager page: grouped catalog + details entry point."""
+        page = QWidget()
+        page.setObjectName("ModsPage")
+        page.setProperty("class", "pageRoot")
+        root = QVBoxLayout(page)
+        root.setContentsMargins(28, 20, 28, 20)
+        root.setSpacing(10)
+
+        content = QWidget()
+        content_root = QVBoxLayout(content)
+        content_root.setContentsMargins(0, 0, 0, 0)
+        content_root.setSpacing(12)
+
+        hero = QFrame()
+        hero.setObjectName("ModsHero")
+        hero.setProperty("class", "card")
+        hero_layout = QVBoxLayout(hero)
+        hero_layout.setContentsMargins(16, 14, 16, 14)
+        hero_layout.setSpacing(8)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        title = QLabel(self._t("Модификации", "Mods"))
+        title.setProperty("class", "modsHeading")
+        self._mods_title_label = title
+        title_row.addWidget(title, 1)
+        count_label = QLabel("0")
+        count_label.setObjectName("ModsCountChip")
+        count_label.setProperty("class", "serviceChip")
+        self._mods_count_label = count_label
+        title_row.addWidget(count_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        enabled_label = QLabel("0")
+        enabled_label.setObjectName("ModsEnabledChip")
+        enabled_label.setProperty("class", "serviceChip")
+        enabled_label.setProperty("state", "active")
+        self._mods_enabled_label = enabled_label
+        title_row.addWidget(enabled_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hero_layout.addLayout(title_row)
+
+        subtitle = QLabel(
+            self._t(
+                "Подключайте сборки и исправления, управляйте их маршрутизацией и доменами.",
+                "Attach builds and fixes, manage their routing and domains.",
+            )
+        )
+        subtitle.setProperty("class", "modsSubtitle")
+        subtitle.setWordWrap(True)
+        self._mods_subtitle_label = subtitle
+        hero_layout.addWidget(subtitle)
+
+        search_input = QLineEdit(hero)
+        search_input.setObjectName("ModsSearchInput")
+        search_input.setPlaceholderText(
+            self._t("Поиск по модификациям…", "Search mods…")
+        )
+        search_input.setClearButtonEnabled(True)
+        search_input.setMinimumHeight(34)
+        search_input.textChanged.connect(self._on_mods_search_changed)
+        self._mods_search_input = search_input
+        hero_layout.addWidget(search_input)
+
+        meta_row = QHBoxLayout()
+        meta_row.setContentsMargins(0, 2, 0, 0)
+        meta_row.setSpacing(10)
+        hint = QLabel(
+            self._t(
+                "Каждый мод хранит собственные настройки, домены и стратегию маршрутизации. Нажмите на мод, чтобы открыть его конфигурацию.",
+                "Each mod keeps its own options, domains and routing strategy. Click a mod to open its configuration.",
+            )
+        )
+        hint.setProperty("class", "muted")
+        hint.setWordWrap(True)
+        self._mods_hint_label = hint
+        meta_row.addWidget(hint, 1)
+        add_mod_btn = QPushButton(self._t("Добавить мод", "Add mod"))
+        add_mod_btn.setObjectName("ModsAddButton")
+        add_mod_btn.setProperty("class", "primary")
+        add_mod_btn.setMinimumHeight(32)
+        add_mod_btn.clicked.connect(self._import_mod_any)
+        self._mods_add_btn = add_mod_btn
+        meta_row.addWidget(add_mod_btn)
+        hero_layout.addLayout(meta_row)
+        content_root.addWidget(hero)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("ModsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        canvas = QWidget()
+        canvas.setObjectName("ModsCanvas")
+        canvas.setProperty("class", "pageCanvas")
+        canvas_layout = QVBoxLayout(canvas)
+        canvas_layout.setContentsMargins(0, 14, 8, 14)
+        canvas_layout.setSpacing(0)
+        self._mods_catalog_view = ModsCatalogWidget(
+            translator=lambda ru, en="": self._t(ru, en),
+            parent=canvas,
+        )
+        self._mods_catalog_view.details_requested.connect(self._show_mod_details)
+        self._mods_catalog_view.toggle_requested.connect(self._on_mod_toggle_requested)
+        self._mods_catalog_view.install_requested.connect(self._on_mod_install_requested)
+        canvas_layout.addWidget(self._mods_catalog_view)
+        scroll.setWidget(canvas)
+        self._register_scroll_fade(scroll, surface_color=_content_surface_color(self.context.settings.get().theme))
+        self._register_smooth_scroll(scroll, duration=150, angle_divisor=1.0)
+        self._mods_scroll = scroll
+        content_root.addWidget(scroll, 1)
+        root.addWidget(content, 1)
+        QTimer.singleShot(0, self.refresh_mods)
+        return page
+
+    def _on_mods_search_changed(self, text: str) -> None:
+        view = getattr(self, "_mods_catalog_view", None)
+        if view is not None:
+            view.set_filter(text)
+        scroll = getattr(self, "_mods_scroll", None)
+        if scroll is not None:
+            bar = scroll.verticalScrollBar()
+            if bar is not None:
+                bar.setValue(0)
 
     def _on_services_search_changed(self, text: str) -> None:
         view = getattr(self, "_services_catalog_view", None)
@@ -11158,6 +11337,1090 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             label.update()
         except Exception:
             pass
+
+    # ── Mods Manager (Stage 3) ───────────────────────────────────────────────
+
+    @staticmethod
+    def _mod_version_tuple(value: object) -> tuple[int, ...]:
+        numbers = re.findall(r"\d+", str(value or ""))
+        return tuple(int(item) for item in numbers[:4]) if numbers else ()
+
+    def _mod_manifest(self, mod_id: str, entry: object | None = None) -> tuple[dict, str]:
+        entry = entry if entry is not None else self._mod_installed_entry(mod_id)
+        if entry is None:
+            return {}, ""
+        path_text = str(self._obj_field(entry, "path", "") or "")
+        if not path_text:
+            return {}, self._t("Путь к моду не указан", "Mod path is not set")
+        root = Path(path_text)
+        if not root.is_dir():
+            return {}, self._t("Файлы мода не найдены", "Mod files are missing")
+        meta_path = root / "mod.json"
+        if not meta_path.is_file():
+            return {}, self._t("Файл mod.json не найден", "mod.json is missing")
+        try:
+            raw = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+        except Exception as error:  # noqa: BLE001
+            return {}, self._t(f"Некорректный mod.json: {error}", f"Invalid mod.json: {error}")
+        if not isinstance(raw, dict):
+            return {}, self._t("Некорректный mod.json", "Invalid mod.json")
+        return raw, ""
+
+    def _mod_compatibility_error(self, metadata: dict, *, installed: bool, load_error: str = "") -> str:
+        if load_error:
+            return load_error
+        identity = " ".join(
+            str(metadata.get(key, "") or "") for key in ("id", "folder", "name")
+        ).lower()
+        if "shizapret" in identity:
+            return self._t("Мод исключён из поддерживаемых", "Mod is excluded from supported mods")
+        core = str(metadata.get("core", "") or "").strip().lower()
+        if core and core not in {"zapret2"}:
+            return self._t(f"Неподдерживаемое ядро: {core}", f"Unsupported core: {core}")
+        schema = str(metadata.get("schema", "") or "").strip().lower()
+        if schema and not schema.startswith("zapret-zen-mod-v2"):
+            return self._t(
+                f"Неподдерживаемая схема манифеста: {schema}",
+                f"Unsupported manifest schema: {schema}",
+            )
+        min_version = str(metadata.get("min_app_version", "") or "").strip()
+        if min_version:
+            current = self._mod_version_tuple(__version__)
+            required = self._mod_version_tuple(min_version)
+            if required and current and current < required:
+                return self._t(
+                    f"Требуется версия приложения {min_version} или новее",
+                    f"Requires app version {min_version} or newer",
+                )
+        return ""
+
+    def _mod_icon_path(self, entry: object | None, metadata: dict) -> str:
+        if entry is not None:
+            path_text = str(self._obj_field(entry, "path", "") or "")
+            if path_text:
+                favicon = Path(path_text) / "favicon.png"
+                if favicon.is_file():
+                    return str(favicon)
+        try:
+            base = Path(self.context.paths.ui_assets_dir) / "service_icons"
+        except Exception:
+            base = Path(__file__).resolve().parents[3] / "ui_assets" / "service_icons"
+        for name in ("mods.png", "document.png"):
+            candidate = base / name
+            if candidate.is_file():
+                return str(candidate)
+        return ""
+
+    @staticmethod
+    def _mod_manifest_settings(manifest: dict) -> dict:
+        raw = manifest.get("settings") if isinstance(manifest, dict) else None
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def _mods_catalog_data(self) -> list[ModCatalogCategory]:
+        def _field(obj: object, name: str, default: object = "") -> object:
+            if isinstance(obj, dict):
+                return obj.get(name, default)
+            return getattr(obj, name, default)
+
+        installed_items: dict[str, object] = {}
+        for key, entry in (getattr(self, "_mods_installed_cache", None) or {}).items():
+            mod_id = str(_field(entry, "id", "") or key).strip()
+            if mod_id:
+                installed_items[mod_id] = entry
+        index_map: dict[str, dict] = {}
+        for item in getattr(self, "_mods_index_cache", None) or []:
+            item_id = str(_field(item, "id", "") or "").strip()
+            if not item_id:
+                continue
+            index_map[item_id] = {
+                "id": item_id,
+                "name": str(_field(item, "name", item_id) or item_id),
+                "description": str(_field(item, "description", "") or ""),
+                "author": str(_field(item, "author", "") or ""),
+                "version": str(_field(item, "version", "") or ""),
+                "source_url": str(_field(item, "source_url", "") or ""),
+                "category": str(_field(item, "category", "") or ""),
+                "changelog": str(_field(item, "changelog", "") or ""),
+                "core": str(_field(item, "core", "") or ""),
+                "schema": str(_field(item, "schema", "") or ""),
+                "min_app_version": str(_field(item, "min_app_version", "") or ""),
+            }
+
+        entries: dict[str, ModCatalogEntry] = {}
+        pending_ids = set(getattr(self, "_pending_mod_add_ids", set()) or set()) | set(
+            getattr(self, "_mods_pending_ids", set()) or set()
+        )
+        for mod_id, installed in installed_items.items():
+            indexed = index_map.get(mod_id, {})
+            manifest, load_error = self._mod_manifest(mod_id, installed)
+            metadata: dict = dict(indexed)
+            for key in ("name", "description", "author", "version", "source_url", "category"):
+                value = _field(installed, key, "")
+                if value not in (None, ""):
+                    metadata[key] = str(value)
+            metadata.update({k: v for k, v in manifest.items() if v not in (None, "")})
+            name = str(metadata.get("name") or mod_id).strip() or mod_id
+            identity = f"{mod_id} {name} {manifest.get('folder', '')}".lower()
+            if "shizapret" in identity:
+                continue
+            enabled = bool(_field(installed, "enabled", False))
+            compat_error = self._mod_compatibility_error(metadata, installed=True, load_error=load_error)
+            available = not compat_error
+            custom_valid, _ = normalize_mod_domain_list(metadata.get("domains") or [])
+            try:
+                all_domains = list(self._read_mod_service_domains(mod_id))
+            except Exception:
+                all_domains = []
+            if not all_domains:
+                all_domains = list(custom_valid)
+            custom_set = set(custom_valid)
+            detected = tuple(domain for domain in all_domains if domain not in custom_set)
+            description = str(metadata.get("description", "") or "").strip()
+            state = "unavailable" if not available else ("enabled" if enabled else "disabled")
+            if mod_id in pending_ids:
+                state = "loading"
+            entries[mod_id] = ModCatalogEntry(
+                id=mod_id,
+                name=name,
+                description=description,
+                category_id=mod_category_id(metadata.get("category")),
+                author=str(metadata.get("author", "") or ""),
+                version=str(metadata.get("version", "") or ""),
+                installed=True,
+                enabled=enabled,
+                available=available,
+                state=state,
+                compatibility_error=compat_error,
+                load_error=load_error,
+                source_url=str(metadata.get("source_url", "") or ""),
+                changelog=str(metadata.get("changelog", "") or ""),
+                icon_path=self._mod_icon_path(installed, metadata),
+                custom_domains=tuple(custom_valid),
+                detected_domains=detected,
+                manifest=manifest,
+                path=str(_field(installed, "path", "") or ""),
+                settings=self._mod_manifest_settings(manifest),
+                search_text=f"{mod_id} {name} {description} {metadata.get('category', '')}",
+            )
+
+        for mod_id, indexed in index_map.items():
+            if mod_id in entries:
+                continue
+            metadata = dict(indexed)
+            name = str(metadata.get("name") or mod_id).strip() or mod_id
+            if "shizapret" in f"{mod_id} {name}".lower():
+                continue
+            compat_error = self._mod_compatibility_error(metadata, installed=False)
+            available = not compat_error
+            state = "unavailable" if not available else "available"
+            if mod_id in pending_ids:
+                state = "loading"
+            description = str(metadata.get("description", "") or "").strip()
+            entries[mod_id] = ModCatalogEntry(
+                id=mod_id,
+                name=name,
+                description=description,
+                category_id=mod_category_id(metadata.get("category")),
+                author=str(metadata.get("author", "") or ""),
+                version=str(metadata.get("version", "") or ""),
+                installed=False,
+                enabled=False,
+                available=available,
+                state=state,
+                compatibility_error=compat_error,
+                source_url=str(metadata.get("source_url", "") or ""),
+                changelog=str(metadata.get("changelog", "") or ""),
+                icon_path=self._mod_icon_path(None, metadata),
+                search_text=f"{mod_id} {name} {description} {metadata.get('category', '')}",
+            )
+
+        grouped: dict[str, list[ModCatalogEntry]] = {key: [] for key in MOD_CATEGORY_ORDER}
+        for entry in entries.values():
+            grouped.setdefault(entry.category_id or "other", []).append(entry)
+        order_rank = {"enabled": 0, "loading": 1, "disabled": 2, "available": 3, "unavailable": 4, "error": 5}
+        categories: list[ModCatalogCategory] = []
+        for category_id in MOD_CATEGORY_ORDER:
+            category_entries = grouped.get(category_id) or []
+            if not category_entries:
+                continue
+            category_entries.sort(
+                key=lambda entry: (order_rank.get(entry.state, 6), entry.name.casefold(), entry.id)
+            )
+            labels = MOD_CATEGORY_LABELS.get(category_id, ("Другое", "Other", "", ""))
+            categories.append(
+                ModCatalogCategory(
+                    id=category_id,
+                    title=self._t(labels[0], labels[1]),
+                    description=self._t(labels[2], labels[3]) if labels[2] or labels[3] else "",
+                    entries=tuple(category_entries),
+                )
+            )
+        return categories
+
+    def _mods_catalog_entry(self, mod_id: str) -> ModCatalogEntry | None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id:
+            return None
+        for category in self._mods_catalog_data():
+            for entry in category.entries:
+                if entry.id == mod_id:
+                    return entry
+        return None
+
+    def _refresh_mods_catalog_view(self) -> None:
+        view = getattr(self, "_mods_catalog_view", None)
+        if view is None:
+            return
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        view.set_tokens(tokens)
+        categories = self._mods_catalog_data()
+        loading = bool(getattr(self, "_mods_catalog_loading", False) and not categories)
+        view.set_data(categories, loading=loading)
+        total = sum(len(category.entries) for category in categories)
+        installed_count = sum(
+            1 for category in categories for entry in category.entries if entry.installed
+        )
+        enabled_count = sum(
+            1
+            for category in categories
+            for entry in category.entries
+            if entry.installed and entry.enabled
+        )
+        if self._mods_count_label is not None:
+            self._mods_count_label.setText(
+                self._t(
+                    f"Всего: {total} · установлено: {installed_count}",
+                    f"Total: {total} · installed: {installed_count}",
+                )
+            )
+        if self._mods_enabled_label is not None:
+            self._mods_enabled_label.setText(
+                self._t(f"Активно: {enabled_count}", f"Enabled: {enabled_count}")
+            )
+
+    def refresh_mods(self, payload: object | None = None) -> None:
+        if isinstance(payload, dict):
+            self._update_mods_cache_from_payload(payload, refresh=False)
+        self._show_mod_welcome_once()
+        self._refresh_mods_catalog_view()
+
+    def _on_mod_toggle_requested(self, mod_id: str, enabled: bool) -> None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id or self._mod_installed_entry(mod_id) is None:
+            return
+        self._toggle_mod_by_id(mod_id)
+
+    def _on_mod_install_requested(self, mod_id: str) -> None:
+        mod_id = str(mod_id or "").strip()
+        entry = self._mods_catalog_entry(mod_id)
+        if not mod_id or entry is None or not entry.available or entry.installed:
+            return
+        self._pending_mod_add_ids.add(mod_id)
+        self.refresh_mods()
+        self._install_mod_from_catalog(mod_id)
+
+    def _show_mod_details(self, mod_id: str) -> None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id:
+            return
+        entry = self._mods_catalog_entry(mod_id)
+        if entry is None:
+            metadata = self._mod_metadata(mod_id)
+            installed_entry = self._mod_installed_entry(mod_id)
+            installed = installed_entry is not None
+            enabled = bool(self._obj_field(installed_entry, "enabled", False)) if installed else False
+            entry = ModCatalogEntry(
+                id=mod_id,
+                name=str(metadata.get("name") or mod_id),
+                description=str(metadata.get("description") or ""),
+                category_id=mod_category_id(metadata.get("category")),
+                author=str(metadata.get("author") or ""),
+                version=str(metadata.get("version") or ""),
+                installed=installed,
+                enabled=enabled,
+                available=True,
+                state="enabled" if installed and enabled else ("disabled" if installed else "available"),
+                path=str(self._obj_field(installed_entry, "path", "") or "") if installed_entry is not None else "",
+            )
+
+        dialog = AppDialog(self, self.context, entry.name)
+        dialog.setObjectName("ModDetailsDialog")
+        dialog.setMinimumWidth(660)
+        dialog.setMaximumWidth(720)
+        dialog_body = dialog.body_layout
+        scroll = QScrollArea(dialog)
+        scroll.setObjectName("ModDetailsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setMinimumHeight(620)
+        scroll.setMaximumHeight(740)
+        scroll_content = QWidget(scroll)
+        scroll_content.setObjectName("ModDetailsContent")
+        body = QVBoxLayout(scroll_content)
+        body.setContentsMargins(0, 0, 6, 0)
+        body.setSpacing(10)
+        scroll.setWidget(scroll_content)
+        dialog_body.addWidget(scroll)
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        service_id = self._mod_service_id(mod_id)
+
+        def _current() -> ModCatalogEntry:
+            latest = self._mods_catalog_entry(mod_id)
+            if latest is not None:
+                return latest
+            return entry
+
+        # Header: icon frame, name, terminal status and description.
+        header = QFrame(dialog)
+        header.setProperty("class", "routingSummary")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 12, 14, 12)
+        header_layout.setSpacing(12)
+        icon_frame = ModIconFrame(48, header)
+        icon_frame.set_tokens(tokens)
+        dialog._mod_icon_frame = icon_frame  # type: ignore[attr-defined]
+        header_layout.addWidget(icon_frame, 0, Qt.AlignmentFlag.AlignTop)
+        header_text = QVBoxLayout()
+        header_text.setContentsMargins(0, 0, 0, 0)
+        header_text.setSpacing(4)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        name_label = QLabel(entry.name, header)
+        name_label.setProperty("class", "modsHeading")
+        title_row.addWidget(name_label, 1)
+        spinner = ModStatusSpinner(header, size=16)
+        spinner.set_accent_color(tokens.accent)
+        spinner.hide()
+        dialog._mod_spinner = spinner  # type: ignore[attr-defined]
+        title_row.addWidget(spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_label = QLabel(header)
+        status_label.setProperty("class", "modStatus")
+        status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        dialog._mod_status_label = status_label  # type: ignore[attr-defined]
+        title_row.addWidget(status_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_text.addLayout(title_row)
+        description = entry.description or self._t("Без описания", "No description")
+        desc_label = QLabel(description, header)
+        desc_label.setProperty("class", "muted")
+        desc_label.setWordWrap(True)
+        header_text.addWidget(desc_label)
+        meta_parts = [part for part in (
+            str(entry.author or "").strip(),
+            f"v{entry.version}" if entry.version else "",
+            self._t("установлен", "installed") if entry.installed else self._t("из каталога", "from catalog"),
+        ) if part]
+        meta_label = QLabel(" · ".join(meta_parts), header)
+        meta_label.setProperty("class", "muted")
+        meta_label.setWordWrap(True)
+        header_text.addWidget(meta_label)
+        header_layout.addLayout(header_text, 1)
+        body.addWidget(header)
+
+        # Integration status and lifecycle actions.
+        integration = QFrame(dialog)
+        integration.setProperty("class", "routingSection")
+        integration_layout = QVBoxLayout(integration)
+        integration_layout.setContentsMargins(14, 12, 14, 12)
+        integration_layout.setSpacing(8)
+        integration_title = QLabel(self._t("Интеграция", "Integration"), integration)
+        integration_title.setProperty("class", "routingSummaryTitle")
+        integration_layout.addWidget(integration_title)
+        integration_form = QFormLayout()
+        integration_form.setContentsMargins(0, 0, 0, 0)
+        integration_form.setHorizontalSpacing(14)
+        integration_form.setVerticalSpacing(5)
+        status_value = QLabel("", integration)
+        status_value.setProperty("class", "serviceDetailValue")
+        enabled_value = QLabel("", integration)
+        enabled_value.setProperty("class", "serviceDetailValue")
+        route_value = QLabel("", integration)
+        route_value.setProperty("class", "serviceDetailValue")
+        route_value.setWordWrap(True)
+        compat_value = QLabel("", integration)
+        compat_value.setProperty("class", "serviceDetailValue")
+        compat_value.setWordWrap(True)
+        path_value = QLabel("", integration)
+        path_value.setProperty("class", "serviceDetailValue")
+        path_value.setWordWrap(True)
+        for caption, widget in (
+            (self._t("Статус", "Status"), status_value),
+            (self._t("Включение", "Enabled"), enabled_value),
+            (self._t("Интеграция маршрутизации", "Routing integration"), route_value),
+            (self._t("Совместимость", "Compatibility"), compat_value),
+            (self._t("Расположение", "Location"), path_value),
+        ):
+            caption_label = QLabel(caption, integration)
+            caption_label.setProperty("class", "serviceDetailKey")
+            integration_form.addRow(caption_label, widget)
+        integration_layout.addLayout(integration_form)
+
+        integration_actions = QHBoxLayout()
+        integration_actions.setContentsMargins(0, 0, 0, 0)
+        integration_actions.setSpacing(8)
+        toggle_btn: QPushButton | None = None
+        install_btn: QPushButton | None = None
+        if entry.installed:
+            toggle_btn = QPushButton(
+                self._t("Выключить", "Disable") if entry.enabled else self._t("Включить", "Enable"),
+                integration,
+            )
+            toggle_btn.setObjectName("ModDetailsToggleButton")
+            dialog._mod_toggle_btn = toggle_btn  # type: ignore[attr-defined]
+            integration_actions.addWidget(toggle_btn)
+            edit_btn = QPushButton(self._t("Редактировать файлы", "Edit files"), integration)
+            edit_btn.clicked.connect(lambda _=False: (dialog.accept(), self._open_mod_editor(mod_id)))
+            integration_actions.addWidget(edit_btn)
+            export_btn = QPushButton(self._t("Экспорт", "Export"), integration)
+            export_btn.clicked.connect(lambda _=False: (dialog.accept(), self._request_mod_export(mod_id)))
+            integration_actions.addWidget(export_btn)
+            remove_btn = QPushButton(self._t("Удалить", "Delete"), integration)
+            remove_btn.setProperty("class", "danger")
+            remove_btn.clicked.connect(
+                lambda _=False: (dialog.accept(), self._remove_mod_with_confirmation(mod_id))
+            )
+            integration_actions.addWidget(remove_btn)
+        else:
+            install_btn = QPushButton(self._t("Установить", "Install"), integration)
+            install_btn.setObjectName("ModDetailsInstallButton")
+            install_btn.setProperty("class", "primary")
+            install_btn.setEnabled(bool(entry.available))
+            dialog._mod_install_btn = install_btn  # type: ignore[attr-defined]
+            integration_actions.addWidget(install_btn)
+        integration_actions.addStretch(1)
+        integration_layout.addLayout(integration_actions)
+        error_label = QLabel("", integration)
+        error_label.setProperty("class", "serviceDetailValue")
+        error_label.setWordWrap(True)
+        error_label.hide()
+        integration_layout.addWidget(error_label)
+        body.addWidget(integration)
+
+        def _refresh_state(latest: ModCatalogEntry | None = None) -> None:
+            latest = latest or _current()
+            ru, en = MOD_STATE_LABELS.get(latest.state, (latest.state.upper(), latest.state.upper()))
+            status_text = self._t(ru, en)
+            self._set_label_state(status_label, status_text, latest.state)
+            self._set_label_state(status_value, status_text, latest.state)
+            loading = latest.state == "loading"
+            spinner.setVisible(loading)
+            spinner.set_running(loading)
+            icon_frame.set_tokens(tokens)
+            icon_frame.set_state(latest.state)
+            icon_frame.set_icon_path(latest.icon_path)
+            enabled_text = (
+                self._t("Включён", "Enabled")
+                if latest.installed and latest.enabled
+                else (self._t("Выключен", "Disabled") if latest.installed else self._t("Не установлен", "Not installed"))
+            )
+            self._set_label_state(
+                enabled_value,
+                enabled_text,
+                "active" if latest.installed and latest.enabled else "inactive",
+            )
+            try:
+                route_meta = self._service_route_meta(service_id) if latest.installed else {}
+            except Exception:
+                route_meta = {}
+            route_key = str(route_meta.get("route_state") or "inactive")
+            route_text_map = {
+                "active": self._t("АКТИВЕН", "ACTIVE"),
+                "inactive": self._t("НЕАКТИВЕН", "INACTIVE"),
+                "error": self._t("ОШИБКА", "ERROR"),
+                "checking": self._t("ПРОВЕРКА", "CHECKING"),
+            }
+            route_text = f"{service_id} · {route_text_map.get(route_key, route_key.upper())}"
+            self._set_label_state(route_value, route_text, route_key)
+            compat_text = latest.compatibility_error or self._t(
+                "Поддерживается (zapret2)", "Supported (zapret2)"
+            )
+            self._set_label_state(
+                compat_value, compat_text, "error" if latest.compatibility_error else "active"
+            )
+            path_value.setText(latest.path or self._t("не указан", "not set"))
+            if toggle_btn is not None:
+                toggle_btn.setText(
+                    self._t("Выключить", "Disable") if latest.enabled else self._t("Включить", "Enable")
+                )
+                toggle_btn.setEnabled(
+                    bool(latest.installed and latest.available and latest.state != "loading")
+                )
+            if install_btn is not None:
+                install_btn.setEnabled(
+                    bool(latest.available and not latest.installed and latest.state != "loading")
+                )
+            if latest.compatibility_error:
+                error_label.setText(latest.compatibility_error)
+                error_label.setProperty("state", "error")
+                error_label.show()
+            elif latest.load_error:
+                error_label.setText(latest.load_error)
+                error_label.setProperty("state", "error")
+                error_label.show()
+            else:
+                error_label.hide()
+
+        def _toggle_action() -> None:
+            if not entry.installed:
+                return
+            try:
+                self._toggle_mod_by_id(mod_id)
+            except Exception as error:  # noqa: BLE001
+                self._set_label_state(status_label, str(error), "error")
+                return
+            _refresh_state()
+
+        if toggle_btn is not None:
+            toggle_btn.clicked.connect(_toggle_action)
+
+        def _install_action() -> None:
+            if entry.installed or not entry.available:
+                return
+            try:
+                self._pending_mod_add_ids.add(mod_id)
+                self._install_mod_from_catalog(mod_id)
+            except Exception as error:  # noqa: BLE001
+                self._pending_mod_add_ids.discard(mod_id)
+                self._set_label_state(status_label, str(error), "error")
+                return
+            self._set_label_state(status_label, self._t("УСТАНОВКА...", "INSTALLING..."), "loading")
+            spinner.setVisible(True)
+            spinner.set_running(True)
+
+        if install_btn is not None:
+            install_btn.clicked.connect(_install_action)
+
+        # Mod-specific routing: own/general/auto strategy for mod:<id>.
+        client = self._get_routing_api() if hasattr(self, "_get_routing_api") else None
+        api_available = bool(
+            client is not None and callable(getattr(client, "set_service_mode", None))
+        )
+        config = getattr(self, "_routing_api_config", None)
+        config = config if isinstance(config, dict) else {}
+        service_modes = config.get("service_modes") if isinstance(config.get("service_modes"), dict) else {}
+        mode_entry = service_modes.get(service_id) if isinstance(service_modes.get(service_id), dict) else {}
+        current_mode = str(mode_entry.get("mode") or "").strip().lower()
+        if not current_mode:
+            try:
+                current_mode = str(self._service_mode_for(service_id) or "own").strip().lower()
+            except Exception:
+                current_mode = "own"
+        if current_mode not in {"auto", "general", "own"}:
+            current_mode = "auto"
+        current_rule: dict | None = None
+        for rule in config.get("rules") or []:
+            if not isinstance(rule, dict):
+                continue
+            if (
+                str(rule.get("service_id") or "") == service_id
+                or str(rule.get("id") or "") == f"service:{service_id}"
+            ):
+                current_rule = rule
+                break
+        current_strategy = str(mode_entry.get("strategy_id") or "") if isinstance(mode_entry, dict) else ""
+        if not current_strategy and isinstance(current_rule, dict):
+            strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
+            current_strategy = str(strategy_obj.get("strategy_id") or "")
+        if not current_strategy:
+            try:
+                current_strategy = str(self._service_effective_strategy(service_id) or "")
+            except Exception:
+                current_strategy = ""
+        initial_sections: list[str] = []
+        if isinstance(mode_entry, dict):
+            initial_sections = [str(item) for item in (mode_entry.get("sections") or [])]
+        if not initial_sections and isinstance(current_rule, dict):
+            strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
+            initial_sections = [str(item) for item in (strategy_obj.get("sections") or [])]
+
+        routing_section = QFrame(dialog)
+        routing_section.setProperty("class", "routingSection")
+        routing_layout = QVBoxLayout(routing_section)
+        routing_layout.setContentsMargins(14, 12, 14, 12)
+        routing_layout.setSpacing(8)
+        routing_title = QLabel(self._t("Маршрутизация мода", "Mod routing"), routing_section)
+        routing_title.setProperty("class", "routingSummaryTitle")
+        routing_layout.addWidget(routing_title)
+        routing_hint = QLabel(
+            self._t(
+                f"Отдельная стратегия для мода (service {service_id}); не меняет общий маршрут сервисов.",
+                f"Independent strategy for this mod (service {service_id}); it does not change general service routing.",
+            ),
+            routing_section,
+        )
+        routing_hint.setProperty("class", "muted")
+        routing_hint.setWordWrap(True)
+        routing_layout.addWidget(routing_hint)
+        routing_supported = bool(entry.installed and entry.available and entry.enabled)
+        if not entry.installed:
+            routing_hint.setText(self._t("Установите мод, чтобы настроить его маршрут.", "Install this mod to configure its route."))
+        elif not entry.available:
+            routing_hint.setText(self._t("Недоступный мод нельзя маршрутизировать.", "An unavailable mod cannot be routed."))
+        elif not entry.enabled:
+            routing_hint.setText(self._t("Включите мод, чтобы настроить его маршрут.", "Enable this mod to configure its route."))
+        controls_enabled = api_available and routing_supported
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
+        mode_group = QButtonGroup(dialog)
+        mode_buttons: dict[str, QPushButton] = {}
+        for label, value in (
+            (self._t("Авто", "Auto"), "auto"),
+            (self._t("Общий маршрут", "General Route"), "general"),
+            (self._t("Свой маршрут", "Own Route"), "own"),
+        ):
+            btn = QPushButton(label, routing_section)
+            btn.setProperty("class", "routingModeButton")
+            btn.setCheckable(True)
+            btn.setChecked(value == current_mode)
+            btn.setEnabled(controls_enabled)
+            mode_group.addButton(btn)
+            mode_buttons[value] = btn
+            mode_row.addWidget(btn)
+        mode_row.addStretch(1)
+        routing_layout.addLayout(mode_row)
+        mode_hint = QLabel("", routing_section)
+        mode_hint.setProperty("class", "muted")
+        mode_hint.setWordWrap(True)
+        routing_layout.addWidget(mode_hint)
+        strategy_label = QLabel(self._t("Стратегия для своего маршрута:", "Strategy for Own Route:"), routing_section)
+        strategy_label.setProperty("class", "muted")
+        routing_layout.addWidget(strategy_label)
+        strategy_combo = QComboBox(routing_section)
+        options = list(getattr(self, "_routing_strategy_options", None) or [])
+        if not options:
+            options = list(getattr(self, "_general_options_cache", None) or [])
+        for option in options:
+            if isinstance(option, dict):
+                sid = str(option.get("id") or "")
+                if sid:
+                    name = str(option.get("name") or sid)
+                    if option.get("available") is False:
+                        name += " " + self._t("(недоступна)", "(unavailable)")
+                    strategy_combo.addItem(name, sid)
+        if current_strategy and strategy_combo.findData(current_strategy) < 0:
+            strategy_combo.addItem(
+                self._t(f"(отсутствует) {current_strategy}", f"(missing) {current_strategy}"),
+                current_strategy,
+            )
+        if current_strategy:
+            index = strategy_combo.findData(current_strategy)
+            if index >= 0:
+                strategy_combo.setCurrentIndex(index)
+        elif strategy_combo.count():
+            strategy_combo.setCurrentIndex(0)
+        strategy_combo.setEnabled(controls_enabled and current_mode == "own")
+        routing_layout.addWidget(strategy_combo)
+        sections_label = QLabel(self._t("Профили стратегии:", "Strategy sections:"), routing_section)
+        sections_label.setProperty("class", "muted")
+        sections_host = QWidget(routing_section)
+        sections_layout = QHBoxLayout(sections_host)
+        sections_layout.setContentsMargins(0, 0, 0, 0)
+        sections_layout.setSpacing(10)
+        routing_layout.addWidget(sections_label)
+        routing_layout.addWidget(sections_host)
+        section_checks: list[QCheckBox] = []
+
+        def _current_mode() -> str:
+            return next(
+                (value for value, button in mode_buttons.items() if button.isChecked()),
+                "auto",
+            )
+
+        def _selected_sections() -> list[str]:
+            return [box.text() for box in section_checks if box.isChecked()]
+
+        def _refresh_sections() -> None:
+            while sections_layout.count():
+                item = sections_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            section_checks.clear()
+            if not controls_enabled or _current_mode() != "own":
+                sections_label.hide()
+                sections_host.hide()
+                return
+            chosen = str(strategy_combo.currentData() or "")
+            option = next(
+                (
+                    item
+                    for item in options
+                    if isinstance(item, dict) and str(item.get("id") or "") == chosen
+                ),
+                {},
+            )
+            raw_sections = option.get("sections") if isinstance(option, dict) else []
+            sections = [str(item) for item in (raw_sections or []) if str(item).strip()]
+            if not sections:
+                sections_label.hide()
+                sections_host.hide()
+                return
+            sections_label.show()
+            sections_host.show()
+            for token in sections:
+                box = QCheckBox(token, sections_host)
+                box.setChecked(token in initial_sections or not initial_sections)
+                section_checks.append(box)
+                sections_layout.addWidget(box)
+            sections_layout.addStretch(1)
+
+        def _update_mode_hint() -> None:
+            mode = _current_mode()
+            hints = {
+                "auto": self._t(
+                    "Автоматический маршрут: приложение само выбирает правило для мода.",
+                    "Automatic route: the app chooses the route for this mod itself.",
+                ),
+                "general": self._t(
+                    "Общий маршрут: мод использует общую стратегию приложения.",
+                    "General route: the mod uses the shared application strategy.",
+                ),
+                "own": self._t(
+                    "Свой маршрут: для мода используется отдельная стратегия.",
+                    "Own route: this mod uses its own independent strategy.",
+                ),
+            }
+            mode_hint.setText(hints.get(mode, ""))
+            strategy_combo.setEnabled(controls_enabled and mode == "own")
+            strategy_label.setVisible(mode == "own")
+            strategy_combo.setVisible(mode == "own")
+            _refresh_sections()
+
+        mode_group.buttonClicked.connect(lambda _button=None: _update_mode_hint())
+        strategy_combo.currentIndexChanged.connect(lambda _index=0: _refresh_sections())
+        _update_mode_hint()
+        routing_status_label = QLabel("", routing_section)
+        routing_status_label.setProperty("class", "muted")
+        routing_status_label.setWordWrap(True)
+        if not api_available:
+            routing_status_label.setText(
+                self._t("API маршрутизации недоступен", "Routing API is unavailable")
+            )
+        routing_layout.addWidget(routing_status_label)
+        routing_save_btn = QPushButton(self._t("Сохранить маршрут", "Save route"), routing_section)
+        routing_save_btn.setObjectName("ModRoutingSaveButton")
+        routing_save_btn.setProperty("class", "primary")
+        routing_save_btn.setEnabled(controls_enabled)
+        dialog._mod_routing_save_btn = routing_save_btn  # type: ignore[attr-defined]
+        routing_layout.addWidget(routing_save_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        def _save_routing() -> None:
+            mode = _current_mode()
+            strategy_id = str(strategy_combo.currentData() or "") if mode == "own" else ""
+            if mode == "own" and not strategy_id:
+                routing_status_label.setText(self._t("Выберите стратегию", "Choose a strategy"))
+                return
+            if not api_available:
+                routing_status_label.setText(
+                    self._t("API маршрутизации недоступен", "Routing API is unavailable")
+                )
+                return
+            sections = _selected_sections() if mode == "own" else []
+            routing_save_btn.setEnabled(False)
+            routing_status_label.setText(self._t("Сохранение…", "Saving…"))
+
+            def _done(result) -> None:
+                routing_save_btn.setEnabled(True)
+                state = result.get("state") if isinstance(result, dict) else None
+                config_obj = state.get("config") if isinstance(state, dict) else None
+                if isinstance(config_obj, dict) and hasattr(self, "_apply_api_routing_config"):
+                    try:
+                        self._apply_api_routing_config(config_obj)
+                    except Exception:
+                        pass
+                routing_status_label.setText(self._t("Сохранено", "Saved"))
+                _refresh_state()
+                try:
+                    self._refresh_services_catalog_view()
+                except Exception:
+                    pass
+                try:
+                    self.refresh_mods()
+                except Exception:
+                    pass
+
+            def _error(error) -> None:
+                routing_save_btn.setEnabled(True)
+                routing_status_label.setText(str(error))
+
+            try:
+                client.set_service_mode(
+                    service_id,
+                    mode,
+                    strategy_id=strategy_id,
+                    sections=sections,
+                    expected_revision=getattr(self, "_routing_api_revision", None),
+                    on_done=_done,
+                    on_error=_error,
+                )
+            except Exception as error:  # noqa: BLE001
+                routing_save_btn.setEnabled(True)
+                routing_status_label.setText(str(error))
+
+        routing_save_btn.clicked.connect(_save_routing)
+        body.addWidget(routing_section)
+
+        # Mod-specific domains (stored in mod.json and read by the Rust catalog).
+        domains_section = QFrame(dialog)
+        domains_section.setProperty("class", "routingSection")
+        domains_layout = QVBoxLayout(domains_section)
+        domains_layout.setContentsMargins(14, 12, 14, 12)
+        domains_layout.setSpacing(8)
+        domains_title = QLabel(self._t("Домены мода", "Mod domains"), domains_section)
+        domains_title.setProperty("class", "routingSummaryTitle")
+        domains_layout.addWidget(domains_title)
+        domains_hint = QLabel(
+            self._t(
+                "Домены относятся только к этому моду и не изменяют общий маршрут сервисов.",
+                "These domains belong to this mod only and do not change general service routing.",
+            ),
+            domains_section,
+        )
+        domains_hint.setProperty("class", "muted")
+        domains_hint.setWordWrap(True)
+        domains_layout.addWidget(domains_hint)
+        detected = tuple(entry.detected_domains or ())
+        detected_text = (
+            self._t(
+                f"Найдено в файлах мода: {len(detected)}" + (": " + ", ".join(detected[:6]) + ("…" if len(detected) > 6 else "") if detected else ""),
+                f"Detected in mod files: {len(detected)}" + (": " + ", ".join(detected[:6]) + ("…" if len(detected) > 6 else "") if detected else ""),
+            )
+            if detected
+            else self._t("В файлах мода домены не найдены", "No domains found in mod files")
+        )
+        detected_label = QLabel(detected_text, domains_section)
+        detected_label.setProperty("class", "muted")
+        detected_label.setWordWrap(True)
+        domains_layout.addWidget(detected_label)
+        domains_input = QPlainTextEdit(domains_section)
+        domains_input.setObjectName("ModDomainsInput")
+        domains_input.setPlaceholderText(
+            self._t("Один домен в строке, например: example.com", "One domain per line, for example: example.com")
+        )
+        domains_input.setPlainText("\n".join(entry.custom_domains or ()))
+        domains_input.setFixedHeight(88)
+        domains_input.setEnabled(bool(entry.installed and entry.available))
+        dialog._mod_domains_input = domains_input  # type: ignore[attr-defined]
+        domains_layout.addWidget(domains_input)
+        domains_status = QLabel("", domains_section)
+        domains_status.setProperty("class", "muted")
+        domains_status.setWordWrap(True)
+        dialog._mod_domains_status = domains_status  # type: ignore[attr-defined]
+        domains_layout.addWidget(domains_status)
+        domains_save_btn = QPushButton(self._t("Сохранить домены", "Save domains"), domains_section)
+        domains_save_btn.setObjectName("ModDomainsSaveButton")
+        domains_save_btn.setProperty("class", "primary")
+        domains_save_btn.setEnabled(bool(entry.installed and entry.available))
+        dialog._mod_domains_save_btn = domains_save_btn  # type: ignore[attr-defined]
+        domains_layout.addWidget(domains_save_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        def _save_domains() -> None:
+            valid, invalid = split_mod_domains_text(domains_input.toPlainText())
+            if invalid:
+                self._set_label_state(
+                    domains_status,
+                    self._t("Некорректные домены: ", "Invalid domains: ") + ", ".join(invalid),
+                    "error",
+                )
+                return
+            domains_save_btn.setEnabled(False)
+            self._set_label_state(domains_status, self._t("Сохранение…", "Saving…"), "checking")
+
+            def _done(payload) -> None:
+                domains_save_btn.setEnabled(True)
+                if isinstance(payload, dict) and ("index" in payload or "installed" in payload):
+                    try:
+                        self._update_mods_cache_from_payload(payload)
+                    except Exception:
+                        pass
+                entry.manifest["domains"] = list(valid)
+                entry.custom_domains = tuple(valid)
+                self._set_label_state(domains_status, self._t("Домены сохранены", "Domains saved"), "active")
+                _refresh_state()
+                try:
+                    self.refresh_mods()
+                except Exception:
+                    pass
+                try:
+                    self._mark_dirty("mods", "services")
+                except Exception:
+                    pass
+
+            def _error(error) -> None:
+                domains_save_btn.setEnabled(True)
+                self._set_label_state(
+                    domains_status,
+                    self._t("Ошибка", "Error") + ": " + str(error),
+                    "error",
+                )
+
+            try:
+                self._submit_backend_call(
+                    "update_mod_config",
+                    {"mod_id": mod_id, "domains": valid},
+                    _done,
+                    _error,
+                )
+            except Exception as error:  # noqa: BLE001
+                domains_save_btn.setEnabled(True)
+                self._set_label_state(
+                    domains_status,
+                    self._t("Ошибка", "Error") + ": " + str(error),
+                    "error",
+                )
+
+        domains_save_btn.clicked.connect(_save_domains)
+        body.addWidget(domains_section)
+
+        # Declared configuration options (validated and persisted by the core).
+        raw_settings = dict(entry.settings or {})
+        options_section = QFrame(dialog)
+        options_section.setProperty("class", "routingSection")
+        options_layout = QVBoxLayout(options_section)
+        options_layout.setContentsMargins(14, 12, 14, 12)
+        options_layout.setSpacing(8)
+        options_title = QLabel(self._t("Параметры конфигурации", "Configuration options"), options_section)
+        options_title.setProperty("class", "routingSummaryTitle")
+        options_layout.addWidget(options_title)
+        option_controls: list[tuple[str, str, QWidget]] = []
+        if not raw_settings:
+            empty_options = QLabel(
+                self._t(
+                    "Мод не объявляет настраиваемых параметров.",
+                    "This mod does not declare configurable options.",
+                ),
+                options_section,
+            )
+            empty_options.setProperty("class", "muted")
+            empty_options.setWordWrap(True)
+            options_layout.addWidget(empty_options)
+        else:
+            options_form = QFormLayout()
+            options_form.setContentsMargins(0, 0, 0, 0)
+            options_form.setHorizontalSpacing(14)
+            options_form.setVerticalSpacing(6)
+            for raw_key, raw_value in raw_settings.items():
+                key_text = str(raw_key or "").strip()
+                canonical = MOD_SETTING_ALIASES.get(key_text, key_text)
+                caption = QLabel(canonical, options_section)
+                caption.setProperty("class", "serviceDetailKey")
+                caption.setToolTip(key_text)
+                if canonical in MOD_SETTING_ENUM_OPTIONS:
+                    combo = QComboBox(options_section)
+                    for choice in MOD_SETTING_ENUM_OPTIONS[canonical]:
+                        combo.addItem(choice, choice)
+                    current_value = str(raw_value if raw_value is not None else "").strip().lower()
+                    if canonical == "zapret_game_filter_mode" and current_value == "all":
+                        current_value = "tcpudp"
+                    if current_value and combo.findData(current_value) < 0:
+                        combo.addItem(current_value, current_value)
+                    if current_value:
+                        index = combo.findData(current_value)
+                        if index >= 0:
+                            combo.setCurrentIndex(index)
+                    combo.setEnabled(bool(entry.installed and entry.available))
+                    option_controls.append((canonical, key_text, combo))
+                    options_form.addRow(caption, combo)
+                elif canonical in MOD_SETTING_BOOLS:
+                    check = QCheckBox(options_section)
+                    if isinstance(raw_value, bool):
+                        check.setChecked(raw_value)
+                    else:
+                        check.setChecked(str(raw_value).strip().lower() in {"1", "true", "yes", "on"})
+                    check.setEnabled(bool(entry.installed and entry.available))
+                    option_controls.append((canonical, key_text, check))
+                    options_form.addRow(caption, check)
+                elif canonical in MOD_SETTING_TEXT_KEYS:
+                    edit = QLineEdit(str(raw_value if raw_value is not None else ""), options_section)
+                    edit.setEnabled(bool(entry.installed and entry.available))
+                    option_controls.append((canonical, key_text, edit))
+                    options_form.addRow(caption, edit)
+                else:
+                    value_label = QLabel(str(raw_value if raw_value is not None else ""), options_section)
+                    value_label.setProperty("class", "muted")
+                    options_form.addRow(caption, value_label)
+            options_layout.addLayout(options_form)
+            options_status = QLabel("", options_section)
+            options_status.setProperty("class", "muted")
+            options_status.setWordWrap(True)
+            dialog._mod_options_status = options_status  # type: ignore[attr-defined]
+            options_layout.addWidget(options_status)
+            options_save_btn = QPushButton(self._t("Сохранить параметры", "Save options"), options_section)
+            options_save_btn.setObjectName("ModOptionsSaveButton")
+            options_save_btn.setProperty("class", "primary")
+            options_save_btn.setEnabled(bool(entry.installed and entry.available))
+            dialog._mod_options_save_btn = options_save_btn  # type: ignore[attr-defined]
+            options_layout.addWidget(options_save_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+            def _save_options() -> None:
+                payload_settings: dict[str, object] = {}
+                for canonical, _raw_key, widget in option_controls:
+                    if isinstance(widget, QComboBox):
+                        value = widget.currentData()
+                        payload_settings[canonical] = str(value if value is not None else widget.currentText())
+                    elif isinstance(widget, QCheckBox):
+                        payload_settings[canonical] = bool(widget.isChecked())
+                    elif isinstance(widget, QLineEdit):
+                        payload_settings[canonical] = str(widget.text())
+                options_save_btn.setEnabled(False)
+                self._set_label_state(options_status, self._t("Сохранение…", "Saving…"), "checking")
+
+                def _done(payload) -> None:
+                    options_save_btn.setEnabled(True)
+                    if isinstance(payload, dict) and ("index" in payload or "installed" in payload):
+                        try:
+                            self._update_mods_cache_from_payload(payload)
+                        except Exception:
+                            pass
+                    self._set_label_state(options_status, self._t("Параметры сохранены", "Options saved"), "active")
+                    try:
+                        self.refresh_mods()
+                    except Exception:
+                        pass
+                    try:
+                        self._mark_dirty("mods", "services")
+                    except Exception:
+                        pass
+
+                def _error(error) -> None:
+                    options_save_btn.setEnabled(True)
+                    self._set_label_state(
+                        options_status,
+                        self._t("Ошибка", "Error") + ": " + str(error),
+                        "error",
+                    )
+
+                try:
+                    self._submit_backend_call(
+                        "update_mod_config",
+                        {"mod_id": mod_id, "settings": payload_settings},
+                        _done,
+                        _error,
+                    )
+                except Exception as error:  # noqa: BLE001
+                    options_save_btn.setEnabled(True)
+                    self._set_label_state(
+                        options_status,
+                        self._t("Ошибка", "Error") + ": " + str(error),
+                        "error",
+                    )
+
+            options_save_btn.clicked.connect(_save_options)
+        body.addWidget(options_section)
+
+        _refresh_state(entry)
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_btn = QPushButton(self._t("Закрыть", "Close"), dialog)
+        close_btn.clicked.connect(dialog.accept)
+        close_row.addWidget(close_btn)
+        body.addLayout(close_row)
+        dialog.prepare_and_center()
+        dialog.exec()
 
     def _show_service_details(self, service_id: str) -> None:
         service_id = str(service_id or "").strip()
@@ -12835,7 +14098,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         timer.start()
 
     def _flush_settings_save_from_components(self) -> None:
-        page = self.pages.widget(2) if self.pages.count() > 2 else None
+        page = self.pages.widget(3) if self.pages.count() > 3 else None
         if page is None:
             return
         try:
@@ -13138,7 +14401,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._flush_routing_save()
         except Exception:
             pass
-        page = self.pages.widget(2) if hasattr(self, "pages") and self.pages.count() > 2 else None
+        page = self.pages.widget(3) if hasattr(self, "pages") and self.pages.count() > 3 else None
         if page is not None:
             try:
                 self._save_settings_page(page)
@@ -13561,7 +14824,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _sync_settings_components_if_visible(self) -> None:
         if not self._showing_components_settings_tab():
             return
-        if hasattr(self, "pages") and self.pages.currentIndex() == 2:
+        if hasattr(self, "pages") and self.pages.currentIndex() == 3:
             self._sync_component_card_layout()
             QTimer.singleShot(0, self._sync_component_card_layout)
             try:
@@ -13570,7 +14833,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 pass
 
     def _reload_settings_page(self) -> None:
-        page = self.pages.widget(2) if self.pages.count() > 2 else None
+        page = self.pages.widget(3) if self.pages.count() > 3 else None
         if page is None:
             return
         ctrl = dict(getattr(page, "_settings_ctrl", {}) or {})
@@ -14687,11 +15950,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     QTimer.singleShot(0, lambda: self._services_scroll.verticalScrollBar().setValue(0))
                 QTimer.singleShot(0, self._position_services_save_button)
                 self._sync_mod_services_from_mods()
-                self._request_page_refresh("mods")
+            elif index == 2:
+                self.refresh_mods()
+                if self._mods_scroll is not None:
+                    QTimer.singleShot(0, lambda: self._mods_scroll.verticalScrollBar().setValue(0))
             elif index == 0:
                 self.refresh_dashboard()
                 self._sync_power_aura_geometry()
-            elif index == 2:
+            elif index == 3:
                 self._reload_settings_page()
                 self.refresh_dashboard()
             self._animate_glow_for_page(index)
@@ -14709,7 +15975,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             section_map = {
                 0: "dashboard",
                 1: "services",
-                2: "settings",
+                2: "mods",
+                3: "settings",
             }
             section = section_map.get(index)
             if section:
@@ -14811,6 +16078,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.refresh_services()
                 self._fit_category_cards()
             elif self.pages.currentIndex() == 2:
+                self.refresh_mods()
+            elif self.pages.currentIndex() == 3:
                 self._sync_settings_components_if_visible()
                 self._schedule_files_page_geometry()
             self._page_transition_running = False
@@ -14974,14 +16243,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not hasattr(self, "pages"):
             return
         self._flush_routing_save()
-        old = self.pages.widget(2)
+        old = self.pages.widget(3)
         if old is None:
             return
         was_current = self.pages.currentWidget() is old
         self.pages.removeWidget(old)
         old.deleteLater()
         new_page = self._build_settings_page()
-        self.pages.insertWidget(2, new_page)
+        self.pages.insertWidget(3, new_page)
         if was_current:
             self.pages.setCurrentWidget(new_page)
             self._sync_nav_highlight(animated=True)
@@ -14996,6 +16265,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.refresh_services()
             self._sync_mod_services_from_mods()
         elif current_index == 2:
+            self.refresh_mods()
+        elif current_index == 3:
             self._reload_settings_page()
             self._sync_settings_components_if_visible()
 
@@ -15162,7 +16433,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._notify_component_errors_from_payload(payload)
         self._notify_telegram_proxy_status_from_payload(payload)
         self._notify_zapret_restart_from_payload(payload)
-        if action in {"toggle_mod", "toggle_component_enabled", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "rebuild_merge_runtime", "set_selected_services", "select_runtime_mode"}:
+        if action in {"toggle_mod", "toggle_component_enabled", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "update_mod_config", "rebuild_merge_runtime", "set_selected_services", "select_runtime_mode"}:
             self._page_payload_cache.clear()
             if action in {"toggle_mod", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "rebuild_merge_runtime"} and isinstance(payload, dict):
                 raw_index = payload.get("index")
@@ -15257,6 +16528,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if action == "toggle_mod":
             if isinstance(payload, dict):
                 mod_id = str(payload.get("mod_id", "") or "")
+                self._mods_pending_ids.discard(mod_id)
                 self._update_mods_cache_from_payload(payload)
                 self._show_mod_welcome_once()
                 self._page_payload_cache["mods"] = {
@@ -15265,19 +16537,27 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 }
             self._sync_mod_services_from_mods()
             self.refresh_services()
+            self.refresh_mods()
             self._mark_dirty("dashboard", "services", "mods", "files", "logs", "tray")
             return
         if action in {"install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
-            if isinstance(payload, dict) and action in {"install_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
-                self._show_mod_welcome_once()
+            if isinstance(payload, dict):
                 mod_finished_id = str(payload.get("mod_id", "") or "")
                 if mod_finished_id:
-                    self._pending_mod_add_ids.discard(mod_finished_id)
+                    self._mods_pending_ids.discard(mod_finished_id)
+                    if action in {"install_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
+                        self._pending_mod_add_ids.discard(mod_finished_id)
+                    if action == "remove_mod":
+                        self._mods_pending_ids.discard(mod_finished_id)
+                if action in {"install_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
+                    self._show_mod_welcome_once()
             self._sync_mod_services_from_mods()
             self.refresh_services()
+            self.refresh_mods()
             self._mark_dirty("dashboard", "services", "mods", "components", "files", "logs", "tray")
             return
-        if action in {"move_mod", "set_mod_emoji"}:
+        if action in {"move_mod", "set_mod_emoji", "update_mod_config"}:
+            self.refresh_mods()
             self._mark_dirty("mods", "components", "files")
             return
         if action == "restart_zapret_if_running":
@@ -15300,7 +16580,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if action == "load_components_payload":
             if isinstance(payload, dict):
                 self._page_payload_cache["components"] = payload
-                if self.pages.currentIndex() == 2 and self._showing_components_settings_tab():
+                if self.pages.currentIndex() == 3 and self._showing_components_settings_tab():
                     self.refresh_components(payload)
             return
         if action == "write_file_text":
@@ -15454,10 +16734,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._close_tg_proxy_tuning_dialog()
             self._show_error(self._backend_error_title(source), error)
             return
-        if action == "install_mod":
+        if action in {"install_mod", "toggle_mod"}:
             if str(action_id).startswith("mod:"):
                 self._pending_mod_add_ids.discard(str(action_id)[4:])
+                self._mods_pending_ids.discard(str(action_id)[4:])
                 self._mark_dirty("mods")
+            if isinstance(message, dict):
+                payload = message.get("payload")
+                if isinstance(payload, dict) and payload.get("mod_id"):
+                    self._pending_mod_add_ids.discard(str(payload.get("mod_id")))
+                    self._mods_pending_ids.discard(str(payload.get("mod_id")))
         title = self._backend_error_title(source)
         self._toast_notification("error", title, error)
         self._show_error(title, error)
@@ -15726,6 +17012,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 overlay.set_surface_color(_files_inner_surface_color(theme))
             elif getattr(overlay, "_scrollable", None) is getattr(self, "_services_scroll", None):
                 overlay.set_surface_color(_content_surface_color(theme))
+            elif getattr(overlay, "_scrollable", None) is getattr(self, "_mods_scroll", None):
+                overlay.set_surface_color(_content_surface_color(theme))
             elif getattr(overlay, "_scrollable", None) is getattr(self, "_onboarding_services_scroll", None):
                 overlay.set_surface_color(_chrome_surface_color(theme))
             overlay._sync_state()
@@ -15743,7 +17031,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._file_search_toggle is not None:
             self._file_search_toggle.setIcon(self._icon("search.svg"))
         QTimer.singleShot(80, self.refresh_services)
-        if hasattr(self, "mods_cards_layout"):
+        if self._mods_catalog_view is not None:
             QTimer.singleShot(80, self.refresh_mods)
         self._update_profile_carousel()
         grid = getattr(self, "_settings_profiles_grid_layout", None)
@@ -15836,6 +17124,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "QScrollArea#ServicesScroll, "
                 "QScrollArea#ServicesScroll > QWidget#qt_scrollarea_viewport, "
                 "QWidget#ServicesCanvas { background: transparent; border: none; }"
+            )
+        if self._mods_scroll is not None:
+            self._mods_scroll.setStyleSheet(
+                "QScrollArea#ModsScroll, "
+                "QScrollArea#ModsScroll > QWidget#qt_scrollarea_viewport, "
+                "QWidget#ModsCanvas { background: transparent; border: none; }"
             )
         if self._onboarding_service_action_btn is not None:
             self._onboarding_service_action_btn.set_theme(theme)
@@ -16034,6 +17328,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         nav_tooltips = [
             self._t("Dashboard"),
             self._t("Services"),
+            self._t("Mods"),
             self._t("Settings"),
         ]
         for index, btn in enumerate(self._nav_buttons):
@@ -16105,21 +17400,25 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._t("Поиск по сервисам…", "Search services…")
             )
         if self._mods_title_label is not None:
-            self._mods_title_label.setText(self._t("Mods"))
+            self._mods_title_label.setText(self._t("Модификации", "Mods"))
         if self._mods_subtitle_label is not None:
             self._mods_subtitle_label.setText(
                 self._t(
-                    "Здесь можно аккуратно подключать свои сборки, не ломая базовую конфигурацию.",
-                    "This is where you can attach your own packs without touching the base configuration.",
+                    "Подключайте сборки и исправления, управляйте их маршрутизацией и доменами.",
+                    "Attach builds and fixes, manage their routing and domains.",
                 )
             )
         if self._mods_add_btn is not None:
-            self._mods_add_btn.setText(self._t("Add"))
-        if hasattr(self, "mods_import_hint") and self.mods_import_hint is not None:
-            self.mods_import_hint.setText(
+            self._mods_add_btn.setText(self._t("Добавить мод", "Add mod"))
+        if self._mods_search_input is not None:
+            self._mods_search_input.setPlaceholderText(
+                self._t("Поиск по модификациям…", "Search mods…")
+            )
+        if getattr(self, "_mods_hint_label", None) is not None:
+            self._mods_hint_label.setText(
                 self._t(
-                    "Можно добавить папку, ZIP, отдельные файлы или целый GitHub-репозиторий. Приложение само заберет general-файлы, списки и совместимые runtime-конфиги.",
-                    "You can add a folder, ZIP, selected files, or a full GitHub repository. The app will keep general files, lists, and compatible runtime configs.",
+                    "Каждый мод хранит собственные настройки, домены и стратегию маршрутизации. Нажмите на мод, чтобы открыть его конфигурацию.",
+                    "Each mod keeps its own options, domains and routing strategy. Click a mod to open its configuration.",
                 )
             )
         if self._files_intro_label is not None:
@@ -16186,6 +17485,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         elif self._onboarding_stage == "services":
             self._show_onboarding_services_stage()
         self.refresh_services()
+        if self._mods_catalog_view is not None:
+            self.refresh_mods()
         self._rebuild_logs_source_combo()
 
         for key in ("app", "zapret", "tg", "mods", "theme"):
@@ -22481,6 +23782,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._show_error(self._t("Can't install modification"), str(e))
 
     def _toggle_mod_by_id(self, mod_id: str) -> None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id:
+            return
+        self._mods_pending_ids.add(mod_id)
         try:
             installed = dict(self._mods_installed_cache)
             target = installed.get(mod_id)
@@ -22495,7 +23800,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.refresh_services()
         except Exception:
             pass
-        self._submit_backend_task("toggle_mod", {"mod_id": mod_id}, action_id=f"mod:{mod_id}")
+        try:
+            if getattr(self, "_mods_catalog_view", None) is not None:
+                self.refresh_mods()
+        except Exception:
+            pass
+        try:
+            self._submit_backend_task("toggle_mod", {"mod_id": mod_id}, action_id=f"mod:{mod_id}")
+        except Exception:
+            self._mods_pending_ids.discard(mod_id)
+            raise
 
     def _mod_circle_action_style(self, role: str, *, active: bool) -> str:
         theme = self.context.settings.get().theme
@@ -22683,7 +23997,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         dialog.prepare_and_center()
         dialog.show()
 
-    def refresh_mods(self, payload: object | None = None) -> None:
+    def _refresh_mods_legacy(self, payload: object | None = None) -> None:
         self._show_mod_welcome_once()
 
         def _field(obj: object, name: str, default: object = "") -> object:

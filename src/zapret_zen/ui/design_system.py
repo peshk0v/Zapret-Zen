@@ -1587,6 +1587,156 @@ QPushButton[class="routingModeButton"]:checked:disabled {
     border: 1px solid __ACCENT_BORDER__;
     color: __ACCENT_TEXT__;
 }
+
+/* Mods Manager (Stage 3): flat grouped rows, mono terminal statuses. */
+QLabel[class="modsHeading"] {
+    font-family: __FONT_HEADING__;
+    font-size: 16pt;
+    font-weight: 700;
+    color: __TEXT__;
+    background: transparent;
+}
+QLabel[class="modsSubtitle"] {
+    color: __TEXT_MUTED__;
+    background: transparent;
+}
+QLabel[class="modSectionTitle"] {
+    font-family: __FONT_HEADING__;
+    font-size: 10pt;
+    font-weight: 700;
+    color: __TEXT_MUTED__;
+    letter-spacing: 1px;
+    background: transparent;
+}
+QLabel[class="modSectionCount"] {
+    color: __TEXT_SUBTLE__;
+    font-family: __FONT_BODY__;
+    font-size: 9pt;
+    background: transparent;
+}
+QLabel[class="modSectionDescription"] {
+    color: __TEXT_SUBTLE__;
+    font-size: 9pt;
+    background: transparent;
+}
+QLabel[class="modRowName"] {
+    font-family: __FONT_HEADING__;
+    font-size: 10.5pt;
+    font-weight: 600;
+    color: __TEXT__;
+    background: transparent;
+}
+QLabel[class="modRowDesc"] {
+    color: __TEXT_MUTED__;
+    font-size: 8.5pt;
+    background: transparent;
+}
+QLabel[class="modRowMeta"] {
+    color: __TEXT_SUBTLE__;
+    font-family: __FONT_BODY__;
+    font-size: 8pt;
+    background: transparent;
+}
+QLabel[class="modStatus"] {
+    font-family: __FONT_BODY__;
+    font-size: 8pt;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    color: __TEXT_SUBTLE__;
+    background: __INSET__;
+    border: 1px solid __BORDER__;
+    border-radius: 6px;
+    padding: 2px 7px;
+}
+QLabel[class="modStatus"][state="enabled"] {
+    color: __ACCENT_TEXT__;
+    background: __ACCENT_SOFT__;
+    border: 1px solid __ACCENT_BORDER__;
+}
+QLabel[class="modStatus"][state="available"] {
+    color: __TEXT_MUTED__;
+    background: __INSET__;
+    border: 1px solid __BORDER__;
+}
+QLabel[class="modStatus"][state="disabled"] {
+    color: __TEXT_SUBTLE__;
+    background: __INSET__;
+    border: 1px solid __BORDER_SUBTLE__;
+}
+QLabel[class="modStatus"][state="loading"] {
+    color: __ACCENT_TEXT__;
+    background: __ACCENT_SOFT__;
+    border: 1px solid __ACCENT_BORDER__;
+}
+QLabel[class="modStatus"][state="unavailable"],
+QLabel[class="modStatus"][state="error"] {
+    color: __ERROR__;
+    background: __DANGER_BG__;
+    border: 1px solid __DANGER_BORDER__;
+}
+QToolButton[class="modToggle"] {
+    background: transparent;
+    color: __TEXT_MUTED__;
+    border: 1px solid __BORDER__;
+    border-radius: 13px;
+    font-family: __FONT_BODY__;
+    font-size: 7.5pt;
+    font-weight: 700;
+    padding: 0px 4px;
+}
+QToolButton[class="modToggle"]:hover {
+    border: 1px solid __ACCENT_BORDER__;
+    color: __TEXT__;
+}
+QToolButton[class="modToggle"]:checked {
+    background: __ACCENT__;
+    border: 1px solid __ACCENT__;
+    color: __ACCENT_FG__;
+}
+QToolButton[class="modToggle"][state="install"] {
+    color: __ACCENT_TEXT__;
+    border: 1px solid __ACCENT_BORDER__;
+    background: __ACCENT_SOFT__;
+}
+QToolButton[class="modToggle"]:disabled,
+QToolButton[class="modToggle"][state="unavailable"],
+QToolButton[class="modToggle"][state="loading"] {
+    color: __TEXT_DISABLED__;
+    border: 1px solid __BORDER_SUBTLE__;
+    background: __DISABLED_BG__;
+}
+QLineEdit#ModsSearchInput {
+    background: __INPUT_BG__;
+    border: 1px solid __BORDER__;
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: __TEXT__;
+    font-family: __FONT_BODY__;
+}
+QLineEdit#ModsSearchInput:focus {
+    border: 1px solid __ACCENT_BORDER__;
+}
+#ModsScroll, #ModsCanvas {
+    background: transparent;
+    border: none;
+}
+#ModDetailsScroll, #ModDetailsScroll > QWidget#qt_scrollarea_viewport,
+#ModDetailsContent {
+    background: transparent;
+    border: none;
+}
+QPlainTextEdit#ModDomainsInput {
+    background: __INPUT_BG__;
+    border: 1px solid __BORDER__;
+    border-radius: 8px;
+    padding: 6px 8px;
+    color: __TEXT__;
+    font-family: __FONT_BODY__;
+    font-size: 9pt;
+}
+QPlainTextEdit#ModDomainsInput:focus {
+    border: 1px solid __ACCENT_BORDER__;
+}
 """
 
 
