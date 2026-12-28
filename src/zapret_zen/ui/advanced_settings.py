@@ -78,15 +78,58 @@ class _AdvancedResizeHandle(QWidget):
         super().mouseReleaseEvent(event)
 
 
-class _AdvancedContentSurface(QFrame):
-    """Content pane with a rounded top-left corner and a continuous border.
+class _AdvancedSurfaceBorder(QWidget):
+    """Transparent overlay that keeps the surface border above page widgets."""
 
-    Qt's stylesheet border-radius can draw the border curve while the widget
-    background remains rectangular when only top/left borders are declared,
-    which leaves a visible gap at the sidebar/header junction.  Painting the
-    fill and the top/left border path explicitly keeps the corner rounded and
-    the top line continuous in both light and dark themes.
-    """
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._border_color = QColor("#2f343c")
+        self._top_left_radius = 18.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAutoFillBackground(False)
+        self.setStyleSheet("background: transparent; border: none;")
+
+    def set_border_color(self, color: object) -> None:
+        value = QColor(color)
+        if value.isValid():
+            self._border_color = value
+        self.update()
+
+    def paintEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        width = float(max(0, self.width()))
+        height = float(max(0, self.height()))
+        if width <= 0.0 or height <= 0.0:
+            return
+        tl = max(0.0, min(self._top_left_radius, width / 2.0, height / 2.0))
+        k = 0.5522847498
+        inset = 0.5
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        border_path = QPainterPath()
+        border_path.moveTo(width, inset)
+        border_path.lineTo(inset + tl, inset)
+        border_path.cubicTo(
+            inset + tl - tl * k,
+            inset,
+            inset,
+            inset + tl - tl * k,
+            inset,
+            inset + tl,
+        )
+        border_path.lineTo(inset, height)
+        painter.setPen(QPen(self._border_color, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(border_path)
+        # A crisp full-height sidebar/content separator matching main window.
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.fillRect(QRectF(0.0, tl, 1.0, max(0.0, height - tl)), self._border_color)
+        painter.end()
+
+
+class _AdvancedContentSurface(QFrame):
+    """Content pane with a rounded top-left corner and a continuous border."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -95,6 +138,8 @@ class _AdvancedContentSurface(QFrame):
         self._top_left_radius = 18.0
         self._bottom_right_radius = 16.0
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self._border_overlay = _AdvancedSurfaceBorder(self)
+        self._border_overlay.setGeometry(self.rect())
 
     def set_surface_colors(self, fill: object, border: object) -> None:
         fill_color = QColor(fill)
@@ -103,7 +148,17 @@ class _AdvancedContentSurface(QFrame):
             self._fill_color = fill_color
         if border_color.isValid():
             self._border_color = border_color
+        self._border_overlay.set_border_color(self._border_color)
         self.update()
+
+    def raise_border(self) -> None:
+        self._border_overlay.setGeometry(self.rect())
+        self._border_overlay.raise_()
+
+    def resizeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._border_overlay.setGeometry(self.rect())
+        self._border_overlay.raise_()
 
     @staticmethod
     def _rounded_path(width: float, height: float, top_left: float, bottom_right: float) -> QPainterPath:
@@ -137,29 +192,6 @@ class _AdvancedContentSurface(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         fill_path = self._rounded_path(width, height, self._top_left_radius, self._bottom_right_radius)
         painter.fillPath(fill_path, self._fill_color)
-
-        tl = max(0.0, min(self._top_left_radius, width / 2.0, height / 2.0))
-        k = 0.5522847498
-        inset = 0.5
-        border_path = QPainterPath()
-        border_path.moveTo(width, inset)
-        border_path.lineTo(inset + tl, inset)
-        border_path.cubicTo(
-            inset + tl - tl * k,
-            inset,
-            inset,
-            inset + tl - tl * k,
-            inset,
-            inset + tl,
-        )
-        border_path.lineTo(inset, height)
-        painter.setPen(QPen(self._border_color, 1.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(border_path)
-        # Keep the sidebar/content separator crisp and opaque, matching the
-        # main window's ContentSurface border-left.
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        painter.fillRect(QRectF(0.0, tl, 1.0, max(0.0, height - tl)), self._border_color)
         painter.end()
 
 
@@ -314,6 +346,7 @@ class AdvancedSettingsWindow(QDialog):
         self.save_button.setVisible(False)
         self.save_button.clicked.connect(self._on_save_clicked)
         footer_layout.addWidget(self.save_button, 0)
+        self.content_surface.raise_border()
         self._save_opacity_effect = QGraphicsOpacityEffect(self.save_button)
         self._save_opacity_effect.setOpacity(1.0)
         self.save_button.setGraphicsEffect(self._save_opacity_effect)
@@ -658,6 +691,7 @@ class AdvancedSettingsWindow(QDialog):
         )
         content_fill, content_border = self._content_surface_colors()
         self.content_surface.set_surface_colors(content_fill, content_border)
+        self.content_surface.raise_border()
         css = (
             f"{self._app_stylesheet}\n"
             "QDialog#AdvancedSettingsWindow { background: transparent; border: none; }"
@@ -688,11 +722,13 @@ class AdvancedSettingsWindow(QDialog):
         super().resizeEvent(event)
         self._position_resize_handles()
         self._position_save_button()
+        self.content_surface.raise_border()
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
         self._position_resize_handles()
         self._position_save_button()
+        self.content_surface.raise_border()
         if self._dirty and self._save_pulse_anim is not None:
             if self._save_pulse_anim.state() != QPropertyAnimation.State.Running:
                 self._save_pulse_anim.start()
