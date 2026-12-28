@@ -21,7 +21,7 @@ OUTPUT = ROOT / "screenshots"
 OUTPUT.mkdir(parents=True, exist_ok=True)
 WINDOW_SIZE = (1280, 840)
 THEMES = ("light", "dark")
-ACCENT = "#3b82f6"
+ACCENT = os.environ.get("STAGE3_ACCENT", "#3b82f6").strip() or "#3b82f6"
 
 
 class _StaticRoutingApi:
