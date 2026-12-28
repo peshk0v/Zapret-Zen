@@ -814,6 +814,10 @@ a {
   aspect-ratio: 1280 / 800;
 }
 
+.app-shot__screen--dashboard {
+  aspect-ratio: 860 / 520;
+}
+
 .app-shot__img {
   position: absolute;
   inset: 0;

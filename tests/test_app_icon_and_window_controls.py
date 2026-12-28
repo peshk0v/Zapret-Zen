@@ -40,12 +40,14 @@ class AppIconAssetTests(unittest.TestCase):
             (ROOT / "ui_assets" / "icons" / "hicolor" / "scalable" / "apps" / "zapret-zen.svg").read_text(
                 encoding="utf-8"
             ),
-            (ROOT / "docs" / "website" / "assets" / "favicon.svg").read_text(encoding="utf-8"),
         ]
         for text in texts:
             self.assertIn('viewBox="0 0 1024 1024"', text)
             self.assertIn('fill="#262525"', text, "app.svg was not replaced with the new artwork")
         self.assertEqual(len(set(text.strip() for text in texts)), 1)
+        website_icons = ROOT / "docs" / "website" / "assets"
+        for name in ("favicon-32.png", "favicon-192.png", "apple-touch-icon.png"):
+            self.assertTrue((website_icons / name).is_file(), f"website icon is missing: {name}")
 
     def test_raster_icons_are_regenerated_in_all_sizes(self) -> None:
         if QT_ERROR is not None:
@@ -56,13 +58,23 @@ class AppIconAssetTests(unittest.TestCase):
         expected = {
             icons / "app_large.png": 1024,
             icons / "app.png": 512,
-            ROOT / "docs" / "website" / "assets" / "app-icon.png": 512,
+            ROOT / "docs" / "website" / "assets" / "app-icon.png": 1024,
         }
         for path, size in expected.items():
             image = QImage(str(path))
             self.assertFalse(image.isNull(), f"{path} is not a valid image")
             self.assertEqual(image.width(), size, f"{path} width")
             self.assertEqual(image.height(), size, f"{path} height")
+        web_icons = ROOT / "docs" / "website" / "assets"
+        for name, size in (
+            ("favicon-32.png", 32),
+            ("favicon-192.png", 192),
+            ("apple-touch-icon.png", 180),
+        ):
+            path = web_icons / name
+            image = QImage(str(path))
+            self.assertFalse(image.isNull(), f"{path} is not a valid image")
+            self.assertEqual((image.width(), image.height()), (size, size), str(path))
         for size in (16, 24, 32, 48, 64, 128, 256, 512):
             path = icons / "hicolor" / f"{size}x{size}" / "apps" / "zapret-zen.png"
             image = QImage(str(path))
