@@ -108,7 +108,7 @@ def _desktop_file_name(env: dict[str, str] | None = None) -> str:
     if data_dirs is None:
         data_dirs = "/usr/local/share:/usr/share"
     search_roots = [Path(data_home)]
-    search_roots.extend(Path(item) for item in data_dirs.split(":") if item)
+    search_roots.extend(Path(item) for item in data_dirs.split(os.pathsep) if item)
     for candidate in ("zapret-zen", "zapretzen"):
         for root in search_roots:
             if (root / "applications" / f"{candidate}.desktop").is_file():
