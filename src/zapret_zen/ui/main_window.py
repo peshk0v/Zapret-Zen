@@ -5,12 +5,12 @@ import ctypes
 if sys.platform.startswith("win"):
     import ctypes.wintypes  # noqa: F401 — регистрирует ctypes.wintypes для nativeEvent
 import tempfile
+import html
 import json
 import uuid
 import math
 import os
 import platform
-import random
 import re
 import shutil
 import subprocess
@@ -344,6 +344,28 @@ class _UiSignals(QObject):
     page_payload_ready = Signal(str, object)
 
 
+class _WrappingPageCanvas(QWidget):
+    """Page canvas for scroll areas with many word-wrapped labels.
+
+    ``QScrollArea`` sizes its widget from ``minimumSizeHint()``; for a layout
+    with height-for-width labels that minimum is computed for an extremely
+    narrow width and becomes far taller than the real content, leaving a huge
+    empty tail.  Reporting the real height for the current width keeps the
+    scroll bar proportional to the content.
+    """
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        return QSize(0, 0)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        layout = self.layout()
+        if layout is not None and layout.hasHeightForWidth():
+            width = self.width() if self.width() > 0 else 640
+            hint = layout.sizeHint()
+            return QSize(hint.width(), max(0, layout.heightForWidth(width)))
+        return super().sizeHint()
+
+
 class SidebarPanel(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -354,6 +376,52 @@ class SidebarPanel(QFrame):
         self._highlight_border = QColor("#4f73b3")
         self._highlight_animation: QPropertyAnimation | None = None
         self._accent_color = QColor(DEFAULT_ACCENT)
+        self._nav_buttons: list[AnimatedNavButton] = []
+        self._dock_hover_index: int | None = None
+
+    def register_nav_buttons(self, buttons: list[AnimatedNavButton]) -> None:
+        self._nav_buttons = list(buttons)
+        for index, button in enumerate(self._nav_buttons):
+            button.set_dock_context(self, index)
+
+    def _dock_target_scale(self, button: AnimatedNavButton, index: int) -> float:
+        base = AnimatedNavButton.ACTIVE_SCALE if button.isChecked() else 1.0
+        hovered = self._dock_hover_index
+        if hovered is None:
+            return base
+        distance = abs(index - hovered)
+        boost = AnimatedNavButton.HOVER_FALLOFF.get(distance, 0.0)
+        if boost <= 0.0:
+            return base
+        return min(AnimatedNavButton.HOVER_MAX_SCALE, base + boost)
+
+    def _apply_dock_scales(self) -> None:
+        for index, button in enumerate(self._nav_buttons):
+            try:
+                button.animate_icon_scale(self._dock_target_scale(button, index))
+            except RuntimeError:
+                continue
+
+    def set_dock_hover(self, index: int) -> None:
+        if index < 0 or self._dock_hover_index == index:
+            return
+        self._dock_hover_index = index
+        self._apply_dock_scales()
+
+    def clear_dock_hover(self, index: int | None = None) -> None:
+        if index is not None and self._dock_hover_index != index:
+            return
+        if self._dock_hover_index is None:
+            return
+        self._dock_hover_index = None
+        self._apply_dock_scales()
+
+    def refresh_dock_scales(self) -> None:
+        self._apply_dock_scales()
+
+    def leaveEvent(self, event: QEvent) -> None:
+        self.clear_dock_hover()
+        super().leaveEvent(event)
 
     def set_accent_color(self, color: QColor) -> None:
         self._accent_color = QColor(color)
@@ -428,19 +496,39 @@ class SidebarPanel(QFrame):
 
 
 class AnimatedNavButton(QToolButton):
+    """Sidebar navigation button with macOS Dock-inspired magnification.
+
+    The scale is applied while painting the icon inside the fixed 48x48 button
+    rect, so neighbouring items never shift their layout geometry and the
+    enlarged icon cannot be clipped.
+    """
+
     _BASE_ICON_SIZE = 26.0
+    ACTIVE_SCALE = 1.06
+    HOVER_MAX_SCALE = 1.15
+    #: Extra scale applied by vertical distance from the hovered icon.
+    HOVER_FALLOFF = {0: 0.14, 1: 0.05, 2: 0.02}
+    _SCALE_DURATION = 170
+    _PRESS_DURATION = 80
+    _RELEASE_DURATION = 150
+    _PRESS_SCALE = 0.92
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hover_progress = 0.0
         self._icon_scale = 1.0
+        self._press_scale = 1.0
         self._light_theme = False
         self._theme_name = "night"
         self._accent_color = QColor(DEFAULT_ACCENT)
-        self._anims: list[QPropertyAnimation] = []
-        self._tilt_x = 0.0
-        self._tilt_y = 0.0
+        self._sidebar: SidebarPanel | None = None
+        self._nav_index = -1
+        self._scale_anim: QPropertyAnimation | None = None
+        self._press_anim: QPropertyAnimation | None = None
+
+    def set_dock_context(self, sidebar: SidebarPanel, index: int) -> None:
+        self._sidebar = sidebar
+        self._nav_index = index
 
     def set_nav_theme(self, theme: str) -> None:
         theme = resolve_theme(theme)
@@ -450,7 +538,14 @@ class AnimatedNavButton(QToolButton):
 
     def setChecked(self, checked: bool) -> None:
         super().setChecked(checked)
-        self._animate_property(b"iconScale", self._icon_scale, 1.12 if checked else 1.0, 300)
+        sidebar = self._sidebar
+        if sidebar is not None:
+            try:
+                sidebar.refresh_dock_scales()
+                return
+            except RuntimeError:
+                self._sidebar = None
+        self.animate_icon_scale(self.ACTIVE_SCALE if checked else 1.0)
 
     def set_accent_color(self, color: QColor | str) -> None:
         if isinstance(color, str):
@@ -458,32 +553,88 @@ class AnimatedNavButton(QToolButton):
         self._accent_color = color
         self.update()
 
-    def _animate_property(self, name: bytes, start: float, end: float, duration: int) -> None:
-        animation = QPropertyAnimation(self, name, self)
-        animation.setStartValue(start)
-        animation.setEndValue(end)
+    def animate_icon_scale(
+        self,
+        target: float,
+        duration: int | None = None,
+        *,
+        animated: bool = True,
+    ) -> None:
+        target = max(0.9, min(self.HOVER_MAX_SCALE, float(target)))
+        if duration is None:
+            duration = self._SCALE_DURATION
+        animation = self._scale_anim
+        if animation is not None:
+            animation.stop()
+        if not animated or abs(self._icon_scale - target) < 0.0005:
+            self._set_icon_scale(target)
+            return
+        if animation is None:
+            animation = QPropertyAnimation(self, b"iconScale", self)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._scale_anim = animation
         animation.setDuration(duration)
-        animation.setEasingCurve(QEasingCurve.Type.OutBack)
-        animation.finished.connect(lambda: self._anims.remove(animation) if animation in self._anims else None)
-        self._anims.append(animation)
+        animation.setStartValue(float(self._icon_scale))
+        animation.setEndValue(target)
         animation.start()
 
-    def _hover_scale_target(self) -> float:
-        return 1.12 if self.isChecked() else 1.035
+    def animate_press(self, target: float, duration: int) -> None:
+        target = float(target)
+        animation = self._press_anim
+        if animation is not None:
+            animation.stop()
+        if abs(self._press_scale - target) < 0.001:
+            self._set_press_scale(target)
+            return
+        if animation is None:
+            animation = QPropertyAnimation(self, b"pressScale", self)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._press_anim = animation
+        animation.setDuration(duration)
+        animation.setStartValue(float(self._press_scale))
+        animation.setEndValue(target)
+        animation.start()
+
+    def _notify_dock_leave(self) -> None:
+        sidebar = self._sidebar
+        if sidebar is None:
+            return
+        try:
+            sidebar.clear_dock_hover(self._nav_index)
+        except RuntimeError:
+            self._sidebar = None
 
     def enterEvent(self, event: QEvent) -> None:
-        self._animate_property(b"hoverProgress", self._hover_progress, 1.0, 280)
-        self._animate_property(b"iconScale", self._icon_scale, self._hover_scale_target(), 300)
-        self._animate_property(b"tiltX", self._tilt_x, random.uniform(-1.0, 1.0), 350)
-        self._animate_property(b"tiltY", self._tilt_y, random.uniform(-1.0, 1.0), 350)
+        sidebar = self._sidebar
+        if sidebar is not None:
+            try:
+                sidebar.set_dock_hover(self._nav_index)
+            except RuntimeError:
+                self._sidebar = None
+                sidebar = None
+        if sidebar is None:
+            self.animate_icon_scale(self.HOVER_MAX_SCALE)
         super().enterEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:
-        self._animate_property(b"hoverProgress", self._hover_progress, 0.0, 260)
-        self._animate_property(b"iconScale", self._icon_scale, 1.0, 260)
-        self._animate_property(b"tiltX", self._tilt_x, 0.0, 260)
-        self._animate_property(b"tiltY", self._tilt_y, 0.0, 260)
+        if self._sidebar is not None:
+            # Deferred so moving straight from one icon to its neighbour does
+            # not reset the magnification of the newly hovered item.
+            QTimer.singleShot(0, self._notify_dock_leave)
+        else:
+            self.animate_icon_scale(self.ACTIVE_SCALE if self.isChecked() else 1.0)
+        self.animate_press(1.0, self._RELEASE_DURATION)
         super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.animate_press(self._PRESS_SCALE, self._PRESS_DURATION)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.animate_press(1.0, self._RELEASE_DURATION)
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, event: QEvent) -> None:
         painter = QPainter(self)
@@ -537,21 +688,13 @@ class AnimatedNavButton(QToolButton):
             cx = self.width() / 2.0 + base_icon_dx
             cy = self.height() / 2.0
             half = icon_size / 2.0
+            scale = self._icon_scale * self._press_scale
             painter.save()
             painter.translate(cx, cy)
-            painter.scale(self._icon_scale, self._icon_scale)
-            painter.rotate(self._tilt_x * 8.0)
-            painter.rotate(self._tilt_y * 6.0)
+            painter.scale(scale, scale)
             ir = QRect(round(-half), round(-half), icon_size, icon_size)
             painter.drawPixmap(ir, pixmap)
             painter.restore()
-
-    def _get_hover_progress(self) -> float:
-        return self._hover_progress
-
-    def _set_hover_progress(self, value: float) -> None:
-        self._hover_progress = float(value)
-        self.update()
 
     def _get_icon_scale(self) -> float:
         return self._icon_scale
@@ -560,24 +703,15 @@ class AnimatedNavButton(QToolButton):
         self._icon_scale = float(value)
         self.update()
 
-    def _get_tilt_x(self) -> float:
-        return self._tilt_x
+    def _get_press_scale(self) -> float:
+        return self._press_scale
 
-    def _set_tilt_x(self, value: float) -> None:
-        self._tilt_x = float(value)
+    def _set_press_scale(self, value: float) -> None:
+        self._press_scale = float(value)
         self.update()
 
-    def _get_tilt_y(self) -> float:
-        return self._tilt_y
-
-    def _set_tilt_y(self, value: float) -> None:
-        self._tilt_y = float(value)
-        self.update()
-
-    hoverProgress = Property(float, _get_hover_progress, _set_hover_progress)
     iconScale = Property(float, _get_icon_scale, _set_icon_scale)
-    tiltX = Property(float, _get_tilt_x, _set_tilt_x)
-    tiltY = Property(float, _get_tilt_y, _set_tilt_y)
+    pressScale = Property(float, _get_press_scale, _set_press_scale)
 
 
 class ClickSelectComboBox(QComboBox):
@@ -9257,6 +9391,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         col.setContentsMargins(12, 12, 12, 12)
         col.setSpacing(10)
 
+        # Main navigation group lives in the vertical centre of the sidebar;
+        # bottom shortcuts stay pinned to the bottom edge.
+        col.addStretch(1)
+        nav_buttons: list[AnimatedNavButton] = []
         for idx, item in enumerate(self._nav_items):
             btn = AnimatedNavButton()
             btn.setProperty("class", "nav")
@@ -9273,8 +9411,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             btn.clicked.connect(lambda _=False, index=idx: self._switch_page(index))
             self._attach_button_animations(btn)
             self._nav_buttons.append(btn)
+            nav_buttons.append(btn)
             col.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
-
+        side.register_nav_buttons(nav_buttons)
         col.addStretch(1)
         github_btn = GitHubSidebarButton()
         github_btn.setIcon(self._icon("github.svg"))
@@ -14798,6 +14937,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             "diagnostics": self._t("Диагностика", "Diagnostics"),
             "files": self._t("Файлы и хосты", "Files & Hosts"),
             "logs": self._t("Логи", "Logs"),
+            "about": self._t("О программе", "About"),
         }
 
     def _build_advanced_settings_window(self) -> None:
@@ -14854,6 +14994,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._advanced_pages["logs"] = (logs_page, logs_ctrl if isinstance(logs_ctrl, dict) else {})
         except Exception as error:  # noqa: BLE001
             self.context.logging.log("error", "advanced_logs_page_failed", error=str(error))
+        try:
+            pages.append(("about", labels["about"], self._build_advanced_about_page()))
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_about_page_failed", error=str(error))
         title = self._t("Расширенные настройки — Zapret Zen", "Advanced Settings — Zapret Zen")
         self._advanced_settings_window = AdvancedSettingsWindow(
             self,
@@ -15019,6 +15163,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self,
         title_text: str,
         subtitle_text: str = "",
+        *,
+        canvas_cls: type[QWidget] | None = None,
     ) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()
         page.setProperty("class", "pageRoot")
@@ -15031,7 +15177,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        canvas = QWidget()
+        canvas = (canvas_cls or QWidget)()
         canvas.setObjectName("AdvancedSettingsCanvas")
         canvas.setProperty("class", "pageCanvas")
         layout = QVBoxLayout(canvas)
@@ -15346,15 +15492,226 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         self._advanced_tool_button(exit_section, self._t("Выход", "Exit"), _exit_app)
         exit_section.addWidget(status)
-        credits = QLabel(
+        layout.addStretch(1)
+        return page
+
+    # ── About page ────────────────────────────────────────────────────────────
+
+    def _about_rich_label(self, html_text: str, class_name: str = "settingsHint") -> QLabel:
+        label = QLabel(html_text)
+        label.setProperty("class", class_name)
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setOpenExternalLinks(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        return label
+
+    def _add_about_dependency(self, layout: QVBoxLayout, dep, language: str) -> None:
+        from zapret_zen import third_party as tp  # noqa: PLC0415
+
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(1)
+        name = html.escape(str(dep.name))
+        version = html.escape(str(dep.version_text()))
+        license_text = html.escape(str(dep.license))
+        title = f"<b>{name}</b> {version} · {license_text}"
+        if getattr(dep, "url", ""):
+            url = html.escape(str(dep.url), quote=True)
+            title += f' · <a href="{url}">{html.escape(str(dep.url))}</a>'
+        row_layout.addWidget(self._about_rich_label(title, "settingsFieldLabel"))
+        meta_parts: list[str] = []
+        authors = str(getattr(dep, "authors", "") or "").strip()
+        if authors:
+            meta_parts.append(html.escape(authors))
+        note = dep.note(language) if hasattr(dep, "note") else ""
+        if note:
+            meta_parts.append(html.escape(str(note)))
+        if meta_parts:
+            row_layout.addWidget(self._about_rich_label(" — ".join(meta_parts), "settingsMeta"))
+        layout.addWidget(row)
+
+    def _build_advanced_about_page(self) -> QWidget:
+        from zapret_zen import third_party as tp  # noqa: PLC0415
+
+        language = "ru" if self.context.settings.get().language == "ru" else "en"
+        settings = self.context.settings.get()
+        page, layout = self._advanced_page_shell(
+            self._t("О программе", "About"),
             self._t(
-                "Данное приложение является форком Zapret-Hub от goshkow.",
-                "This application is a fork version of Zapret-Hub by goshkow.",
+                "Сведения о приложении, лицензии сторонних компонентов и атрибуция.",
+                "Application information, third-party licenses and attribution.",
+            ),
+            canvas_cls=_WrappingPageCanvas,
+        )
+
+        # Application information
+        info = self._advanced_section(
+            layout,
+            self._t("Приложение", "Application"),
+        )
+        info.addWidget(
+            self._about_rich_label(
+                f"<b>{tp.APP_NAME}</b> · {self._t('Версия', 'Version')} {html.escape(__version__)}",
+                "settingsComponentTitle",
             )
         )
-        credits.setProperty("class", "settingsHint")
-        credits.setWordWrap(True)
-        exit_section.addWidget(credits)
+        description = (
+            tp.APP_DESCRIPTION_RU if language == "ru" else tp.APP_DESCRIPTION_EN
+        )
+        info.addWidget(self._about_rich_label(html.escape(description), "settingsHint"))
+        links_html = " · ".join(
+            f'<a href="{html.escape(url, quote=True)}">{html.escape(title_ru if language == "ru" else title_en)}</a>'
+            for title_ru, title_en, url in tp.PROJECT_LINKS
+        )
+        info.addWidget(self._about_rich_label(links_html, "settingsHint"))
+        info.addWidget(
+            self._about_rich_label(
+                self._t(
+                    "Лицензия исходного кода проекта: MIT. Полные тексты лицензий — ниже и в каталоге "
+                    "third-party-licenses/ поставки.",
+                    "Project source code is licensed under MIT. Full license texts are shown below and "
+                    "included in the distribution's third-party-licenses/ directory.",
+                ),
+                "settingsMeta",
+            )
+        )
+
+        # Third-party licenses
+        licenses_section = self._advanced_section(
+            layout,
+            self._t("Лицензии открытого кода", "Open-source licenses"),
+            self._t(
+                "Перечень сторонних зависимостей с точными версиями, лицензиями, авторами и ссылками на исходники.",
+                "Third-party dependencies with exact versions, licenses, authors and source links.",
+            ),
+        )
+
+        python_title = QLabel(self._t("Python-зависимости", "Python dependencies"))
+        python_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(python_title)
+        for dep in tp.PYTHON_DEPENDENCIES:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        rust_title = QLabel(
+            self._t(
+                f"Зависимости Rust ({len(tp.RUST_DEPENDENCIES)})",
+                f"Rust dependencies ({len(tp.RUST_DEPENDENCIES)})",
+            )
+        )
+        rust_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(rust_title)
+        licenses_section.addWidget(
+            self._about_rich_label(
+                tp.RUST_LICENSE_HINT_RU if language == "ru" else tp.RUST_LICENSE_HINT_EN,
+                "settingsMeta",
+            )
+        )
+        for dep in tp.RUST_DEPENDENCIES:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        bundled_title = QLabel(self._t("Встроенные компоненты", "Bundled components"))
+        bundled_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(bundled_title)
+        for dep in tp.BUNDLED_COMPONENTS:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        fonts_title = QLabel(self._t("Шрифты", "Fonts"))
+        fonts_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(fonts_title)
+        for dep in tp.FONTS:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        icons_title = QLabel(self._t("Иконки и внешние ресурсы", "Icons and external assets"))
+        icons_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(icons_title)
+        for dep in tp.ICON_ASSETS:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        # License texts viewer
+        texts_section = self._advanced_section(
+            layout,
+            self._t("Тексты лицензий", "License texts"),
+            self._t(
+                "Полные тексты лицензий, включённые в поставку приложения.",
+                "Full license texts included with the application distribution.",
+            ),
+        )
+        license_combo = QComboBox()
+        license_combo.setObjectName("AboutLicenseCombo")
+        for _license_id, title_ru, title_en, _filename in tp.LICENSE_TEXTS:
+            license_combo.addItem(title_ru if language == "ru" else title_en)
+        texts_section.addWidget(license_combo)
+        license_viewer = QPlainTextEdit()
+        license_viewer.setObjectName("AboutLicenseText")
+        license_viewer.setReadOnly(True)
+        license_viewer.setMinimumHeight(220)
+        license_viewer.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        texts_section.addWidget(license_viewer)
+
+        ui_assets_dir = getattr(getattr(self.context, "paths", None), "ui_assets_dir", None)
+        license_candidates: list[Path] = []
+        if ui_assets_dir is not None:
+            license_candidates.append(Path(ui_assets_dir) / "licenses")
+        license_candidates.append(Path(__file__).resolve().parents[3] / "third-party-licenses")
+        license_dir = next((path for path in license_candidates if path.is_dir()), None)
+
+        def _show_license(index: int) -> None:
+            if index < 0 or index >= len(tp.LICENSE_TEXTS):
+                return
+            filename = tp.LICENSE_TEXTS[index][3]
+            text = ""
+            if license_dir is not None:
+                try:
+                    text = (license_dir / filename).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
+            if not text:
+                text = self._t(
+                    f"Файл {filename} не найден в поставке.",
+                    f"The license file {filename} is missing from the distribution.",
+                )
+            license_viewer.setPlainText(text)
+            license_viewer.verticalScrollBar().setValue(0)
+
+        license_combo.currentIndexChanged.connect(_show_license)
+        if license_combo.count() > 0:
+            license_combo.setCurrentIndex(0)
+            _show_license(0)
+
+        # Credits and attribution
+        credits = self._advanced_section(
+            layout,
+            self._t("Благодарности и атрибуция", "Credits & attribution"),
+        )
+        solar_text = tp.SOLAR_ATTRIBUTION_RU if language == "ru" else tp.SOLAR_ATTRIBUTION_EN
+        credits.addWidget(self._about_rich_label(html.escape(solar_text), "settingsHint"))
+        credits.addWidget(
+            self._about_rich_label(
+                f'<a href="{html.escape(tp.SOLAR_ICONS_URL, quote=True)}">{html.escape(tp.SOLAR_ICONS_URL)}</a> · '
+                f'<a href="{html.escape(tp.SOLAR_LICENSE_URL, quote=True)}">'
+                f'{html.escape(tp.SOLAR_LICENSE_NAME)}</a>',
+                "settingsHint",
+            )
+        )
+        credits.addWidget(
+            self._about_rich_label(
+                self._t(
+                    "Проекты, чьи компоненты используются в Zapret-Zen: zapret2 (bol-van), "
+                    "zapret-discord-youtube (Flowseal), netzapret (RixyPow), WinDivert (basil00), "
+                    "Cygwin, tg-ws-proxy (Flowseal / valnesfjord), PySide6 / Qt (Qt for Python Team). "
+                    "Иконки сервисов — товарные знаки соответствующих правообладателей.",
+                    "Projects whose components are used by Zapret-Zen: zapret2 (bol-van), "
+                    "zapret-discord-youtube (Flowseal), netzapret (RixyPow), WinDivert (basil00), "
+                    "Cygwin, tg-ws-proxy (Flowseal / valnesfjord), PySide6 / Qt (Qt for Python Team). "
+                    "Service icons are trademarks of their respective owners.",
+                ),
+                "settingsMeta",
+            )
+        )
+
         layout.addStretch(1)
         return page
 
