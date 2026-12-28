@@ -96,21 +96,21 @@
   var CHECK_TIMEOUT = 4000;
   var COUNTDOWN_SECONDS = 5;
 
+  function icon(name) {
+    return (
+      '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+      '<use href="assets/icons/sprite.svg#' + name + '"></use></svg>'
+    );
+  }
+
   var icons = {
-    close:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg>',
-    file:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 3H7a1.8 1.8 0 0 0-1.8 1.8v14.4A1.8 1.8 0 0 0 7 21h10a1.8 1.8 0 0 0 1.8-1.8V8L14 3Z"/><path d="M14 3v5h4.8M9 13h6m-6 4h4"/></svg>',
-    arrow:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 17 17 7M7 7h10v10"/></svg>',
-    github:
-      '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.1c-3.1.67-3.76-1.32-3.76-1.32-.5-1.27-1.23-1.6-1.23-1.6-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 1.7 2.62 1.21 3.26.92.1-.72.39-1.21.71-1.49-2.47-.28-5.07-1.23-5.07-5.5 0-1.22.44-2.21 1.15-2.99-.12-.28-.5-1.42.11-2.95 0 0 .94-.3 3.05 1.14a10.6 10.6 0 0 1 5.55 0c2.12-1.44 3.05-1.14 3.05-1.14.61 1.53.23 2.67.12 2.95.71.78 1.14 1.77 1.14 2.99 0 4.28-2.6 5.22-5.08 5.5.4.35.76 1.02.76 2.06v3.05c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg>',
-    sourceforge:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.5 6.5h7v4.8h4.8v4.8h4.2"/><path d="M3.5 15.5h3.2m-3.2-4.8h2.6"/><circle cx="18.6" cy="16.1" r="2.1"/></svg>',
-    codeberg:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.5 19.2 12 4.5l8.5 14.7H3.5Z"/><path d="m8.1 19.2 3.9-6.7 3.9 6.7"/></svg>',
-    alert:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3.5 2.9 19.5h18.2L12 3.5Z"/><path d="M12 9.2v4.4m0 2.8h.01"/></svg>'
+    close: icon('close'),
+    file: icon('file'),
+    arrow: icon('external'),
+    github: icon('github'),
+    sourceforge: icon('mirror-sourceforge'),
+    codeberg: icon('mirror-codeberg'),
+    alert: icon('warning')
   };
 
   var $ = function (selector, scope) {

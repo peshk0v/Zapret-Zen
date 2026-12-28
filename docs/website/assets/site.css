@@ -1,35 +1,36 @@
 /* Zapret Zen — site design system
-   Light and dark themes, one neutral ramp, teal accent from the application UI. */
+   Monochrome grayscale identity matching the redesigned desktop application.
+   Light and dark themes share one neutral ramp; no colored accent is used. */
 
-/* Unbounded carries the interface. Four weights are enough for the hierarchy:
-   400 body, 500 controls and labels, 600 section headings, 700 display. */
+/* Space Grotesk carries headings and JetBrains Mono carries the interface,
+   matching the typography of the desktop application. */
 @font-face {
-  font-family: "Unbounded";
-  src: url("font/Unbounded-Regular.ttf") format("truetype");
+  font-family: "Space Grotesk";
+  src: url("font/SpaceGrotesk-Variable.ttf") format("truetype");
+  font-weight: 300 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("font/JetBrainsMono-Regular.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Unbounded";
-  src: url("font/Unbounded-Medium.ttf") format("truetype");
+  font-family: "JetBrains Mono";
+  src: url("font/JetBrainsMono-Medium.ttf") format("truetype");
   font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Unbounded";
-  src: url("font/Unbounded-SemiBold.ttf") format("truetype");
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Unbounded";
-  src: url("font/Unbounded-Bold.ttf") format("truetype");
+  font-family: "JetBrains Mono";
+  src: url("font/JetBrainsMono-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
   font-display: swap;
@@ -38,66 +39,70 @@
 :root {
   color-scheme: light;
   --container: 1200px;
-  --font-sans: "Unbounded", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-  --font-display: "Unbounded", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --font-sans: "JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --font-display: "Space Grotesk", "JetBrains Mono", "DejaVu Sans Mono", sans-serif;
+  --font-mono: "JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", monospace;
   --ease: cubic-bezier(.2, .7, .3, 1);
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
 
-  --bg: #f5f6f3;
-  --bg-subtle: #eef0ec;
+  --bg: #f4f4f5;
+  --bg-subtle: #ececee;
   --surface: #ffffff;
-  --surface-2: #f0f2ee;
-  --surface-3: #e6e9e4;
-  --ink: #141817;
-  --ink-2: #37403d;
-  --muted: #66716d;
-  --faint: #8a948f;
-  --line: #dde1db;
-  --line-strong: #c8cec6;
-  --accent: #0f7a70;
-  --accent-hover: #0b655d;
-  --accent-text: #0b6b62;
-  --accent-soft: #e1f1ed;
+  --surface-2: #f0f0f2;
+  --surface-3: #e4e4e7;
+  --ink: #18181b;
+  --ink-2: #3f3f46;
+  --muted: #62626b;
+  --faint: #8b8b94;
+  --line: #e0e0e4;
+  --line-strong: #c8c8cf;
+  --accent: #52525b;
+  --accent-hover: #3f3f46;
+  --accent-text: #3f3f46;
+  --accent-soft: #ececef;
   --accent-ink: #ffffff;
-  --good: #2e7d4f;
-  --warn: #8a5a14;
-  --danger: #a53d34;
-  --danger-soft: #f7e9e7;
-  --primary-bg: #0f7a70;
-  --primary-hover: #0b655d;
-  --primary-ink: #ffffff;
-  --header-bg: rgba(245, 246, 243, .9);
-  --shadow-sm: 0 1px 2px rgba(20, 24, 23, .05);
-  --shadow-md: 0 18px 48px rgba(20, 24, 23, .08), 0 2px 6px rgba(20, 24, 23, .04);
-  --shadow-lg: 0 24px 64px rgba(20, 24, 23, .14), 0 2px 8px rgba(20, 24, 23, .06);
+  --good: #4b5563;
+  --warn: #8a6d3b;
+  --danger: #b4453c;
+  --danger-soft: #f6e9e8;
+  --primary-bg: #cfd1d6;
+  --primary-hover: #bfc1c8;
+  --primary-ink: #141417;
+  --header-bg: rgba(244, 244, 245, .9);
+  --shadow-sm: 0 1px 2px rgba(24, 24, 27, .05);
+  --shadow-md: 0 18px 48px rgba(24, 24, 27, .08), 0 2px 6px rgba(24, 24, 27, .04);
+  --shadow-lg: 0 24px 64px rgba(24, 24, 27, .14), 0 2px 8px rgba(24, 24, 27, .06);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0e1110;
-  --bg-subtle: #121615;
-  --surface: #151a18;
-  --surface-2: #1a201e;
-  --surface-3: #202825;
-  --ink: #edf0ed;
-  --ink-2: #c2cac6;
-  --muted: #8b9692;
-  --faint: #6e7975;
-  --line: #272f2c;
-  --line-strong: #39433f;
-  --accent: #4fc7bb;
-  --accent-hover: #6ad8cc;
-  --accent-text: #63d6c9;
-  --accent-soft: rgba(79, 199, 187, .12);
-  --accent-ink: #06211e;
-  --good: #6fbf8a;
+  --bg: #181a1d;
+  --bg-subtle: #131518;
+  --surface: #1a1c20;
+  --surface-2: #1e2126;
+  --surface-3: #252930;
+  --ink: #dde2ea;
+  --ink-2: #b6bdc8;
+  --muted: #929cad;
+  --faint: #727c8c;
+  --line: #2f343c;
+  --line-strong: #454c57;
+  --accent: #bfc3c9;
+  --accent-hover: #d0d4d9;
+  --accent-text: #d7dbe1;
+  --accent-soft: rgba(191, 195, 201, .13);
+  --accent-ink: #101214;
+  --good: #aab2bd;
   --warn: #d6a45a;
   --danger: #e08a80;
   --danger-soft: rgba(224, 138, 128, .1);
-  --primary-bg: #e9eeea;
-  --primary-hover: #ffffff;
-  --primary-ink: #101413;
-  --header-bg: rgba(14, 17, 16, .88);
+  --primary-bg: #d5d9df;
+  --primary-hover: #e8ebee;
+  --primary-ink: #101214;
+  --header-bg: rgba(24, 26, 29, .88);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
   --shadow-md: 0 18px 48px rgba(0, 0, 0, .35), 0 2px 6px rgba(0, 0, 0, .25);
   --shadow-lg: 0 24px 64px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35);
@@ -121,8 +126,8 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 14.5px;
-  line-height: 1.7;
+  font-size: 13.5px;
+  line-height: 1.75;
   font-synthesis-weight: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -163,13 +168,13 @@ h1 {
   font-size: clamp(2.15rem, 4.1vw, 3.15rem);
   font-weight: 700;
   line-height: 1.06;
-  letter-spacing: -.045em;
+  letter-spacing: -.035em;
 }
 
 h2 {
   font-size: clamp(1.5rem, 2.5vw, 2.05rem);
   line-height: 1.18;
-  letter-spacing: -.038em;
+  letter-spacing: -.03em;
 }
 
 h3 {
@@ -707,7 +712,7 @@ a {
   max-width: 640px;
   font-size: clamp(2.45rem, 5.1vw, 3.9rem);
   line-height: 1.06;
-  letter-spacing: -.05em;
+  letter-spacing: -.04em;
 }
 
 .hero__accent {
@@ -806,7 +811,7 @@ a {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--surface-2);
-  aspect-ratio: 1045 / 636;
+  aspect-ratio: 1280 / 800;
 }
 
 .app-shot__img {
@@ -2128,7 +2133,7 @@ a.release-panel__value:hover {
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: 1045 / 636;
+  aspect-ratio: 1280 / 800;
   object-fit: contain;
   background: var(--surface-2);
   transition: opacity .2s var(--ease);
@@ -2230,7 +2235,7 @@ a.release-panel__value:hover {
 .lightbox__backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(7, 11, 9, .84);
+  background: rgba(9, 9, 11, .84);
 }
 
 .lightbox__panel {
@@ -2340,7 +2345,7 @@ a.release-panel__value:hover {
 .modal__backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(7, 11, 9, .64);
+  background: rgba(9, 9, 11, .62);
 }
 
 @supports (backdrop-filter: blur(6px)) {

@@ -42,7 +42,7 @@
 
   function updateThemeColor(theme) {
     var meta = $('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0e1110' : '#f5f6f3');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#181a1d' : '#f4f4f5');
   }
 
   function updateThemedShots(theme) {
