@@ -6,7 +6,7 @@ import re
 import sys
 from collections.abc import Callable
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QDialog,
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QStackedWidget,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -29,6 +28,7 @@ from zapret_zen.ui.theme import (
     resolve_design_tokens,
     resolve_theme,
 )
+from zapret_zen.ui.window_controls import WindowControlButton
 from zapret_zen.ui.window_corners import linux_corner_radius
 
 
@@ -268,15 +268,9 @@ class AdvancedSettingsWindow(QDialog):
         self.title_label.setProperty("class", "title")
         title_row.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
         title_row.addStretch(1)
-        self.min_button = QToolButton(self.title_bar)
-        self.min_button.setProperty("class", "window")
-        self.min_button.setProperty("role", "min")
-        self.min_button.setIconSize(QSize(15, 15))
+        self.min_button = WindowControlButton("min", self.title_bar)
         self.min_button.clicked.connect(self.showMinimized)
-        self.close_button = QToolButton(self.title_bar)
-        self.close_button.setProperty("class", "window")
-        self.close_button.setProperty("role", "close")
-        self.close_button.setIconSize(QSize(15, 15))
+        self.close_button = WindowControlButton("close", self.title_bar)
         self.close_button.clicked.connect(self.reject)
         title_row.addWidget(self.min_button, 0, Qt.AlignmentFlag.AlignVCenter)
         title_row.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)

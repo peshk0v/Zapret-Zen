@@ -706,11 +706,11 @@ QToolButton[class="nav"]:focus {
     border: 1px solid __ACCENT__;
 }
 QToolButton[class="window"] {
-    min-width: 24px;
-    max-width: 24px;
-    min-height: 24px;
-    max-height: 24px;
-    border-radius: 12px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 34px;
+    max-height: 34px;
+    border-radius: 17px;
     border: none;
     background: transparent;
     padding: 0px;
@@ -718,28 +718,33 @@ QToolButton[class="window"] {
 }
 QToolButton[class="window"][role="min"],
 QToolButton[class="window"][role="close"] {
+    border: none;
+    background: transparent;
     padding: 0px;
     margin: 0px;
 }
 QToolButton[class="window"][role="close"] {
+    border: none;
+    background: transparent;
     padding: 0px;
     margin: 0px;
 }
-QToolButton[class="window"]:hover {
-    background: __HOVER_BG__;
-}
+QToolButton[class="window"]:hover,
 QToolButton[class="window"][role="close"]:hover {
-    background: __CLOSE_HOVER__;
+    border: none;
+    background: transparent;
 }
 QToolButton[class="window"][role="close"]:pressed {
-    background: __CLOSE_PRESSED__;
+    border: none;
+    background: transparent;
 }
 QToolButton[class="window"]:focus {
     border: none;
 }
 QToolButton[class="window"][role="close"],
 QToolButton[class="window"][role="close"]:focus {
-    border: 1px solid __ACCENT__;
+    border: none;
+    background: transparent;
 }
 QToolButton[class="action"] {
     min-width: 26px;

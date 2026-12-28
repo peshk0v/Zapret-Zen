@@ -33,6 +33,7 @@ from zapret_zen.domain.routing import (
     reorder_items,
 )
 from zapret_zen.ui.advanced_settings import AdvancedSettingsWindow
+from zapret_zen.ui.window_controls import WindowControlButton
 from zapret_zen.ui.smart_autoselect_chart import SmartAutoselectChart
 from zapret_zen.services.service_catalog import (
     ALWAYS_APPLY_SERVICE_IDS,
@@ -4429,7 +4430,7 @@ class AppDialog(QDialog):
 
         title_bar = QFrame()
         title_bar.setObjectName("DialogTitleBar")
-        title_bar.setFixedHeight(42)
+        title_bar.setFixedHeight(50)
         title_row = QHBoxLayout(title_bar)
         title_row.setContentsMargins(10, 8, 10, 8)
         title_row.setSpacing(8)
@@ -4439,14 +4440,11 @@ class AppDialog(QDialog):
         title_row.addWidget(title_label)
         title_row.addStretch(1)
 
-        close_btn = QToolButton()
+        close_btn = WindowControlButton("close")
+        self.close_button = close_btn
         close_btn.setObjectName("DialogCloseButton")
-        close_btn.setProperty("class", "window")
-        close_btn.setProperty("role", "close")
         suffix = "light" if is_light_theme(context.settings.get().theme) else "dark"
         close_btn.setIcon(QIcon(str(context.paths.ui_assets_dir / "icons" / f"window_close_{suffix}.svg")))
-        close_btn.setIconSize(QSize(13, 13))
-        close_btn.setFixedSize(24, 24)
         close_btn.setToolTip("Закрыть" if context.settings.get().language == "ru" else "Close")
         close_btn.clicked.connect(self.reject)
         title_row.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -8317,7 +8315,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return QColor("#f3f7ff") if self._system_theme_is_dark() else QColor("#2d3c57")
 
     def _runtime_tray_icon(self, color: QColor | None = None) -> QIcon:
-        svg_path = self._icons_dir / "services.svg"
+        svg_path = self._icons_dir / "tray.svg"
+        if not svg_path.exists():
+            svg_path = self._icons_dir / "services.svg"
         tint = QColor(color) if color is not None else self._tray_icon_color()
         if not tint.isValid():
             tint = QColor("#f3f7ff")
@@ -9018,14 +9018,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         min_btn = self._window_btn("", "min")
         self._min_btn = min_btn
-        min_btn.setIconSize(QSize(15, 15))
         min_btn.clicked.connect(self._minimize_window_native)
-        self._attach_button_animations(min_btn)
         close_btn = self._window_btn("", "close")
         self._close_btn = close_btn
-        close_btn.setIconSize(QSize(15, 15))
         close_btn.clicked.connect(self.close)
-        self._attach_button_animations(close_btn)
         row.addWidget(min_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         return bar
@@ -9089,12 +9085,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         bar.setFixedHeight(max(self._TITLE_BAR_HEIGHT_COMPACT, int(height)))
 
     def _window_btn(self, text: str, role: str) -> QToolButton:
-        btn = QToolButton()
-        btn.setText(text)
-        btn.setProperty("class", "window")
-        btn.setProperty("role", role)
-        btn.setFixedSize(24, 24)
-        return btn
+        return WindowControlButton(role, text=text)
 
     def _window_hwnd(self) -> int:
         try:
@@ -16979,6 +16970,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             widget.set_accent_color(settings.accent_color)
             return
         if isinstance(widget, AnimatedPowerButton):
+            return
+        if isinstance(widget, WindowControlButton):
             return
         if isinstance(widget, OnboardingServiceProgressButton):
             return
