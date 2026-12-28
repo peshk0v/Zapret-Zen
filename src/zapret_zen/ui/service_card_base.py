@@ -20,7 +20,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QFrame
 
-from zapret_zen.ui.theme import is_light_theme, resolve_theme
+from zapret_zen.ui.theme import is_light_theme, resolve_design_tokens, resolve_theme
 
 
 class BaseServiceCard(QFrame):
@@ -90,9 +90,10 @@ class BaseServiceCard(QFrame):
         accent = self._card_accent()
         theme = resolve_theme(self._theme)
         light = is_light_theme(theme)
-        base_fill = QColor("#ffffff") if light else QColor("#141922" if theme == "night" else "#171b20")
+        tokens = resolve_design_tokens(theme, accent.name())
+        base_fill = QColor(tokens.surface)
         fill = QColor(base_fill)
-        border = QColor("#d9e3f1" if light else "#252d38")
+        border = QColor(tokens.border)
         if self._selected and self._visual_scope == "onboarding":
             fill = QColor(base_fill.lighter(102 if light else 106))
             border = QColor(accent)

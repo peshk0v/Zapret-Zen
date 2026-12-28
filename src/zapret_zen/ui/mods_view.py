@@ -303,7 +303,7 @@ class ModIconFrame(QWidget):
             value = QColor(tokens.text_muted)
         else:
             value = QColor(tokens.text)
-        return value if value.isValid() else QColor("#f3f7ff")
+        return value if value.isValid() else QColor(tokens.text)
 
     def _rebuild_icon_pixmap(self) -> None:
         path = self._icon_path

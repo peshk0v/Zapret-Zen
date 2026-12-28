@@ -108,12 +108,12 @@ class WindowControlButton(QToolButton):
         if self._role == "close":
             color = QColor(palette.color(QPalette.ColorRole.Highlight))
             if not color.isValid():
-                color = QColor("#3b82f6")
+                color = QColor("#bfc3c9")
             alpha = int(round(58 * self._hover_progress + 96 * self._press_progress))
         else:
             color = QColor(palette.color(QPalette.ColorRole.WindowText))
             if not color.isValid():
-                color = QColor("#9fb3d4")
+                color = QColor("#dde2ea")
             alpha = int(round(30 * self._hover_progress + 52 * self._press_progress))
         color.setAlpha(max(0, min(255, alpha)))
         return color

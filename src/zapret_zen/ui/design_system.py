@@ -803,14 +803,15 @@ QPushButton[class="primary"]:hover {
 QPushButton[class="primary"]:pressed {
     background: __ACCENT_PRESSED__;
     border: 1px solid __ACCENT_PRESSED__;
+    color: __ACCENT_FG__;
 }
 QPushButton[class="primary"]:focus {
     border: 2px solid __ACCENT_HOVER__;
 }
 QPushButton[class="primary"]:disabled {
-    background: __ACCENT_SOFT__;
+    background: __DISABLED_BG__;
     color: __TEXT_DISABLED__;
-    border: 1px solid __ACCENT_BORDER__;
+    border: 1px solid __BORDER_SUBTLE__;
 }
 QPushButton[class="danger"] {
     background: __DANGER_BG__;
@@ -863,6 +864,11 @@ QTabBar::tab:selected {
     border-color: __ACCENT__;
     color: __ACCENT_FG__;
 }
+QTabBar::tab:selected:hover {
+    background: __ACCENT_HOVER__;
+    border-color: __ACCENT_HOVER__;
+    color: __ACCENT_FG__;
+}
 QTabBar::tab:hover:!selected {
     background: __HOVER_BG__;
     color: __TEXT__;
@@ -908,9 +914,9 @@ QPushButton[class="settingsSegment"]:disabled {
     color: __TEXT_DISABLED__;
 }
 QPushButton[class="settingsSegment"]:checked:disabled {
-    background: __ACCENT_SOFT__;
-    border: 1px solid __ACCENT_BORDER__;
-    color: __ACCENT_TEXT__;
+    background: __DISABLED_BG__;
+    border: 1px solid __BORDER_STRONG__;
+    color: __TEXT_DISABLED__;
 }
 QPushButton[class="accentSwatch"] {
     background: __SURFACE_ALT__;
@@ -1587,10 +1593,16 @@ QToolButton[class="serviceToggle"]:checked {
     border: 1px solid __ACCENT__;
     color: __ACCENT_FG__;
 }
-QToolButton[class="serviceToggle"]:disabled {
-    background: __ACCENT_SOFT__;
-    border: 1px solid __ACCENT_BORDER__;
-    color: __ACCENT_TEXT__;
+QToolButton[class="serviceToggle"]:checked:hover {
+    background: __ACCENT_HOVER__;
+    border: 1px solid __ACCENT_HOVER__;
+    color: __ACCENT_FG__;
+}
+QToolButton[class="serviceToggle"]:disabled,
+QToolButton[class="serviceToggle"]:checked:disabled {
+    background: __DISABLED_BG__;
+    border: 1px solid __BORDER_SUBTLE__;
+    color: __TEXT_DISABLED__;
 }
 QLabel[class="serviceDetailValue"] {
     color: __TEXT__;
@@ -1668,15 +1680,20 @@ QPushButton[class="routingModeButton"]:checked {
     border: 1px solid __ACCENT__;
     color: __ACCENT_FG__;
 }
+QPushButton[class="routingModeButton"]:checked:hover {
+    background: __ACCENT_HOVER__;
+    border: 1px solid __ACCENT_HOVER__;
+    color: __ACCENT_FG__;
+}
 QPushButton[class="routingModeButton"]:disabled {
     background: __DISABLED_BG__;
     border: 1px solid __BORDER_SUBTLE__;
     color: __TEXT_DISABLED__;
 }
 QPushButton[class="routingModeButton"]:checked:disabled {
-    background: __ACCENT_SOFT__;
-    border: 1px solid __ACCENT_BORDER__;
-    color: __ACCENT_TEXT__;
+    background: __DISABLED_BG__;
+    border: 1px solid __BORDER_STRONG__;
+    color: __TEXT_DISABLED__;
 }
 
 /* Mods Manager (Stage 3): flat grouped rows, mono terminal statuses. */
@@ -1784,12 +1801,18 @@ QToolButton[class="modToggle"]:checked {
     border: 1px solid __ACCENT__;
     color: __ACCENT_FG__;
 }
+QToolButton[class="modToggle"]:checked:hover {
+    background: __ACCENT_HOVER__;
+    border: 1px solid __ACCENT_HOVER__;
+    color: __ACCENT_FG__;
+}
 QToolButton[class="modToggle"][state="install"] {
     color: __ACCENT_TEXT__;
     border: 1px solid __ACCENT_BORDER__;
     background: __ACCENT_SOFT__;
 }
 QToolButton[class="modToggle"]:disabled,
+QToolButton[class="modToggle"]:checked:disabled,
 QToolButton[class="modToggle"][state="unavailable"],
 QToolButton[class="modToggle"][state="loading"] {
     color: __TEXT_DISABLED__;
@@ -1911,6 +1934,13 @@ def build_application_palette(theme: str, accent: str | None = None) -> QPalette
     palette.setColor(QPalette.ColorRole.HighlightedText, accent_fg)
     palette.setColor(QPalette.ColorRole.Link, accent_text)
     palette.setColor(QPalette.ColorRole.LinkVisited, accent_text)
+    # Explicit 3D bevel roles: Fusion otherwise derives them from the system
+    # palette and can leak platform accent/blue tints into native controls.
+    palette.setColor(QPalette.ColorRole.Light, QColor(tokens.surface_hover))
+    palette.setColor(QPalette.ColorRole.Midlight, QColor(tokens.border))
+    palette.setColor(QPalette.ColorRole.Mid, QColor(tokens.border_strong))
+    palette.setColor(QPalette.ColorRole.Dark, QColor(tokens.border_strong))
+    palette.setColor(QPalette.ColorRole.Shadow, QColor(tokens.border_subtle))
     if hasattr(QPalette.ColorRole, "PlaceholderText"):
         palette.setColor(QPalette.ColorRole.PlaceholderText, muted)
     if hasattr(QPalette.ColorRole, "Accent"):

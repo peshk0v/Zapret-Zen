@@ -83,7 +83,7 @@ class _AdvancedSurfaceBorder(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._border_color = QColor("#2f343c")
+        self._border_color = QColor(resolve_design_tokens("dark", DEFAULT_ACCENT).border)
         self._top_left_radius = 18.0
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
@@ -133,8 +133,9 @@ class _AdvancedContentSurface(QFrame):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._fill_color = QColor("#15171a")
-        self._border_color = QColor("#2f343c")
+        tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self._fill_color = QColor(tokens.content_bg)
+        self._border_color = QColor(tokens.border)
         self._top_left_radius = 18.0
         self._bottom_right_radius = 16.0
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
@@ -230,12 +231,13 @@ class AdvancedSettingsWindow(QDialog):
         self._resize_origin = QPoint()
         self._resize_rect: QRect | None = None
         self._resize_handles: dict[str, _AdvancedResizeHandle] = {}
+        initial_tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
         self._theme_light = False
-        self._theme_background = "#181a1d"
-        self._theme_text = "#d9e0f0"
-        self._theme_border = "#2e333b"
+        self._theme_background = initial_tokens.bg
+        self._theme_text = initial_tokens.text
+        self._theme_border = initial_tokens.border
         self._theme_accent = (191, 195, 201)
-        self._heading_font = '"Space Grotesk", sans-serif'
+        self._heading_font = initial_tokens.font_heading
         self._app_stylesheet = ""
         self._icon_dir = self._resolve_icon_dir(parent)
         self._corner_radius = (
