@@ -105,10 +105,13 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     steps:
+      # Build jobs only need the current working tree; release metadata comes
+      # from the prepare job. History includes large legacy binaries, so a
+      # shallow checkout avoids slow full-history fetches on hosted runners.
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Clean workspace
         shell: pwsh
@@ -165,7 +168,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Clean workspace
         shell: pwsh
@@ -225,7 +228,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Sync project version
         env:
@@ -389,7 +392,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Set up Python
         uses: actions/setup-python@v6
