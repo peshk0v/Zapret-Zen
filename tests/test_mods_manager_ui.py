@@ -430,6 +430,7 @@ class ModsCatalogTests(unittest.TestCase):
         self.assertEqual(rows["enabled"]._toggle_btn.text(), "ON")
         self.assertEqual(rows["disabled"]._toggle_btn.text(), "OFF")
         self.assertEqual(rows["available"]._toggle_btn.text(), "INSTALL")
+        self.assertGreater(rows["available"]._toggle_btn.width(), rows["enabled"]._toggle_btn.width())
         self.assertFalse(rows["unavailable"]._toggle_btn.isEnabled())
         self.assertEqual(rows["enabled"].property("class"), "modRow")
         self.assertIsInstance(rows["enabled"]._icon_frame, ModIconFrame)

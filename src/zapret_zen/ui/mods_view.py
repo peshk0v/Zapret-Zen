@@ -505,6 +505,9 @@ class ModStatusSpinner(QWidget):
 class ModRow(QFrame):
     """One flat mod row: icon, text, status and a single action."""
 
+    _TOGGLE_WIDTH = 64
+    _TOGGLE_INSTALL_WIDTH = 88
+
     details_requested = Signal(str)
     toggle_requested = Signal(str, bool)
     install_requested = Signal(str)
@@ -568,7 +571,7 @@ class ModRow(QFrame):
         self._toggle_btn = QToolButton(self)
         self._toggle_btn.setObjectName(f"ModActionButton_{entry.id}")
         self._toggle_btn.setProperty("class", "modToggle")
-        self._toggle_btn.setFixedSize(64, 26)
+        self._toggle_btn.setFixedSize(self._TOGGLE_WIDTH, 26)
         self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._toggle_btn.clicked.connect(self._on_toggle_clicked)
         root.addWidget(self._toggle_btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -629,6 +632,7 @@ class ModRow(QFrame):
 
         self._toggle_btn.blockSignals(True)
         self._toggle_btn.setCheckable(bool(entry.installed and entry.available))
+        toggle_width = self._TOGGLE_WIDTH
         if loading:
             self._toggle_btn.setEnabled(False)
             self._toggle_btn.setText(self._t("…", "..."))
@@ -648,6 +652,8 @@ class ModRow(QFrame):
             self._toggle_btn.setChecked(False)
             self._toggle_btn.setText(self._t("УСТАНОВИТЬ", "INSTALL"))
             self._toggle_btn.setProperty("state", "install")
+            toggle_width = self._TOGGLE_INSTALL_WIDTH
+        self._toggle_btn.setFixedSize(toggle_width, 26)
         self._toggle_btn.setToolTip(
             self._t(
                 "Включить или выключить мод" if entry.installed else "Установить мод",
