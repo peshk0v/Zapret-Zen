@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QEvent, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -250,7 +250,7 @@ def _repolish(widget: QWidget) -> None:
 
 
 class ModIconFrame(QWidget):
-    """Theme-aware rounded icon frame for a mod PNG icon."""
+    """Theme-aware rounded icon frame for a mod SVG/PNG icon."""
 
     def __init__(self, size: int = 42, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -265,12 +265,14 @@ class ModIconFrame(QWidget):
 
     def set_tokens(self, tokens: DesignTokens) -> None:
         self._tokens = tokens
+        self._rebuild_icon_pixmap()
         self.update()
 
     def set_state(self, state: str) -> None:
         state = str(state or "available")
         if self._state != state:
             self._state = state
+            self._rebuild_icon_pixmap()
             self.update()
 
     def set_hovered(self, hovered: bool) -> None:
@@ -284,12 +286,52 @@ class ModIconFrame(QWidget):
         if path == self._icon_path and not self._pixmap.isNull():
             return
         self._icon_path = path
-        self._pixmap = QPixmap(path) if path else QPixmap()
+        self._rebuild_icon_pixmap()
         self.update()
 
     def set_icon(self, pixmap: QPixmap | None) -> None:
         self._pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
         self.update()
+
+    def _icon_color(self) -> QColor:
+        tokens = self._tokens or resolve_tokens("dark", DEFAULT_ACCENT_COLOR)
+        if self._state == "enabled":
+            value = QColor(tokens.accent)
+        elif self._state in {"unavailable", "error"}:
+            value = QColor(tokens.danger)
+        elif self._state == "disabled":
+            value = QColor(tokens.text_muted)
+        else:
+            value = QColor(tokens.text)
+        return value if value.isValid() else QColor("#f3f7ff")
+
+    def _rebuild_icon_pixmap(self) -> None:
+        path = self._icon_path
+        if not path:
+            self._pixmap = QPixmap()
+            return
+        if path.lower().endswith(".svg"):
+            try:
+                svg_markup = Path(path).read_text(encoding="utf-8")
+            except Exception:
+                svg_markup = ""
+            if svg_markup:
+                color = self._icon_color().name(QColor.NameFormat.HexRgb)
+                renderer = QSvgRenderer(
+                    QByteArray(svg_markup.replace("currentColor", color).encode("utf-8"))
+                )
+                if renderer.isValid():
+                    physical = max(32, int(self._size * 2))
+                    pixmap = QPixmap(physical, physical)
+                    pixmap.fill(Qt.GlobalColor.transparent)
+                    painter = QPainter(pixmap)
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                    renderer.render(painter, QRectF(0, 0, physical, physical))
+                    painter.end()
+                    self._pixmap = pixmap
+                    return
+        self._pixmap = QPixmap(path)
 
     def paintEvent(self, event: QEvent) -> None:
         painter = QPainter(self)

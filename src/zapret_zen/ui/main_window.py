@@ -10473,7 +10473,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 continue
             sid = str(service.get("id") or "").strip()
             group = str(service.get("group") or "general").strip() or "general"
-            if sid:
+            if sid and not sid.startswith("mod:"):
                 catalog_groups.setdefault(group, []).append(sid)
         result: list[ServiceCategory] = []
         used: set[str] = set()
@@ -10630,95 +10630,26 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return domains
 
     def _augment_services_with_mods(self, services: list[object]) -> list[dict]:
-        normalized: list[dict] = [
-            dict(item) for item in services if isinstance(item, dict) and str(item.get("id") or "").strip()
+        """Return only regular services.
+
+        Mods live exclusively on their dedicated Mods tab; they must never be
+        injected into the Services catalog, even when the API reports them.
+        """
+        return [
+            dict(item)
+            for item in services
+            if isinstance(item, dict)
+            and str(item.get("id") or "").strip()
+            and not str(item.get("id") or "").strip().startswith("mod:")
         ]
-        by_id = {str(item.get("id") or ""): item for item in normalized}
-        installed: dict[str, object] = {}
-        for key, entry in (getattr(self, "_mods_installed_cache", None) or {}).items():
-            mod_id = str(self._obj_field(entry, "id", "") or key).strip()
-            if mod_id:
-                installed[mod_id] = entry
-        index: dict[str, dict] = {}
-        for item in getattr(self, "_mods_index_cache", None) or []:
-            if isinstance(item, dict):
-                mod_id = str(item.get("id") or "").strip()
-                if mod_id:
-                    index[mod_id] = item
-            else:
-                mod_id = str(getattr(item, "id", "") or "").strip()
-                if mod_id:
-                    index[mod_id] = {
-                        "id": mod_id,
-                        "name": str(getattr(item, "name", "") or mod_id),
-                        "category": str(getattr(item, "category", "") or ""),
-                        "description": str(getattr(item, "description", "") or ""),
-                    }
-        # Include mod services returned by the API even if cache is stale.
-        for sid in list(by_id):
-            mod_id = self._mod_id_from_service(sid)
-            if mod_id and mod_id not in index and mod_id not in installed:
-                index[mod_id] = {"id": mod_id}
-        existing_mod_ids = {
-            self._mod_id_from_service(sid) for sid in by_id if self._mod_id_from_service(sid)
-        }
-        all_mod_ids = sorted(set(installed) | existing_mod_ids)
-        for mod_id in all_mod_ids:
-            sid = self._mod_service_id(mod_id)
-            metadata = self._mod_metadata(mod_id)
-            lower_text = " ".join(str(metadata.get(k, "") or "") for k in ("id", "name", "category")).lower()
-            if "shizapret" in lower_text:
-                continue
-            name = str(metadata.get("name") or mod_id).strip() or mod_id
-            group = self._mod_category_group(mod_id)
-            description = str(metadata.get("description") or "").strip()
-            is_installed = mod_id in installed
-            entry = installed.get(mod_id)
-            enabled = bool(self._obj_field(entry, "enabled", True)) if entry is not None else False
-            existing = by_id.get(sid)
-            parts = []
-            if existing is not None and isinstance(existing.get("parts"), list):
-                for part in existing["parts"]:
-                    if isinstance(part, dict):
-                        parts.append(dict(part))
-            domains: list[str] = []
-            for part in parts:
-                for domain in part.get("domains") or []:
-                    domain_text = str(domain or "").strip()
-                    if domain_text and domain_text not in domains:
-                        domains.append(domain_text)
-            if is_installed and not domains:
-                domains = self._read_mod_service_domains(mod_id)
-            if not parts:
-                parts = [{
-                    "id": "mod",
-                    "name": name,
-                    "kind": "mixed",
-                    "domains": domains,
-                    "ips": [],
-                    "test_targets": [
-                        {"name": domain, "url": f"https://{domain}"}
-                        for domain in domains[:12]
-                    ],
-                }]
-            service = {
-                "id": sid,
-                "name": name,
-                "group": group,
-                "icon": str((existing or {}).get("icon") or "mods.svg"),
-                "always_apply": False,
-                "selected": bool((existing or {}).get("selected", False)),
-                "parts": parts,
-                "description": description or (existing or {}).get("description", ""),
-                "_mod_installed": is_installed,
-                "_mod_enabled": enabled,
-                "_mod_id": mod_id,
-            }
-            by_id[sid] = service
-        return list(by_id.values())
 
     def _set_service_catalog(self, services: list[object]) -> None:
-        normalized = [item for item in services if isinstance(item, dict)]
+        normalized = [
+            item
+            for item in services
+            if isinstance(item, dict)
+            and not str(item.get("id") or "").strip().startswith("mod:")
+        ]
         base_ids = {preset.id for preset in SERVICE_PRESETS}
         presets: dict[str, ServicePreset] = {}
         for service in normalized:
@@ -11395,18 +11326,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return ""
 
     def _mod_icon_path(self, entry: object | None, metadata: dict) -> str:
-        if entry is not None:
-            path_text = str(self._obj_field(entry, "path", "") or "")
-            if path_text:
-                favicon = Path(path_text) / "favicon.png"
-                if favicon.is_file():
-                    return str(favicon)
         try:
-            base = Path(self.context.paths.ui_assets_dir) / "service_icons"
+            base = Path(self.context.paths.ui_assets_dir) / "icons"
         except Exception:
-            base = Path(__file__).resolve().parents[3] / "ui_assets" / "service_icons"
-        for name in ("mods.png", "document.png"):
-            candidate = base / name
+            base = Path(__file__).resolve().parents[3] / "ui_assets" / "icons"
+        for candidate in (base / "mod.svg", base / "mods.svg"):
             if candidate.is_file():
                 return str(candidate)
         return ""
