@@ -106,7 +106,8 @@
   }
 
   function imageFor(section, theme) {
-    return theme === 'dark' ? section.dark : section.light;
+    var source = theme === 'dark' ? section.dark : section.light;
+    return source + '?v=3.6';
   }
 
   function altFor(section, theme) {
@@ -356,7 +357,7 @@
   /* Warm the current section so theme changes feel immediate without loading every screenshot upfront. */
   window.setTimeout(function () {
     var section = SECTIONS[currentIndex];
-    [section.light, section.dark].forEach(function (source) {
+    [imageFor(section, 'light'), imageFor(section, 'dark')].forEach(function (source) {
       var preload = new Image();
       preload.src = source;
     });
