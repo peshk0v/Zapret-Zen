@@ -5,22 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f4f4f5">
-  <meta name="description" content="Загрузка Zapret Zen 3.1: AppImage для Linux x86_64, установщик и portable-сборки для Windows, пакеты .deb/.rpm, команды curl и AUR." data-release-content="Загрузка Zapret Zen {version}: AppImage для Linux x86_64, установщик и portable-сборки для Windows, пакеты .deb/.rpm, команды curl и AUR.">
+  <meta name="description" content="Загрузка Zapret Zen 3.1: AppImage для Linux x86_64, установщик и portable-сборки для Windows, пакеты .deb/.rpm, команды curl, Homebrew и AUR." data-release-content="Загрузка Zapret Zen {version}: AppImage для Linux x86_64, установщик и portable-сборки для Windows, пакеты .deb/.rpm, команды curl, Homebrew и AUR.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Загрузка Zapret Zen 3.1" data-release-content="Загрузка Zapret Zen {version}">
   <meta property="og:description" content="AppImage для Linux x86_64, установщик и portable-сборки для Windows x64 и ARM64.">
-  <meta property="og:image" content="https://zapret-zen.neocities.org/assets/app-icon.png?v=3.8">
+  <meta property="og:image" content="https://zapret-zen.neocities.org/assets/app-icon.png?v=3.9">
   <title data-release-title="Загрузка — Zapret Zen {version}">Загрузка — Zapret Zen 3.1</title>
-  <link rel="icon" href="assets/favicon-32.png?v=3.8" type="image/png" sizes="32x32">
-  <link rel="icon" href="assets/favicon-192.png?v=3.8" type="image/png" sizes="192x192">
-  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=3.8">
+  <link rel="icon" href="assets/favicon-32.png?v=3.9" type="image/png" sizes="32x32">
+  <link rel="icon" href="assets/favicon-192.png?v=3.9" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=3.9">
   <link rel="preload" href="assets/font/JetBrainsMono-Regular.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="preload" href="assets/font/SpaceGrotesk-Variable.ttf" as="font" type="font/ttf" crossorigin>
-  <script src="assets/js/theme-init.js?v=3.8"></script>
-  <link rel="stylesheet" href="assets/site.css?v=3.8">
-  <script src="assets/js/core.js?v=3.8" defer></script>
-  <script src="assets/js/release.js?v=3.8" defer></script>
-  <script src="assets/js/downloads.js?v=3.8" defer></script>
+  <script src="assets/js/theme-init.js?v=3.9"></script>
+  <link rel="stylesheet" href="assets/site.css?v=3.9">
+  <script src="assets/js/core.js?v=3.9" defer></script>
+  <script src="assets/js/release.js?v=3.9" defer></script>
+  <script src="assets/js/downloads.js?v=3.9" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Перейти к содержанию</a>
@@ -28,7 +28,7 @@
   <header class="site-header" data-site-header>
     <div class="container header-inner">
       <a class="brand" href="index.html" aria-label="Zapret Zen — главная">
-        <img class="brand__mark" src="assets/app-icon.png?v=3.8" alt="" width="30" height="30">
+        <img class="brand__mark" src="assets/app-icon.png?v=3.9" alt="" width="30" height="30">
         <span class="brand__text">
           <span class="brand__name">Zapret Zen</span>
           <span class="brand__by">by peshk0v</span>
@@ -152,6 +152,7 @@
                 <div class="download-menu" id="linux-menu-download" data-download-menu role="menu" aria-label="Скачать для Linux" hidden>
                   <a role="menuitem" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/Zapret-Zen-x86_64.AppImage" data-download-build="appimage">AppImage</a>
                   <a role="menuitem" href="#linux-install" data-command-popup="one">Одна команда</a>
+                  <a role="menuitem" href="#homebrew" data-command-popup="brew">Homebrew</a>
                   <a role="menuitem" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.deb" data-download-build="deb">Debian / Ubuntu (.deb)</a>
                   <a role="menuitem" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.rpm" data-download-build="rpm">Fedora / RHEL (.rpm)</a>
                   <a role="menuitem" href="https://github.com/peshk0v/Zapret-Zen/releases/download/3.1/zapret-zen-v3.1-linux-x86_64.tar.gz" data-download-build="tar">portable-архив (.tar.gz)</a>
@@ -188,7 +189,7 @@
           <div class="quick-install__head">
             <div>
               <h2 id="quick-install-title">Быстрая установка Linux</h2>
-              <p>Готовая команда для терминала или установка из AUR для Arch Linux.</p>
+              <p>Готовая команда для терминала, Homebrew (Linux и macOS) или установка из AUR для Arch Linux.</p>
             </div>
           </div>
           <div class="command-grid">
@@ -202,6 +203,19 @@
                 <code id="linux-install-command">curl -fsSL https://github.com/peshk0v/Zapret-Zen/releases/latest/download/install.sh | bash</code>
                 <button class="copy-btn" type="button" data-copy-command data-copy-target="#linux-install-command" aria-label="Скопировать команду установки"><span data-copy-label>Скопировать</span></button>
               </div>
+            </article>
+            <article class="command-card" id="homebrew">
+              <div class="command-card__head">
+                <strong>Homebrew</strong>
+                <span class="command-card__tag">tap peshk0v/tap</span>
+              </div>
+              <p>Установка Zapret Zen из Homebrew tap. Выполните команды по порядку в терминале.</p>
+              <div class="command-row">
+                <code id="homebrew-install-command">brew trust --tap peshk0v/tap
+brew install peshk0v/tap/zapret-zen</code>
+                <button class="copy-btn" type="button" data-copy-command data-copy-target="#homebrew-install-command" aria-label="Скопировать команды Homebrew"><span data-copy-label>Скопировать</span></button>
+              </div>
+              <p class="command-card__alt">Работает с Homebrew на Linux и macOS.</p>
             </article>
             <article class="command-card" id="aur">
               <div class="command-card__head">
@@ -359,7 +373,7 @@
     <div class="container footer-top">
       <div class="footer-brand">
         <a class="brand" href="index.html" aria-label="Zapret Zen — главная">
-          <img class="brand__mark" src="assets/app-icon.png?v=3.8" alt="" width="28" height="28">
+          <img class="brand__mark" src="assets/app-icon.png?v=3.9" alt="" width="28" height="28">
           <span class="brand__text">
             <span class="brand__name">Zapret Zen</span>
             <span class="brand__by">by peshk0v</span>
