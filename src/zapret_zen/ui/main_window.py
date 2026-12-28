@@ -3326,7 +3326,7 @@ def _language_display_name(language: str, ui_language: str = "en") -> str:
     if language == "ru":
         return "Russian" if ui_language == "en" else "Русский"
     if language == "en":
-        return "English"
+        return "English" if ui_language == "en" else "Английский"
     return language
 
 
@@ -4827,8 +4827,8 @@ class _RoutingSettingsMixin:
         interval_row.addWidget(interval_label)
         self._routing_interval_spin = QSpinBox()
         self._routing_interval_spin.setRange(5, 1440)
-        self._routing_interval_spin.setSuffix(" min")
-        self._routing_interval_spin.setMinimumWidth(110)
+        self._routing_interval_spin.setSuffix(self._t(" мин", " min"))
+        self._routing_interval_spin.setMinimumWidth(124)
         self._routing_interval_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self._routing_interval_spin.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         self._routing_interval_spin.setValue(60)
@@ -12263,6 +12263,38 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             empty_options.setWordWrap(True)
             options_layout.addWidget(empty_options)
         else:
+            setting_captions: dict[str, tuple[str, str]] = {
+                "zapret_ipset_mode": ("Режим IPSet", "IPSet mode"),
+                "zapret_game_filter_mode": ("Игровой режим", "Gaming mode"),
+                "zapret_udp_exclude_ports": ("Исключить UDP-порты", "Exclude UDP ports"),
+                "youtube_ws_mode": ("Обход YouTube (WS)", "YouTube WS"),
+                "tg_proxy_media_mode": ("Режим медиа", "Media mode"),
+                "tg_proxy_host": ("Хост", "Host"),
+                "tg_proxy_port": ("Порт", "Port"),
+                "tg_proxy_secret": ("Секрет", "Secret"),
+                "tg_proxy_dc_ip": ("DC → IP", "DC -> IP"),
+                "tg_proxy_cfproxy_enabled": ("Резервный Cloudflare", "Cloudflare fallback"),
+                "tg_proxy_cfproxy_priority": ("Пробовать Cloudflare первым", "Try Cloudflare first"),
+                "tg_proxy_cfproxy_domain": ("Домен CF", "CF domain"),
+                "tg_proxy_fake_tls_domain": ("Домен подмены TLS", "Fake TLS domain"),
+                "tg_proxy_buf_kb": ("Буфер, КБ", "Buffer, KB"),
+                "tg_proxy_pool_size": ("Размер пула", "Pool size"),
+            }
+            enum_captions: dict[str, tuple[str, str]] = {
+                "loaded": ("Загруженный", "Loaded"),
+                "none": ("Без списка", "None"),
+                "any": ("Любой", "Any"),
+                "disabled": ("Выключен", "Disabled"),
+                "tcp": ("Только TCP", "TCP only"),
+                "udp": ("Только UDP", "UDP only"),
+                "tcpudp": ("TCP + UDP", "TCP + UDP"),
+                "default": ("Стандартный", "Default"),
+                "media_fix": ("Исправление медиа", "Media fix"),
+                "empty": ("Без переопределения DC", "No DC override"),
+                "ws-fake": ("Подмена WS", "WS Fake"),
+                "ws-disorder": ("Перемешивание WS", "WS Disorder"),
+                "ws-disorder2": ("Перемешивание WS 2", "WS Disorder 2"),
+            }
             options_form = QFormLayout()
             options_form.setContentsMargins(0, 0, 0, 0)
             options_form.setHorizontalSpacing(14)
@@ -12270,18 +12302,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             for raw_key, raw_value in raw_settings.items():
                 key_text = str(raw_key or "").strip()
                 canonical = MOD_SETTING_ALIASES.get(key_text, key_text)
-                caption = QLabel(canonical, options_section)
+                caption_text = self._t(*setting_captions[canonical]) if canonical in setting_captions else canonical
+                caption = QLabel(caption_text, options_section)
                 caption.setProperty("class", "serviceDetailKey")
                 caption.setToolTip(key_text)
                 if canonical in MOD_SETTING_ENUM_OPTIONS:
                     combo = QComboBox(options_section)
                     for choice in MOD_SETTING_ENUM_OPTIONS[canonical]:
-                        combo.addItem(choice, choice)
+                        choice_text = self._t(*enum_captions[choice]) if choice in enum_captions else choice
+                        combo.addItem(choice_text, choice)
                     current_value = str(raw_value if raw_value is not None else "").strip().lower()
                     if canonical == "zapret_game_filter_mode" and current_value == "all":
                         current_value = "tcpudp"
                     if current_value and combo.findData(current_value) < 0:
-                        combo.addItem(current_value, current_value)
+                        current_text = self._t(*enum_captions[current_value]) if current_value in enum_captions else current_value
+                        combo.addItem(current_text, current_value)
                     if current_value:
                         index = combo.findData(current_value)
                         if index >= 0:
@@ -13361,7 +13396,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "files.svg",
             ),
             (
-                self._t("Системный Hosts", "System Hosts"),
+                self._t("Системный файл hosts", "System Hosts"),
                 self._t(
                     f"Добавить записи из модов в {platform_compat.system_hosts_path()}.",
                     f"Add mod entries to {platform_compat.system_hosts_path()}.",
@@ -13615,13 +13650,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._attach_button_animations(save_btn)
         self._files_save_btn = save_btn
         system_hosts_apply_btn = QPushButton(
-            self._t("Применить к системному hosts", "Apply to system hosts")
+            self._t(                    "Применить к системному файлу hosts", "Apply to system hosts")
         )
         system_hosts_apply_btn.clicked.connect(self._apply_system_hosts)
         self._attach_button_animations(system_hosts_apply_btn)
         self._files_system_hosts_apply_btn = system_hosts_apply_btn
         system_hosts_revert_btn = QPushButton(
-            self._t("Вернуть системный hosts", "Revert system hosts")
+            self._t(                    "Вернуть системный файл hosts", "Revert system hosts")
         )
         system_hosts_revert_btn.clicked.connect(self._revert_system_hosts)
         self._attach_button_animations(system_hosts_revert_btn)
@@ -14418,7 +14453,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         layout.addWidget(self._field_label(self._t("IPSet mode")))
         layout.addWidget(
             self._settings_segment(
-                [("loaded", "loaded"), ("none", "none"), ("any", "any")],
+                [
+                    (self._t("Загруженный", "Loaded"), "loaded"),
+                    (self._t("Без списка", "None"), "none"),
+                    (self._t("Любой", "Any"), "any"),
+                ],
                 ipset_current,
                 "ipset_mode",
                 ctrl,
@@ -14471,9 +14510,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         ws_combo.setObjectName("YoutubeWsModeCombo")
         for label, value in (
             (self._t("Выключен", "Disabled"), "disabled"),
-            (self._t("WS Fake"), "ws-fake"),
-            (self._t("WS Disorder"), "ws-disorder"),
-            (self._t("WS Disorder 2"), "ws-disorder2"),
+            (self._t("Подмена WS", "WS Fake"), "ws-fake"),
+            (self._t("Перемешивание WS", "WS Disorder"), "ws-disorder"),
+            (self._t("Перемешивание WS 2", "WS Disorder 2"), "ws-disorder2"),
         ):
             ws_combo.addItem(label, value)
         ws_current = str(self._current_settings_value(ctrl, "youtube_ws_mode", settings.youtube_ws_mode) or "")
@@ -14608,13 +14647,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tune_layout = QHBoxLayout(tune_row)
         tune_layout.setContentsMargins(0, 8, 0, 0)
         tune_layout.setSpacing(8)
-        tune_fast_btn = QPushButton(self._t("Быстрый подбор моста [Beta]", "Pick bridge fast [Beta]"))
+        tune_fast_btn = QPushButton(self._t("Быстрый подбор моста [Бета]", "Pick bridge fast [Beta]"))
         tune_fast_btn.setProperty("class", "primary")
         tune_fast_btn.setMinimumHeight(36)
         tune_fast_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         tune_fast_btn.clicked.connect(lambda: self._start_tg_proxy_tuning_from_settings("fast"))
         tune_layout.addWidget(tune_fast_btn, 1)
-        tune_full_btn = QPushButton(self._t("Полный подбор [Beta]", "Pick best settings [Beta]"))
+        tune_full_btn = QPushButton(self._t("Полный подбор [Бета]", "Pick best settings [Beta]"))
         tune_full_btn.setProperty("class", "primary")
         tune_full_btn.setMinimumHeight(36)
         tune_full_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -14684,7 +14723,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _build_dns_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
         settings = self.context.settings.get()
-        layout.addWidget(self._field_label(self._t("DNS server", "DNS server")))
+        layout.addWidget(self._field_label(self._t("DNS-сервер", "DNS server")))
         dns_combo = ClickSelectComboBox()
         dns_combo.setObjectName("DnsPresetCombo")
         ctrl["dns_preset"] = dns_combo
@@ -14757,7 +14796,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             "system": self._t("Система", "System"),
             "updates": self._t("Обновления и бэкапы", "Updates & Backups"),
             "diagnostics": self._t("Диагностика", "Diagnostics"),
-            "files": self._t("Файлы и hosts", "Files & Hosts"),
+            "files": self._t("Файлы и хосты", "Files & Hosts"),
             "logs": self._t("Логи", "Logs"),
         }
 
@@ -14824,7 +14863,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             on_page_changed=self._on_advanced_settings_page_changed,
         )
         window = self._advanced_settings_window
-        window.set_sidebar_title(self._t("РАСШИРЕННЫЙ РЕЖИМ", "ADVANCED MODE"))
         window.set_save_text(self._t("Сохранить", "Save"))
         window.set_save_handler(self._save_advanced_settings)
         self._wire_advanced_settings_dirty_tracking(window)
@@ -15147,10 +15185,26 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "Each tool opens its own window with progress and results.",
             ),
         )
-        self._advanced_tool_button(tools, self._t("Find best configuration"), self._run_general_tests_popup)
-        self._advanced_tool_button(tools, self._t("Умный автоподбор", "Smart auto-select"), self._run_smart_autoselect_popup)
-        self._advanced_tool_button(tools, self._t("Find best settings"), self._run_settings_diagnostics_popup)
-        self._advanced_tool_button(tools, self._t("Run diagnostics"), self._run_diagnostics_popup)
+        self._advanced_tool_button(
+            tools,
+            self._t("Подобрать конфигурацию", "Find best configuration"),
+            self._run_general_tests_popup,
+        )
+        self._advanced_tool_button(
+            tools,
+            self._t("Умный автоподбор", "Smart auto-select"),
+            self._run_smart_autoselect_popup,
+        )
+        self._advanced_tool_button(
+            tools,
+            self._t("Подобрать настройки", "Find best settings"),
+            self._run_settings_diagnostics_popup,
+        )
+        self._advanced_tool_button(
+            tools,
+            self._t("Запустить диагностику", "Run diagnostics"),
+            self._run_diagnostics_popup,
+        )
         layout.addStretch(1)
         return page
 
@@ -15170,9 +15224,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "Automatic downloads and the update branch are configured in the application settings.",
             ),
         )
-        self._advanced_tool_button(updates, self._t("Check updates"), self._check_updates_popup)
-        self._advanced_tool_button(updates, self._t("Install from file"), self._update_from_file)
-        self._advanced_tool_button(updates, self._t("Менеджер обновлений", "Update Manager"), self._show_update_manager)
+        self._advanced_tool_button(
+            updates,
+            self._t("Проверить обновления", "Check updates"),
+            self._check_updates_popup,
+        )
+        self._advanced_tool_button(
+            updates,
+            self._t("Установить из файла", "Install from file"),
+            self._update_from_file,
+        )
+        self._advanced_tool_button(
+            updates,
+            self._t("Менеджер обновлений", "Update Manager"),
+            self._show_update_manager,
+        )
 
         backups = self._advanced_section(
             layout,
@@ -15225,12 +15291,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
         self._advanced_tool_button(
             runtime,
-            self._t("Rebuild merged", "Rebuild merged"),
+            self._t("Пересобрать объединённую среду", "Rebuild merged"),
             lambda: _run(self._rebuild_runtime, self._t("Пересборка запущена", "Rebuild started")),
         )
         self._advanced_tool_button(
             runtime,
-            self._t("Refresh all", "Refresh all"),
+            self._t("Обновить всё", "Refresh all"),
             lambda: _run(self._refresh_all_from_advanced, self._t("Обновлено", "Refreshed")),
         )
 
@@ -15255,7 +15321,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:
                 self._show_error(self._t("Система", "System"), str(error))
 
-        restart_btn = QPushButton(self._t("Configure again", "Configure again"))
+        restart_btn = QPushButton(self._t("Настроить заново", "Configure again"))
         restart_btn.setObjectName("RestartOnboardingButton")
         restart_btn.setMinimumHeight(38)
         restart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -15278,11 +15344,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:
                 self._show_error(self._t("Система", "System"), str(error))
 
-        self._advanced_tool_button(exit_section, self._t("Exit", "Exit"), _exit_app)
+        self._advanced_tool_button(exit_section, self._t("Выход", "Exit"), _exit_app)
         exit_section.addWidget(status)
         credits = QLabel(
             self._t(
-                "Данное приложения является fork версией Zapret-Hub от goshkow.",
+                "Данное приложение является форком Zapret-Hub от goshkow.",
                 "This application is a fork version of Zapret-Hub by goshkow.",
             )
         )
@@ -18061,14 +18127,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                                 rebuilt.restoreGeometry(geometry)
                         except Exception:
                             pass
-                        rebuilt.set_sidebar_title(self._t("РАСШИРЕННЫЙ РЕЖИМ", "ADVANCED MODE"))
                         rebuilt.set_save_text(self._t("Сохранить", "Save"))
                         if current_key:
                             rebuilt.show_page(current_key)
                         rebuilt.show()
                 else:
                     advanced_window.set_labels(self._advanced_settings_labels())
-                    advanced_window.set_sidebar_title(self._t("РАСШИРЕННЫЙ РЕЖИМ", "ADVANCED MODE"))
                     try:
                         advanced_window.set_save_text(self._t("Сохранить", "Save"))
                     except Exception:

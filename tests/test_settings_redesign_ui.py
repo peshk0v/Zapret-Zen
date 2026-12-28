@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import unittest
@@ -40,8 +41,8 @@ else:
             autostart_settings_payload,
             combined_autostart_enabled,
         )
-        from zapret_zen.ui.advanced_settings import AdvancedSettingsWindow
-        from zapret_zen.ui.main_window import MainWindow
+        from zapret_zen.ui.advanced_settings import AdvancedSettingsWindow, _AdvancedContentSurface
+        from zapret_zen.ui.main_window import MainWindow, _language_display_name
         from zapret_zen.ui.theme import ACCENT_PALETTE, accent_foreground, build_stylesheet
     except Exception as error:  # pragma: no cover - missing app dependencies
         QT_ERROR = error
@@ -448,9 +449,28 @@ class Stage4SettingsTests(unittest.TestCase):
         self.assertIn("background: #bfc3c9", own_css)
         self.assertIn("color: #142033", own_css)
         self.assertNotIn("#3b82f6", own_css)
-        self.assertTrue(hasattr(window, "set_sidebar_title"))
-        window.set_sidebar_title("РАСШИРЕННЫЙ РЕЖИМ")
-        self.assertEqual(window.sidebar_title.text(), "РАСШИРЕННЫЙ РЕЖИМ")
+        self.assertFalse(hasattr(window, "sidebar_title"))
+        self.assertNotIn("AdvancedSidebarTitle", own_css)
+        self.assertIsInstance(window.content_surface, _AdvancedContentSurface)
+        self.assertIn("QFrame#AdvancedSettingsContentSurface { background: transparent;", own_css)
+
+    def test_russian_settings_translations_and_units(self) -> None:
+        ru_path = ROOT / "src" / "zapret_zen" / "translations" / "ru.json"
+        translations = json.loads(ru_path.read_text(encoding="utf-8"))
+        for key in (
+            "Autostart",
+            "Discord Rich Presence",
+            "Fake TLS domain",
+            "IPSet mode",
+            "WS Disorder",
+            "tcp only",
+        ):
+            value = str(translations.get(key, ""))
+            self.assertTrue(value, key)
+            self.assertRegex(value, r"[А-Яа-яЁё]", key)
+        self.assertEqual(translations.get("tcp + udp"), "TCP + UDP")
+        self.assertEqual(_language_display_name("en", "ru"), "Английский")
+        self.assertEqual(_language_display_name("ru", "ru"), "Русский")
 
     # -- Application payload (autostart + Discord RPC) ------------------------
 

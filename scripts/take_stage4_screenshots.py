@@ -21,7 +21,13 @@ OUTPUT = ROOT / "screenshots"
 OUTPUT.mkdir(parents=True, exist_ok=True)
 WINDOW_SIZE = (1280, 840)
 THEMES = ("light", "dark")
-ACCENT = "#bfc3c9"
+ACCENT = os.environ.get("STAGE4_ACCENT", "#bfc3c9").strip() or "#bfc3c9"
+LANGUAGE = os.environ.get("STAGE4_LANG", "en").strip().lower() or "en"
+PREFIX = os.environ.get("STAGE4_PREFIX", "stage4").strip() or "stage4"
+
+
+def _shot(name: str) -> Path:
+    return OUTPUT / f"{PREFIX}-{name}.png"
 
 
 def _seed_components(window) -> None:
@@ -117,14 +123,14 @@ def main() -> int:
     from zapret_zen.ui.main_window import MainWindow
 
     context = bootstrap_application()
-    snapshot = build_startup_snapshot(context)
-    context.backend = None
-    tr.set_language("en")
+    tr.set_language(LANGUAGE)
     original_theme = context.settings.get().theme
     original_accent = context.settings.get().accent_color
     original_language = context.settings.get().language
     original_selected = list(getattr(context.settings.get(), "selected_service_ids", []) or [])
-    context.settings.update(language="en")
+    context.settings.update(language=LANGUAGE)
+    snapshot = build_startup_snapshot(context)
+    context.backend = None
 
     window = MainWindow(
         context,
@@ -140,11 +146,16 @@ def main() -> int:
     if isinstance(snapshot, dict):
         window._seed_startup_snapshot(snapshot)
     _seed_components(window)
+    routing_settings = dict(getattr(context.settings.get(), "routing_settings", {}) or {})
+    schedule = dict(routing_settings.get("schedule", {}) or {}) if isinstance(routing_settings.get("schedule"), dict) else {}
+    schedule["interval_minutes"] = 60
+    routing_settings["schedule"] = schedule
     context.settings.update(
         theme=THEMES[0],
         accent_color=ACCENT,
-        language="en",
+        language=LANGUAGE,
         selected_service_ids=original_selected,
+        routing_settings=routing_settings,
     )
     window.show()
     _wait(600)
@@ -155,7 +166,7 @@ def main() -> int:
 
     try:
         for theme in THEMES:
-            context.settings.update(theme=theme, accent_color=ACCENT, language="en")
+            context.settings.update(theme=theme, accent_color=ACCENT, language=LANGUAGE)
             window._apply_theme()
             _wait(300)
             if advanced is not None:
@@ -169,13 +180,13 @@ def main() -> int:
             window._switch_page(3)
             _wait(450)
             window.setWindowOpacity(1.0)
-            _grab(window, OUTPUT / f"stage4-settings-{theme}.png")
+            _grab(window, _shot(f"settings-{theme}"))
             scroll = window.findChild(QScrollArea, "SettingsScroll")
             if scroll is not None:
                 bar = scroll.verticalScrollBar()
                 bar.setValue(bar.maximum())
                 _wait(180)
-                _grab(window, OUTPUT / f"stage4-settings-bottom-{theme}.png")
+                _grab(window, _shot(f"settings-bottom-{theme}"))
                 bar.setValue(0)
 
             if advanced is not None:
@@ -193,7 +204,7 @@ def main() -> int:
                 ):
                     advanced.show_page(key)
                     _wait(220)
-                    _grab(advanced, OUTPUT / f"stage4-advanced-{key}-{theme}.png")
+                    _grab(advanced, _shot(f"advanced-{key}-{theme}"))
                 advanced.hide()
     finally:
         if advanced is not None:

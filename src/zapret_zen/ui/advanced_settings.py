@@ -6,8 +6,8 @@ import re
 import sys
 from collections.abc import Callable
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -76,6 +76,91 @@ class _AdvancedResizeHandle(QWidget):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+
+class _AdvancedContentSurface(QFrame):
+    """Content pane with a rounded top-left corner and a continuous border.
+
+    Qt's stylesheet border-radius can draw the border curve while the widget
+    background remains rectangular when only top/left borders are declared,
+    which leaves a visible gap at the sidebar/header junction.  Painting the
+    fill and the top/left border path explicitly keeps the corner rounded and
+    the top line continuous in both light and dark themes.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._fill_color = QColor("#15171a")
+        self._border_color = QColor("#2f343c")
+        self._top_left_radius = 18.0
+        self._bottom_right_radius = 16.0
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+
+    def set_surface_colors(self, fill: object, border: object) -> None:
+        fill_color = QColor(fill)
+        border_color = QColor(border)
+        if fill_color.isValid():
+            self._fill_color = fill_color
+        if border_color.isValid():
+            self._border_color = border_color
+        self.update()
+
+    @staticmethod
+    def _rounded_path(width: float, height: float, top_left: float, bottom_right: float) -> QPainterPath:
+        tl = max(0.0, min(top_left, width / 2.0, height / 2.0))
+        br = max(0.0, min(bottom_right, width / 2.0, height / 2.0))
+        k = 0.5522847498
+        path = QPainterPath()
+        path.moveTo(tl, 0.0)
+        path.lineTo(width, 0.0)
+        path.lineTo(width, height - br)
+        path.cubicTo(
+            width,
+            height - br + br * k,
+            width - br + br * k,
+            height,
+            width - br,
+            height,
+        )
+        path.lineTo(0.0, height)
+        path.lineTo(0.0, tl)
+        path.cubicTo(0.0, tl - tl * k, tl - tl * k, 0.0, tl, 0.0)
+        path.closeSubpath()
+        return path
+
+    def paintEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        width = float(max(0, self.width()))
+        height = float(max(0, self.height()))
+        if width <= 0.0 or height <= 0.0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        fill_path = self._rounded_path(width, height, self._top_left_radius, self._bottom_right_radius)
+        painter.fillPath(fill_path, self._fill_color)
+
+        tl = max(0.0, min(self._top_left_radius, width / 2.0, height / 2.0))
+        k = 0.5522847498
+        inset = 0.5
+        border_path = QPainterPath()
+        border_path.moveTo(width, inset)
+        border_path.lineTo(inset + tl, inset)
+        border_path.cubicTo(
+            inset + tl - tl * k,
+            inset,
+            inset,
+            inset + tl - tl * k,
+            inset,
+            inset + tl,
+        )
+        border_path.lineTo(inset, height)
+        painter.setPen(QPen(self._border_color, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(border_path)
+        # Keep the sidebar/content separator crisp and opaque, matching the
+        # main window's ContentSurface border-left.
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.fillRect(QRectF(0.0, tl, 1.0, max(0.0, height - tl)), self._border_color)
+        painter.end()
 
 
 class AdvancedSettingsWindow(QDialog):
@@ -176,12 +261,8 @@ class AdvancedSettingsWindow(QDialog):
         self.sidebar_host.setObjectName("AdvancedSettingsSidebarHost")
         self.sidebar_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         sidebar_host_layout = QVBoxLayout(self.sidebar_host)
-        sidebar_host_layout.setContentsMargins(10, 12, 6, 12)
-        sidebar_host_layout.setSpacing(8)
-        self.sidebar_title = QLabel("ADVANCED MODE", self.sidebar_host)
-        self.sidebar_title.setObjectName("AdvancedSidebarTitle")
-        self.sidebar_title.setContentsMargins(8, 0, 8, 4)
-        sidebar_host_layout.addWidget(self.sidebar_title)
+        sidebar_host_layout.setContentsMargins(10, 10, 6, 12)
+        sidebar_host_layout.setSpacing(0)
         self.sidebar = QListWidget(self.sidebar_host)
         self.sidebar.setObjectName("AdvancedSettingsSidebar")
         self.sidebar.setFixedWidth(210)
@@ -192,9 +273,8 @@ class AdvancedSettingsWindow(QDialog):
         sidebar_host_layout.addWidget(self.sidebar, 1)
         body_layout.addWidget(self.sidebar_host)
 
-        self.content_surface = QFrame(self.frame)
+        self.content_surface = _AdvancedContentSurface(self.frame)
         self.content_surface.setObjectName("AdvancedSettingsContentSurface")
-        self.content_surface.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         content_layout = QVBoxLayout(self.content_surface)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(0)
@@ -467,7 +547,9 @@ class AdvancedSettingsWindow(QDialog):
         self._fit_sidebar_width()
 
     def set_sidebar_title(self, text: str) -> None:
-        self.sidebar_title.setText(str(text or "ADVANCED MODE"))
+        # The window header already carries the Advanced Settings title; the
+        # former sidebar caption is intentionally not shown.
+        return None
 
     def _fit_sidebar_width(self) -> None:
         """Подгоняет ширину навигации под самую длинную подпись.
@@ -528,12 +610,6 @@ class AdvancedSettingsWindow(QDialog):
             f" border: 1px solid rgba({r}, {g}, {b}, 0.72);"
             f" border-left: 3px solid {tokens.accent_text}; }}"
         )
-        self.sidebar_title.setStyleSheet(
-            f"color: {tokens.accent_text};"
-            f" font-family: {tokens.font_heading};"
-            " font-size: 9pt; font-weight: 700; letter-spacing: 1px;"
-            " background: transparent;"
-        )
         self._update_window_icons(light)
         self._rebuild_stylesheet()
         self._fit_sidebar_width()
@@ -561,29 +637,13 @@ class AdvancedSettingsWindow(QDialog):
     def _main_css_value(self, selector: str, prop: str, fallback: str) -> str:
         return self._css_declarations(selector).get(prop, fallback)
 
-    def _content_surface_css(self) -> str:
+    def _content_surface_colors(self) -> tuple[str, str]:
         declarations = self._css_declarations("#ContentSurface")
-        wanted = (
-            "background",
-            "border-top",
-            "border-left",
-            "border-top-left-radius",
-            "border-top-right-radius",
-            "border-bottom-left-radius",
-            "border-bottom-right-radius",
-        )
-        parts = [f"{key}: {declarations[key]}" for key in wanted if key in declarations]
-        if not parts:
-            parts = [
-                f"background: {self._theme_background}",
-                f"border-top: 1px solid {self._theme_border}",
-                f"border-left: 1px solid {self._theme_border}",
-                "border-top-left-radius: 18px",
-                "border-top-right-radius: 0px",
-                "border-bottom-left-radius: 0px",
-                "border-bottom-right-radius: 16px",
-            ]
-        return "; ".join(parts)
+        fill = declarations.get("background", self._theme_background)
+        border_decl = declarations.get("border-top") or declarations.get("border-left") or ""
+        tokens = [part for part in border_decl.split() if part]
+        border = tokens[-1] if tokens else self._theme_border
+        return fill, border
 
     def _rebuild_stylesheet(self) -> None:
         radius = 0 if (self.isMaximized() or self.isFullScreen()) else self._corner_radius
@@ -596,7 +656,8 @@ class AdvancedSettingsWindow(QDialog):
         sidebar_background = self._main_css_value(
             "#Sidebar", "background", frame_background
         )
-        content_surface_css = self._content_surface_css()
+        content_fill, content_border = self._content_surface_colors()
+        self.content_surface.set_surface_colors(content_fill, content_border)
         css = (
             f"{self._app_stylesheet}\n"
             "QDialog#AdvancedSettingsWindow { background: transparent; border: none; }"
@@ -606,12 +667,9 @@ class AdvancedSettingsWindow(QDialog):
             f" border-top-left-radius: {radius}px; border-top-right-radius: {radius}px; }}"
             f" QWidget#AdvancedSettingsSidebarHost {{ background: {frame_background};"
             " border: none; }"
-            f" QLabel#AdvancedSidebarTitle {{ font-family: {self._heading_font};"
-            " font-size: 9pt; font-weight: 700; letter-spacing: 1px;"
-            " background: transparent; }"
             f" QListWidget#AdvancedSettingsSidebar {{ background: {sidebar_background};"
             " border: none; }"
-            f" QFrame#AdvancedSettingsContentSurface {{ {content_surface_css}; }}"
+            " QFrame#AdvancedSettingsContentSurface { background: transparent; border: none; }"
             " QStackedWidget#AdvancedSettingsStack { background: transparent; border: none; }"
             f" QFrame#AdvancedSettingsFooter {{ background: transparent; border: none;"
             f" border-top: 1px solid {self._theme_border}; }}"
