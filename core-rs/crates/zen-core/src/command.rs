@@ -521,7 +521,6 @@ fn strategy_variables(
     settings: &Value,
     options: &CommandOptions,
     dialect: Dialect,
-    warnings: &mut Vec<String>,
 ) -> HashMap<String, String> {
     let separator = dialect.separator();
     let posix = dialect.is_posix_engine();
@@ -660,7 +659,7 @@ pub fn compile(
         }
     } else {
         let text = read_text_lossy(&context.script_path)?;
-        let variables = strategy_variables(&context, &settings, options, dialect, &mut warnings);
+        let variables = strategy_variables(&context, &settings, options, dialect);
         let executable = compiled_executable(&context, options, dialect);
         match strategy::parse_strategy_text(&text, &variables) {
             Some(command) => (executable, command.argv),
