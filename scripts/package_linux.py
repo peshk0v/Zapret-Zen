@@ -822,7 +822,7 @@ export ZAPRET_ZEN_APP_ROOT="$BUNDLE"
 export ZAPRET_ZEN_INSTALLED=1
 export ZAPRET_ZEN_PACKAGE_FORMAT=appimage
 export ZAPRET_ZEN_APPIMAGE=1
-export PATH="$BUNDLE${PATH:+:$PATH}"
+export PATH="$BUNDLE${PATH:+:$PATH}:/usr/local/sbin:/usr/sbin:/sbin"
 
 SYSTEM_HELPER="/usr/libexec/zapret-zen/zapret-zen-privileged"
 LEGACY_SYSTEM_HELPER="/usr/lib/zapret-zen/zapret-zen-privileged"

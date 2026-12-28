@@ -94,6 +94,11 @@ class PackagingContractTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("install_appimage_helper()", daemon)
 
+    def test_appimage_apprun_adds_sbin_to_path_for_firewall_tools(self) -> None:
+        script = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")
+        apprun = script.split('APP_RUN_SCRIPT = """', 1)[1].split('"""', 1)[0]
+        self.assertIn(":/usr/local/sbin:/usr/sbin:/sbin", apprun)
+
     def test_appimage_polkit_rule_accepts_var_opt_canonical_path(self) -> None:
         script = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")
         self.assertIn('APPIMAGE_HELPER_PATH.replace("/opt/", "/var/opt/", 1)', script)
