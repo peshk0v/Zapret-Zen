@@ -122,6 +122,13 @@ curl -fsSL https://github.com/peshk0v/Zapret-Zen/releases/latest/download/instal
 tar.gz, проверяет `SHA256SUMS.txt`, ставит helper, polkit-политику и desktop-
 файл. Удаление: та же команда с `bash -s -- --uninstall`.
 
+Homebrew (Linux и macOS):
+
+```bash
+brew trust --tap peshk0v/tap
+brew install peshk0v/tap/zapret-zen
+```
+
 Готовые пакеты лежат в [Releases](https://github.com/peshk0v/Zapret-Zen/releases):
 
 ```bash

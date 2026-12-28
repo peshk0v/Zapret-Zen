@@ -409,6 +409,13 @@
       command: 'yay -S zapret-zen-bin',
       alt: 'Для paru: <code>paru -S zapret-zen-bin</code>',
       aurUrl: 'https://aur.archlinux.org/packages/zapret-zen-bin'
+    },
+    brew: {
+      title: 'Homebrew',
+      description: 'Установка Zapret Zen из Homebrew tap peshk0v/tap. Выполните команды по порядку в терминале.',
+      command: 'brew trust --tap peshk0v/tap\nbrew install peshk0v/tap/zapret-zen',
+      alt: 'Работает с Homebrew на Linux и macOS.',
+      aurUrl: ''
     }
   };
 

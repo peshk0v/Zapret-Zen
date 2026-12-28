@@ -107,7 +107,7 @@
 
   function imageFor(section, theme) {
     var source = theme === 'dark' ? section.dark : section.light;
-    return source + '?v=3.8';
+    return source + '?v=3.9';
   }
 
   function altFor(section, theme) {
