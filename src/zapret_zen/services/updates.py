@@ -213,6 +213,17 @@ class UpdatesManager:
         if self.managed_by_package_manager or not self.install_context.self_update_allowed:
             raise UpdateManagedByPackageManager(self.install_context.block_reason)
 
+    @staticmethod
+    def download_status_for_release(release: dict[str, object]) -> str:
+        """UI status key matching the mirror that serves the release asset."""
+        source = str(release.get("source", "") or "").lower()
+        url = str(release.get("asset_url", "") or "").lower()
+        if source == "sourceforge" or "sourceforge" in url:
+            return "download-sourceforge"
+        if source == "codeberg" or "codeberg" in url:
+            return "download-codeberg"
+        return "download-github"
+
     def prepare_update(
         self,
         release: dict[str, object],
@@ -221,13 +232,50 @@ class UpdatesManager:
     ) -> dict[str, object]:
         """Download, verify and unpack the release asset."""
         self._require_self_update()
+        download_status = self.download_status_for_release(release)
         if progress is not None:
-            progress(None, 0, 0, "download", str(release.get("asset_name", "")))
+            progress(None, 0, 0, download_status, str(release.get("asset_name", "")))
+
+        def on_progress(
+            stage: str,
+            detail: str,
+            fraction: object,
+            received: object,
+            total: object,
+        ) -> bool:
+            if is_cancelled is not None:
+                try:
+                    if is_cancelled():
+                        return False
+                except Exception:
+                    pass
+            if progress is not None:
+                try:
+                    fraction_value = (
+                        float(fraction)
+                        if isinstance(fraction, (int, float))
+                        else None
+                    )
+                    mapped_status = download_status if stage == "download" else str(stage or "")
+                    progress(
+                        fraction_value,
+                        int(received or 0),
+                        int(total or 0),
+                        mapped_status,
+                        str(detail or ""),
+                    )
+                except Exception:
+                    pass
+            return True
+
+        has_callbacks = progress is not None or is_cancelled is not None
         payload = core_bridge.prepare_app_update_json(
             self._paths_json(),
             json.dumps(release, ensure_ascii=False),
             self.install_context.method.value,
             self.install_context.target_arch,
+            progress=on_progress if has_callbacks else None,
+            is_cancelled=is_cancelled,
         )
         if not payload:
             raise RuntimeError("The native updater is unavailable. Rebuild `zapret_zen_core`.")

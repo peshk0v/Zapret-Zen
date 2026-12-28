@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -70,6 +71,45 @@ class AppIconAssetTests(unittest.TestCase):
             path = icons / name
             self.assertTrue(path.is_file(), name)
             self.assertEqual(path.read_bytes()[:4], b"\x00\x00\x01\x00", f"{name} is not an ICO file")
+
+    def test_light_window_control_icons_use_softer_grey(self) -> None:
+        icons = ROOT / "ui_assets" / "icons"
+        for name in ("window_min_light.svg", "window_close_light.svg"):
+            text = (icons / name).read_text(encoding="utf-8")
+            self.assertIn('fill="#718096"', text, name)
+            self.assertNotIn('fill="#1f2a3d"', text, name)
+
+    def test_desktop_file_name_matches_installed_integration_entry(self) -> None:
+        from zapret_zen.app import _desktop_file_name
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            applications = root / "applications"
+            applications.mkdir()
+            env = {
+                "HOME": str(root),
+                "XDG_DATA_HOME": str(root),
+                "XDG_DATA_DIRS": str(root / "usr"),
+            }
+            self.assertEqual(_desktop_file_name(env), "zapret-zen")
+
+            (applications / "zapretzen.desktop").write_text(
+                "[Desktop Entry]\nType=Application\n", encoding="utf-8"
+            )
+            self.assertEqual(_desktop_file_name(env), "zapretzen")
+
+            (applications / "zapret-zen.desktop").write_text(
+                "[Desktop Entry]\nType=Application\n", encoding="utf-8"
+            )
+            self.assertEqual(_desktop_file_name(env), "zapret-zen")
+
+            system_apps = root / "usr" / "applications"
+            system_apps.mkdir(parents=True)
+            (system_apps / "zapret-zen.desktop").write_text(
+                "[Desktop Entry]\nType=Application\n", encoding="utf-8"
+            )
+            (applications / "zapret-zen.desktop").unlink()
+            self.assertEqual(_desktop_file_name(env), "zapret-zen")
 
     def test_tray_icon_svg_is_bundled_and_solar_duotone(self) -> None:
         ui_tray = ROOT / "ui_assets" / "icons" / "tray.svg"

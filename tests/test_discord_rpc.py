@@ -15,6 +15,7 @@ from zapret_zen.services.discord_rpc import (
     APP_ID,
     RPC_DETAIL,
     RPC_NAME,
+    RPC_STATE,
     DiscordRPCService,
 )
 
@@ -47,9 +48,12 @@ class DiscordRPCTests(unittest.TestCase):
         self.assertEqual(len(rpc.calls), 1)
         call = rpc.calls[0]
         self.assertEqual(call["activity_type"], ActivityType.WATCHING)
-        self.assertEqual(call["details"], RPC_DETAIL)
+        self.assertEqual(RPC_NAME, "Zapret Zen")
+        self.assertEqual(RPC_STATE, "Использует для обхода блокировок")
+        self.assertEqual(RPC_DETAIL, RPC_NAME)
+        self.assertEqual(call["details"], RPC_NAME)
+        self.assertEqual(call["state"], RPC_STATE)
         self.assertEqual(call["large_text"], RPC_NAME)
-        self.assertIsNone(call["state"])
 
     def test_state_change_is_published_on_next_update(self) -> None:
         service = DiscordRPCService()
@@ -58,7 +62,7 @@ class DiscordRPCTests(unittest.TestCase):
         self.assertEqual(service.state, "Active")
         self.assertTrue(service._set_activity(rpc))
         self.assertEqual(rpc.calls[-1]["state"], "Active")
-        self.assertEqual(service.last_presence, (RPC_DETAIL, "Active"))
+        self.assertEqual(service.last_presence, (RPC_NAME, "Active"))
 
     def test_older_pypresence_without_activity_type_still_updates(self) -> None:
         service = DiscordRPCService()

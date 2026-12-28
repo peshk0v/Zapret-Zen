@@ -251,6 +251,11 @@ class Stage4SettingsTests(unittest.TestCase):
         self.assertEqual(len(autostart_boxes), 1)
         checkbox = autostart_boxes[0]
         self.assertFalse(checkbox.isChecked())
+        self.assertFalse(any(
+            "controlled together" in label.text()
+            or "управляются одним переключателем" in label.text()
+            for label in page.findChildren(QLabel)
+        ))
 
         # Enabled: all three underlying startup keys are written together.
         checkbox.setChecked(True)

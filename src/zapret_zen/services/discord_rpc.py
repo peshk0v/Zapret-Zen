@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 
 APP_ID = "1539264958054006825"
 RPC_NAME = "Zapret Zen"
-RPC_DETAIL = "Использует для обхода блокировок"
+RPC_DETAIL = RPC_NAME
+RPC_STATE = "Использует для обхода блокировок"
 RPC_BUTTON_URL = "https://zapret-zen.neocities.org/"
 WATCHING_STATE = "WATCHING"
 _REFRESH_SECONDS = 15.0
@@ -42,7 +43,7 @@ def _activity_type():
 class DiscordRPCService:
     def __init__(self) -> None:
         self._detail = RPC_DETAIL
-        self._state = ""
+        self._state = RPC_STATE
         self._running = False
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()

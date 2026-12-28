@@ -612,17 +612,26 @@ jobs:
           draft: false
           fail_on_unmatched_files: true
           overwrite_files: true
+          preserve_order: true
           files: |
-            dist/SHA256SUMS.txt
-            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
-            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.deb
-            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm
-            dist/Zapret-Zen-x86_64.AppImage
+            dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip
-            dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
             dist/install.sh
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.deb
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
+            dist/Zapret-Zen-x86_64.AppImage
+            dist/SHA256SUMS.txt
             dist/README_RELEASE.txt
+
+      - name: Label release assets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 .github/scripts/label_release_assets.py
 
   mirror:
     name: Mirror to SourceForge & Codeberg

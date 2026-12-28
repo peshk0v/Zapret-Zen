@@ -881,13 +881,28 @@ def prepare_app_update_json(
     release_json: str,
     method: str,
     arch: str,
+    progress: Callable[..., Any] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> str | None:
     """Download, verify and unpack the release asset, as JSON."""
-    return _invoke(
-        "prepare_app_update_json",
-        (str(paths_json), str(release_json), str(method), str(arch)),
-        None,
-    )
+    args = (str(paths_json), str(release_json), str(method), str(arch))
+    if enabled():
+        module = _native_module()
+        function = getattr(module, "prepare_app_update_json", None)
+        if function is None:
+            raise RuntimeError(
+                "Нативное ядро не экспортирует `prepare_app_update_json`. Пересоберите модуль: "
+                "`VIRTUAL_ENV=$PWD/.venv maturin develop --release "
+                "--manifest-path core-rs/crates/zen-py/Cargo.toml`."
+            )
+        try:
+            return function(*args, progress, is_cancelled)
+        except TypeError:
+            if progress is None and is_cancelled is None:
+                raise
+            # Older native core has no progress/cancel callbacks.
+            return function(*args)
+    return None
 
 
 def prepare_local_update_json(

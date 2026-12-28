@@ -398,6 +398,12 @@ fn current_appimage_path() -> String {
         .to_string()
 }
 
+/// Progress event for update preparation: stage, detail, optional fraction
+/// (0..1), received bytes and total bytes. Returns `false` to cancel.
+pub type PrepareProgress<'a> = &'a mut dyn FnMut(&str, &str, Option<f64>, u64, u64) -> bool;
+
+const PREPARE_CANCELLED: &str = "The update download was cancelled.";
+
 /// Download, verify and unpack a release asset (`prepare_update`).
 ///
 /// `method` and `arch` come from [`supervisor::Supervisor::host_install_method`].
@@ -406,7 +412,7 @@ pub fn prepare_app_update(
     release: &Value,
     method: InstallMethod,
     arch: TargetArch,
-    progress: &mut dyn FnMut(&str, &str),
+    progress: PrepareProgress<'_>,
 ) -> Result<Value, String> {
     if method.managed_by_package_manager() {
         return Err(
@@ -480,17 +486,40 @@ fn prepare_downloaded(
     version: &str,
     is_hotfix: bool,
     temp_root: &Path,
-    progress: &mut dyn FnMut(&str, &str),
+    progress: PrepareProgress<'_>,
 ) -> Result<Value, String> {
     let client = HttpClient::system().map_err(|error| error.to_string())?;
     let package_path = temp_root.join(asset_name);
-    progress("download", asset_name);
-    client
-        .download(asset_url, &package_path)
-        .map_err(|error| error.to_string())?;
+    if !progress("download", asset_name, Some(0.0), 0, 0) {
+        return Err(PREPARE_CANCELLED.to_string());
+    }
+    let mut download_progress = |received: u64, total: Option<u64>| {
+        let fraction = total
+            .filter(|value| *value > 0)
+            .map(|value| (received as f64 / value as f64).clamp(0.0, 1.0));
+        progress(
+            "download",
+            asset_name,
+            fraction,
+            received,
+            total.unwrap_or(0),
+        )
+    };
+    let download_result =
+        client.download_with_progress(asset_url, &package_path, &mut download_progress);
+    drop(download_progress);
+    if let Err(error) = download_result {
+        let message = error.to_string();
+        if message.contains("download cancelled") {
+            return Err(PREPARE_CANCELLED.to_string());
+        }
+        return Err(message);
+    }
     let digest = release_checksum(&client, release, asset_url, asset_name, progress)?;
     if !digest.is_empty() {
-        progress("verify", asset_name);
+        if !progress("verify", asset_name, None, 0, 0) {
+            return Err(PREPARE_CANCELLED.to_string());
+        }
         let valid = zen_core::install::verify_sha256_file(&package_path, &digest)
             .map_err(|error| error.to_string())?;
         if !valid {
@@ -503,7 +532,9 @@ fn prepare_downloaded(
         InstallMethod::Windows => {
             let extract = temp_root.join("payload");
             std::fs::create_dir_all(&extract).map_err(|error| error.to_string())?;
-            progress("extract", "");
+            if !progress("extract", "", None, 0, 0) {
+                return Err(PREPARE_CANCELLED.to_string());
+            }
             zen_platform::archive::extract_zip(&package_path, &extract)
                 .map_err(|error| error.to_string())?;
             let children: Vec<String> = std::fs::read_dir(&extract)
@@ -535,7 +566,9 @@ fn prepare_downloaded(
             }))
         }
         InstallMethod::LinuxTarGz => {
-            progress("verify", asset_name);
+            if !progress("verify", asset_name, None, 0, 0) {
+                return Err(PREPARE_CANCELLED.to_string());
+            }
             validate_tar_archive(&package_path, temp_root)?;
             Ok(json!({
                 "kind": "tar_gz",
@@ -560,7 +593,9 @@ fn prepare_downloaded(
             "hotfix": is_hotfix,
         })),
         InstallMethod::LinuxAppImage => {
-            progress("verify", asset_name);
+            if !progress("verify", asset_name, None, 0, 0) {
+                return Err(PREPARE_CANCELLED.to_string());
+            }
             validate_appimage_file(&package_path)?;
             make_appimage_executable(&package_path)?;
             Ok(json!({
@@ -587,7 +622,7 @@ fn release_checksum(
     release: &Value,
     asset_url: &str,
     asset_name: &str,
-    progress: &mut dyn FnMut(&str, &str),
+    progress: PrepareProgress<'_>,
 ) -> Result<String, String> {
     let digest = text_field(release, "asset_digest")
         .trim_start_matches("sha256:")
@@ -601,7 +636,9 @@ fn release_checksum(
     let Some((base, _)) = asset_url.rsplit_once('/') else {
         return Ok(String::new());
     };
-    progress("checksums", "");
+    if !progress("checksums", "", None, 0, 0) {
+        return Err(PREPARE_CANCELLED.to_string());
+    }
     match client.get_text_limited(
         &format!("{base}/SHA256SUMS.txt"),
         META_CONNECT_TIMEOUT_SECS,
@@ -1594,7 +1631,12 @@ mod tests {
     #[test]
     fn prepare_refuses_same_or_older_version() {
         let paths = temp_paths("prepare-guard");
-        let mut progress = |_stage: &str, _detail: &str| {};
+        let mut progress = |_stage: &str,
+                            _detail: &str,
+                            _fraction: Option<f64>,
+                            _received: u64,
+                            _total: u64|
+         -> bool { true };
         let same = json!({
             "current_version": "3.1b10",
             "latest_version": "3.1b10",

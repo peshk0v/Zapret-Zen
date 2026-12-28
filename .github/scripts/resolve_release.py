@@ -227,20 +227,33 @@ def main() -> None:
 
     # Previous tag: commit right before the tagged one, as requested. A stable
     # changelog must not start at the previous beta tag.
-    prev_tag = ""
-    if create_tag:
+    #
+    # Do NOT create the tag here: workflow_dispatch runs this before the job
+    # configures git identity, so `git tag -a` can fail silently and make
+    # `git describe <tag>^` fall back to an empty prev_tag. The workflow creates
+    # the tag in its own step after this script; resolve against the release
+    # commit instead.
+    tag_ref = f"refs/tags/{tag}"
+    tag_exists = (
         subprocess.run(
-            ["git", "tag", "-a", tag, "-m", f"Zapret-Zen {version}", github_sha or "HEAD"],
-            check=False,
+            ["git", "rev-parse", "--verify", "--quiet", tag_ref],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-        )
+        ).returncode
+        == 0
+    )
+    if tag_exists:
+        release_commit = f"{tag_ref}^{{commit}}"
+    elif github_sha:
+        release_commit = f"{github_sha}^{{commit}}"
+    else:
+        release_commit = "HEAD^{commit}"
     describe = ["git", "describe", "--tags", "--abbrev=0"]
     if not is_beta:
         describe += ["--exclude=*b[0-9]*", "--exclude=*-b[0-9]*"]
     try:
         prev_tag = subprocess.check_output(
-            [*describe, f"{tag}^"],
+            [*describe, f"{release_commit}^"],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()

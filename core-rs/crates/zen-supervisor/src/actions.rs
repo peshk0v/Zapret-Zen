@@ -127,6 +127,9 @@ impl Registry {
             snapshot["general_options"] = json!(options);
             Ok(snapshot)
         });
+        handlers.insert("load_mods_payload", |supervisor, _, _| {
+            Ok(supervisor.mods_payload())
+        });
         handlers.insert("select_general", |supervisor, payload, _| {
             let selected = payload
                 .get("selected")
@@ -1275,8 +1278,20 @@ impl Registry {
             let method = supervisor.host_install_method();
             let arch = zen_core::install::TargetArch::parse(std::env::consts::ARCH)
                 .unwrap_or(zen_core::install::TargetArch::X86_64);
-            let mut emit = |stage: &str, detail: &str| {
-                progress(json!({"stage": stage, "detail": detail}));
+            let mut emit = |stage: &str,
+                            detail: &str,
+                            fraction: Option<f64>,
+                            received: u64,
+                            total: u64|
+             -> bool {
+                progress(json!({
+                    "stage": stage,
+                    "detail": detail,
+                    "fraction": fraction,
+                    "received": received,
+                    "total": total,
+                }));
+                true
             };
             crate::app_update::prepare_app_update(
                 &supervisor.paths,
@@ -1892,6 +1907,33 @@ mod tests {
         assert!(payload.get("installed").is_some());
         let visible = supervisor.paths.merged_runtime_dir.join("zapret");
         assert!(visible.is_dir(), "visible runtime: {}", visible.display());
+    }
+
+    #[test]
+    fn load_mods_payload_returns_the_installed_mods_and_index() {
+        let (mut supervisor, _fake) = supervisor_with_runtime("mods-payload");
+        let mod_dir = supervisor.paths.mods_dir.join("bundle-one");
+        std::fs::create_dir_all(mod_dir.join("lists")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.json"),
+            r#"{"name":"Bundle One","author":"tester","version":"1.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("general.bat"), "").unwrap();
+        std::fs::write(mod_dir.join("lists").join("list-general.txt"), "a.example").unwrap();
+        std::fs::create_dir_all(&supervisor.paths.cache_dir).unwrap();
+        std::fs::write(
+            supervisor.paths.cache_dir.join("mods_index.json"),
+            r#"[{"id":"bundle-one","name":"Bundle One"}]"#,
+        )
+        .unwrap();
+        let payload = dispatch_action(&mut supervisor, "load_mods_payload", json!({}));
+        assert_eq!(payload["index"][0]["id"], "bundle-one");
+        let installed = payload["installed"].as_array().expect("installed");
+        assert!(
+            installed.iter().any(|item| item["id"] == "bundle-one"),
+            "installed: {installed:?}"
+        );
     }
 
     #[test]

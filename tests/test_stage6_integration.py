@@ -160,10 +160,19 @@ class TypographyAndDashboardTests(unittest.TestCase):
         from zapret_zen.ui.main_window import DashboardStatusRow
         from zapret_zen.ui.theme import resolve_design_tokens
 
+        from PySide6.QtWidgets import QSizePolicy
+
         tokens = resolve_design_tokens("dark", "#bfc3c9")
         row = DashboardStatusRow("zapret")
+        self.assertEqual(
+            row.state_label.sizePolicy().horizontalPolicy(),
+            QSizePolicy.Policy.Ignored,
+        )
         row.set_theme_tokens(tokens)
         row.set_component("Zapret", "active", "ACTIVE")
+        before = row.minimumSizeHint().width()
+        row.set_component("Zapret", "active", "LOADING...")
+        self.assertEqual(row.minimumSizeHint().width(), before)
         self.assertEqual(row.status, "active")
         self.assertEqual(row.state_label._text_color.name(), QColor(tokens.accent_text).name())
         row.set_component("Zapret", "error", "ERROR")

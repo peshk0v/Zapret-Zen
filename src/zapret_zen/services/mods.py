@@ -201,6 +201,7 @@ class ModsManager:
         self._auto_register_mods()
         self._apply_linux_default_mods()
         self._migrate_legacy_isolated_profiles()
+        self._ensure_catalog_cache()
 
     _STALE_INDEX_IDS = {"unified-by-peshk0v"}
 
@@ -209,6 +210,21 @@ class ModsManager:
     # (например, "zapret" — v1) означает v1-стратегии и в runtime zapret2 не
     # допускается: иначе --dpi-desync попал бы в winws2.
     SUPPORTED_MOD_CORES = frozenset({"zapret2"})
+
+    def _ensure_catalog_cache(self) -> None:
+        """Make the embedded catalog available in the local index cache on first run."""
+        try:
+            settings = self.settings.get()
+            if str(getattr(settings, "mods_index_url", "") or "").strip():
+                return
+            cache_path = self.storage.paths.cache_dir / "mods_index.json"
+            raw = self.storage.read_json(cache_path, default=[]) or []
+            if isinstance(raw, list) and raw:
+                return
+            if self._seed_embedded_catalog():
+                self.logging.log("info", "Embedded mods catalog seeded")
+        except Exception as error:
+            self.logging.log("warning", "Embedded mods catalog seed failed", error=str(error))
 
     def _seed_embedded_catalog(self) -> bool:
         """Seed caches from the pinned catalog embedded in the Rust core."""

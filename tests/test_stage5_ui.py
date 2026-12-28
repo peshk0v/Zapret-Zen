@@ -16,7 +16,7 @@ if str(SRC) not in sys.path:
 
 QT_ERROR: Exception | None = None
 try:
-    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtCore import QEventLoop, QRect, QTimer
     from PySide6.QtWidgets import QApplication, QLabel
 except Exception as error:  # pragma: no cover
     QT_ERROR = error
@@ -159,6 +159,47 @@ class SidebarDockTests(unittest.TestCase):
         for scale in scales_after[1:]:
             self.assertAlmostEqual(scale, 1.0, delta=0.02)
         self.assertEqual([button.geometry() for button in buttons], geometries_before)
+
+        sidebar.hide()
+
+    def test_resize_keeps_highlight_synced_with_active_button(self) -> None:
+        from PySide6.QtCore import QSize, Qt
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+        from zapret_zen.ui.main_window import AnimatedNavButton, SidebarPanel
+
+        sidebar = SidebarPanel()
+        sidebar.resize(78, 600)
+        layout = QVBoxLayout(sidebar)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+        layout.addStretch(1)
+        buttons: list[AnimatedNavButton] = []
+        for index in range(4):
+            button = AnimatedNavButton()
+            button.setProperty("class", "nav")
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setIconSize(QSize(26, 26))
+            button.setText(f"item-{index}")
+            layout.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
+            buttons.append(button)
+        sidebar.register_nav_buttons(buttons)
+        layout.addStretch(1)
+        bottom = QWidget()
+        bottom.setFixedSize(44, 44)
+        layout.addWidget(bottom, 0, Qt.AlignmentFlag.AlignHCenter)
+        sidebar.show()
+        QApplication.processEvents()
+
+        buttons[1].setChecked(True)
+        sidebar.move_highlight(buttons[1].geometry(), animated=False)
+        previous = QRect(sidebar._highlight_rect)
+        sidebar.resize(78, 820)
+        QApplication.processEvents()
+        active_rect = buttons[1].geometry()
+        self.assertNotEqual(active_rect.y(), previous.y())
+        self.assertEqual(sidebar._highlight_rect, active_rect)
 
         sidebar.hide()
 

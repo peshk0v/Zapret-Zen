@@ -5,7 +5,7 @@
 //! dependency-free and matches `GitHubNetworkClient`'s timeouts/redirects.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
@@ -109,13 +109,107 @@ impl HttpClient {
             .map_err(|error| PlatformError::Other(format!("invalid JSON from {url}: {error}")))
     }
 
-    /// Download a file to `destination` (atomic replace is the caller's job).
-    pub fn download(&self, url: &str, destination: &Path) -> Result<()> {
+    /// Best-effort total size via a HEAD request; `None` when unknown/blocked.
+    fn remote_content_length(&self, url: &str) -> Option<u64> {
+        let mut command = Command::new(&self.curl);
+        command.args([
+            "-fsSIL",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "15",
+            "-H",
+            "User-Agent: zapret-zen",
+            url,
+        ]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = command.output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut length = None;
+        for line in text.lines() {
+            if let Some((name, value)) = line.split_once(':') {
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    if let Ok(parsed) = value.trim().parse::<u64>() {
+                        length = Some(parsed);
+                    }
+                }
+            }
+        }
+        length
+    }
+
+    /// Download a file, reporting received bytes and optional total size.
+    /// The callback returns `false` to cancel the transfer.
+    pub fn download_with_progress(
+        &self,
+        url: &str,
+        destination: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<()> {
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        self.run(url, Some(destination))?;
-        Ok(())
+        let total = self.remote_content_length(url);
+        if !progress(0, total) {
+            return Err(PlatformError::Other("download cancelled".to_string()));
+        }
+        let mut command = Command::new(&self.curl);
+        // AppImages are larger than metadata: keep connect bounded but allow a
+        // slow download to finish while the UI can cancel it at any time.
+        command.args(curl_args_with(url, Some(destination), 20, 900, None));
+        command.stdout(Stdio::null());
+        command.stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn()?;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                if !status.success() {
+                    return Err(PlatformError::CommandFailed {
+                        command: format!("curl {url}"),
+                        code: status.code().unwrap_or(-1),
+                        stderr,
+                    });
+                }
+                let received = std::fs::metadata(destination)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                let _ = progress(received, total);
+                return Ok(());
+            }
+            let received = std::fs::metadata(destination)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            if !progress(received, total) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(destination);
+                return Err(PlatformError::Other("download cancelled".to_string()));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    }
+
+    /// Download a file to `destination` (atomic replace is the caller's job).
+    pub fn download(&self, url: &str, destination: &Path) -> Result<()> {
+        self.download_with_progress(url, destination, &mut |_, _| true)
     }
 }
 

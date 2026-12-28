@@ -92,6 +92,30 @@ def _set_windows_app_id() -> None:
         return
 
 
+def _desktop_file_name(env: dict[str, str] | None = None) -> str:
+    """Return the installed Linux desktop-entry id matching the window app_id.
+
+    Wayland panels (GNOME Shell in particular) associate a window with its
+    desktop entry by app_id.  Most packages install ``zapret-zen.desktop``,
+    while AppImage integrations may create ``zapretzen.desktop`` from the
+    image file name.  Picking an existing entry prevents the shell from
+    falling back to a stale icon-theme asset with the same name.
+    """
+    environment = os.environ if env is None else env
+    home = environment.get("HOME") or str(Path.home())
+    data_home = environment.get("XDG_DATA_HOME") or str(Path(home) / ".local" / "share")
+    data_dirs = environment.get("XDG_DATA_DIRS")
+    if data_dirs is None:
+        data_dirs = "/usr/local/share:/usr/share"
+    search_roots = [Path(data_home)]
+    search_roots.extend(Path(item) for item in data_dirs.split(":") if item)
+    for candidate in ("zapret-zen", "zapretzen"):
+        for root in search_roots:
+            if (root / "applications" / f"{candidate}.desktop").is_file():
+                return candidate
+    return "zapret-zen"
+
+
 def _configure_frozen_window_environment() -> None:
     if not (is_packaged_runtime() and sys.platform.startswith("win")):
         return
@@ -543,7 +567,7 @@ def _run_inner(argv: list[str] | None = None) -> int:
         app.setApplicationName("Zapret-Zen")
         app.setOrganizationName("ZapretZen")
         if not sys.platform.startswith("win") and hasattr(app, "setDesktopFileName"):
-            app.setDesktopFileName("zapret-zen")
+            app.setDesktopFileName(_desktop_file_name())
         app.setQuitOnLastWindowClosed(False)
         _startup_trace("run: diagnose-window bootstrap")
         from zapret_zen.bootstrap import bootstrap_application
@@ -625,7 +649,7 @@ def _run_inner(argv: list[str] | None = None) -> int:
     app.setApplicationName("Zapret-Zen")
     app.setOrganizationName("ZapretZen")
     if not sys.platform.startswith("win") and hasattr(app, "setDesktopFileName"):
-        app.setDesktopFileName("zapret-zen")
+        app.setDesktopFileName(_desktop_file_name())
     app_icon = _load_app_icon()
     _startup_trace(f"run: app_icon loaded={app_icon is not None}")
     if app_icon is not None:
