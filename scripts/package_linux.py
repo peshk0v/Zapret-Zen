@@ -263,6 +263,7 @@ def ensure_bundle(bundle: Path) -> None:
     ):
         if not required.exists():
             raise SystemExit(f"bundle is missing required runtime resource: {required}")
+    _verify_x86_isa_baseline(bundle, "Linux bundle")
 
 
 def copy_tree(source: Path, target: Path) -> None:
@@ -1103,6 +1104,57 @@ def _elf_glibc_versions(path: Path) -> set[tuple[int, int, int]]:
     return versions
 
 
+def _isa_needed_levels(readelf_output: str) -> set[str]:
+    """x86 ISA levels from `readelf -n` output (English or localized)."""
+    levels: set[str] = set()
+    for line in readelf_output.splitlines():
+        if "ISA needed:" not in line:
+            continue
+        tail = line.split("ISA needed:", 1)[1]
+        for token in tail.split(","):
+            token = token.strip()
+            if token:
+                levels.add(token)
+    return levels
+
+
+def _elf_isa_needed(path: Path) -> set[str]:
+    readelf = shutil.which("readelf")
+    if readelf is None:
+        raise SystemExit(
+            "cannot verify x86-64 ISA baseline: readelf is required (install binutils)"
+        )
+    result = run([readelf, "-n", str(path)], check=False)
+    if result.returncode != 0:
+        return set()
+    return _isa_needed_levels(result.stdout)
+
+
+def _verify_x86_isa_baseline(root: Path, label: str) -> None:
+    """Reject bundles whose ELF files need x86-64-v2/v3 (SSE4.2/AVX2)."""
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open("rb") as stream:
+                if stream.read(4) != b"\x7fELF":
+                    continue
+        except OSError:
+            continue
+        levels = _elf_isa_needed(path)
+        newer = sorted(level for level in levels if level != "x86-64-baseline")
+        if newer:
+            offenders.append(f"{path.relative_to(root)} ({', '.join(newer)})")
+    if offenders:
+        raise SystemExit(
+            f"{label} requires x86-64 ISA newer than baseline: "
+            + "; ".join(offenders)
+            + ". Build on Ubuntu 22.04 (x86-64 baseline) without -march=native "
+            "or target-cpu=x86-64-v2/v3."
+        )
+
+
 def _verify_appimage_glibc(root: Path) -> tuple[int, int, int]:
     """Fail when any bundled ELF requires glibc newer than the baseline."""
     baseline = _parse_version_tuple(APPIMAGE_GLIBC_BASELINE)
@@ -1184,6 +1236,7 @@ def _verify_appimage(target: Path) -> None:
             for path in (root / "usr" / "lib" / APP_NAME).rglob("zapret_zen_core*.so")
         ):
             raise SystemExit("AppImage has no Rust PyO3 module (zapret_zen_core*.so)")
+        _verify_x86_isa_baseline(root, "AppImage")
         maximum_glibc = _verify_appimage_glibc(root)
         print(
             f"AppImage GLIBC baseline: {APPIMAGE_GLIBC_BASELINE}; "

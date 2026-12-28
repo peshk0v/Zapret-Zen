@@ -14,6 +14,10 @@ PYTHON="${PYTHON:-python3}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist_linux}"
 RELEASE_DIR="${RELEASE_DIR:-$ROOT/release}"
 ARCH="${ARCH:-$(uname -m)}"
+if [[ "$ARCH" == "x86_64" || "$ARCH" == "amd64" ]]; then
+  # Release binaries must run on baseline x86-64 CPUs (no AVX2 required).
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
+fi
 VERSION="${VERSION:-}"
 SKIP_NFQWS2="${SKIP_NFQWS2:-0}"
 PACKAGE_FORMATS="${PACKAGE_FORMATS:-all}"
