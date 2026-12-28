@@ -94,6 +94,11 @@ class PackagingContractTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("install_appimage_helper()", daemon)
 
+    def test_appimage_apprun_adds_sbin_to_path_for_firewall_tools(self) -> None:
+        script = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")
+        apprun = script.split('APP_RUN_SCRIPT = """', 1)[1].split('"""', 1)[0]
+        self.assertIn(":/usr/local/sbin:/usr/sbin:/sbin", apprun)
+
     def test_appimage_polkit_rule_accepts_var_opt_canonical_path(self) -> None:
         script = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")
         self.assertIn('APPIMAGE_HELPER_PATH.replace("/opt/", "/var/opt/", 1)', script)
@@ -104,6 +109,32 @@ class PackagingContractTests(unittest.TestCase):
         )
         self.assertIn("if (!subject.local)", rules)
         self.assertNotIn("!subject.active", rules)
+
+    def test_x86_64_baseline_is_enforced_for_release_binaries(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "package_linux", REPO_ROOT / "scripts" / "package_linux.py"
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(
+            module._isa_needed_levels(
+                "  Свойства: x86 ISA needed: x86-64-baseline, x86-64-v2, x86-64-v3\n"
+            ),
+            {"x86-64-baseline", "x86-64-v2", "x86-64-v3"},
+        )
+        self.assertEqual(
+            module._isa_needed_levels("  x86 ISA needed: x86-64-baseline\n"),
+            {"x86-64-baseline"},
+        )
+        bundle = (REPO_ROOT / "scripts" / "build_linux_bundle.sh").read_text(encoding="utf-8")
+        self.assertIn("-C target-cpu=x86-64", bundle)
+        nfq = (REPO_ROOT / "scripts" / "build_nfqws2.sh").read_text(encoding="utf-8")
+        self.assertIn("-march=x86-64 -mtune=generic", nfq)
+        package = (REPO_ROOT / "scripts" / "package_linux.py").read_text(encoding="utf-8")
+        self.assertIn("_verify_x86_isa_baseline", package)
 
     def test_packaging_scripts_install_the_rust_binary(self) -> None:
         bundle = (REPO_ROOT / "scripts" / "build_linux_bundle.sh").read_text(

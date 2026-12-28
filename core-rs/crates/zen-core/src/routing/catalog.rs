@@ -269,6 +269,18 @@ fn default_groups() -> Vec<ServiceGroup> {
 }
 
 impl ServicePart {
+    /// Entries this part contributes to one runtime list file.
+    pub fn list_for(&self, filename: &str) -> &[String] {
+        match filename {
+            "list-general.txt" => &self.domains,
+            "list-exclude.txt" => &self.exclude_domains,
+            "list-google.txt" => &self.google_domains,
+            "ipset-all.txt" => &self.ips,
+            "ipset-exclude.txt" => &self.exclude_ips,
+            _ => &[],
+        }
+    }
+
     pub fn from_legacy(rule: &ServiceRule) -> Self {
         let kind = if rule.list_general.is_empty()
             && rule.list_google.is_empty()
@@ -634,6 +646,38 @@ impl ServiceCatalog {
             .parts
             .iter()
             .find(|part| part.id == part_id)
+    }
+
+    /// `zapret2_args` for selected services, falling back to the extended
+    /// catalog for ids that have no legacy rule in `service_rules.json`.
+    pub fn command_extensions_with_legacy(
+        &self,
+        selected: &[String],
+        rules: &[ServiceRule],
+        lists_dir: &str,
+    ) -> Vec<String> {
+        let mut segments: Vec<Vec<String>> = Vec::new();
+        for id in selected {
+            if let Some(rule) = rules.iter().find(|rule| &rule.id == id) {
+                if !rule.zapret2_args.is_empty() && !segments.contains(&rule.zapret2_args) {
+                    segments.push(rule.zapret2_args.clone());
+                }
+                continue;
+            }
+            let Some(service) = self.find_service(id) else {
+                continue;
+            };
+            for part in &service.parts {
+                if !part.zapret2_args.is_empty() && !segments.contains(&part.zapret2_args) {
+                    segments.push(part.zapret2_args.clone());
+                }
+            }
+        }
+        segments
+            .into_iter()
+            .flatten()
+            .map(|arg| arg.replace("{lists}", lists_dir))
+            .collect()
     }
 
     /// User catalog layer path under the app data directory.

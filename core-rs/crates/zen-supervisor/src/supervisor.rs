@@ -1566,7 +1566,7 @@ impl Supervisor {
             }
         }
         let selected = self.settings.get().selected_service_ids.clone();
-        for entry in service_rules::collect_hosts(&selected, service_rules::load_rules()) {
+        for entry in zen_core::runtime::collect_service_hosts(&self.paths, &selected) {
             let key = entry
                 .split_whitespace()
                 .collect::<Vec<_>>()

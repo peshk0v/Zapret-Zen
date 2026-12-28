@@ -50,12 +50,46 @@ mod linux {
         Ok(())
     }
 
+    /// Resolve bare tool names against standard sbin/bin directories as well,
+    /// because pkexec and desktop sessions may give a PATH without `/usr/sbin`.
+    fn resolve_program(program: &str) -> String {
+        if program.contains('/') {
+            return program.to_string();
+        }
+        let mut directories: Vec<PathBuf> = Vec::new();
+        if let Ok(path) = std::env::var("PATH") {
+            for entry in path.split(':') {
+                if !entry.is_empty() {
+                    directories.push(PathBuf::from(entry));
+                }
+            }
+        }
+        for directory in [
+            "/usr/sbin",
+            "/sbin",
+            "/usr/bin",
+            "/bin",
+            "/usr/local/sbin",
+            "/usr/local/bin",
+        ] {
+            directories.push(PathBuf::from(directory));
+        }
+        for directory in directories {
+            let candidate = directory.join(program);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+        program.to_string()
+    }
+
     fn run(
         program: &str,
         args: &[&str],
         input: Option<&str>,
     ) -> Result<std::process::Output, String> {
-        let mut command = Command::new(program);
+        let resolved = resolve_program(program);
+        let mut command = Command::new(&resolved);
         command.args(args);
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
@@ -78,7 +112,7 @@ mod linux {
     }
 
     fn nft_available() -> bool {
-        Command::new("nft")
+        Command::new(resolve_program("nft"))
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())

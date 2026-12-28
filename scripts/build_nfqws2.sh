@@ -53,18 +53,24 @@ if [[ ! -f "$src_dir/Makefile" ]]; then
 fi
 
 jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+optimize="-Os"
+if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64" ]]; then
+    # The engine ships in release packages that must start on baseline x86-64
+    # CPUs (Ivy Bridge and older have no AVX2).
+    optimize="-Os -march=x86-64 -mtune=generic"
+fi
 
 say "Building nfqws2 with $jobs job(s)"
 # The engine is built by nfq2/Makefile; the top-level Makefile has no `nfqws2`
 # target (it only copies results into binaries/my). Older snapshots may only
 # support the default top-level target, so keep that as a fallback.
 if [[ -f "$src_dir/nfq2/Makefile" ]]; then
-    if ! make -C "$src_dir/nfq2" -j"$jobs"; then
+    if ! make -C "$src_dir/nfq2" -j"$jobs" OPTIMIZE="$optimize"; then
         die "make failed in $src_dir/nfq2 (install libnetfilter-queue-dev, libnfnetlink-dev, libmnl-dev, libcap-dev, zlib1g-dev and Lua/LuaJIT headers)"
     fi
     binary="$src_dir/nfq2/nfqws2"
 else
-    if ! make -C "$src_dir" -j"$jobs"; then
+    if ! make -C "$src_dir" -j"$jobs" OPTIMIZE="$optimize"; then
         die "make failed in $src_dir (install libnetfilter-queue-dev, libnfnetlink-dev, libmnl-dev, libcap-dev, zlib1g-dev and Lua/LuaJIT headers)"
     fi
     binary="$(find "$src_dir" -type f -name nfqws2 -perm -u+x 2>/dev/null | head -n 1 || true)"

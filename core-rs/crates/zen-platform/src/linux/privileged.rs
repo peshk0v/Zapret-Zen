@@ -6,8 +6,8 @@
 //! `{"action": "start"|"stop"|"status"|"write-hosts"|...}`.
 
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -15,11 +15,18 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const SOCKET_NAME: &str = "zapret-zen-priv.sock";
 const HELPER_NAME: &str = "zapret-zen-privileged";
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+const APPIMAGE_HELPER_DIR: &str = "/opt/zapret-zen-appimage/libexec";
+const APPIMAGE_HELPER_PATH: &str = "/opt/zapret-zen-appimage/libexec/zapret-zen-privileged";
+const APPIMAGE_MANIFEST_PATH: &str = "/opt/zapret-zen-appimage/manifest.sha256";
+const APPIMAGE_POLICY_PATH: &str = "/etc/polkit-1/actions/org.zapretzen.policy";
+const APPIMAGE_RULES_PATH: &str = "/etc/polkit-1/rules.d/49-zapret-zen.rules";
 /// Same cap as the helper's socket handler.
 pub const MAX_HOSTS_BYTES: usize = 2 * 1024 * 1024;
 
@@ -58,19 +65,24 @@ pub fn socket_path() -> PathBuf {
 
 /// Locate the helper: package paths, `PATH`, then the dev build tree.
 pub fn find_helper() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("ZAPRET_ZEN_PRIVILEGED") {
-        let path = PathBuf::from(explicit);
-        if path.is_file() {
-            return Some(path);
+    for env_name in ["ZAPRET_ZEN_PRIVILEGED", "ZAPRET_ZEN_HELPER"] {
+        if let Ok(explicit) = std::env::var(env_name) {
+            if !explicit.trim().is_empty() {
+                let path = PathBuf::from(explicit);
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
         }
     }
     for candidate in [
         PathBuf::from(format!("/usr/libexec/zapret-zen/{HELPER_NAME}")),
         PathBuf::from(format!("/usr/libexec/{HELPER_NAME}")),
         PathBuf::from(format!("/usr/local/libexec/zapret-zen/{HELPER_NAME}")),
+        PathBuf::from(format!("/usr/lib/zapret-zen/{HELPER_NAME}")),
         // Installed by the AppImage's one-time polkit integration outside
         // the read-only FUSE mount.
-        PathBuf::from(format!("/opt/zapret-zen-appimage/libexec/{HELPER_NAME}")),
+        PathBuf::from(APPIMAGE_HELPER_PATH),
     ] {
         if candidate.is_file() {
             return Some(candidate);
@@ -167,13 +179,291 @@ fn idle_timeout() -> u64 {
         .unwrap_or(7200)
 }
 
+fn is_appimage_runtime() -> bool {
+    if let Ok(value) = std::env::var("ZAPRET_ZEN_APPIMAGE") {
+        if matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ) {
+            return true;
+        }
+    }
+    std::env::var("ZAPRET_ZEN_PACKAGE_FORMAT")
+        .map(|value| value.trim().eq_ignore_ascii_case("appimage"))
+        .unwrap_or(false)
+}
+
+/// Bundled helper, polkit policy and rules inside the AppImage mount.
+fn appimage_bundled_files() -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let install_root = std::env::var("ZAPRET_ZEN_APP_ROOT")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()?
+                .parent()
+                .map(Path::to_path_buf)
+        })?;
+    let helper = install_root.join("libexec").join(HELPER_NAME);
+    let appdir = std::env::var("APPDIR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            // /path/Zapret-Zen.AppDir/usr/lib/zapret-zen -> AppDir.
+            install_root.ancestors().nth(3).map(Path::to_path_buf)
+        })?;
+    let policy = appdir
+        .join("usr")
+        .join("share")
+        .join("polkit-1")
+        .join("actions")
+        .join("org.zapretzen.policy");
+    let rules = appdir
+        .join("usr")
+        .join("share")
+        .join("polkit-1")
+        .join("rules.d")
+        .join("49-zapret-zen.rules");
+    if helper.is_file() && policy.is_file() && rules.is_file() {
+        return Some((helper, policy, rules));
+    }
+    None
+}
+
+fn bundled_files_sha256(helper: &Path, policy: &Path, rules: &Path) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    for path in [helper, policy, rules] {
+        hasher.update(std::fs::read(path)?);
+    }
+    let digest = hasher.finalize();
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    Ok(output)
+}
+
+fn appimage_helper_installed() -> bool {
+    let helper = Path::new(APPIMAGE_HELPER_PATH);
+    let Ok(metadata) = std::fs::metadata(helper) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return false;
+    }
+    let Ok(manifest) = std::fs::read_to_string(APPIMAGE_MANIFEST_PATH) else {
+        return false;
+    };
+    let Some(expected) = manifest.split_whitespace().next() else {
+        return false;
+    };
+    let Some((bundled_helper, bundled_policy, bundled_rules)) = appimage_bundled_files() else {
+        // Extracted/unknown AppDir: an executable helper with a manifest from
+        // root is the best available contract.
+        return true;
+    };
+    match bundled_files_sha256(&bundled_helper, &bundled_policy, &bundled_rules) {
+        Ok(actual) => actual.eq_ignore_ascii_case(expected),
+        Err(_) => false,
+    }
+}
+
+fn run_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout = Vec::new();
+                if let Some(mut stream) = child.stdout.take() {
+                    let _ = stream.read_to_end(&mut stdout);
+                }
+                let mut stderr = Vec::new();
+                if let Some(mut stream) = child.stderr.take() {
+                    let _ = stream.read_to_end(&mut stderr);
+                }
+                return Ok(std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("timeout".to_string());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.to_string());
+            }
+        }
+    }
+}
+
+/// Install the AppImage's bundled helper and polkit files through `pkexec`.
+///
+/// Called lazily from [`ensure_started`] on the first privileged action; the
+/// AppRun startup script never invokes pkexec.
+fn install_appimage_helper() -> Result<(), String> {
+    if appimage_helper_installed() {
+        return Ok(());
+    }
+    let (bundled_helper, bundled_policy, bundled_rules) =
+        appimage_bundled_files().ok_or_else(|| {
+            "в образе AppImage не найден встроенный привилегированный помощник \
+             zapret-zen-privileged или файлы polkit"
+                .to_string()
+        })?;
+    let expected = bundled_files_sha256(&bundled_helper, &bundled_policy, &bundled_rules)
+        .map_err(|error| format!("не удалось прочитать файлы помощника: {error}"))?;
+    let pkexec = if current_euid() == 0 {
+        None
+    } else {
+        let pkexec = find_pkexec().ok_or_else(|| {
+            "pkexec не найден. Установите polkit (пакет polkit или policykit-1), \
+             чтобы выполнять привилегированные действия."
+                .to_string()
+        })?;
+        Some(pkexec)
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let stage = std::env::temp_dir().join(format!(
+        "zapret-zen-appimage-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&stage);
+    let stage_result = (|| -> Result<(PathBuf, PathBuf, PathBuf), String> {
+        std::fs::create_dir_all(&stage)
+            .map_err(|error| format!("не удалось подготовить файлы помощника: {error}"))?;
+        let _ = std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o755));
+        let helper = stage.join(HELPER_NAME);
+        let policy = stage.join("org.zapretzen.policy");
+        let rules = stage.join("49-zapret-zen.rules");
+        std::fs::copy(&bundled_helper, &helper)
+            .map_err(|error| format!("не удалось подготовить файлы помощника: {error}"))?;
+        std::fs::copy(&bundled_policy, &policy)
+            .map_err(|error| format!("не удалось подготовить файлы помощника: {error}"))?;
+        std::fs::copy(&bundled_rules, &rules)
+            .map_err(|error| format!("не удалось подготовить файлы помощника: {error}"))?;
+        let _ = std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o644));
+        Ok((helper, policy, rules))
+    })();
+    let (helper, policy, rules) = match stage_result {
+        Ok(paths) => paths,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(error);
+        }
+    };
+    let script = format!(
+        "set -eu\n\
+         install -d -m 0755 {APPIMAGE_HELPER_DIR}\n\
+         install -m 0755 \"$1\" {APPIMAGE_HELPER_PATH}\n\
+         install -D -m 0644 \"$2\" {APPIMAGE_POLICY_PATH}\n\
+         install -D -m 0644 \"$3\" {APPIMAGE_RULES_PATH}\n\
+         cat \"$1\" \"$2\" \"$3\" | sha256sum > {APPIMAGE_MANIFEST_PATH}\n\
+         chmod 0644 {APPIMAGE_MANIFEST_PATH}\n\
+         chown -R root:root /opt/zapret-zen-appimage\n\
+         if command -v restorecon >/dev/null 2>&1; then\n\
+           restorecon -RF /opt/zapret-zen-appimage \\\n\
+             {APPIMAGE_POLICY_PATH} \\\n\
+             {APPIMAGE_RULES_PATH} >/dev/null 2>&1 || true\n\
+         fi\n"
+    );
+    let mut command = if let Some(pkexec) = pkexec {
+        let mut command = Command::new(pkexec);
+        command.arg("/bin/sh");
+        command
+    } else {
+        Command::new("/bin/sh")
+    };
+    command
+        .arg("-c")
+        .arg(&script)
+        .arg("--")
+        .arg(&helper)
+        .arg(&policy)
+        .arg(&rules);
+    let result = run_with_timeout(command, INSTALL_TIMEOUT);
+    let _ = std::fs::remove_dir_all(&stage);
+    let output = match result {
+        Ok(output) => output,
+        Err(error) if error == "timeout" => {
+            return Err(
+                "установка привилегированного помощника Zapret-Zen прервана по таймауту: \
+                 аутентификация polkit не завершена"
+                    .to_string(),
+            );
+        }
+        Err(error) => return Err(format!("не удалось запустить pkexec: {error}")),
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let mut detail = if stderr.is_empty() { stdout } else { stderr };
+        if detail.to_ascii_lowercase().contains("setuid") {
+            detail = format!("pkexec установлен без setuid-бита ({detail})");
+        }
+        if detail.is_empty() {
+            detail = format!("pkexec завершился с кодом {:?}", output.status.code());
+        }
+        return Err(format!(
+            "не удалось установить привилегированный помощник Zapret-Zen через polkit: {detail}. \
+             Проверьте, что установлен polkit и доступен агент аутентификации"
+        ));
+    }
+    let manifest = std::fs::read_to_string(APPIMAGE_MANIFEST_PATH).map_err(|_| {
+        format!(
+            "после установки привилегированный помощник Zapret-Zen не найден по пути {APPIMAGE_HELPER_PATH}"
+        )
+    })?;
+    let installed_hash = manifest.split_whitespace().next().unwrap_or_default();
+    if !Path::new(APPIMAGE_HELPER_PATH).is_file() || !installed_hash.eq_ignore_ascii_case(&expected)
+    {
+        return Err(format!(
+            "после установки привилегированный помощник Zapret-Zen не найден по пути {APPIMAGE_HELPER_PATH}"
+        ));
+    }
+    Ok(())
+}
+
 /// `ensure_started`: launch the helper through `pkexec` once and wait for the
 /// socket. Repeated calls do not trigger extra polkit prompts.
 pub fn ensure_started() -> Result<(), String> {
     if ping() {
         return Ok(());
     }
-    let helper = find_helper()
+    let mut helper = find_helper();
+    if helper.is_none() && is_appimage_runtime() {
+        match install_appimage_helper() {
+            Ok(()) => helper = find_helper(),
+            Err(error) => {
+                return Err(format!(
+                    "привилегированный helper zapret-zen-privileged не найден: {error}"
+                ));
+            }
+        }
+    }
+    let helper = helper
         .ok_or_else(|| "привилегированный helper zapret-zen-privileged не найден".to_string())?;
     let uid = current_uid();
     let socket = socket_path();
@@ -423,5 +713,31 @@ mod tests {
         let content = "x".repeat(MAX_HOSTS_BYTES + 1);
         let error = write_hosts(&content).unwrap_err();
         assert!(error.contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn bundled_helper_hash_concatenates_the_three_files() {
+        let root = std::env::temp_dir().join(format!(
+            "zen-priv-hash-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let helper = root.join("helper");
+        let policy = root.join("policy");
+        let rules = root.join("rules");
+        std::fs::write(&helper, b"helper").unwrap();
+        std::fs::write(&policy, b"policy").unwrap();
+        std::fs::write(&rules, b"rules").unwrap();
+        let digest = bundled_files_sha256(&helper, &policy, &rules).unwrap();
+        // sha256("helperpolicyrules")
+        assert_eq!(
+            digest,
+            "044c4b74ec1c8b0a50becb64442c4bd1233c6b1e503a92a5141ed9818653ce80"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

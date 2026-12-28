@@ -55,15 +55,53 @@ pub trait CommandRunner: Send + Sync {
 
 pub struct SystemCommandRunner;
 
+/// Resolve a bare program name against `PATH` and the standard sbin/bin
+/// directories. AppImages launched from a desktop menu often inherit a `PATH`
+/// without `/usr/sbin`, where Debian/Ubuntu keep `nft` and `iptables`.
+fn resolve_system_program(program: &str) -> String {
+    if program.contains('/') {
+        return program.to_string();
+    }
+    let mut directories: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(path) = std::env::var("PATH") {
+        for entry in path.split(':') {
+            if !entry.is_empty() {
+                directories.push(std::path::PathBuf::from(entry));
+            }
+        }
+    }
+    for directory in [
+        "/usr/sbin",
+        "/sbin",
+        "/usr/bin",
+        "/bin",
+        "/usr/local/sbin",
+        "/usr/local/bin",
+    ] {
+        directories.push(std::path::PathBuf::from(directory));
+    }
+    for directory in directories {
+        let candidate = directory.join(program);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    program.to_string()
+}
+
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput> {
-        let output = Command::new(program).args(args).output().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                PlatformError::NotFound(program.to_string())
-            } else {
-                PlatformError::Io(error)
-            }
-        })?;
+        let resolved = resolve_system_program(program);
+        let output = Command::new(&resolved)
+            .args(args)
+            .output()
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    PlatformError::NotFound(program.to_string())
+                } else {
+                    PlatformError::Io(error)
+                }
+            })?;
         Ok(CommandOutput {
             success: output.status.success(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -523,6 +561,16 @@ mod tests {
         assert!(queue_number_in_use(table, 200));
         assert!(!queue_number_in_use(table, 201));
         assert!(!queue_number_in_use("", 200));
+    }
+
+    #[test]
+    fn bare_programs_are_resolved_outside_path() {
+        assert_eq!(resolve_system_program("/usr/sbin/nft"), "/usr/sbin/nft");
+        let resolved = resolve_system_program("sh");
+        assert!(
+            std::path::Path::new(&resolved).is_file(),
+            "sh must resolve to an existing file: {resolved}"
+        );
     }
 
     #[test]
