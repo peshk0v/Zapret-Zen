@@ -9,7 +9,7 @@
     {
       id: 'dashboard',
       title: 'Главная панель',
-      description: 'Быстрый доступ к запуску компонентов и общее состояние приложения.',
+      description: 'Кнопка питания, компактный список компонентов и избранные сервисы.',
       meta: 'dashboard',
       light: 'assets/screenshots/dashboard-light.png',
       dark: 'assets/screenshots/dashboard-dark.png'
@@ -17,15 +17,23 @@
     {
       id: 'services',
       title: 'Сервисы',
-      description: 'Категории сервисов, пресеты и автоматическая настройка под выбранный набор.',
+      description: 'Каталог сервисов по категориям: поиск, закрепление, проверка доступности и маршрутизация.',
       meta: 'services',
       light: 'assets/screenshots/services-light.png',
       dark: 'assets/screenshots/services-dark.png'
     },
     {
+      id: 'mods',
+      title: 'Модификации',
+      description: 'Менеджер модификаций с категориями, поиском, статусами, своими доменами и настройками.',
+      meta: 'mods',
+      light: 'assets/screenshots/mods-light.png',
+      dark: 'assets/screenshots/mods-dark.png'
+    },
+    {
       id: 'settings',
       title: 'Основные настройки',
-      description: 'Тема, язык, автозапуск, уведомления и обновления приложения в одном разделе.',
+      description: 'Тема, язык, автозапуск, уведомления, обновления и вход в расширенные настройки.',
       meta: 'settings',
       light: 'assets/screenshots/settings-light.png',
       dark: 'assets/screenshots/settings-dark.png'
@@ -33,14 +41,14 @@
     {
       id: 'advanced',
       title: 'Расширенные настройки',
-      description: 'Параметры движка Zapret: конфигурация, IPSet, игровой режим и обход YouTube.',
+      description: 'Отдельное окно с разделами Zapret, DNS, TG Proxy, сервисы и маршрутизация, моды, система, обновления, диагностика, файлы, логи и о программе.',
       meta: 'advanced',
       light: 'assets/screenshots/advanced-light.png',
       dark: 'assets/screenshots/advanced-dark.png'
     },
     {
       id: 'routing',
-      title: 'Умная маршрутизация',
+      title: 'Сервисы и маршрутизация',
       description: 'Правила для доменов, сервисов и IP-адресов: приоритеты, история изменений и автоподбор с предпросмотром.',
       meta: 'routing',
       light: 'assets/screenshots/routing-light.png',
@@ -48,8 +56,8 @@
     },
     {
       id: 'dns',
-      title: 'DNS-настройки',
-      description: 'DNS Manager: выбор DNS-сервера, собственный сервер и управление компонентом.',
+      title: 'DNS',
+      description: 'DNS Manager: DNS-сервер, пресеты и собственный DNS-over-HTTPS.',
       meta: 'dns',
       light: 'assets/screenshots/dns-light.png',
       dark: 'assets/screenshots/dns-dark.png'
@@ -57,7 +65,7 @@
     {
       id: 'diagnostics',
       title: 'Диагностика',
-      description: 'Подбор конфигурации, умный автоподбор и проверка состояния подключения.',
+      description: 'Подбор конфигурации, умный автоподбор, подбор настроек и проверка состояния подключения.',
       meta: 'diagnostics',
       light: 'assets/screenshots/diagnostics-light.png',
       dark: 'assets/screenshots/diagnostics-dark.png'
@@ -211,9 +219,9 @@
       '<div class="lightbox__bar">' +
       '<div class="lightbox__heading"><strong id="lightbox-title" data-lightbox-title></strong><span class="mono" data-lightbox-meta></span></div>' +
       '<div class="lightbox__controls">' +
-      '<button class="icon-btn" type="button" data-lightbox-prev aria-label="Предыдущий скриншот"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></button>' +
-      '<button class="icon-btn" type="button" data-lightbox-next aria-label="Следующий скриншот"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>' +
-      '<button class="icon-btn" type="button" data-lightbox-close aria-label="Закрыть просмотр"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>' +
+      '<button class="icon-btn" type="button" data-lightbox-prev aria-label="Предыдущий скриншот"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons/sprite.svg#arrow-left"></use></svg></button>' +
+      '<button class="icon-btn" type="button" data-lightbox-next aria-label="Следующий скриншот"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons/sprite.svg#arrow-right"></use></svg></button>' +
+      '<button class="icon-btn" type="button" data-lightbox-close aria-label="Закрыть просмотр"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons/sprite.svg#close"></use></svg></button>' +
       '</div>' +
       '</div>' +
       '<div class="lightbox__stage"><img data-lightbox-image alt=""></div>' +
