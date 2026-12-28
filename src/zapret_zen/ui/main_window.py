@@ -387,6 +387,33 @@ class SidebarPanel(QFrame):
         self._nav_buttons = list(buttons)
         for index, button in enumerate(self._nav_buttons):
             button.set_dock_context(self, index)
+            button.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API
+        if (
+            event.type() in {QEvent.Type.Move, QEvent.Type.Resize}
+            and any(watched is button for button in self._nav_buttons)
+        ):
+            self._sync_highlight_to_active_button()
+        return super().eventFilter(watched, event)
+
+    def _sync_highlight_to_active_button(self) -> None:
+        """Keep the active-tab frame attached when layout moves the buttons.
+
+        Nav buttons live in a vertically centred stretch layout, so resizing
+        the window moves them.  Without this the painted highlight stays at
+        its previous coordinates while the active button has already moved.
+        """
+        if self._highlight_rect.isNull():
+            return
+        active = next((button for button in self._nav_buttons if button.isChecked()), None)
+        if active is None:
+            self.clear_highlight()
+            return
+        rect = active.geometry()
+        if rect.isNull() or rect == self._highlight_rect:
+            return
+        self.move_highlight(rect, animated=False)
 
     def _dock_target_scale(self, button: AnimatedNavButton, index: int) -> float:
         base = AnimatedNavButton.ACTIVE_SCALE if button.isChecked() else 1.0
