@@ -6,8 +6,8 @@ import re
 import sys
 from collections.abc import Callable
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -18,12 +18,17 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QStackedWidget,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from zapret_zen.ui.theme import DEFAULT_ACCENT, is_light_theme, resolve_theme
+from zapret_zen.ui.theme import (
+    DEFAULT_ACCENT,
+    is_light_theme,
+    resolve_design_tokens,
+    resolve_theme,
+)
+from zapret_zen.ui.window_controls import WindowControlButton
 from zapret_zen.ui.window_corners import linux_corner_radius
 
 
@@ -73,6 +78,124 @@ class _AdvancedResizeHandle(QWidget):
         super().mouseReleaseEvent(event)
 
 
+class _AdvancedSurfaceBorder(QWidget):
+    """Transparent overlay that keeps the surface border above page widgets."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._border_color = QColor(resolve_design_tokens("dark", DEFAULT_ACCENT).border)
+        self._top_left_radius = 18.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAutoFillBackground(False)
+        self.setStyleSheet("background: transparent; border: none;")
+
+    def set_border_color(self, color: object) -> None:
+        value = QColor(color)
+        if value.isValid():
+            self._border_color = value
+        self.update()
+
+    def paintEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        width = float(max(0, self.width()))
+        height = float(max(0, self.height()))
+        if width <= 0.0 or height <= 0.0:
+            return
+        tl = max(0.0, min(self._top_left_radius, width / 2.0, height / 2.0))
+        k = 0.5522847498
+        inset = 0.5
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        border_path = QPainterPath()
+        border_path.moveTo(width, inset)
+        border_path.lineTo(inset + tl, inset)
+        border_path.cubicTo(
+            inset + tl - tl * k,
+            inset,
+            inset,
+            inset + tl - tl * k,
+            inset,
+            inset + tl,
+        )
+        border_path.lineTo(inset, height)
+        painter.setPen(QPen(self._border_color, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(border_path)
+        # A crisp full-height sidebar/content separator matching main window.
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.fillRect(QRectF(0.0, tl, 1.0, max(0.0, height - tl)), self._border_color)
+        painter.end()
+
+
+class _AdvancedContentSurface(QFrame):
+    """Content pane with a rounded top-left corner and a continuous border."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self._fill_color = QColor(tokens.content_bg)
+        self._border_color = QColor(tokens.border)
+        self._top_left_radius = 18.0
+        self._bottom_right_radius = 16.0
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self._border_overlay = _AdvancedSurfaceBorder(self)
+        self._border_overlay.setGeometry(self.rect())
+
+    def set_surface_colors(self, fill: object, border: object) -> None:
+        fill_color = QColor(fill)
+        border_color = QColor(border)
+        if fill_color.isValid():
+            self._fill_color = fill_color
+        if border_color.isValid():
+            self._border_color = border_color
+        self._border_overlay.set_border_color(self._border_color)
+        self.update()
+
+    def raise_border(self) -> None:
+        self._border_overlay.setGeometry(self.rect())
+        self._border_overlay.raise_()
+
+    def resizeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._border_overlay.setGeometry(self.rect())
+        self._border_overlay.raise_()
+
+    @staticmethod
+    def _rounded_path(width: float, height: float, top_left: float, bottom_right: float) -> QPainterPath:
+        tl = max(0.0, min(top_left, width / 2.0, height / 2.0))
+        br = max(0.0, min(bottom_right, width / 2.0, height / 2.0))
+        k = 0.5522847498
+        path = QPainterPath()
+        path.moveTo(tl, 0.0)
+        path.lineTo(width, 0.0)
+        path.lineTo(width, height - br)
+        path.cubicTo(
+            width,
+            height - br + br * k,
+            width - br + br * k,
+            height,
+            width - br,
+            height,
+        )
+        path.lineTo(0.0, height)
+        path.lineTo(0.0, tl)
+        path.cubicTo(0.0, tl - tl * k, tl - tl * k, 0.0, tl, 0.0)
+        path.closeSubpath()
+        return path
+
+    def paintEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        width = float(max(0, self.width()))
+        height = float(max(0, self.height()))
+        if width <= 0.0 or height <= 0.0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        fill_path = self._rounded_path(width, height, self._top_left_radius, self._bottom_right_radius)
+        painter.fillPath(fill_path, self._fill_color)
+        painter.end()
+
+
 class AdvancedSettingsWindow(QDialog):
     """Extension window of the main application (not a separate product)."""
 
@@ -92,8 +215,8 @@ class AdvancedSettingsWindow(QDialog):
         self.setWindowTitle(title)
         self.setModal(False)
         self.setWindowModality(Qt.WindowModality.NonModal)
-        self.setMinimumSize(760, 500)
-        self.resize(980, 660)
+        self.setMinimumSize(860, 560)
+        self.resize(1080, 720)
         self._on_close = on_close
         self._on_page_changed = on_page_changed
         self._keys: list[str] = []
@@ -108,11 +231,13 @@ class AdvancedSettingsWindow(QDialog):
         self._resize_origin = QPoint()
         self._resize_rect: QRect | None = None
         self._resize_handles: dict[str, _AdvancedResizeHandle] = {}
+        initial_tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
         self._theme_light = False
-        self._theme_background = "#181a1d"
-        self._theme_text = "#d9e0f0"
-        self._theme_border = "#2e333b"
-        self._theme_accent = (115, 128, 255)
+        self._theme_background = initial_tokens.bg
+        self._theme_text = initial_tokens.text
+        self._theme_border = initial_tokens.border
+        self._theme_accent = (191, 195, 201)
+        self._heading_font = initial_tokens.font_heading
         self._app_stylesheet = ""
         self._icon_dir = self._resolve_icon_dir(parent)
         self._corner_radius = (
@@ -145,15 +270,9 @@ class AdvancedSettingsWindow(QDialog):
         self.title_label.setProperty("class", "title")
         title_row.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
         title_row.addStretch(1)
-        self.min_button = QToolButton(self.title_bar)
-        self.min_button.setProperty("class", "window")
-        self.min_button.setProperty("role", "min")
-        self.min_button.setIconSize(QSize(15, 15))
+        self.min_button = WindowControlButton("min", self.title_bar)
         self.min_button.clicked.connect(self.showMinimized)
-        self.close_button = QToolButton(self.title_bar)
-        self.close_button.setProperty("class", "window")
-        self.close_button.setProperty("role", "close")
-        self.close_button.setIconSize(QSize(15, 15))
+        self.close_button = WindowControlButton("close", self.title_bar)
         self.close_button.clicked.connect(self.reject)
         title_row.addWidget(self.min_button, 0, Qt.AlignmentFlag.AlignVCenter)
         title_row.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -166,21 +285,26 @@ class AdvancedSettingsWindow(QDialog):
         body_layout.setSpacing(0)
         frame_layout.addLayout(body_layout, 1)
 
-        self.sidebar = QListWidget(self.frame)
+        self.sidebar_host = QWidget(self.frame)
+        self.sidebar_host.setObjectName("AdvancedSettingsSidebarHost")
+        self.sidebar_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        sidebar_host_layout = QVBoxLayout(self.sidebar_host)
+        sidebar_host_layout.setContentsMargins(10, 10, 6, 12)
+        sidebar_host_layout.setSpacing(0)
+        self.sidebar = QListWidget(self.sidebar_host)
         self.sidebar.setObjectName("AdvancedSettingsSidebar")
-        self.sidebar.setFixedWidth(188)
-        self.sidebar.setStyleSheet(
-            "QListWidget { border: none; padding: 6px; background: transparent; }"
-            "QListWidget::item { padding: 10px 8px; border-radius: 8px; }"
-            "QListWidget::item:selected { background: rgba(115, 128, 255, 0.18); }"
-        )
-        body_layout.addWidget(self.sidebar)
+        self.sidebar.setFixedWidth(210)
+        self.sidebar.setFrameShape(QFrame.Shape.NoFrame)
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.sidebar.setUniformItemSizes(False)
+        sidebar_host_layout.addWidget(self.sidebar, 1)
+        body_layout.addWidget(self.sidebar_host)
 
-        self.content_surface = QFrame(self.frame)
+        self.content_surface = _AdvancedContentSurface(self.frame)
         self.content_surface.setObjectName("AdvancedSettingsContentSurface")
-        self.content_surface.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         content_layout = QVBoxLayout(self.content_surface)
-        content_layout.setContentsMargins(12, 12, 12, 12)
+        content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(0)
         body_layout.addWidget(self.content_surface, 1)
 
@@ -196,10 +320,19 @@ class AdvancedSettingsWindow(QDialog):
             self.stack.addWidget(widget)
         self._fit_sidebar_width()
 
-        self.save_button = QPushButton(self._t_save(), self)
+        self.footer = QFrame(self.content_surface)
+        self.footer.setObjectName("AdvancedSettingsFooter")
+        self.footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        footer_layout = QHBoxLayout(self.footer)
+        footer_layout.setContentsMargins(28, 10, 28, 14)
+        footer_layout.setSpacing(8)
+        footer_layout.addStretch(1)
+        content_layout.addWidget(self.footer, 0)
+
+        self.save_button = QPushButton(self._t_save(), self.footer)
         self.save_button.setObjectName("AdvancedSettingsSaveButton")
         self.save_button.setProperty("class", "primary")
-        self.save_button.setMinimumHeight(44)
+        self.save_button.setMinimumHeight(40)
         self.save_button.setMinimumWidth(160)
         self.save_button.setCursor(Qt.CursorShape.PointingHandCursor)
         save_font = self.save_button.font()
@@ -208,6 +341,8 @@ class AdvancedSettingsWindow(QDialog):
         self.save_button.setFont(save_font)
         self.save_button.setVisible(False)
         self.save_button.clicked.connect(self._on_save_clicked)
+        footer_layout.addWidget(self.save_button, 0)
+        self.content_surface.raise_border()
         self._save_opacity_effect = QGraphicsOpacityEffect(self.save_button)
         self._save_opacity_effect.setOpacity(1.0)
         self.save_button.setGraphicsEffect(self._save_opacity_effect)
@@ -218,7 +353,7 @@ class AdvancedSettingsWindow(QDialog):
         self._save_pulse_anim.setKeyValueAt(1.0, 1.0)
         self._save_pulse_anim.setLoopCount(-1)
         self._save_pulse_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self.save_button.raise_()
+        self.footer.setVisible(False)
 
         self.sidebar.currentRowChanged.connect(self._on_row_changed)
         if self._keys:
@@ -440,6 +575,11 @@ class AdvancedSettingsWindow(QDialog):
                     item.setText(label)
         self._fit_sidebar_width()
 
+    def set_sidebar_title(self, text: str) -> None:
+        # The window header already carries the Advanced Settings title; the
+        # former sidebar caption is intentionally not shown.
+        return None
+
     def _fit_sidebar_width(self) -> None:
         """Подгоняет ширину навигации под самую длинную подпись.
 
@@ -457,8 +597,8 @@ class AdvancedSettingsWindow(QDialog):
             inset = 0
         if inset <= 0:
             inset = self.sidebar.frameWidth() * 2
-        target = needed + inset + 4
-        self.sidebar.setFixedWidth(max(150, min(230, target)))
+        target = needed + inset + 10
+        self.sidebar.setFixedWidth(max(176, min(252, target)))
 
     def apply_appearance(self, *, theme: str, accent_color: str, stylesheet: str = "") -> None:
         """Apply the main application's theme, accent and language-neutral styling."""
@@ -468,30 +608,37 @@ class AdvancedSettingsWindow(QDialog):
         if not accent.isValid():
             accent = QColor(DEFAULT_ACCENT)
         r, g, b = accent.red(), accent.green(), accent.blue()
-        text = "#10233d" if light else "#d9e0f0"
+        tokens = resolve_design_tokens(theme_name, accent.name())
+        text = tokens.text
         self._theme_light = light
         self._theme_text = text
         self._theme_accent = (r, g, b)
+        self._theme_background = tokens.bg
+        self._theme_border = tokens.border
+        self._heading_font = tokens.font_heading
         self._app_stylesheet = str(stylesheet or "")
         self.sidebar.setStyleSheet(
             "QListWidget#AdvancedSettingsSidebar {"
-            " border: none; padding: 6px; background: transparent; outline: none; }"
+            " border: none; padding: 0px; background: transparent; outline: none; }"
             f"QListWidget#AdvancedSettingsSidebar::item {{"
-            f" background: transparent; border: 1px solid transparent; color: {text};"
-            " padding: 10px 8px; border-radius: 8px; }"
+            f" background: transparent; border: 1px solid transparent;"
+            f" border-left: 3px solid transparent; color: {text};"
+            " padding: 11px 12px; margin: 2px 0px; border-radius: 9px;"
+            " font-size: 10pt; }"
             f"QListWidget#AdvancedSettingsSidebar::item:hover {{"
             f" background: rgba({r}, {g}, {b}, 0.10);"
-            f" border: 1px solid rgba({r}, {g}, {b}, 0.35); }}"
+            f" border: 1px solid rgba({r}, {g}, {b}, 0.35);"
+            f" border-left: 3px solid rgba({r}, {g}, {b}, 0.60); }}"
             f"QListWidget#AdvancedSettingsSidebar::item:selected {{"
             f" background: rgba({r}, {g}, {b}, 0.22);"
-            f" border: 1px solid rgba({r}, {g}, {b}, 0.60); color: {text}; }}"
+            f" border: 1px solid rgba({r}, {g}, {b}, 0.60);"
+            f" border-left: 3px solid {tokens.accent_text};"
+            f" color: {text}; font-weight: 700; }}"
             f"QListWidget#AdvancedSettingsSidebar::item:selected:hover {{"
             f" background: rgba({r}, {g}, {b}, 0.28);"
-            f" border: 1px solid rgba({r}, {g}, {b}, 0.72); }}"
+            f" border: 1px solid rgba({r}, {g}, {b}, 0.72);"
+            f" border-left: 3px solid {tokens.accent_text}; }}"
         )
-        background = "#f5f8ff" if light else "#181a1d"
-        self._theme_background = background
-        self._theme_border = "#d2ddeb" if light else "#2e333b"
         self._update_window_icons(light)
         self._rebuild_stylesheet()
         self._fit_sidebar_width()
@@ -519,29 +666,13 @@ class AdvancedSettingsWindow(QDialog):
     def _main_css_value(self, selector: str, prop: str, fallback: str) -> str:
         return self._css_declarations(selector).get(prop, fallback)
 
-    def _content_surface_css(self) -> str:
+    def _content_surface_colors(self) -> tuple[str, str]:
         declarations = self._css_declarations("#ContentSurface")
-        wanted = (
-            "background",
-            "border-top",
-            "border-left",
-            "border-top-left-radius",
-            "border-top-right-radius",
-            "border-bottom-left-radius",
-            "border-bottom-right-radius",
-        )
-        parts = [f"{key}: {declarations[key]}" for key in wanted if key in declarations]
-        if not parts:
-            parts = [
-                f"background: {self._theme_background}",
-                f"border-top: 1px solid {self._theme_border}",
-                f"border-left: 1px solid {self._theme_border}",
-                "border-top-left-radius: 18px",
-                "border-top-right-radius: 0px",
-                "border-bottom-left-radius: 0px",
-                "border-bottom-right-radius: 16px",
-            ]
-        return "; ".join(parts)
+        fill = declarations.get("background", self._theme_background)
+        border_decl = declarations.get("border-top") or declarations.get("border-left") or ""
+        tokens = [part for part in border_decl.split() if part]
+        border = tokens[-1] if tokens else self._theme_border
+        return fill, border
 
     def _rebuild_stylesheet(self) -> None:
         radius = 0 if (self.isMaximized() or self.isFullScreen()) else self._corner_radius
@@ -554,7 +685,9 @@ class AdvancedSettingsWindow(QDialog):
         sidebar_background = self._main_css_value(
             "#Sidebar", "background", frame_background
         )
-        content_surface_css = self._content_surface_css()
+        content_fill, content_border = self._content_surface_colors()
+        self.content_surface.set_surface_colors(content_fill, content_border)
+        self.content_surface.raise_border()
         css = (
             f"{self._app_stylesheet}\n"
             "QDialog#AdvancedSettingsWindow { background: transparent; border: none; }"
@@ -562,11 +695,14 @@ class AdvancedSettingsWindow(QDialog):
             f" border: 1px solid {self._theme_border}; border-radius: {radius}px; }}"
             f" QFrame#TitleBar {{ background: {title_background}; border: none;"
             f" border-top-left-radius: {radius}px; border-top-right-radius: {radius}px; }}"
-            f" QWidget#AdvancedSettingsSidebar {{ background: {sidebar_background};"
+            f" QWidget#AdvancedSettingsSidebarHost {{ background: {frame_background};"
             " border: none; }"
-            f" QFrame#AdvancedSettingsContentSurface {{ {content_surface_css}; }}"
+            f" QListWidget#AdvancedSettingsSidebar {{ background: {sidebar_background};"
+            " border: none; }"
+            " QFrame#AdvancedSettingsContentSurface { background: transparent; border: none; }"
             " QStackedWidget#AdvancedSettingsStack { background: transparent; border: none; }"
-            f" QFrame#AdvancedSettingsFrame QWidget {{ color: {self._theme_text}; }}"
+            f" QFrame#AdvancedSettingsFooter {{ background: transparent; border: none;"
+            f" border-top: 1px solid {self._theme_border}; }}"
         )
         self.setStyleSheet(css)
 
@@ -574,25 +710,21 @@ class AdvancedSettingsWindow(QDialog):
         return "Save"
 
     def _position_save_button(self) -> None:
-        button = getattr(self, "save_button", None)
-        if button is None:
-            return
-        button.adjustSize()
-        margin = 18
-        x = max(margin, self.width() - button.width() - margin)
-        y = max(margin, self.height() - button.height() - margin)
-        button.move(x, y)
-        button.raise_()
+        # The save button now lives in the content footer layout; keeping this
+        # hook as a no-op preserves callers from the previous overlay design.
+        pass
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
         self._position_resize_handles()
         self._position_save_button()
+        self.content_surface.raise_border()
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
         self._position_resize_handles()
         self._position_save_button()
+        self.content_surface.raise_border()
         if self._dirty and self._save_pulse_anim is not None:
             if self._save_pulse_anim.state() != QPropertyAnimation.State.Running:
                 self._save_pulse_anim.start()
@@ -619,8 +751,8 @@ class AdvancedSettingsWindow(QDialog):
 
     def mark_dirty(self) -> None:
         self._dirty = True
+        self.footer.setVisible(True)
         self.save_button.setVisible(True)
-        self._position_save_button()
         if self._save_pulse_anim is not None:
             self._save_pulse_anim.stop()
             if self._save_opacity_effect is not None:
@@ -634,6 +766,7 @@ class AdvancedSettingsWindow(QDialog):
         if self._save_opacity_effect is not None:
             self._save_opacity_effect.setOpacity(1.0)
         self.save_button.setVisible(False)
+        self.footer.setVisible(False)
 
     def _on_save_clicked(self) -> None:
         handler = self._save_handler

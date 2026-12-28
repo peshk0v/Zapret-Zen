@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from zapret_zen.ui.pages.base import BasePage, PageHost
-from zapret_zen.ui.theme import is_light_theme, resolve_theme
+from zapret_zen.ui.theme import is_light_theme, resolve_design_tokens, resolve_theme
 
 
 class LogsPage(BasePage):
@@ -113,25 +113,27 @@ class LogsPage(BasePage):
             handler()
 
     def _apply_combo_plate_style(self) -> None:
-        theme = "dark"
+        settings = None
         try:
-            theme = resolve_theme(str(self.context.settings.get().theme))
+            settings = self.context.settings.get()
         except Exception:
             pass
-        dark = not is_light_theme(theme)
-        if theme == "dark":
-            background = "#15171a"
-        elif dark:
-            background = "#0d1320"
-        else:
-            background = "#f4f7fc"
-        border = "rgba(90, 122, 186, 0.95)" if dark else "rgba(131, 159, 212, 0.95)"
+        theme = str(getattr(settings, "theme", "dark") or "dark")
+        accent = str(getattr(settings, "accent_color", "") or "")
+        tokens = resolve_design_tokens(theme, accent or None)
         self._source_combo.setStyleSheet(
             "QComboBox {"
-            f"background: {background};"
-            f"border: 1px solid {border};"
-            "border-radius: 10px;"
+            f"background: {tokens.input_bg};"
+            f"color: {tokens.text};"
+            f"border: 1px solid {tokens.border};"
+            "border-radius: 8px;"
             "padding: 4px 10px;"
+            "}"
+            "QComboBox:hover {"
+            f"border: 1px solid {tokens.accent_border};"
+            "}"
+            "QComboBox:focus {"
+            f"border: 1px solid {tokens.accent};"
             "}"
         )
 

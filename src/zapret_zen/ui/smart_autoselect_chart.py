@@ -9,7 +9,7 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from zapret_zen.ui.theme import DEFAULT_ACCENT, is_light_theme, resolve_theme
+from zapret_zen.ui.theme import DEFAULT_ACCENT, is_light_theme, resolve_design_tokens, resolve_theme
 
 
 class SmartAutoselectChart(QWidget):
@@ -20,6 +20,7 @@ class SmartAutoselectChart(QWidget):
         self._translator = translator
         self._scans: list[dict[str, Any]] = []
         self._theme = "light"
+        self._accent_color = DEFAULT_ACCENT
         self._current = ""
         self.setMinimumHeight(150)
         self.setMaximumHeight(170)
@@ -27,6 +28,13 @@ class SmartAutoselectChart(QWidget):
 
     def set_theme(self, theme: str) -> None:
         self._theme = resolve_theme(str(theme or "system"))
+        self.update()
+
+    def set_accent_color(self, color: str | QColor) -> None:
+        value = QColor(color) if not isinstance(color, QColor) else QColor(color)
+        if not value.isValid():
+            value = QColor(DEFAULT_ACCENT)
+        self._accent_color = value.name(QColor.NameFormat.HexRgb)
         self.update()
 
     def clear(self) -> None:
@@ -101,15 +109,16 @@ class SmartAutoselectChart(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         light = is_light_theme(self._theme)
+        tokens = resolve_design_tokens(self._theme, self._accent_color)
         width = float(self.width())
         height = float(self.height())
-        background = QColor("#f7f9fc" if light else "#1b202b")
-        border = QColor("#d9e3f1" if light else "#2a3342")
-        text_color = QColor("#334155" if light else "#cbd5e1")
-        muted = QColor("#64748b" if light else "#94a3b8")
-        accent = QColor(DEFAULT_ACCENT)
-        ok_color = QColor("#36b37e" if light else "#4cc2a6")
-        failed = QColor("#94a3b8" if light else "#64748b")
+        background = QColor(tokens.surface)
+        border = QColor(tokens.border)
+        text_color = QColor(tokens.text)
+        muted = QColor(tokens.text_muted)
+        accent = QColor(tokens.accent)
+        ok_color = QColor(tokens.accent_text)
+        failed = QColor(tokens.text_disabled)
 
         painter.setPen(QPen(border, 1.0))
         painter.setBrush(background)

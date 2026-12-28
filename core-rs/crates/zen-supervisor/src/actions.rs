@@ -1142,6 +1142,35 @@ impl Registry {
             result["mod_id"] = json!(mod_id);
             Ok(result)
         });
+        handlers.insert("update_mod_config", |supervisor, payload, _| {
+            let mod_id = payload
+                .get("mod_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if mod_id.is_empty() {
+                return Ok(Value::Object(Default::default()));
+            }
+            let domains = payload
+                .get("domains")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<String>>()
+                });
+            let settings = payload.get("settings").and_then(Value::as_object).cloned();
+            let updated = reconfigure(supervisor, |supervisor| {
+                supervisor.update_mod_config(&mod_id, domains, settings.as_ref())
+            })?;
+            let mut result = snapshot_with_mods(supervisor);
+            result["mod_id"] = json!(mod_id);
+            result["mod_config"] = updated;
+            Ok(result)
+        });
         handlers.insert("load_files_payload", |supervisor, payload, _| {
             let mode_index = payload
                 .get("mode_index")
@@ -2022,6 +2051,7 @@ mod tests {
         assert!(registry.handles("apply_youtube_ws_mode"));
         assert!(registry.handles("ensure_quic_firewall_state"));
         assert!(registry.handles("rebuild_merge_runtime"));
+        assert!(registry.handles("update_mod_config"));
     }
 
     #[test]

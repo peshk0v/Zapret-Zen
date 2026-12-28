@@ -5,18 +5,19 @@ import ctypes
 if sys.platform.startswith("win"):
     import ctypes.wintypes  # noqa: F401 — регистрирует ctypes.wintypes для nativeEvent
 import tempfile
+import html
 import json
 import uuid
 import math
 import os
 import platform
-import random
 import re
 import shutil
 import subprocess
 import time
 import threading
 import webbrowser
+from urllib.parse import urlparse
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -32,12 +33,37 @@ from zapret_zen.domain.routing import (
     reorder_items,
 )
 from zapret_zen.ui.advanced_settings import AdvancedSettingsWindow
+from zapret_zen.ui.window_controls import WindowControlButton
 from zapret_zen.ui.smart_autoselect_chart import SmartAutoselectChart
 from zapret_zen.services.service_catalog import (
+    ALWAYS_APPLY_SERVICE_IDS,
     SERVICE_CATEGORIES,
+    SERVICE_PRESET_IDS,
     SERVICE_PRESETS,
     ServiceCategory,
     ServicePreset,
+)
+from zapret_zen.ui.services_view import (
+    ServiceCatalogCategory,
+    ServiceCatalogEntry,
+    ServicesCatalogWidget,
+    availability_state,
+    route_state,
+)
+from zapret_zen.ui.mods_view import (
+    MOD_CATEGORY_LABELS,
+    MOD_CATEGORY_ORDER,
+    MOD_STATE_LABELS,
+    MOD_SETTING_ENUM_OPTIONS,
+    MOD_SETTING_ALIASES,
+    ModCatalogCategory,
+    ModCatalogEntry,
+    ModIconFrame,
+    ModStatusSpinner,
+    ModsCatalogWidget,
+    mod_category_id,
+    normalize_mod_domain_list,
+    split_mod_domains_text,
 )
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, Qt, QTimer, Signal, QPropertyAnimation, QParallelAnimationGroup, Property, QByteArray, QVariantAnimation
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCloseEvent, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
@@ -69,6 +95,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QSizePolicy,
     QScrollArea,
+    QPlainTextEdit,
     QSlider,
     QSpinBox,
     QStackedLayout,
@@ -90,17 +117,30 @@ from PySide6.QtWidgets import (
 
 from zapret_zen.bootstrap import ApplicationContext
 from zapret_zen.services import core_bridge, platform_compat
+from zapret_zen.services.autostart import (
+    AUTOSTART_SETTING_KEYS,
+    autostart_settings_payload,
+    combined_autostart_enabled,
+)
 from zapret_zen.services.routing_api import ApiError, RoutingApiClient
 from zapret_zen.ui.theme import (
     ACCENT_PALETTE,
     DEFAULT_ACCENT,
     THEME_MODES,
     accent_foreground,
+    apply_application_theme,
     build_stylesheet,
     generate_palette,
     is_light_theme,
     load_theme_registry,
+    resolve_design_tokens,
     resolve_theme,
+)
+from zapret_zen.ui.design_system import ensure_application_style
+from zapret_zen.ui.typography import (
+    apply_application_typography,
+    base_application_font,
+    load_bundled_fonts,
 )
 from zapret_zen.ui.window_corners import linux_corner_radius, linux_outer_shadow_margin
 from zapret_zen.ui.service_card_base import BaseServiceCard
@@ -122,6 +162,25 @@ def _startup_trace(message: str) -> None:
 
 _HOME_PROFILE_WIDTH = 140
 _HOME_PROFILE_HEIGHT = 32
+
+# Mods Manager (Stage 3): settings declared by mod manifests and accepted by
+# the Rust core (aliases match services/mods.py and zen-core::mods).
+MOD_SETTING_ALIASES: dict[str, str] = dict(MOD_SETTING_ALIASES)
+MOD_SETTING_ENUM_OPTIONS: dict[str, tuple[str, ...]] = dict(MOD_SETTING_ENUM_OPTIONS)
+MOD_SETTING_BOOLS = {"tg_proxy_cfproxy_enabled", "tg_proxy_cfproxy_priority"}
+MOD_SETTING_TEXT_KEYS = {
+    "zapret_udp_exclude_ports",
+    "tg_proxy_host",
+    "tg_proxy_dc_ip",
+    "tg_proxy_cfproxy_domain",
+    "tg_proxy_fake_tls_domain",
+    "tg_proxy_port",
+    "tg_proxy_buf_kb",
+    "tg_proxy_pool_size",
+}
+MOD_SETTING_SUPPORTED_KEYS = (
+    set(MOD_SETTING_ENUM_OPTIONS) | MOD_SETTING_BOOLS | MOD_SETTING_TEXT_KEYS
+)
 
 
 class WindowsTaskbarIntegration:
@@ -286,16 +345,87 @@ class _UiSignals(QObject):
     page_payload_ready = Signal(str, object)
 
 
+class _WrappingPageCanvas(QWidget):
+    """Page canvas for scroll areas with many word-wrapped labels.
+
+    ``QScrollArea`` sizes its widget from ``minimumSizeHint()``; for a layout
+    with height-for-width labels that minimum is computed for an extremely
+    narrow width and becomes far taller than the real content, leaving a huge
+    empty tail.  Reporting the real height for the current width keeps the
+    scroll bar proportional to the content.
+    """
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        return QSize(0, 0)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        layout = self.layout()
+        if layout is not None and layout.hasHeightForWidth():
+            width = self.width() if self.width() > 0 else 640
+            hint = layout.sizeHint()
+            return QSize(hint.width(), max(0, layout.heightForWidth(width)))
+        return super().sizeHint()
+
+
 class SidebarPanel(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._border_color = QColor("#24304a")
+        tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self._border_color = QColor(tokens.border)
         self._cut_size = 18
         self._highlight_rect = QRect(0, 0, 0, 0)
-        self._highlight_fill = QColor(69, 81, 109, 72)
-        self._highlight_border = QColor("#4f73b3")
+        self._highlight_fill = QColor(DEFAULT_ACCENT)
+        self._highlight_fill.setAlpha(68)
+        self._highlight_border = QColor(DEFAULT_ACCENT)
+        self._highlight_border.setAlpha(180)
         self._highlight_animation: QPropertyAnimation | None = None
         self._accent_color = QColor(DEFAULT_ACCENT)
+        self._nav_buttons: list[AnimatedNavButton] = []
+        self._dock_hover_index: int | None = None
+
+    def register_nav_buttons(self, buttons: list[AnimatedNavButton]) -> None:
+        self._nav_buttons = list(buttons)
+        for index, button in enumerate(self._nav_buttons):
+            button.set_dock_context(self, index)
+
+    def _dock_target_scale(self, button: AnimatedNavButton, index: int) -> float:
+        base = AnimatedNavButton.ACTIVE_SCALE if button.isChecked() else 1.0
+        hovered = self._dock_hover_index
+        if hovered is None:
+            return base
+        distance = abs(index - hovered)
+        boost = AnimatedNavButton.HOVER_FALLOFF.get(distance, 0.0)
+        if boost <= 0.0:
+            return base
+        return min(AnimatedNavButton.HOVER_MAX_SCALE, base + boost)
+
+    def _apply_dock_scales(self) -> None:
+        for index, button in enumerate(self._nav_buttons):
+            try:
+                button.animate_icon_scale(self._dock_target_scale(button, index))
+            except RuntimeError:
+                continue
+
+    def set_dock_hover(self, index: int) -> None:
+        if index < 0 or self._dock_hover_index == index:
+            return
+        self._dock_hover_index = index
+        self._apply_dock_scales()
+
+    def clear_dock_hover(self, index: int | None = None) -> None:
+        if index is not None and self._dock_hover_index != index:
+            return
+        if self._dock_hover_index is None:
+            return
+        self._dock_hover_index = None
+        self._apply_dock_scales()
+
+    def refresh_dock_scales(self) -> None:
+        self._apply_dock_scales()
+
+    def leaveEvent(self, event: QEvent) -> None:
+        self.clear_dock_hover()
+        super().leaveEvent(event)
 
     def set_accent_color(self, color: QColor) -> None:
         self._accent_color = QColor(color)
@@ -315,13 +445,8 @@ class SidebarPanel(QFrame):
     def set_theme(self, theme: str) -> None:
         theme = resolve_theme(theme)
         self._theme_name = theme
-        light = is_light_theme(theme)
-        if light:
-            self._border_color = QColor("#d2ddeb")
-        elif theme == "night":
-            self._border_color = QColor("#24304a")
-        else:
-            self._border_color = QColor("#2f333a")
+        tokens = resolve_design_tokens(theme, self._accent_color.name())
+        self._border_color = QColor(tokens.border)
         self._recalc_highlight_colors()
 
     def paintEvent(self, event: QEvent) -> None:
@@ -370,19 +495,39 @@ class SidebarPanel(QFrame):
 
 
 class AnimatedNavButton(QToolButton):
+    """Sidebar navigation button with macOS Dock-inspired magnification.
+
+    The scale is applied while painting the icon inside the fixed 48x48 button
+    rect, so neighbouring items never shift their layout geometry and the
+    enlarged icon cannot be clipped.
+    """
+
     _BASE_ICON_SIZE = 26.0
+    ACTIVE_SCALE = 1.06
+    HOVER_MAX_SCALE = 1.15
+    #: Extra scale applied by vertical distance from the hovered icon.
+    HOVER_FALLOFF = {0: 0.14, 1: 0.05, 2: 0.02}
+    _SCALE_DURATION = 170
+    _PRESS_DURATION = 80
+    _RELEASE_DURATION = 150
+    _PRESS_SCALE = 0.92
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hover_progress = 0.0
         self._icon_scale = 1.0
+        self._press_scale = 1.0
         self._light_theme = False
         self._theme_name = "night"
         self._accent_color = QColor(DEFAULT_ACCENT)
-        self._anims: list[QPropertyAnimation] = []
-        self._tilt_x = 0.0
-        self._tilt_y = 0.0
+        self._sidebar: SidebarPanel | None = None
+        self._nav_index = -1
+        self._scale_anim: QPropertyAnimation | None = None
+        self._press_anim: QPropertyAnimation | None = None
+
+    def set_dock_context(self, sidebar: SidebarPanel, index: int) -> None:
+        self._sidebar = sidebar
+        self._nav_index = index
 
     def set_nav_theme(self, theme: str) -> None:
         theme = resolve_theme(theme)
@@ -392,7 +537,14 @@ class AnimatedNavButton(QToolButton):
 
     def setChecked(self, checked: bool) -> None:
         super().setChecked(checked)
-        self._animate_property(b"iconScale", self._icon_scale, 1.12 if checked else 1.0, 300)
+        sidebar = self._sidebar
+        if sidebar is not None:
+            try:
+                sidebar.refresh_dock_scales()
+                return
+            except RuntimeError:
+                self._sidebar = None
+        self.animate_icon_scale(self.ACTIVE_SCALE if checked else 1.0)
 
     def set_accent_color(self, color: QColor | str) -> None:
         if isinstance(color, str):
@@ -400,32 +552,88 @@ class AnimatedNavButton(QToolButton):
         self._accent_color = color
         self.update()
 
-    def _animate_property(self, name: bytes, start: float, end: float, duration: int) -> None:
-        animation = QPropertyAnimation(self, name, self)
-        animation.setStartValue(start)
-        animation.setEndValue(end)
+    def animate_icon_scale(
+        self,
+        target: float,
+        duration: int | None = None,
+        *,
+        animated: bool = True,
+    ) -> None:
+        target = max(0.9, min(self.HOVER_MAX_SCALE, float(target)))
+        if duration is None:
+            duration = self._SCALE_DURATION
+        animation = self._scale_anim
+        if animation is not None:
+            animation.stop()
+        if not animated or abs(self._icon_scale - target) < 0.0005:
+            self._set_icon_scale(target)
+            return
+        if animation is None:
+            animation = QPropertyAnimation(self, b"iconScale", self)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._scale_anim = animation
         animation.setDuration(duration)
-        animation.setEasingCurve(QEasingCurve.Type.OutBack)
-        animation.finished.connect(lambda: self._anims.remove(animation) if animation in self._anims else None)
-        self._anims.append(animation)
+        animation.setStartValue(float(self._icon_scale))
+        animation.setEndValue(target)
         animation.start()
 
-    def _hover_scale_target(self) -> float:
-        return 1.12 if self.isChecked() else 1.035
+    def animate_press(self, target: float, duration: int) -> None:
+        target = float(target)
+        animation = self._press_anim
+        if animation is not None:
+            animation.stop()
+        if abs(self._press_scale - target) < 0.001:
+            self._set_press_scale(target)
+            return
+        if animation is None:
+            animation = QPropertyAnimation(self, b"pressScale", self)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._press_anim = animation
+        animation.setDuration(duration)
+        animation.setStartValue(float(self._press_scale))
+        animation.setEndValue(target)
+        animation.start()
+
+    def _notify_dock_leave(self) -> None:
+        sidebar = self._sidebar
+        if sidebar is None:
+            return
+        try:
+            sidebar.clear_dock_hover(self._nav_index)
+        except RuntimeError:
+            self._sidebar = None
 
     def enterEvent(self, event: QEvent) -> None:
-        self._animate_property(b"hoverProgress", self._hover_progress, 1.0, 280)
-        self._animate_property(b"iconScale", self._icon_scale, self._hover_scale_target(), 300)
-        self._animate_property(b"tiltX", self._tilt_x, random.uniform(-1.0, 1.0), 350)
-        self._animate_property(b"tiltY", self._tilt_y, random.uniform(-1.0, 1.0), 350)
+        sidebar = self._sidebar
+        if sidebar is not None:
+            try:
+                sidebar.set_dock_hover(self._nav_index)
+            except RuntimeError:
+                self._sidebar = None
+                sidebar = None
+        if sidebar is None:
+            self.animate_icon_scale(self.HOVER_MAX_SCALE)
         super().enterEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:
-        self._animate_property(b"hoverProgress", self._hover_progress, 0.0, 260)
-        self._animate_property(b"iconScale", self._icon_scale, 1.0, 260)
-        self._animate_property(b"tiltX", self._tilt_x, 0.0, 260)
-        self._animate_property(b"tiltY", self._tilt_y, 0.0, 260)
+        if self._sidebar is not None:
+            # Deferred so moving straight from one icon to its neighbour does
+            # not reset the magnification of the newly hovered item.
+            QTimer.singleShot(0, self._notify_dock_leave)
+        else:
+            self.animate_icon_scale(self.ACTIVE_SCALE if self.isChecked() else 1.0)
+        self.animate_press(1.0, self._RELEASE_DURATION)
         super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.animate_press(self._PRESS_SCALE, self._PRESS_DURATION)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.animate_press(1.0, self._RELEASE_DURATION)
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, event: QEvent) -> None:
         painter = QPainter(self)
@@ -479,21 +687,13 @@ class AnimatedNavButton(QToolButton):
             cx = self.width() / 2.0 + base_icon_dx
             cy = self.height() / 2.0
             half = icon_size / 2.0
+            scale = self._icon_scale * self._press_scale
             painter.save()
             painter.translate(cx, cy)
-            painter.scale(self._icon_scale, self._icon_scale)
-            painter.rotate(self._tilt_x * 8.0)
-            painter.rotate(self._tilt_y * 6.0)
+            painter.scale(scale, scale)
             ir = QRect(round(-half), round(-half), icon_size, icon_size)
             painter.drawPixmap(ir, pixmap)
             painter.restore()
-
-    def _get_hover_progress(self) -> float:
-        return self._hover_progress
-
-    def _set_hover_progress(self, value: float) -> None:
-        self._hover_progress = float(value)
-        self.update()
 
     def _get_icon_scale(self) -> float:
         return self._icon_scale
@@ -502,24 +702,15 @@ class AnimatedNavButton(QToolButton):
         self._icon_scale = float(value)
         self.update()
 
-    def _get_tilt_x(self) -> float:
-        return self._tilt_x
+    def _get_press_scale(self) -> float:
+        return self._press_scale
 
-    def _set_tilt_x(self, value: float) -> None:
-        self._tilt_x = float(value)
+    def _set_press_scale(self, value: float) -> None:
+        self._press_scale = float(value)
         self.update()
 
-    def _get_tilt_y(self) -> float:
-        return self._tilt_y
-
-    def _set_tilt_y(self, value: float) -> None:
-        self._tilt_y = float(value)
-        self.update()
-
-    hoverProgress = Property(float, _get_hover_progress, _set_hover_progress)
     iconScale = Property(float, _get_icon_scale, _set_icon_scale)
-    tiltX = Property(float, _get_tilt_x, _set_tilt_x)
-    tiltY = Property(float, _get_tilt_y, _set_tilt_y)
+    pressScale = Property(float, _get_press_scale, _set_press_scale)
 
 
 class ClickSelectComboBox(QComboBox):
@@ -966,13 +1157,10 @@ class ProfileCardFrame(BaseServiceCard):
     def _sync_style(self) -> None:
         accent = QColor(self._accent_hex)
         selected = self._selected
-        theme = self._theme
-        light = is_light_theme(theme)
-        text_color = "#142033" if light else ("#f2f6ff" if selected else "#d2d9e5")
-        muted_color = "#5f6f86" if light else ("#c0ccdc" if selected else "#8d99aa")
-        if selected:
-            muted_color = "#334154" if light else "#d5def0"
-        btn_color = accent.name(QColor.NameFormat.HexArgb) if selected else muted_color
+        tokens = resolve_design_tokens(self._theme, self._accent_hex)
+        text_color = tokens.text
+        muted_color = tokens.text_muted
+        btn_color = tokens.accent_text if selected else muted_color
         self._name_label.setStyleSheet(f"color: {text_color}; background: transparent; font-size: 15px; font-weight: 700;")
         self._strategy_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 12px;")
         self._rename_btn.setStyleSheet(
@@ -981,13 +1169,13 @@ class ProfileCardFrame(BaseServiceCard):
         )
         self._delete_btn.setStyleSheet(
             f"QPushButton {{ color: {muted_color}; border: none; font-size: 11px; padding: 0 6px; border-radius: 4px; background: transparent; }}"
-            f"QPushButton:hover {{ background: rgba(255, 80, 80, 25); color: #ff5050; }}"
+            f"QPushButton:hover {{ background: rgba(255, 80, 80, 25); color: {tokens.error}; }}"
         )
         if selected:
             self._active_badge.setText(self._t("Активный", "Active"))
             ac = accent
             self._active_badge.setStyleSheet(
-                f"color: {accent.name(QColor.NameFormat.HexRgb)};"
+                f"color: {tokens.accent_text};"
                 f"background: rgba({ac.red()}, {ac.green()}, {ac.blue()}, 26);"
                 f"border: 1px solid rgba({ac.red()}, {ac.green()}, {ac.blue()}, 62);"
                 "border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;"
@@ -1006,24 +1194,18 @@ class ServiceToggleCard(QFrame):
         self._preset = preset
         self._display_name = display_name
         self._selected = False
-        self._pixmap = QPixmap()
         self._hovered = False
         self._accent_color = QColor(DEFAULT_ACCENT)
         self._theme_name = "night"
 
-        self.setFixedHeight(42)
+        self.setFixedHeight(36)
         self.setMinimumWidth(0)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 0, 10, 0)
-        layout.setSpacing(10)
-
-        self._icon_label = QLabel()
-        self._icon_label.setFixedSize(28, 28)
-        self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self._icon_label)
+        layout.setContentsMargins(10, 0, 8, 0)
+        layout.setSpacing(8)
 
         self._name_label = QLabel(display_name)
         self._name_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -1039,8 +1221,7 @@ class ServiceToggleCard(QFrame):
         self._details_btn.setFixedSize(22, 22)
         self._details_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._details_btn.setStyleSheet(
-            "QToolButton { border: none; background: transparent; color: #90a1c2; font-size: 16px; }"
-            "QToolButton:hover { color: #b8c7e0; }"
+            "QToolButton { border: none; background: transparent; font-size: 16px; }"
         )
         self._details_btn.clicked.connect(lambda: self.details_requested.emit(self._preset.id))
         layout.addWidget(self._details_btn)
@@ -1050,21 +1231,17 @@ class ServiceToggleCard(QFrame):
         self._toggle_switch.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._toggle_switch)
 
+    def set_display_name(self, display_name: str) -> None:
+        self._display_name = str(display_name or "")
+        self._name_label.setText(self._display_name)
+        self._name_label.setToolTip(self._display_name)
+
     def set_selected(self, selected: bool) -> None:
         selected = bool(selected)
         if self._selected == selected:
             return
         self._selected = selected
         self._sync_style()
-        self.update()
-
-    def set_pixmap(self, pixmap: QPixmap) -> None:
-        if self._pixmap is pixmap:
-            return
-        self._pixmap = pixmap
-        if not pixmap.isNull():
-            scaled = pixmap.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            self._icon_label.setPixmap(scaled)
         self.update()
 
     def set_accent_color(self, color: QColor | str) -> None:
@@ -1100,28 +1277,28 @@ class ServiceToggleCard(QFrame):
             self.toggled.emit(self._preset.id, not self._selected)
 
     def _sync_style(self) -> None:
-        light = is_light_theme(self._theme_name)
-        accent = self._accent_color.name(QColor.NameFormat.HexRgb)
+        tokens = resolve_design_tokens(self._theme_name, self._accent_color.name())
 
         if self._selected:
-            text_color = accent
+            text_color = tokens.accent_text
         else:
-            text_color = "#3a4a62" if light else "#a0b0c8"
+            text_color = tokens.text
 
         self._name_label.setStyleSheet(
             f"color: {text_color}; background: transparent; font-size: 13px; font-weight: 500;"
         )
+        self._details_btn.setStyleSheet(
+            "QToolButton { border: none; background: transparent;"
+            f" color: {tokens.text_muted}; font-size: 16px; }}"
+            f"QToolButton:hover {{ color: {tokens.text}; }}"
+        )
 
         if self._selected:
-            off_bg = "#c0c0c0"
-            off_fg = "#ffffff"
-            on_bg = accent
-            on_fg = "#ffffff"
+            on_bg = tokens.accent
+            on_fg = tokens.accent_fg
         else:
-            off_bg = "#3a3f48" if not light else "#d0d4dc"
-            off_fg = "#7a7f88" if not light else "#9a9ea8"
-            on_bg = off_bg
-            on_fg = off_fg
+            on_bg = tokens.surface_hover
+            on_fg = tokens.text_muted
 
         self._toggle_switch.setText("ON" if self._selected else "OFF")
         self._toggle_switch.setStyleSheet(
@@ -1135,54 +1312,41 @@ class ServiceToggleCard(QFrame):
 
         w = float(self.width())
         h = float(self.height())
-        light = is_light_theme(self._theme_name)
+        tokens = resolve_design_tokens(self._theme_name, self._accent_color.name())
 
         rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
         radius = 8.0
 
-        base_fill = QColor("#ffffff" if light else "#1e232e")
-        if self._theme_name == "night":
-            base_fill = QColor("#1a1f2a")
+        base_fill = QColor(tokens.surface_alt)
+        accent = QColor(self._accent_color)
         if self._selected:
-            base_fill = QColor(base_fill.lighter(104))
-            border_color = QColor(self._accent_color)
-            border_color.setAlpha(80 if light else 60)
+            base_fill = QColor(
+                int(base_fill.red() * 0.88 + accent.red() * 0.12),
+                int(base_fill.green() * 0.88 + accent.green() * 0.12),
+                int(base_fill.blue() * 0.88 + accent.blue() * 0.12),
+            )
+            border_color = QColor(accent)
+            border_color.setAlpha(180 if tokens.is_light else 160)
+        elif self._hovered:
+            base_fill = QColor(tokens.surface_hover)
+            border_color = QColor(tokens.border_strong)
         else:
-            border_color = QColor("#d9e3f1" if light else "#2a3340")
+            border_color = QColor(tokens.border)
 
-        painter.setPen(QPen(border_color, 1.0))
+        painter.setPen(QPen(border_color, 1.5 if self._selected else 1.0))
         painter.setBrush(base_fill)
         painter.drawRoundedRect(rect, radius, radius)
 
-        if self._hovered:
-            highlight = QColor(self._accent_color)
-            highlight.setAlphaF(0.06 if light else 0.10)
+        if self._hovered and not self._selected:
+            highlight = QColor(accent)
+            highlight.setAlpha(18 if tokens.is_light else 26)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(highlight)
             painter.drawRoundedRect(rect, radius, radius)
-            border_color.setAlpha(180)
-            fill_color = QColor(self._accent_color)
-            fill_color.setAlpha(18 if light else 24)
-        elif self._hovered:
-            border_color = QColor(self._accent_color)
-            border_color.setAlpha(80)
-            fill_color = QColor(self._accent_color)
-            fill_color.setAlpha(8 if light else 12)
-        else:
-            if light:
-                border_color = QColor("#d9e3f1")
-                fill_color = QColor("#ffffff")
-            else:
-                border_color = QColor("#2a3342")
-                fill_color = QColor("#1a2028")
-
-        painter.setPen(QPen(border_color, 1.5 if self._selected else 1.0))
-        painter.setBrush(fill_color)
-        painter.drawRoundedRect(rect, radius, radius)
 
         if self._selected:
             glow = QRadialGradient(rect.center(), max(rect.width(), rect.height()) * 0.6)
-            glow_color = QColor(self._accent_color)
+            glow_color = QColor(accent)
             glow_color.setAlpha(12)
             glow.setColorAt(0.0, glow_color)
             glow_color.setAlpha(0)
@@ -1528,7 +1692,7 @@ class ServiceCategoryCard(BaseServiceCard):
 
         if self._expanded:
             count = self._services_grid.count()
-            target = count * 44 + 6
+            target = count * 38 + 6
             target = max(target, 1)
             toggle.show()
             sep.show()
@@ -1557,10 +1721,17 @@ class ServiceCategoryCard(BaseServiceCard):
             self._separator.hide()
             self._services_toggle_widget.setMaximumHeight(16777215)
 
-    def set_service_toggles(self, presets: list[ServicePreset], pixmaps: dict[str, QPixmap], selected_ids: set[str]) -> None:
+    def set_service_toggles(
+        self,
+        presets: list[ServicePreset],
+        pixmaps: dict[str, QPixmap] | None,
+        selected_ids: set[str],
+        display_names: dict[str, str] | None = None,
+    ) -> None:
+        names = display_names or {}
         for preset in presets:
-            toggle = ServiceToggleCard(preset, preset.title_en, self._services_container)
-            toggle.set_pixmap(pixmaps.get(preset.id, QPixmap()))
+            display_name = str(names.get(preset.id) or preset.title_ru or preset.title_en or preset.id)
+            toggle = ServiceToggleCard(preset, display_name, self._services_container)
             toggle.set_selected(preset.id in selected_ids)
             toggle.set_accent_color(self._current_accent)
             toggle.set_theme(self._theme)
@@ -1572,7 +1743,7 @@ class ServiceCategoryCard(BaseServiceCard):
 
     def _apply_toggle_count_limits(self) -> None:
         count = self._services_grid.count()
-        target = max(1, count * 44 + 6)
+        target = max(1, count * 38 + 6)
         toggle = self._services_toggle_widget
         anim = self._expand_anim
         if anim is not None and anim.state() == QAbstractAnimation.State.Running and self._expanded:
@@ -1583,17 +1754,22 @@ class ServiceCategoryCard(BaseServiceCard):
             toggle.show()
             self._separator.show()
 
-    def refresh_service_toggles(self, pixmaps: dict[str, QPixmap], selected_ids: set[str]) -> None:
+    def refresh_service_toggles(
+        self,
+        pixmaps: dict[str, QPixmap] | None,
+        selected_ids: set[str],
+        display_names: dict[str, str] | None = None,
+    ) -> None:
+        names = display_names or {}
         for i in range(self._services_grid.count()):
             item = self._services_grid.itemAt(i)
             w = item.widget()
             if isinstance(w, ServiceToggleCard):
-                pix = pixmaps.get(w._preset.id)
-                if pix is not None:
-                    w.set_pixmap(pix)
-                    w.set_selected(w._preset.id in selected_ids)
-                    w.set_accent_color(self._current_accent)
-                    w.set_theme(self._theme)
+                if w._preset.id in names:
+                    w.set_display_name(names[w._preset.id])
+                w.set_selected(w._preset.id in selected_ids)
+                w.set_accent_color(self._current_accent)
+                w.set_theme(self._theme)
 
     def _on_service_toggle_clicked(self, service_id: str, selected: bool) -> None:
         self.service_toggled.emit(service_id, selected)
@@ -1618,12 +1794,10 @@ class ServiceCategoryCard(BaseServiceCard):
     def _sync_style(self) -> None:
         accent = self._card_accent()
         selected = bool(self._selected)
-        light = is_light_theme(self._theme)
-        text_color = "#142033" if light else ("#f2f6ff" if selected else "#d2d9e5")
-        muted_color = "#5f6f86" if light else ("#c0ccdc" if selected else "#8d99aa")
-        desc_color = "#3a4a62" if light else ("#a0b0c8" if selected else "#6f7f95")
-        if self._selected:
-            muted_color = "#334154" if light else "#d5def0"
+        tokens = resolve_design_tokens(self._theme, accent.name())
+        text_color = tokens.text
+        muted_color = tokens.text_muted
+        desc_color = tokens.text if selected else tokens.text_muted
         self._title_label.setStyleSheet(f"color: {text_color}; background: transparent; font-family: '{self._headers_font_family}'; font-size: 22px; font-weight: 400;")
         self._desc_label.setStyleSheet(f"color: {desc_color}; background: transparent; font-size: 14px; font-weight: 500;")
         if self._selected:
@@ -1664,9 +1838,11 @@ class AnimatedPowerButton(QToolButton):
         self._wave_outward = True
         self._glint_progress = 0.0
         self._burst_progress = 0.0
-        self._on_top = QColor(DEFAULT_ACCENT)
-        self._on_bottom = QColor("#4551cb")
-        self._on_border = QColor("#7b87ff")
+        self._tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self._on_top = QColor(self._tokens.accent)
+        self._on_bottom = QColor(self._tokens.accent_pressed)
+        self._on_border = QColor(self._tokens.accent)
+        self._error_state = False
         self._scale_anim: QPropertyAnimation | None = None
         self._hover_anim: QPropertyAnimation | None = None
         self._wave_progress_anim: QPropertyAnimation | None = None
@@ -1686,15 +1862,25 @@ class AnimatedPowerButton(QToolButton):
         mode = resolve_theme(mode)
         self._theme_name = mode
         self._light_theme = is_light_theme(mode)
+        self._tokens = resolve_design_tokens(mode, accent_color)
         palette = generate_palette(accent_color, mode)
         self._on_top = QColor(palette["on_top"])
         self._on_bottom = QColor(palette["on_bottom"])
         self._on_border = QColor(palette["on_border"])
         self.update()
 
+    def set_error_state(self, error: bool) -> None:
+        error = bool(error)
+        if self._error_state == error:
+            return
+        self._error_state = error
+        self.update()
+
     def set_active_state(self, active: bool, *, animate: bool = True) -> None:
         transitioning_on = active and not self._active
         self._active = active
+        if active:
+            self._error_state = False
         self._visual_mode = "on" if active else "off"
         target = 1.14 if active else 1.0
         if self._scale_anim is not None:
@@ -1899,7 +2085,7 @@ class AnimatedPowerButton(QToolButton):
         painter.restore()
 
     def _paint_spinner_arc(self, painter: QPainter, center: QPointF, radius: float) -> None:
-        pen_width = 4.5
+        pen_width = 3.0
         ring_radius = max(6.0, radius - pen_width / 2)
         rect = QRectF(
             center.x() - ring_radius,
@@ -1911,12 +2097,12 @@ class AnimatedPowerButton(QToolButton):
         path = QPainterPath()
         path.arcMoveTo(rect, self._rotation_angle)
         path.arcTo(rect, self._rotation_angle, arc_len)
-        color = QColor(self._on_border)
+        color = QColor(self._tokens.accent)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         fade = QColor(color)
-        fade.setAlpha(50)
-        pen = QPen(fade, pen_width + 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        fade.setAlpha(46)
+        pen = QPen(fade, pen_width + 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         painter.strokePath(path, pen)
         pen.setWidthF(pen_width)
         pen.setColor(color)
@@ -1924,7 +2110,7 @@ class AnimatedPowerButton(QToolButton):
         painter.restore()
 
     def _paint_partial_segments(self, painter: QPainter, center: QPointF, radius: float) -> None:
-        pen_width = 5.0
+        pen_width = 3.5
         ring_radius = max(8.0, radius - pen_width / 2)
         rect = QRectF(
             center.x() - ring_radius,
@@ -1934,12 +2120,8 @@ class AnimatedPowerButton(QToolButton):
         )
         n = 8
         span = 360.0 / n
-        if self._light_theme:
-            lit_color = QColor("#c77908")
-            dim_color = QColor("#c77908")
-        else:
-            lit_color = QColor("#f0a020")
-            dim_color = QColor("#f0a020")
+        lit_color = QColor(self._tokens.warning)
+        dim_color = QColor(self._tokens.warning)
         dim_color.setAlpha(30)
         phase_deg = self._partial_phase * 360.0
         painter.save()
@@ -1962,118 +2144,90 @@ class AnimatedPowerButton(QToolButton):
             painter.strokePath(path, pen)
         painter.restore()
 
+    def _paint_power_icon(self, painter: QPainter, center: QPointF, size: int, color: QColor) -> None:
+        pixmap = self.icon().pixmap(size, size)
+        if pixmap.isNull():
+            return
+        tinted = QPixmap(pixmap.size())
+        tinted.fill(Qt.GlobalColor.transparent)
+        tinted.setDevicePixelRatio(1.0)
+        tint_painter = QPainter(tinted)
+        tint_painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        tint_painter.drawPixmap(0, 0, pixmap)
+        tint_painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        tint_painter.fillRect(tinted.rect(), color)
+        tint_painter.end()
+        target = QRectF(center.x() - size / 2.0, center.y() - size / 2.0, size, size)
+        painter.drawPixmap(target, tinted, QRectF(0, 0, tinted.width(), tinted.height()))
+
     def paintEvent(self, event: QEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         rect = QRectF(self.rect())
         center = rect.center()
-        base_radius = min(rect.width(), rect.height()) * 0.39
-        radius = base_radius * self._visual_scale
+        radius = min(rect.width(), rect.height()) * 0.40 * self._visual_scale
+        tokens = self._tokens
 
-        if self._light_theme:
-            off_top = QColor("#f7f9ff")
-            off_bottom = QColor("#dfe8f7")
-            off_border = QColor("#bfd2f0")
-            loading_top = QColor("#c7d3e6")
-            loading_bottom = QColor("#9ba8bd")
-            loading_border = QColor("#b9c6db")
-        else:
-            off_top = QColor("#5a5f67")
-            off_bottom = QColor("#3c4148")
-            off_border = QColor("#70757d")
-            loading_top = QColor("#707785")
-            loading_bottom = QColor("#565d69")
-            loading_border = QColor("#8b94a3")
-            if self._theme_name == "night":
-                off_top = QColor("#45506a")
-                off_bottom = QColor("#313a4d")
-                off_border = QColor("#56627d")
-
-        gradient = QRadialGradient(center.x(), center.y() - radius * 0.36, radius * 1.3)
-        if self._visual_mode == "loading":
-            gradient.setColorAt(0.0, loading_top)
-            gradient.setColorAt(1.0, loading_bottom)
-            border = loading_border
+        enabled = self.isEnabled() and not self._diagnostic_inactive
+        if not enabled:
+            fill = QColor(tokens.surface)
+            border = QColor(tokens.border_subtle)
+            icon_color = QColor(tokens.text_disabled)
+            border_width = 1.5
+        elif self._error_state:
+            fill = QColor(tokens.danger_bg)
+            border = QColor(tokens.error)
+            icon_color = QColor(tokens.error)
+            border_width = 1.5
+        elif self._visual_mode == "loading":
+            fill = QColor(tokens.surface_alt)
+            border = QColor(tokens.accent_border)
+            icon_color = QColor(tokens.accent_text)
+            border_width = 1.5
+        elif self._visual_mode == "partial":
+            fill = QColor(tokens.surface_alt)
+            border = QColor(tokens.warning)
+            icon_color = QColor(tokens.warning)
+            border_width = 1.5
         elif self._active:
-            gradient.setColorAt(0.0, self._on_top)
-            gradient.setColorAt(1.0, self._on_bottom)
-            border = self._on_border
+            fill = QColor(tokens.accent)
+            border = QColor(tokens.accent_hover if self._hover_progress > 0.5 else tokens.accent)
+            icon_color = QColor(tokens.accent_fg)
+            border_width = 1.5
         else:
-            gradient.setColorAt(0.0, off_top)
-            gradient.setColorAt(1.0, off_bottom)
-            border = off_border
-        if self._diagnostic_inactive:
-            dim_top = QColor(off_top)
-            dim_top.setAlpha(120)
-            dim_bottom = QColor(off_bottom)
-            dim_bottom.setAlpha(120)
-            dim_border = QColor(off_border)
-            dim_border.setAlpha(90)
-            dim_gradient = QRadialGradient(center.x(), center.y() - radius * 0.36, radius * 1.3)
-            dim_gradient.setColorAt(0.0, dim_top)
-            dim_gradient.setColorAt(1.0, dim_bottom)
-            painter.setPen(QPen(dim_border, 2))
-            painter.setBrush(dim_gradient)
-            painter.drawEllipse(center, radius, radius)
-            icon_size = 50
-            pixmap = self.icon().pixmap(icon_size, icon_size)
-            icon_rect = QRectF(center.x() - icon_size / 2.0, center.y() - icon_size / 2.0, icon_size, icon_size)
-            painter.save()
-            painter.setOpacity(0.5)
-            painter.drawPixmap(icon_rect, pixmap, QRectF(0, 0, pixmap.width(), pixmap.height()))
-            painter.restore()
-            self._paint_spinner_arc(painter, center, radius)
-            self._paint_glint(painter, center, radius)
-            self._paint_burst(painter, center, dim_border)
-            return
+            fill = QColor(tokens.surface_alt)
+            border = QColor(tokens.accent_border if self._hover_progress > 0.5 else tokens.border_strong)
+            icon_color = QColor(tokens.text_muted)
+            border_width = 1.5
 
-        painter.setPen(QPen(border, 2))
-        painter.setBrush(gradient)
+        # restrained accent glow on active/loading/hover; no gradients.
+        if enabled and (self._active or self._visual_mode in ("loading", "partial") or self._hover_progress > 0.01):
+            glow = QColor(tokens.accent)
+            alpha = int((30 if self._active else 18) * (0.45 + 0.55 * self._hover_progress))
+            if self._visual_mode == "partial":
+                glow = QColor(tokens.warning)
+                alpha = int(20 * (0.45 + 0.55 * self._hover_progress))
+            glow.setAlpha(max(0, min(90, alpha)))
+            painter.setPen(QPen(glow, 5.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(center, radius + 2.0, radius + 2.0)
+
+        painter.setPen(QPen(border, border_width))
+        painter.setBrush(fill)
         painter.drawEllipse(center, radius, radius)
 
-        if self._hover_progress > 0.001:
-            if self._light_theme:
-                if self._active or self._visual_mode in ("loading", "partial"):
-                    glow_color = QColor(232, 243, 255, int(62 * self._hover_progress))
-                else:
-                    glow_color = QColor(109, 154, 255, int(34 * self._hover_progress))
-            else:
-                glow_color = QColor(148, 206, 255, int(34 * self._hover_progress))
-            dx = self._glow_pos.x() - center.x()
-            dy = self._glow_pos.y() - center.y()
-            distance = max(1.0, (dx * dx + dy * dy) ** 0.5)
-            max_offset = radius * 0.34
-            focus = QPointF(
-                center.x() + dx / distance * min(distance, max_offset),
-                center.y() + dy / distance * min(distance, max_offset),
-            )
-            button_path = QPainterPath()
-            button_path.addEllipse(center, radius, radius)
-            painter.save()
-            painter.setClipPath(button_path)
-            glow = QRadialGradient(focus, radius * (1.08 if self._light_theme else 0.98))
-            glow.setColorAt(0.0, glow_color)
-            glow.setColorAt(0.65, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), max(0, glow_color.alpha() // 2)))
-            glow.setColorAt(1.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 0))
+        if self._hover_progress > 0.001 and enabled:
+            highlight = QColor(tokens.accent)
+            highlight.setAlpha(int(14 * self._hover_progress))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(glow)
-            painter.drawEllipse(center, radius, radius)
-            painter.restore()
+            painter.setBrush(highlight)
+            painter.drawEllipse(center, radius - 1.0, radius - 1.0)
 
-        icon_size = 54 if self._active else 50
-        if self._visual_mode == "loading":
-            icon_size = 52
-        elif self._visual_mode == "partial":
-            icon_size = 52
-        pixmap = self.icon().pixmap(icon_size, icon_size)
-        target = QRectF(center.x() - icon_size / 2.0, center.y() - icon_size / 2.0, icon_size, icon_size)
-        painter.drawPixmap(target, pixmap, QRectF(0, 0, pixmap.width(), pixmap.height()))
+        icon_size = 50 if self._active else 46
+        self._paint_power_icon(painter, center, icon_size, icon_color)
 
-        on_color = self._on_top if self._active else off_top
-        self._paint_glint(painter, center, radius)
-        self._paint_burst(painter, center, on_color)
-        if self._visual_mode == "loading":
+        if self._visual_mode == "loading" or self._diagnostic_inactive:
             self._paint_spinner_arc(painter, center, radius)
         elif self._visual_mode == "partial":
             self._paint_partial_segments(painter, center, radius)
@@ -2341,6 +2495,314 @@ class PowerAuraWidget(QWidget):
         self._invalidate_status_aura()
 
     statusGlowPresence = Property(float, _get_status_glow_presence, _set_status_glow_presence)
+
+
+class DashboardLoadingSpinner(QWidget):
+    """Small animated SVG spinner whose colour follows the active accent."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(14, 14)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._angle = 0.0
+        self._accent = QColor(DEFAULT_ACCENT)
+        self._renderer: QSvgRenderer | None = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(65)
+        self._timer.timeout.connect(self._advance)
+        self._rebuild_svg()
+
+    def _rebuild_svg(self) -> None:
+        color = self._accent.name(QColor.NameFormat.HexRgb)
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+            f'<circle cx="8" cy="8" r="5.4" fill="none" stroke="{color}" '
+            'stroke-width="1.6" stroke-linecap="round" stroke-dasharray="19 15"/>'
+            '</svg>'
+        )
+        self._renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+        self.update()
+
+    def set_accent_color(self, color: QColor | str) -> None:
+        value = QColor(color) if not isinstance(color, QColor) else QColor(color)
+        if not value.isValid():
+            value = QColor(DEFAULT_ACCENT)
+        if value == self._accent:
+            return
+        self._accent = value
+        self._rebuild_svg()
+
+    def set_running(self, running: bool) -> None:
+        if running:
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+            self._angle = 0.0
+        self.update()
+
+    def isRunning(self) -> bool:
+        return bool(self._timer.isActive())
+
+    def _advance(self) -> None:
+        self._angle = (self._angle + 28.0) % 360.0
+        self.update()
+
+    def paintEvent(self, event: QEvent) -> None:
+        if self._renderer is None or not self._renderer.isValid():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.translate(self.width() / 2.0, self.height() / 2.0)
+        painter.rotate(self._angle)
+        painter.translate(-self.width() / 2.0, -self.height() / 2.0)
+        self._renderer.render(painter, QRectF(0.0, 0.0, float(self.width()), float(self.height())))
+        painter.end()
+
+
+class DashboardStateLabel(QLabel):
+    """Status text with a restrained, accent-coloured painted glow.
+
+    Implemented with QPainter instead of QGraphicsDropShadowEffect because the
+    graphics effect breaks text painting in some Qt 6 styles/offscreen grabs.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._text_color = QColor("#bfc3c9")
+        self._glow_color = QColor(0, 0, 0, 0)
+        self._glow_strength = 1.0
+        self._glow_anim: QVariantAnimation | None = None
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_colors(self, text_color: QColor | str, glow_color: QColor | str | None, *, animate: bool = False) -> None:
+        value = QColor(text_color) if not isinstance(text_color, QColor) else QColor(text_color)
+        if not value.isValid():
+            value = QColor("#bfc3c9")
+        glow = QColor(glow_color) if glow_color is not None and not isinstance(glow_color, QColor) else (QColor(glow_color) if isinstance(glow_color, QColor) else QColor(0, 0, 0, 0))
+        if not glow.isValid():
+            glow = QColor(0, 0, 0, 0)
+        self._text_color = value
+        self._glow_color = glow
+        if self._glow_anim is not None:
+            self._glow_anim.stop()
+            self._glow_anim = None
+        if not animate:
+            self._glow_strength = 1.0 if glow.alpha() > 0 else 0.0
+            self.update()
+            return
+        self._glow_strength = 0.0
+        anim = QVariantAnimation(self)
+        anim.setDuration(180)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0 if glow.alpha() > 0 else 0.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.valueChanged.connect(self._set_glow_strength)
+        anim.start()
+        self._glow_anim = anim
+
+    def _set_glow_strength(self, value: object) -> None:
+        try:
+            self._glow_strength = max(0.0, min(1.0, float(value)))
+        except Exception:
+            self._glow_strength = 0.0
+        self.update()
+
+    def paintEvent(self, event: QEvent) -> None:
+        text = self.text()
+        if not text:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        font = self.font()
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        rect = QRectF(self.rect())
+        if self._glow_color.alpha() > 0 and self._glow_strength > 0.01:
+            glow = QColor(self._glow_color)
+            glow.setAlpha(max(0, min(255, int(glow.alpha() * self._glow_strength))))
+            painter.setPen(glow)
+            for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+                painter.drawText(rect.translated(dx, dy), flags, text)
+        painter.setPen(self._text_color)
+        painter.drawText(rect, flags, text)
+
+
+class DashboardStatusRow(QWidget):
+    """One compact text row of the Dashboard component status list."""
+
+    _SYMBOLS = {
+        "active": "●",
+        "disabled": "○",
+        "error": "×",
+    }
+
+    def __init__(self, component_id: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.component_id = str(component_id or "")
+        self._status = ""
+        self._state_text = ""
+        self._tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.setProperty("class", "dashboardStatusRow")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        self.name_label = QLabel("")
+        self.name_label.setProperty("class", "dashboardRowName")
+        self.name_label.setMinimumWidth(128)
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        _set_label_letter_spacing(self.name_label, 0.6)
+        layout.addWidget(self.name_label)
+
+        self._indicator_host = QWidget(self)
+        self._indicator_host.setFixedSize(16, 16)
+        self._indicator_host.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        indicator_layout = QHBoxLayout(self._indicator_host)
+        indicator_layout.setContentsMargins(0, 0, 0, 0)
+        indicator_layout.setSpacing(0)
+        indicator_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.symbol_label = QLabel("○")
+        self.symbol_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.symbol_label.setFixedSize(16, 16)
+        self.symbol_label.setProperty("class", "dashboardRowState")
+        indicator_layout.addWidget(self.symbol_label)
+
+        self.spinner = DashboardLoadingSpinner(self._indicator_host)
+        self.spinner.hide()
+        indicator_layout.addWidget(self.spinner)
+        layout.addWidget(self._indicator_host, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.state_label = DashboardStateLabel("", self)
+        self.state_label.setProperty("class", "dashboardRowState")
+        _set_label_letter_spacing(self.state_label, 0.6)
+        layout.addWidget(self.state_label, 1, Qt.AlignmentFlag.AlignVCenter)
+
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @property
+    def state_text(self) -> str:
+        return self._state_text
+
+    def set_theme_tokens(self, tokens) -> None:
+        self._tokens = tokens
+        self.spinner.set_accent_color(tokens.accent)
+        self._apply_indicator_colors(animate=False)
+
+    def set_component(self, name: str, status: str, state_text: str) -> None:
+        status = str(status or "disabled").lower()
+        state_text = str(state_text or "")
+        changed = status != self._status or state_text != self._state_text
+        self.name_label.setText(str(name or self.component_id).upper())
+        self._status = status
+        self._state_text = state_text
+        self.state_label.setText(state_text)
+        self.name_label.setProperty("status", status)
+        self.state_label.setProperty("status", status)
+        self.symbol_label.setProperty("status", status)
+        for widget in (self.name_label, self.state_label, self.symbol_label):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        loading = status == "loading"
+        self.spinner.setVisible(loading)
+        if loading:
+            self.spinner.set_running(True)
+        else:
+            self.spinner.set_running(False)
+        self.symbol_label.setVisible(not loading)
+        self.symbol_label.setText(self._SYMBOLS.get(status, "○"))
+        self._apply_indicator_colors(animate=changed)
+
+    def _apply_indicator_colors(self, *, animate: bool) -> None:
+        tokens = self._tokens
+        status = self._status
+        if status in {"active", "loading"}:
+            text_color = tokens.accent_text
+            glow = QColor(tokens.accent)
+            glow.setAlpha(95)
+            symbol_color = tokens.accent
+        elif status == "error":
+            text_color = tokens.error
+            glow = QColor(tokens.error)
+            glow.setAlpha(85)
+            symbol_color = tokens.error
+        else:
+            text_color = tokens.text_subtle
+            glow = QColor(0, 0, 0, 0)
+            symbol_color = tokens.text_subtle
+        self.state_label.set_colors(text_color, glow, animate=animate)
+        symbol = QColor(symbol_color)
+        self.symbol_label.setStyleSheet(
+            f"color: {symbol.name(QColor.NameFormat.HexRgb)}; background: transparent;"
+        )
+
+
+class DashboardStatusList(QWidget):
+    """Compact upper-left component status list for the Dashboard."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("DashboardStatusPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self._tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self.rows: dict[str, DashboardStatusRow] = {}
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(6)
+        self.title_label = QLabel("COMPONENTS")
+        self.title_label.setProperty("class", "dashboardListTitle")
+        _set_label_letter_spacing(self.title_label, 0.8)
+        root.addWidget(self.title_label)
+        self._rows_layout = QVBoxLayout()
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_layout.setSpacing(4)
+        root.addLayout(self._rows_layout)
+
+    def set_title(self, text: str) -> None:
+        self.title_label.setText(str(text or ""))
+
+    def set_theme_tokens(self, tokens) -> None:
+        self._tokens = tokens
+        for row in self.rows.values():
+            row.set_theme_tokens(tokens)
+
+    def set_items(self, items: list[dict[str, str]]) -> None:
+        desired_ids = [str(item.get("id") or "") for item in items]
+        for existing_id in list(self.rows):
+            if existing_id not in desired_ids:
+                row = self.rows.pop(existing_id)
+                self._rows_layout.removeWidget(row)
+                row.deleteLater()
+        ordered_rows: list[DashboardStatusRow] = []
+        for item in items:
+            cid = str(item.get("id") or "")
+            if not cid:
+                continue
+            row = self.rows.get(cid)
+            if row is None:
+                row = DashboardStatusRow(cid, self)
+                row.set_theme_tokens(self._tokens)
+                self.rows[cid] = row
+            row.set_component(str(item.get("name") or cid), str(item.get("status") or "disabled"), str(item.get("state") or ""))
+            ordered_rows.append(row)
+        # Keep the layout order identical to the desired order.
+        for index, row in enumerate(ordered_rows):
+            if self._rows_layout.indexOf(row) != index:
+                self._rows_layout.removeWidget(row)
+                self._rows_layout.insertWidget(index, row)
+
+
+def _set_label_letter_spacing(label: QLabel, spacing: float) -> None:
+    font = label.font()
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, float(spacing))
+    label.setFont(font)
 
 
 class FlowLayout(QLayout):
@@ -2887,31 +3349,13 @@ class ScrollArrowOverlay(QWidget):
 
 
 def _content_surface_color(theme: str) -> QColor:
-    theme = resolve_theme(theme)
-    if theme == "light":
-        return QColor("#f4f7fc")
-    if theme == "light blue":
-        return QColor("#e4f0ff")
-    if theme == "dark":
-        return QColor("#15171a")
-    if is_light_theme(theme):
-        return QColor("#f4f7fc")
-    return QColor("#0d1320")
+    tokens = resolve_design_tokens(resolve_theme(theme))
+    return QColor(tokens.content_bg)
 
 
 def _files_inner_surface_color(theme: str) -> QColor:
-    theme = resolve_theme(theme)
-    if theme == "light":
-        return QColor("#ffffff")
-    if theme == "light blue":
-        return QColor("#f7fbff")
-    if theme == "night":
-        return QColor("#19263f")
-    if theme == "dark":
-        return QColor("#1a1c20")
-    if is_light_theme(theme):
-        return QColor("#ffffff")
-    return QColor("#1a1c20")
+    tokens = resolve_design_tokens(resolve_theme(theme))
+    return QColor(tokens.surface)
 
 
 def _files_inner_surface_css(theme: str) -> str:
@@ -2919,70 +3363,51 @@ def _files_inner_surface_css(theme: str) -> str:
 
 
 def _dialog_surface_color(theme: str) -> QColor:
-    theme = resolve_theme(theme)
-    if theme == "light blue":
-        return QColor("#ffffff")
-    if theme == "light":
-        return QColor("#ffffff")
-    if theme == "dark":
-        return QColor("#181b1f")
-    if is_light_theme(theme):
-        return QColor("#ffffff")
-    return QColor("#151f33")
+    tokens = resolve_design_tokens(resolve_theme(theme))
+    return QColor(tokens.surface)
 
 
 def _chrome_surface_color(theme: str) -> QColor:
-    theme = resolve_theme(theme)
-    if theme == "dark":
-        return QColor("#181a1d")
-    if theme == "light blue":
-        return QColor("#eef4ff")
-    if is_light_theme(theme):
-        return QColor("#f3f6fd")
-    return QColor("#101726")
+    tokens = resolve_design_tokens(resolve_theme(theme))
+    return QColor(tokens.bg)
 
 
 def _window_surface_color(theme: str, accent: str = "") -> QColor:
     """Root window surface colour, including the light-theme accent tint."""
-    base = _chrome_surface_color(theme)
-    if accent and is_light_theme(theme):
+    resolved = resolve_theme(theme)
+    tokens = resolve_design_tokens(resolved, accent or None)
+    base = QColor(tokens.bg)
+    if accent and tokens.is_light:
         c = QColor(accent)
-        return QColor(
-            int(255 * 0.92 + c.red() * 0.08),
-            int(255 * 0.92 + c.green() * 0.08),
-            int(255 * 0.92 + c.blue() * 0.08),
-        )
+        if c.isValid():
+            from zapret_zen.ui.design_system import base_palette
+
+            strength = float(base_palette(resolved).get("tint_strength", 0.0) or 0.0)
+            if strength > 0.0:
+                return QColor(
+                    int(255 * (1.0 - strength) + c.red() * strength),
+                    int(255 * (1.0 - strength) + c.green() * strength),
+                    int(255 * (1.0 - strength) + c.blue() * strength),
+                )
     return base
 
 
 def _load_ui_font_family(ui_assets_dir: Path) -> str:
-    font_path = ui_assets_dir / "fonts" / "JetBrainsSans[wght]-VF.ttf"
-    family = "JetBrains Sans"
-    if font_path.exists():
-        font_id = QFontDatabase.addApplicationFont(str(font_path))
-        families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-        if families:
-            family = str(families[0])
-    return family
+    """Primary interface font from the centralized typography module."""
+    return load_bundled_fonts(ui_assets_dir).body
 
 
 def _load_headers_font_family(ui_assets_dir: Path) -> str:
-    font_path = ui_assets_dir / "fonts" / "Headers.otf"
-    family = "Headers"
-    if font_path.exists():
-        font_id = QFontDatabase.addApplicationFont(str(font_path))
-        families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-        if families:
-            family = str(families[0])
-    return family
+    """Heading font from the centralized typography module."""
+    return load_bundled_fonts(ui_assets_dir).heading
 
 
 def _onboarding_text_color(theme: str) -> str:
-    return "#16202f" if is_light_theme(theme) else "#f6f8fc"
+    return resolve_design_tokens(resolve_theme(theme)).text
 
 
 def _onboarding_muted_color(theme: str) -> str:
-    return "#4b5d78" if is_light_theme(theme) else "#9db2d8"
+    return resolve_design_tokens(resolve_theme(theme)).text_muted
 
 
 
@@ -2990,7 +3415,7 @@ def _language_display_name(language: str, ui_language: str = "en") -> str:
     if language == "ru":
         return "Russian" if ui_language == "en" else "Русский"
     if language == "en":
-        return "English"
+        return "English" if ui_language == "en" else "Английский"
     return language
 
 
@@ -3307,6 +3732,7 @@ class OnboardingFrame(QFrame):
         super().__init__(parent)
         self._background_color = QColor(0, 0, 0, 0)
         self._onboarding_active = False
+        self._accent_color = QColor(DEFAULT_ACCENT)
         self._glow_x = 0.5
         self._glow_y = 1.18
         self._glow_target = (self._glow_x, self._glow_y)
@@ -3319,6 +3745,15 @@ class OnboardingFrame(QFrame):
     def set_onboarding_background(self, color: QColor, active: bool) -> None:
         self._background_color = QColor(color)
         self._onboarding_active = bool(active)
+        self.update()
+
+    def set_accent_color(self, color: QColor | str) -> None:
+        value = QColor(color) if not isinstance(color, QColor) else QColor(color)
+        if not value.isValid():
+            value = QColor(DEFAULT_ACCENT)
+        if value == self._accent_color:
+            return
+        self._accent_color = value
         self.update()
 
     def set_corner_radius(self, radius: float) -> None:
@@ -3415,29 +3850,32 @@ class OnboardingFrame(QFrame):
                 rect.top() + rect.height() * self._glow_y,
                 max(rect.width() * 0.96, rect.height() * 1.2),
             )
-            if light:
-                center = QColor(92, 140, 255, 60)
-                middle = QColor(92, 140, 255, 35)
-                far = QColor(92, 140, 255, 12)
-            else:
-                center = QColor(76, 128, 235, 48)
-                middle = QColor(76, 128, 235, 25)
-                far = QColor(76, 128, 235, 7)
+            accent = QColor(self._accent_color)
+            center = QColor(accent)
+            center.setAlpha(60 if light else 48)
+            middle = QColor(accent)
+            middle.setAlpha(35 if light else 25)
+            far = QColor(accent)
+            far.setAlpha(12 if light else 7)
+            zero = QColor(accent)
+            zero.setAlpha(0)
             glow.setColorAt(0.0, center)
             glow.setColorAt(0.24, QColor(center.red(), center.green(), center.blue(), max(0, center.alpha() - 5)))
             glow.setColorAt(0.48, middle)
             glow.setColorAt(0.72, far)
-            glow.setColorAt(1.0, QColor(88, 146, 255, 0))
+            glow.setColorAt(1.0, zero)
             painter.fillRect(rect, glow)
             side = QLinearGradient(rect.left(), 0, rect.right(), 0)
-            side_color = QColor(70, 118, 210, 10 if not light else 8)
+            side_color = QColor(accent)
+            side_color.setAlpha(8 if light else 10)
             side.setColorAt(0.0, side_color)
             side.setColorAt(0.34, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
             side.setColorAt(0.66, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
             side.setColorAt(1.0, side_color)
             painter.fillRect(rect, side)
             painter.restore()
-        border = QColor("#24304a" if not light else "#d2ddeb")
+        tokens = resolve_design_tokens("light" if light else "dark", self._accent_color.name())
+        border = QColor(tokens.border)
         painter.setPen(QPen(border, 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if radius > 0.0:
@@ -3451,8 +3889,8 @@ class RoundedProgressBar(QProgressBar):
         super().__init__(parent)
         self._track_color = QColor(0, 0, 0, 0)
         self._border_color = QColor(0, 0, 0, 0)
-        self._chunk_start = QColor("#59c9ff")
-        self._chunk_end = QColor("#46f4ff")
+        self._chunk_start = QColor(DEFAULT_ACCENT)
+        self._chunk_end = QColor(DEFAULT_ACCENT)
         self.setTextVisible(False)
 
     def set_theme_colors(
@@ -3518,6 +3956,7 @@ class OnboardingServiceProgressButton(QPushButton):
         self._morph_anim: QPropertyAnimation | None = None
         self._hover_anim: QPropertyAnimation | None = None
         self._force_light = False
+        self._accent_color = QColor(DEFAULT_ACCENT)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setFlat(True)
         self.setFixedSize(224, 44)
@@ -3526,6 +3965,16 @@ class OnboardingServiceProgressButton(QPushButton):
 
     def set_theme(self, theme: str) -> None:
         self._theme_name = resolve_theme(theme)
+        self.update()
+
+    def set_accent_color(self, color: QColor | str) -> None:
+        value = QColor(color) if not isinstance(color, QColor) else QColor(color)
+        if not value.isValid():
+            value = QColor(DEFAULT_ACCENT)
+        if not hasattr(self, "_accent_color") or value == self._accent_color:
+            self._accent_color = value
+            return
+        self._accent_color = value
         self.update()
 
     def set_force_light(self, force: bool) -> None:
@@ -3574,6 +4023,8 @@ class OnboardingServiceProgressButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         light = self._force_light or is_light_theme(self._theme_name)
+        theme_for_tokens = "light" if light else self._theme_name
+        tokens = resolve_design_tokens(theme_for_tokens, getattr(self, "_accent_color", DEFAULT_ACCENT))
         morph = max(0.0, min(1.0, self._morph_progress))
         fill_progress = max(0.0, min(1.0, self._fill_progress))
 
@@ -3582,13 +4033,13 @@ class OnboardingServiceProgressButton(QPushButton):
         rect = QRectF((self.width() - width) / 2.0, (self.height() - height) / 2.0, width, height)
         radius = height / 2.0
 
-        shadow = QColor(17, 24, 39, 70 if not light else 30)
+        shadow = QColor(0, 0, 0, 60 if not light else 28)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(shadow)
         painter.drawRoundedRect(rect.translated(0, 5), radius, radius)
 
-        track = QColor("#e5edf8" if light else "#202838")
-        border = QColor("#c9d6eb" if light else "#33415a")
+        track = QColor(tokens.inset)
+        border = QColor(tokens.border)
         painter.setBrush(track)
         painter.setPen(QPen(border, 1))
         painter.drawRoundedRect(rect, radius, radius)
@@ -3598,8 +4049,8 @@ class OnboardingServiceProgressButton(QPushButton):
             track_path = QPainterPath()
             track_path.addRoundedRect(rect, radius, radius)
             gradient = QLinearGradient(fill_rect.left(), fill_rect.top(), fill_rect.right(), fill_rect.bottom())
-            gradient.setColorAt(0.0, QColor("#4f73d9" if light else "#5f8cff"))
-            gradient.setColorAt(1.0, QColor("#2f65d8" if light else "#55d7ff"))
+            gradient.setColorAt(0.0, QColor(tokens.accent))
+            gradient.setColorAt(1.0, QColor(tokens.accent_hover))
             painter.save()
             painter.setClipPath(track_path)
             painter.fillRect(fill_rect, gradient)
@@ -3620,8 +4071,8 @@ class OnboardingServiceProgressButton(QPushButton):
         continue_text = self.text()
         progress_opacity = max(0.0, min(1.0, 1.0 - (morph - 0.52) / 0.24))
         continue_opacity = max(0.0, min(1.0, (morph - 0.68) / 0.26))
-        progress_color = QColor("#ffffff") if fill_progress > 0.45 else QColor("#667389" if light else "#b4bfd0")
-        continue_color = QColor("#ffffff")
+        progress_color = QColor(tokens.accent_fg) if fill_progress > 0.45 else QColor(tokens.text_muted)
+        continue_color = QColor(tokens.accent_fg)
         if progress_opacity > 0.0:
             painter.save()
             painter.setOpacity(progress_opacity)
@@ -3934,7 +4385,7 @@ class AppDialog(QDialog):
 
         title_bar = QFrame()
         title_bar.setObjectName("DialogTitleBar")
-        title_bar.setFixedHeight(42)
+        title_bar.setFixedHeight(50)
         title_row = QHBoxLayout(title_bar)
         title_row.setContentsMargins(10, 8, 10, 8)
         title_row.setSpacing(8)
@@ -3944,14 +4395,14 @@ class AppDialog(QDialog):
         title_row.addWidget(title_label)
         title_row.addStretch(1)
 
-        close_btn = QToolButton()
-        close_btn.setProperty("class", "window")
-        close_btn.setProperty("role", "close")
+        close_btn = WindowControlButton("close")
+        self.close_button = close_btn
+        close_btn.setObjectName("DialogCloseButton")
         suffix = "light" if is_light_theme(context.settings.get().theme) else "dark"
         close_btn.setIcon(QIcon(str(context.paths.ui_assets_dir / "icons" / f"window_close_{suffix}.svg")))
-        close_btn.setIconSize(QSize(14, 14))
+        close_btn.setToolTip("Закрыть" if context.settings.get().language == "ru" else "Close")
         close_btn.clicked.connect(self.reject)
-        title_row.addWidget(close_btn)
+        title_row.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         root_layout.addWidget(title_bar)
         self.body = QWidget()
@@ -4332,15 +4783,33 @@ class _RoutingSettingsMixin:
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         canvas = QWidget()
-        canvas.setObjectName("SettingsCanvas")
+        canvas.setObjectName("AdvancedSettingsCanvas")
+        canvas.setProperty("class", "pageCanvas")
         layout = QVBoxLayout(canvas)
-        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setContentsMargins(28, 24, 28, 24)
         layout.setSpacing(16)
         scroll.setWidget(canvas)
+        scroll.setObjectName("AdvancedSettingsScroll")
         root = QVBoxLayout(page)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(scroll, 1)
+
+        page_title = QLabel(
+            self._t("Сервисы и маршрутизация", "Services & Routing"), canvas
+        )
+        page_title.setProperty("class", "settingsPageTitle")
+        layout.addWidget(page_title)
+        page_subtitle = QLabel(
+            self._t(
+                "Общий маршрут, режимы отдельных сервисов, правила домена и проверки оптимизации.",
+                "General route, per-service modes, domain rules and optimization checks.",
+            ),
+            canvas,
+        )
+        page_subtitle.setProperty("class", "settingsPageSubtitle")
+        page_subtitle.setWordWrap(True)
+        layout.addWidget(page_subtitle)
 
         self._routing_strategy_options = [
             dict(option)
@@ -4349,29 +4818,56 @@ class _RoutingSettingsMixin:
         self._routing_sections: dict[str, list[str]] = {}
         self._routing_loading = False
 
+        summary = QFrame()
+        summary.setObjectName("RoutingSummary")
+        summary.setProperty("class", "settingsSection")
+        summary_layout = QVBoxLayout(summary)
+        summary_layout.setContentsMargins(0, 0, 0, 0)
+        summary_layout.setSpacing(6)
+        self._routing_summary_title = QLabel(
+            self._t("Обзор маршрутизации", "Routing overview"), summary
+        )
+        self._routing_summary_title.setProperty("class", "settingsSectionTitle")
+        summary_layout.addWidget(self._routing_summary_title)
+        self._routing_mode_summary = QLabel("", summary)
+        self._routing_mode_summary.setProperty("class", "settingsMeta")
+        self._routing_mode_summary.setWordWrap(True)
+        summary_layout.addWidget(self._routing_mode_summary)
+        self._routing_routes_summary = QLabel("", summary)
+        self._routing_routes_summary.setProperty("class", "settingsMeta")
+        self._routing_routes_summary.setWordWrap(True)
+        summary_layout.addWidget(self._routing_routes_summary)
+        self._routing_status_summary = QLabel("", summary)
+        self._routing_status_summary.setProperty("class", "settingsMeta")
+        self._routing_status_summary.setWordWrap(True)
+        summary_layout.addWidget(self._routing_status_summary)
+        layout.addWidget(summary)
+
         section = QFrame()
         section.setProperty("class", "settingsSection")
         section_layout = QVBoxLayout(section)
-        section_layout.setContentsMargins(16, 14, 16, 14)
+        section_layout.setContentsMargins(0, 0, 0, 0)
         section_layout.setSpacing(10)
 
-        title = QLabel(self._t("Routing"))
-        title.setProperty("class", "title")
+        title = QLabel(self._t("Правила маршрутизации", "Routing rules"))
+        title.setProperty("class", "settingsSectionTitle")
         section_layout.addWidget(title)
 
         hint = QLabel(
             self._t(
-                "Routing hint"
+                "Каждая строка отправляет свои домены в отдельный профиль выбранной стратегии. "
+                "Движок проверяет профили сверху вниз, поэтому узкие списки доменов держите выше широких.",
+                "Each row sends its domains to a separate strategy profile. The engine checks profiles from top to bottom, so keep narrow domain lists above broad ones.",
             )
         )
-        hint.setProperty("class", "muted")
+        hint.setProperty("class", "settingsHint")
         hint.setWordWrap(True)
         section_layout.addWidget(hint)
 
         global_row = QHBoxLayout()
         global_row.setSpacing(8)
         global_label = QLabel(self._t("Общая стратегия:", "General strategy:"))
-        global_label.setProperty("class", "muted")
+        global_label.setProperty("class", "settingsFieldLabel")
         global_row.addWidget(global_label)
         self._routing_global_combo = QComboBox()
         self._routing_global_combo.setMinimumWidth(260)
@@ -4385,11 +4881,22 @@ class _RoutingSettingsMixin:
         checks_section = QFrame()
         checks_section.setProperty("class", "settingsSection")
         checks_layout = QVBoxLayout(checks_section)
-        checks_layout.setContentsMargins(16, 14, 16, 14)
+        checks_layout.setContentsMargins(0, 0, 0, 0)
         checks_layout.setSpacing(10)
         checks_title = QLabel(self._t("Проверки и оптимизация", "Checks & optimization"))
-        checks_title.setProperty("class", "title")
+        checks_title.setProperty("class", "settingsSectionTitle")
         checks_layout.addWidget(checks_title)
+        checks_hint = QLabel(
+            self._t(
+                "Проверки оценивают доступность и могут применять безопасные улучшения автоматически. "
+                "Отдельные правила и режимы сервисов сохраняют собственные стратегии.",
+                "Checks evaluate availability and can apply safe improvements automatically. "
+                "Individual rules and service modes keep their own strategies.",
+            )
+        )
+        checks_hint.setProperty("class", "settingsHint")
+        checks_hint.setWordWrap(True)
+        checks_layout.addWidget(checks_hint)
 
         self._routing_controls_loading = False
         self._routing_check_on_startup = QCheckBox(
@@ -4403,11 +4910,12 @@ class _RoutingSettingsMixin:
 
         interval_row = QHBoxLayout()
         interval_label = QLabel(self._t("Интервал проверок, минут:", "Check interval, minutes:"))
-        interval_label.setProperty("class", "muted")
+        interval_label.setProperty("class", "settingsFieldLabel")
         interval_row.addWidget(interval_label)
         self._routing_interval_spin = QSpinBox()
         self._routing_interval_spin.setRange(5, 1440)
-        self._routing_interval_spin.setSuffix(" min")
+        self._routing_interval_spin.setSuffix(self._t(" мин", " min"))
+        self._routing_interval_spin.setMinimumWidth(124)
         self._routing_interval_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self._routing_interval_spin.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         self._routing_interval_spin.setValue(60)
@@ -4521,6 +5029,36 @@ class _RoutingSettingsMixin:
         section_layout.addWidget(note)
 
         layout.addWidget(section)
+
+        service_modes_section = QFrame()
+        service_modes_section.setObjectName("RoutingServiceModesSection")
+        service_modes_section.setProperty("class", "settingsSection")
+        service_modes_layout = QVBoxLayout(service_modes_section)
+        service_modes_layout.setContentsMargins(0, 0, 0, 0)
+        service_modes_layout.setSpacing(8)
+        modes_title = QLabel(
+            self._t("Режимы сервисов", "Service route modes"), service_modes_section
+        )
+        modes_title.setProperty("class", "settingsSectionTitle")
+        service_modes_layout.addWidget(modes_title)
+        modes_hint = QLabel(
+            self._t(
+                "Авто — приложение выбирает маршрут само; Общий маршрут — используется общая стратегия приложения; "
+                "Свой маршрут — у сервиса собственная независимая стратегия.",
+                "Auto — the app chooses the route itself; General route uses the shared application strategy; "
+                "Own route keeps an independent strategy for the service.",
+            ),
+            service_modes_section,
+        )
+        modes_hint.setProperty("class", "settingsHint")
+        modes_hint.setWordWrap(True)
+        service_modes_layout.addWidget(modes_hint)
+        self._routing_service_modes_host = QWidget(service_modes_section)
+        self._routing_service_modes_layout = QVBoxLayout(self._routing_service_modes_host)
+        self._routing_service_modes_layout.setContentsMargins(0, 0, 0, 0)
+        self._routing_service_modes_layout.setSpacing(6)
+        service_modes_layout.addWidget(self._routing_service_modes_host)
+        layout.addWidget(service_modes_section)
         layout.addStretch(1)
 
         save_timer = QTimer(page)
@@ -4531,6 +5069,7 @@ class _RoutingSettingsMixin:
 
         self._refresh_routing_page()
         self._load_routing_controls()
+        self._refresh_routing_summary()
         return page, {}
 
     def _populate_routing_global_combo(self) -> None:
@@ -4966,6 +5505,13 @@ class _RoutingSettingsMixin:
         load_controls = getattr(self, "_load_routing_controls", None)
         if callable(load_controls):
             load_controls()
+        self._refresh_routing_summary()
+        refresh_catalog = getattr(self, "_refresh_services_catalog_view", None)
+        if callable(refresh_catalog):
+            try:
+                refresh_catalog()
+            except Exception:
+                pass
 
     def _on_routing_api_config(self, config) -> None:
         self._apply_api_routing_config(config)
@@ -5002,6 +5548,8 @@ class _RoutingSettingsMixin:
                     "bundle": bundle,
                     "bundle_id": str(previous.get("bundle_id", "") or bundle),
                     "path": str(previous.get("path", "") or ""),
+                    "sections": [str(section) for section in (item.get("sections") or []) if str(section).strip()],
+                    "available": bool(item.get("available", True)),
                 }
             )
         if options:
@@ -5011,6 +5559,10 @@ class _RoutingSettingsMixin:
             if isinstance(config, dict) and isinstance(getattr(self, "_routing_table", None), object) and getattr(self, "_routing_table", None) is not None:
                 if hasattr(self._routing_table, "setRowCount"):
                     self._apply_api_routing_config(config)
+            try:
+                self._refresh_services_catalog_view()
+            except Exception:
+                pass
 
     def _on_routing_api_services(self, services) -> None:
         if isinstance(services, list):
@@ -5107,6 +5659,13 @@ class _RoutingSettingsMixin:
         config = state.get("config")
         if isinstance(config, dict):
             self._apply_api_routing_config(config)
+        self._refresh_routing_summary()
+        refresh_catalog = getattr(self, "_refresh_services_catalog_view", None)
+        if callable(refresh_catalog):
+            try:
+                refresh_catalog()
+            except Exception:
+                pass
 
     def _format_check_timestamp(self, value) -> str:
         try:
@@ -5971,7 +6530,14 @@ class _RoutingSettingsMixin:
         name_item.setCheckState(
             Qt.CheckState.Checked if bool(rule.get("enabled", True)) else Qt.CheckState.Unchecked
         )
-        name_item.setToolTip(rule_id)
+        source_kind = str(rule.get("_source") or meta.get("source") or "user").lower()
+        if source_kind == "smart":
+            source_text = self._t("автоматический маршрут", "automatic route")
+        elif source_kind == "migration":
+            source_text = self._t("перенесённый маршрут", "migrated route")
+        else:
+            source_text = self._t("ручной маршрут", "manual route")
+        name_item.setToolTip(f"{rule_id} · {source_text}")
         table.setItem(row, 0, name_item)
 
         domains = rule.get("hostlist") or []
@@ -6154,6 +6720,160 @@ class _RoutingSettingsMixin:
         if missing:
             text += " · " + self._t("Missing strategies: {ids}").format(ids=", ".join(missing))
         label.setText(text)
+        self._refresh_routing_summary()
+
+    def _refresh_routing_summary(self) -> None:
+        mode_label = getattr(self, "_routing_mode_summary", None)
+        routes_label = getattr(self, "_routing_routes_summary", None)
+        status_label = getattr(self, "_routing_status_summary", None)
+        if not any(isinstance(widget, QLabel) for widget in (mode_label, routes_label, status_label)):
+            return
+        config = getattr(self, "_routing_api_config", None)
+        config = config if isinstance(config, dict) else {}
+        global_cfg = config.get("global") if isinstance(config.get("global"), dict) else {}
+        global_strategy = global_cfg.get("strategy") if isinstance(global_cfg.get("strategy"), dict) else {}
+        strategy_id = ""
+        if str(global_strategy.get("kind") or "") == "zapret":
+            strategy_id = str(global_strategy.get("strategy_id") or "")
+        if not strategy_id:
+            try:
+                strategy_id = str(self.context.settings.get().selected_zapret_general or "")
+            except Exception:
+                strategy_id = ""
+        manual_global = bool(global_cfg.get("manual"))
+        if isinstance(mode_label, QLabel):
+            mode_text = self._t("Автоматический", "Automatic") if not manual_global else self._t("Вручную", "Manual")
+            text = self._t("Общий маршрут: ", "General route: ") + (
+                strategy_id or self._t("не выбрана", "not selected")
+            )
+            text += " · " + self._t("режим: ", "mode: ") + mode_text
+            mode_label.setText(text)
+            mode_label.setProperty("state", "active" if strategy_id else "inactive")
+            try:
+                mode_label.style().unpolish(mode_label)
+                mode_label.style().polish(mode_label)
+                mode_label.update()
+            except Exception:
+                pass
+
+        rules = config.get("rules") if isinstance(config.get("rules"), list) else []
+        if not rules:
+            try:
+                rules = [
+                    {"source": "user", "enabled": row.get("enabled"), "hostlist": row.get("hostlist")}
+                    for row in self._routing_rows()
+                ]
+            except Exception:
+                rules = []
+        manual_count = 0
+        automatic_count = 0
+        enabled_count = 0
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            source = str(rule.get("source") or "user").lower()
+            if source == "smart":
+                automatic_count += 1
+            else:
+                manual_count += 1
+            if bool(rule.get("enabled", True)) and (
+                bool(rule.get("hostlist")) or str(rule.get("service_id") or "") or str(rule.get("id") or "").startswith("service:")
+            ):
+                enabled_count += 1
+        if isinstance(routes_label, QLabel):
+            routes_label.setText(
+                self._t(
+                    f"Маршруты: активно {enabled_count} · вручную {manual_count} · автоматически {automatic_count}",
+                    f"Routes: active {enabled_count} · manual {manual_count} · automatic {automatic_count}",
+                )
+            )
+
+        if isinstance(status_label, QLabel):
+            state = getattr(self, "_routing_api_state", None)
+            state = state if isinstance(state, dict) else {}
+            degraded = bool(state.get("degraded"))
+            engine_running = bool(state.get("engine_running"))
+            issues = state.get("issues") if isinstance(state.get("issues"), list) else []
+            last_check = ""
+            formatter = getattr(self, "_format_check_timestamp", None)
+            if callable(formatter):
+                last_check = formatter(state.get("last_check_at_unix_ms"))
+            parts = [
+                self._t("Движок: ", "Engine: ")
+                + (self._t("запущен", "running") if engine_running else self._t("остановлен", "stopped"))
+            ]
+            if last_check:
+                parts.append(self._t("проверка: ", "last check: ") + last_check)
+            if issues:
+                parts.append(self._t(f"проблем: {len(issues)}", f"issues: {len(issues)}"))
+            if degraded:
+                parts.append(self._t("деградация", "degraded"))
+            status_label.setText(" · ".join(parts))
+            status_state = "error" if degraded or issues else ("active" if engine_running else "inactive")
+            status_label.setProperty("state", status_state)
+            try:
+                status_label.style().unpolish(status_label)
+                status_label.style().polish(status_label)
+                status_label.update()
+            except Exception:
+                pass
+
+        host_layout = getattr(self, "_routing_service_modes_layout", None)
+        if isinstance(host_layout, QVBoxLayout):
+            while host_layout.count():
+                item = host_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.setParent(None)
+                    widget.deleteLater()
+            modes = config.get("service_modes") if isinstance(config.get("service_modes"), dict) else {}
+            if not modes:
+                empty = QLabel(
+                    self._t(
+                        "Все сервисы работают в автоматическом режиме.",
+                        "All services use the automatic mode.",
+                    )
+                )
+                empty.setProperty("class", "muted")
+                host_layout.addWidget(empty)
+            else:
+                title_lookup = getattr(self, "_service_title_by_id", None)
+                details_lookup = getattr(self, "_show_service_details", None)
+                for sid in sorted(modes):
+                    entry = modes.get(sid)
+                    if not isinstance(entry, dict):
+                        continue
+                    mode = str(entry.get("mode") or "auto").lower()
+                    strategy = str(entry.get("strategy_id") or "")
+                    row_widget = QWidget()
+                    row = QHBoxLayout(row_widget)
+                    row.setContentsMargins(0, 0, 0, 0)
+                    row.setSpacing(8)
+                    name_text = str(title_lookup(sid)) if callable(title_lookup) else str(sid)
+                    name_label = QLabel(name_text, row_widget)
+                    name_label.setProperty("class", "serviceDetailValue")
+                    row.addWidget(name_label, 1)
+                    mode_text = {
+                        "general": self._t("ОБЩИЙ МАРШРУТ", "GENERAL ROUTE"),
+                        "own": self._t("СВОЙ МАРШРУТ", "OWN ROUTE"),
+                        "auto": self._t("АВТО", "AUTO"),
+                    }.get(mode, mode.upper())
+                    mode_chip = QLabel(mode_text, row_widget)
+                    mode_chip.setProperty("class", "serviceChip")
+                    mode_chip.setProperty("state", "active" if mode in {"general", "own"} else "mode")
+                    row.addWidget(mode_chip)
+                    if strategy:
+                        strategy_label = QLabel(strategy, row_widget)
+                        strategy_label.setProperty("class", "muted")
+                        strategy_label.setWordWrap(True)
+                        row.addWidget(strategy_label, 1)
+                    if callable(details_lookup):
+                        details_btn = QPushButton(self._t("Подробнее", "Details"), row_widget)
+                        details_btn.clicked.connect(
+                            lambda _checked=False, service_id=sid: details_lookup(service_id)
+                        )
+                        row.addWidget(details_btn)
+                    host_layout.addWidget(row_widget)
 
     def _add_routing_rule(self) -> None:
         rows = self._routing_rows()
@@ -6237,13 +6957,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     ) -> None:
         super().__init__()
         _startup_trace("MainWindow: __init__ start")
-        base_font = QFont(_load_ui_font_family(context.paths.ui_assets_dir), 10)
-        base_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
-        base_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-        self._headers_font_family = _load_headers_font_family(context.paths.ui_assets_dir)
         app = QApplication.instance()
         if app is not None:
-            app.setFont(base_font)
+            ensure_application_style(app)
+        font_families = apply_application_typography(app, context.paths.ui_assets_dir)
+        base_font = base_application_font(font_families)
+        self._headers_font_family = font_families.heading
+        self._body_font_family = font_families.body
         self.setFont(base_font)
         self.context = context
         self._launch_hidden = launch_hidden
@@ -6429,14 +7149,24 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._taskbar_important_attention = False
 
         self._dashboard_title_label: QLabel | None = None
+        self._dashboard_status_list: DashboardStatusList | None = None
+        self._dashboard_power_state: QLabel | None = None
+        self._dashboard_favorites_title: QLabel | None = None
         self._services_title_label: QLabel | None = None
         self._services_subtitle_label: QLabel | None = None
         self._services_hint_label: QLabel | None = None
         self._services_count_label: QLabel | None = None
+        self._services_search_input: QLineEdit | None = None
         self._services_scroll: QScrollArea | None = None
         self._mods_title_label: QLabel | None = None
         self._mods_subtitle_label: QLabel | None = None
         self._mods_add_btn: QPushButton | None = None
+        self._mods_search_input: QLineEdit | None = None
+        self._mods_scroll: QScrollArea | None = None
+        self._mods_count_label: QLabel | None = None
+        self._mods_enabled_label: QLabel | None = None
+        self._mods_catalog_view: ModsCatalogWidget | None = None
+        self._mods_pending_ids: set[str] = set()
         self.power_aura: PowerAuraWidget | None = None
         self._editor_title_label: QLabel | None = None
         self._logs_page: QWidget | None = None
@@ -6650,6 +7380,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._tray_theme_timer: QTimer | None = None
         self._service_icon_cache: dict[str, QPixmap] = {}
         self._service_check_cache: dict[str, QPixmap] = {}
+        self._service_availability_cache: dict[str, dict] = {}
+        self._service_checking_ids: set[str] = set()
+        self._services_catalog_view: ServicesCatalogWidget | None = None
+        self._services_favorites_entries: list[ServiceCatalogEntry] = []
         self._catalog_services: list[dict] = []
         self._catalog_presets: dict[str, ServicePreset] = {}
         self._category_cards: list[ServiceCategoryCard] = []
@@ -6664,6 +7398,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._nav_items = [
             NavItem("home", "home.svg", self._t("Dashboard")),
             NavItem("services", "services.svg", self._t("Services")),
+            NavItem("mods", "mods.svg", self._t("Mods")),
             NavItem("settings", "settings.svg", self._t("Settings")),
         ]
 
@@ -6757,10 +7492,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _themed_icon_color(self, filename: str) -> QColor | None:
         if filename not in {"power.svg", "share.svg", "trash.svg", "search.svg"}:
             return None
-        theme = self.context.settings.get().theme
-        if is_light_theme(theme):
-            return QColor("#2d3c57")
-        return QColor("#f3f7ff")
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        return QColor(tokens.text)
 
     def _compose_icon_slot_pixmap(
         self,
@@ -7186,12 +7920,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if snapshot_states:
                 self._component_states_cache = snapshot_states
 
-    def _update_mods_cache_from_payload(self, payload: object) -> None:
+    def _update_mods_cache_from_payload(self, payload: object, *, refresh: bool = True) -> None:
         if not isinstance(payload, dict):
             return
         raw_index = payload.get("index")
         raw_installed = payload.get("installed")
-        if "index" in payload:
+        if "index" in payload or "installed" in payload:
             self._mods_catalog_loading = False
         if isinstance(raw_index, list):
             self._mods_index_cache = list(raw_index)
@@ -7208,6 +7942,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._sync_mod_services_from_mods()
         except Exception:
             pass
+        if refresh and getattr(self, "_mods_catalog_view", None) is not None:
+            try:
+                self._refresh_mods_catalog_view()
+            except Exception:
+                pass
 
     def _update_general_options_from_payload(self, payload: object) -> None:
         if not isinstance(payload, dict):
@@ -7376,10 +8115,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             _startup_trace("MainWindow: post-show sync")
             self._sync_power_aura_geometry()
             self._sync_nav_highlight(animated=self._nav_highlight_initialized)
-            if hasattr(self, "pages") and self.pages.currentIndex() == 1:
-                self.refresh_services()
-            elif hasattr(self, "pages") and self.pages.currentIndex() == 2:
-                self._sync_settings_components_if_visible()
+        if hasattr(self, "pages") and self.pages.currentIndex() == 1:
+            self.refresh_services()
+        elif hasattr(self, "pages") and self.pages.currentIndex() == 2:
+            self.refresh_mods()
+        elif hasattr(self, "pages") and self.pages.currentIndex() == 3:
+            self._sync_settings_components_if_visible()
 
         QTimer.singleShot(0, _sync)
         QTimer.singleShot(120, _sync)
@@ -7396,7 +8137,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 QTimer.singleShot(250, _refresh_current)
                 return
             current_index = self.pages.currentIndex() if hasattr(self, "pages") else 0
-            section_map = {0: "dashboard", 1: "services", 2: "settings"}
+            section_map = {0: "dashboard", 1: "services", 2: "mods", 3: "settings"}
             current = section_map.get(current_index, "dashboard")
             self._mark_dirty(current, "tray")
 
@@ -7526,13 +8267,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if accent.isValid():
                 return accent
         # Светлая иконка на тёмной системной панели и наоборот.
-        return QColor("#f3f7ff") if self._system_theme_is_dark() else QColor("#2d3c57")
+        return QColor("#f2f4f7") if self._system_theme_is_dark() else QColor("#2d3238")
 
     def _runtime_tray_icon(self, color: QColor | None = None) -> QIcon:
-        svg_path = self._icons_dir / "services.svg"
+        svg_path = self._icons_dir / "tray.svg"
+        if not svg_path.exists():
+            svg_path = self._icons_dir / "services.svg"
         tint = QColor(color) if color is not None else self._tray_icon_color()
         if not tint.isValid():
-            tint = QColor("#f3f7ff")
+            tint = QColor("#f2f4f7")
         cache_key = (str(svg_path), int(tint.rgba()))
         if cache_key == self._tray_icon_cache_key and self._tray_icon_cache is not None:
             return self._tray_icon_cache
@@ -7643,7 +8386,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.refresh_services()
             self._fit_category_cards()
         elif index == 2:
-            self._sync_component_card_layout()
+            self.refresh_mods()
         elif index == 3:
             self._sync_settings_components_if_visible()
             self._schedule_files_page_geometry()
@@ -7760,6 +8503,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if hasattr(self, "pages") and self.pages.currentIndex() == 1:
             self._defer_resize_refresh(self._fit_category_cards)
         elif hasattr(self, "pages") and self.pages.currentIndex() == 2:
+            self._defer_resize_refresh(self.refresh_mods)
+        elif hasattr(self, "pages") and self.pages.currentIndex() == 3:
             self._defer_resize_refresh(self._sync_settings_components_if_visible)
         if self._file_mode_stack is not None:
             if self._file_mode_stack.currentIndex() == 0:
@@ -8228,14 +8973,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         min_btn = self._window_btn("", "min")
         self._min_btn = min_btn
-        min_btn.setIconSize(QSize(15, 15))
         min_btn.clicked.connect(self._minimize_window_native)
-        self._attach_button_animations(min_btn)
         close_btn = self._window_btn("", "close")
         self._close_btn = close_btn
-        close_btn.setIconSize(QSize(15, 15))
         close_btn.clicked.connect(self.close)
-        self._attach_button_animations(close_btn)
         row.addWidget(min_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         return bar
@@ -8299,11 +9040,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         bar.setFixedHeight(max(self._TITLE_BAR_HEIGHT_COMPACT, int(height)))
 
     def _window_btn(self, text: str, role: str) -> QToolButton:
-        btn = QToolButton()
-        btn.setText(text)
-        btn.setProperty("class", "window")
-        btn.setProperty("role", role)
-        return btn
+        return WindowControlButton(role, text=text)
 
     def _window_hwnd(self) -> int:
         try:
@@ -8600,6 +9337,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         col.setContentsMargins(12, 12, 12, 12)
         col.setSpacing(10)
 
+        # Main navigation group lives in the vertical centre of the sidebar;
+        # bottom shortcuts stay pinned to the bottom edge.
+        col.addStretch(1)
+        nav_buttons: list[AnimatedNavButton] = []
         for idx, item in enumerate(self._nav_items):
             btn = AnimatedNavButton()
             btn.setProperty("class", "nav")
@@ -8616,8 +9357,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             btn.clicked.connect(lambda _=False, index=idx: self._switch_page(index))
             self._attach_button_animations(btn)
             self._nav_buttons.append(btn)
+            nav_buttons.append(btn)
             col.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
-
+        side.register_nav_buttons(nav_buttons)
         col.addStretch(1)
         github_btn = GitHubSidebarButton()
         github_btn.setIcon(self._icon("github.svg"))
@@ -8756,6 +9498,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.refresh_services()
             self._fit_category_cards()
         elif index == 2:
+            self.refresh_mods()
+        elif index == 3:
             self._sync_settings_components_if_visible()
 
     def _sync_sidebar_for_width(self) -> None:
@@ -8780,8 +9524,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         body.setObjectName("ContentSurface")
         self._content_surface = body
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(12, 12, 12, 0)
-        body_layout.setSpacing(8)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
         self._content_surface_layout = body_layout
 
         pages_shell = QWidget()
@@ -8808,6 +9552,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.pages.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self.pages.addWidget(self._build_dashboard_page())
         self.pages.addWidget(self._build_services_page())
+        self.pages.addWidget(self._build_mods_page())
         self.pages.addWidget(self._build_settings_page())
         self._page_blur_effect = None
         pages_host_layout.addWidget(self.pages)
@@ -9129,44 +9874,87 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return card, layout
 
     def _build_dashboard_page(self) -> QWidget:
+        """Minimal terminal-inspired dashboard.
+
+        One central power button and a compact text component list in the
+        upper-left.  No service cards or rounded containers are used here.
+        """
         page = QWidget()
+        page.setObjectName("DashboardRoot")
         page.setProperty("class", "pageRoot")
-        root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 12)
-        root.setSpacing(4)
+        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        grid = QGridLayout(page)
+        grid.setContentsMargins(28, 20, 28, 20)
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(10)
 
-        top, top_layout = self._card()
-        top_layout.setContentsMargins(14, 14, 14, 14)
+        left_col = QWidget(page)
+        left_col.setObjectName("DashboardStatusPanel")
+        left_col.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        left_layout = QVBoxLayout(left_col)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(8)
 
-        title = QLabel(self._t("Quick Access"))
-        title.setObjectName("DashboardTitle")
-        title.setProperty("class", "title")
-        self._dashboard_title_label = title
-        top_layout.addWidget(title)
+        # The window title bar already shows "Zapret-Zen"; the status block
+        # starts directly with the compact component list.
+        self._dashboard_title_label = None
+        self._dashboard_status_list = DashboardStatusList(left_col)
+        left_layout.addWidget(self._dashboard_status_list)
 
-        # настройка general перенесена в компоненты
-        general_label = QLabel(self._t("General"))
+        fav_panel = QWidget(left_col)
+        fav_panel.setObjectName("DashboardFavoritesPanel")
+        fav_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        fav_layout = QVBoxLayout(fav_panel)
+        fav_layout.setContentsMargins(0, 4, 0, 0)
+        fav_layout.setSpacing(4)
+        fav_title = QLabel(self._t("ИЗБРАННОЕ", "FAVORITES"))
+        fav_title.setProperty("class", "dashboardListTitle")
+        _set_label_letter_spacing(fav_title, 0.8)
+        self._dashboard_favorites_title = fav_title
+        fav_layout.addWidget(fav_title)
+        self._dashboard_favorites_panel = fav_panel
+        self._dashboard_favorites_layout = QVBoxLayout()
+        self._dashboard_favorites_layout.setContentsMargins(0, 0, 0, 0)
+        self._dashboard_favorites_layout.setSpacing(2)
+        fav_layout.addLayout(self._dashboard_favorites_layout)
+        left_layout.addWidget(fav_panel)
+        fav_panel.hide()
+
+        # host for the zapret restart capsule on the dashboard.
+        restart_row = QHBoxLayout()
+        restart_row.setContentsMargins(0, 0, 0, 0)
+        restart_row.setSpacing(8)
+        restart_row.addStretch(1)
+        self._dash_restart_layout = restart_row
+        left_layout.addLayout(restart_row)
+        left_layout.addStretch(1)
+        grid.addWidget(left_col, 0, 0, 3, 1, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
+        # настройка general перенесена в компоненты; combo остаётся скрытым
         self.general_combo = ClickSelectComboBox()
         self.general_combo.currentIndexChanged.connect(self._on_general_selected)
         self.general_combo.hide()
 
-        power_block = QWidget()
+        power_block = QWidget(page)
         power_block.setObjectName("DashboardPowerBlock")
+        power_block.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         power_block_layout = QVBoxLayout(power_block)
         power_block_layout.setContentsMargins(0, 0, 0, 0)
-        power_block_layout.setSpacing(2)
+        power_block_layout.setSpacing(10)
+        power_block_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.power_aura = PowerAuraWidget(top)
-        self.power_aura.set_power_theme(self.context.settings.get().theme)
-        self.power_aura.lower()
+        # PowerAuraWidget was deliberately removed from the new dashboard:
+        # the power button communicates the state by itself with restrained
+        # glow instead of decorative radial waves.
+        self.power_aura = None
+        self._power_aura_host = None
 
         power_stage = QWidget(power_block)
-        power_stage.setFixedSize(224, 188)
+        power_stage.setFixedSize(220, 178)
         power_stage.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         power_stage.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        power_stage.setStyleSheet("background: transparent;")
         power_stage_layout = QVBoxLayout(power_stage)
-        power_stage_layout.setContentsMargins(0, 28, 0, 28)
+        power_stage_layout.setContentsMargins(0, 0, 0, 0)
         power_stage_layout.setSpacing(0)
         power_stage_layout.addStretch(1)
         power_button_row = QHBoxLayout()
@@ -9181,82 +9969,55 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.power_button.setEnabled(False)
         self.power_button.clicked.connect(self._toggle_master_runtime)
         self._attach_button_animations(self.power_button)
-        self.power_button.set_power_theme(self.context.settings.get().theme)
+        self.power_button.set_power_theme(self.context.settings.get().theme, self.context.settings.get().accent_color)
         power_button_row.addWidget(self.power_button, 0, Qt.AlignmentFlag.AlignHCenter)
         power_button_row.addStretch(1)
         power_stage_layout.addLayout(power_button_row)
         power_stage_layout.addStretch(1)
-
         power_block_layout.addWidget(power_stage, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self._power_aura_host = top
-        self._power_block = power_block
-        self._power_stage = power_stage
-        QTimer.singleShot(0, self._sync_power_aura_geometry)
+        self._dashboard_power_state = QLabel("")
+        self._dashboard_power_state.setProperty("class", "dashboardPowerState")
+        self._dashboard_power_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._dashboard_power_state.setProperty("state", "off")
+        _set_label_letter_spacing(self._dashboard_power_state, 0.8)
+        power_block_layout.addWidget(self._dashboard_power_state, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        top_layout.addStretch(1)
-        top_layout.addWidget(power_block, 0, Qt.AlignmentFlag.AlignHCenter)
-        top_layout.addStretch(1)
-
-        self._toggle_status_card = QFrame()
-        self._toggle_status_card.setProperty("class", "modBadge")
+        self._toggle_status_card = QFrame(power_block)
         self._toggle_status_card.setObjectName("ToggleStatusCard")
-        self._toggle_status_card.setFixedHeight(28)
+        self._toggle_status_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self._toggle_status_card.setFixedHeight(24)
         self._toggle_status_card.hide()
         status_layout = QHBoxLayout(self._toggle_status_card)
-        status_layout.setContentsMargins(10, 3, 10, 3)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(6)
+        status_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._toggle_status_dot = QLabel()
         self._toggle_status_dot.setFixedSize(6, 6)
         self._toggle_status_dot.setObjectName("ToggleStatusDot")
         self._toggle_status_label = QLabel("")
-        self._toggle_status_label.setProperty("class", "muted")
+        self._toggle_status_label.setProperty("class", "dashboardPowerState")
         self._toggle_status_label.setObjectName("ToggleStatusLabel")
         status_layout.addWidget(self._toggle_status_dot)
-        status_layout.addSpacing(4)
         status_layout.addWidget(self._toggle_status_label)
+        power_block_layout.addWidget(self._toggle_status_card, 0, Qt.AlignmentFlag.AlignHCenter)
 
+        self._power_block = power_block
+        self._power_stage = power_stage
+        self._dashboard_badges_host = None
         self._profile_carousel_card = None
         self._profile_carousel_label = None
 
-        # Статусная капсула и капсула перезапуска живут поверх карточки и не
-        # участвуют в layout: иначе появление строки статуса сжимает stretch'и
-        # и кнопка питания подпрыгивает вверх при каждом клике.
-        badges_host = QWidget(top)
-        badges_host.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        badges_host.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        badges_host.setStyleSheet("background: transparent;")
-        lw = QHBoxLayout(badges_host)
-        lw.setContentsMargins(0, 0, 0, 0)
-        lw.setSpacing(8)
-        lw.addWidget(self._toggle_status_card)
-        lw.addStretch(1)
-        # Host для капсулы перезапуска zapret на дашборде.
-        self._dash_restart_layout = lw
-        self._dashboard_badges_host = badges_host
-        top.installEventFilter(self)
-        badges_host.raise_()
-        # Компенсирует прежний вертикальный spacing под stretch'ами, чтобы
-        # кнопка питания осталась на той же высоте, что и до выноса оверлея.
-        top_layout.addSpacing(10)
+        grid.addWidget(power_block, 0, 1, 3, 1, Qt.AlignmentFlag.AlignCenter)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 1)
+        grid.setRowStretch(0, 1)
+        grid.setRowStretch(1, 1)
+        grid.setRowStretch(2, 1)
 
-        root.addWidget(top)
-
-        fav_panel = QFrame()
-        fav_panel.setProperty("class", "modBadge")
-        fav_panel.setObjectName("DashboardFavoritesPanel")
-        fav_layout = QVBoxLayout(fav_panel)
-        fav_layout.setContentsMargins(14, 10, 14, 10)
-        fav_layout.setSpacing(8)
-        fav_title = QLabel(self._t("Избранные сервисы", "Favorite services"))
-        fav_title.setProperty("class", "muted")
-        self._dashboard_favorites_title = fav_title
-        fav_layout.addWidget(fav_title)
-        self._dashboard_favorites_panel = fav_panel
-        self._dashboard_favorites_layout = QVBoxLayout()
-        self._dashboard_favorites_layout.setSpacing(6)
-        fav_layout.addLayout(self._dashboard_favorites_layout)
-        root.addWidget(fav_panel)
         self._refresh_dashboard_favorites()
+        self._refresh_dashboard_status_list()
         return page
 
     def _build_status_badge(self, key: str, icon_name: str, title: str) -> QWidget:
@@ -9282,9 +10043,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _build_services_page(self) -> QWidget:
         page = QWidget()
+        page.setObjectName("ServicesPage")
         page.setProperty("class", "pageRoot")
         root = QVBoxLayout(page)
-        root.setContentsMargins(1, 0, 1, 0)
+        root.setContentsMargins(28, 20, 28, 20)
         root.setSpacing(10)
 
         self._services_mode_bar = None
@@ -9295,51 +10057,62 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         services_root.setContentsMargins(0, 0, 0, 0)
         services_root.setSpacing(12)
 
-        hero, hero_layout = self._card()
-        hero_layout.setContentsMargins(16, 16, 16, 16)
-        hero_layout.setSpacing(10)
+        hero = QFrame()
+        hero.setObjectName("ServicesHero")
+        hero.setProperty("class", "card")
+        hero_layout = QVBoxLayout(hero)
+        hero_layout.setContentsMargins(16, 14, 16, 14)
+        hero_layout.setSpacing(8)
 
-        title = QLabel(self._t("Choose services"))
-        title.setProperty("class", "title")
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(10)
+        title = QLabel(self._t("Сервисы", "Services"))
+        title.setProperty("class", "servicesHeading")
         self._services_title_label = title
-        hero_layout.addWidget(title)
+        title_row.addWidget(title, 1)
+        count_label = QLabel()
+        count_label.setObjectName("ServicesCountChip")
+        count_label.setProperty("class", "serviceChip")
+        self._services_count_label = count_label
+        title_row.addWidget(count_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hero_layout.addLayout(title_row)
 
         subtitle = QLabel(
             self._t(
-                "Выберите категории сервисов, которыми вы пользуетесь.",
-                "Choose the service categories you actually use.",
+                "Выберите приложения, сайты и сервисы, которыми вы пользуетесь.",
+                "Choose the apps, sites, and services you actually use.",
             )
         )
-        subtitle.setProperty("class", "muted")
+        subtitle.setProperty("class", "servicesSubtitle")
         subtitle.setWordWrap(True)
         self._services_subtitle_label = subtitle
         hero_layout.addWidget(subtitle)
 
+        search_input = QLineEdit(hero)
+        search_input.setObjectName("ServicesSearchInput")
+        search_input.setPlaceholderText(
+            self._t("Поиск по сервисам…", "Search services…")
+        )
+        search_input.setClearButtonEnabled(True)
+        search_input.setMinimumHeight(34)
+        search_input.textChanged.connect(self._on_services_search_changed)
+        self._services_search_input = search_input
+        hero_layout.addWidget(search_input)
+
         meta_row = QHBoxLayout()
         meta_row.setContentsMargins(0, 2, 0, 0)
         meta_row.setSpacing(10)
-        count_label = QLabel()
-        count_label.setObjectName("ServicesCountChip")
-        count_label.setProperty("class", "modMeta")
-        self._services_count_label = count_label
-        meta_row.addWidget(count_label, 0, Qt.AlignmentFlag.AlignLeft)
-
         hint = QLabel(
             self._t(
-                "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам.",
-                "The app automatically adjusts its behavior to provide access to the selected services.",
+                "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам. Нажмите на сервис, чтобы открыть его настройки и маршрутизацию.",
+                "The app automatically configures itself for the services you select. Click a service to open its details and routing.",
             )
         )
         hint.setProperty("class", "muted")
         hint.setWordWrap(True)
         self._services_hint_label = hint
         meta_row.addWidget(hint, 1)
-        add_mod_btn = QPushButton(self._t("Добавить мод", "Add mod"))
-        add_mod_btn.setProperty("class", "primary")
-        add_mod_btn.setMinimumHeight(32)
-        add_mod_btn.clicked.connect(self._import_mod_any)
-        self._services_add_mod_btn = add_mod_btn
-        meta_row.addWidget(add_mod_btn)
         hero_layout.addLayout(meta_row)
         services_root.addWidget(hero)
 
@@ -9353,20 +10126,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         canvas.setObjectName("ServicesCanvas")
         canvas.setProperty("class", "pageCanvas")
         canvas_layout = QVBoxLayout(canvas)
-        canvas_layout.setContentsMargins(0, 14, 0, 14)
+        canvas_layout.setContentsMargins(0, 14, 8, 14)
         canvas_layout.setSpacing(0)
-        cards_layout = QGridLayout()
-        cards_layout.setContentsMargins(0, 0, 0, 0)
-        cards_layout.setHorizontalSpacing(16)
-        cards_layout.setVerticalSpacing(16)
-        self._services_cards_layout = cards_layout
-        self._category_cards = self._create_category_cards(scope="main")
-        canvas_layout.addLayout(cards_layout)
+        self._services_cards_layout = None
+        self._services_catalog_view = ServicesCatalogWidget(
+            translator=lambda ru, en="": self._t(ru, en),
+            parent=canvas,
+        )
+        self._services_catalog_view.details_requested.connect(self._show_service_details)
+        self._services_catalog_view.selection_toggled.connect(self._on_service_card_toggled)
+        self._services_catalog_view.pin_toggled.connect(self._set_service_favorite)
+        canvas_layout.addWidget(self._services_catalog_view)
         scroll.setWidget(canvas)
         self._register_scroll_fade(scroll, surface_color=_content_surface_color(self.context.settings.get().theme))
         self._register_smooth_scroll(scroll, duration=150, angle_divisor=1.0)
         self._services_scroll = scroll
-        self._layout_category_cards()
         services_root.addWidget(scroll, 1)
 
         self._services_page_widget = page
@@ -9385,9 +10159,144 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         save_btn.raise_()
 
         root.addWidget(services_content, 1)
-        QTimer.singleShot(0, self._fit_category_cards)
+        QTimer.singleShot(0, self._refresh_services_catalog_view)
         QTimer.singleShot(0, self._position_services_save_button)
         return page
+
+    def _build_mods_page(self) -> QWidget:
+        """Dedicated Mods Manager page: grouped catalog + details entry point."""
+        page = QWidget()
+        page.setObjectName("ModsPage")
+        page.setProperty("class", "pageRoot")
+        root = QVBoxLayout(page)
+        root.setContentsMargins(28, 20, 28, 20)
+        root.setSpacing(10)
+
+        content = QWidget()
+        content_root = QVBoxLayout(content)
+        content_root.setContentsMargins(0, 0, 0, 0)
+        content_root.setSpacing(12)
+
+        hero = QFrame()
+        hero.setObjectName("ModsHero")
+        hero.setProperty("class", "card")
+        hero_layout = QVBoxLayout(hero)
+        hero_layout.setContentsMargins(16, 14, 16, 14)
+        hero_layout.setSpacing(8)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        title = QLabel(self._t("Модификации", "Mods"))
+        title.setProperty("class", "modsHeading")
+        self._mods_title_label = title
+        title_row.addWidget(title, 1)
+        count_label = QLabel("0")
+        count_label.setObjectName("ModsCountChip")
+        count_label.setProperty("class", "serviceChip")
+        self._mods_count_label = count_label
+        title_row.addWidget(count_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        enabled_label = QLabel("0")
+        enabled_label.setObjectName("ModsEnabledChip")
+        enabled_label.setProperty("class", "serviceChip")
+        enabled_label.setProperty("state", "active")
+        self._mods_enabled_label = enabled_label
+        title_row.addWidget(enabled_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hero_layout.addLayout(title_row)
+
+        subtitle = QLabel(
+            self._t(
+                "Подключайте сборки и исправления, управляйте их маршрутизацией и доменами.",
+                "Attach builds and fixes, manage their routing and domains.",
+            )
+        )
+        subtitle.setProperty("class", "modsSubtitle")
+        subtitle.setWordWrap(True)
+        self._mods_subtitle_label = subtitle
+        hero_layout.addWidget(subtitle)
+
+        search_input = QLineEdit(hero)
+        search_input.setObjectName("ModsSearchInput")
+        search_input.setPlaceholderText(
+            self._t("Поиск по модификациям…", "Search mods…")
+        )
+        search_input.setClearButtonEnabled(True)
+        search_input.setMinimumHeight(34)
+        search_input.textChanged.connect(self._on_mods_search_changed)
+        self._mods_search_input = search_input
+        hero_layout.addWidget(search_input)
+
+        meta_row = QHBoxLayout()
+        meta_row.setContentsMargins(0, 2, 0, 0)
+        meta_row.setSpacing(10)
+        hint = QLabel(
+            self._t(
+                "Каждый мод хранит собственные настройки, домены и стратегию маршрутизации. Нажмите на мод, чтобы открыть его конфигурацию.",
+                "Each mod keeps its own options, domains and routing strategy. Click a mod to open its configuration.",
+            )
+        )
+        hint.setProperty("class", "muted")
+        hint.setWordWrap(True)
+        self._mods_hint_label = hint
+        meta_row.addWidget(hint, 1)
+        add_mod_btn = QPushButton(self._t("Добавить мод", "Add mod"))
+        add_mod_btn.setObjectName("ModsAddButton")
+        add_mod_btn.setProperty("class", "primary")
+        add_mod_btn.setMinimumHeight(32)
+        add_mod_btn.clicked.connect(self._import_mod_any)
+        self._mods_add_btn = add_mod_btn
+        meta_row.addWidget(add_mod_btn)
+        hero_layout.addLayout(meta_row)
+        content_root.addWidget(hero)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("ModsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        canvas = QWidget()
+        canvas.setObjectName("ModsCanvas")
+        canvas.setProperty("class", "pageCanvas")
+        canvas_layout = QVBoxLayout(canvas)
+        canvas_layout.setContentsMargins(0, 14, 8, 14)
+        canvas_layout.setSpacing(0)
+        self._mods_catalog_view = ModsCatalogWidget(
+            translator=lambda ru, en="": self._t(ru, en),
+            parent=canvas,
+        )
+        self._mods_catalog_view.details_requested.connect(self._show_mod_details)
+        self._mods_catalog_view.toggle_requested.connect(self._on_mod_toggle_requested)
+        self._mods_catalog_view.install_requested.connect(self._on_mod_install_requested)
+        canvas_layout.addWidget(self._mods_catalog_view)
+        scroll.setWidget(canvas)
+        self._register_scroll_fade(scroll, surface_color=_content_surface_color(self.context.settings.get().theme))
+        self._register_smooth_scroll(scroll, duration=150, angle_divisor=1.0)
+        self._mods_scroll = scroll
+        content_root.addWidget(scroll, 1)
+        root.addWidget(content, 1)
+        QTimer.singleShot(0, self.refresh_mods)
+        return page
+
+    def _on_mods_search_changed(self, text: str) -> None:
+        view = getattr(self, "_mods_catalog_view", None)
+        if view is not None:
+            view.set_filter(text)
+        scroll = getattr(self, "_mods_scroll", None)
+        if scroll is not None:
+            bar = scroll.verticalScrollBar()
+            if bar is not None:
+                bar.setValue(0)
+
+    def _on_services_search_changed(self, text: str) -> None:
+        view = getattr(self, "_services_catalog_view", None)
+        if view is not None:
+            view.set_filter(text)
+        scroll = getattr(self, "_services_scroll", None)
+        if scroll is not None:
+            bar = scroll.verticalScrollBar()
+            if bar is not None:
+                bar.setValue(0)
 
     def _position_services_save_button(self) -> None:
         button = getattr(self, "_services_save_btn", None)
@@ -9538,22 +10447,28 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         selected = set(self._selected_service_ids())
         preset_map = {preset.id: preset for preset in self._all_service_presets()}
         for cat in self._all_service_categories():
+            cat_presets = [
+                preset_map[sid]
+                for sid in cat.member_ids
+                if sid in preset_map and self._service_is_supported(sid, preset_map[sid])
+            ]
+            if not cat_presets:
+                continue
             card = ServiceCategoryCard(cat)
             card.set_visual_scope(scope)
             card.set_headers_font(self._headers_font_family)
             is_selected = any(sid in selected for sid in cat.member_ids)
-            card.set_texts(cat.title_en, self._t(cat.description_ru, cat.description_en))
+            card.set_texts(self._t(cat.title_ru, cat.title_en), self._t(cat.description_ru, cat.description_en))
             card.set_icon_pixmap(self._category_card_icon_pixmap(cat, 28, selected=is_selected, onboarding=scope == "onboarding"))
             card.set_check_pixmap(self._service_check_pixmap(10))
             card.set_theme(theme)
             card.set_accent_color(accent)
             card.set_selected(is_selected)
             card.toggled.connect(self._on_category_card_toggled)
-            cat_presets = [preset_map[sid] for sid in cat.member_ids if sid in preset_map]
-            pixmaps: dict[str, QPixmap] = {}
-            for preset in cat_presets:
-                pixmaps[preset.id] = self._service_icon_pixmap(preset, 24, selected=preset.id in selected)
-            card.set_service_toggles(cat_presets, pixmaps, selected)
+            display_names = {
+                preset.id: self._t(preset.title_ru, preset.title_en) for preset in cat_presets
+            }
+            card.set_service_toggles(cat_presets, None, selected, display_names)
             card.service_toggled.connect(self._on_service_card_toggled)
             card.service_details_requested.connect(self._show_service_details)
             card.expand_changed.connect(lambda expanded, c=card: self._on_category_expand_changed(c, expanded))
@@ -9569,6 +10484,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return 1
 
     def _layout_category_cards(self) -> None:
+        # Legacy category-card grid is only used by the onboarding stage now;
+        # the main Services page uses ServicesCatalogWidget's adaptive grids.
         layout = getattr(self, "_services_cards_layout", None)
         if not isinstance(layout, QGridLayout):
             return
@@ -9622,12 +10539,20 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         scroll = getattr(self, "_services_scroll", None)
         if scroll is None:
             return
-        viewport = scroll.viewport()
-        if viewport is None:
-            return
         self._layout_category_cards()
+        view = getattr(self, "_services_catalog_view", None)
+        if view is not None:
+            for grid in getattr(view, "_grids", []) or []:
+                try:
+                    grid._relayout(force=True)
+                except Exception:
+                    pass
+            view.updateGeometry()
         cards = list(getattr(self, "_category_cards", None) or [])
         if not cards:
+            return
+        viewport = scroll.viewport()
+        if viewport is None:
             return
         avail = viewport.height() - 28  # canvas margins
         self._category_collapsed_height = 200
@@ -9667,7 +10592,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 continue
             sid = str(service.get("id") or "").strip()
             group = str(service.get("group") or "general").strip() or "general"
-            if sid:
+            if sid and not sid.startswith("mod:"):
                 catalog_groups.setdefault(group, []).append(sid)
         result: list[ServiceCategory] = []
         used: set[str] = set()
@@ -9824,116 +10749,40 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return domains
 
     def _augment_services_with_mods(self, services: list[object]) -> list[dict]:
-        normalized: list[dict] = [
-            dict(item) for item in services if isinstance(item, dict) and str(item.get("id") or "").strip()
+        """Return only regular services.
+
+        Mods live exclusively on their dedicated Mods tab; they must never be
+        injected into the Services catalog, even when the API reports them.
+        """
+        return [
+            dict(item)
+            for item in services
+            if isinstance(item, dict)
+            and str(item.get("id") or "").strip()
+            and not str(item.get("id") or "").strip().startswith("mod:")
         ]
-        by_id = {str(item.get("id") or ""): item for item in normalized}
-        installed: dict[str, object] = {}
-        for key, entry in (getattr(self, "_mods_installed_cache", None) or {}).items():
-            mod_id = str(self._obj_field(entry, "id", "") or key).strip()
-            if mod_id:
-                installed[mod_id] = entry
-        index: dict[str, dict] = {}
-        for item in getattr(self, "_mods_index_cache", None) or []:
-            if isinstance(item, dict):
-                mod_id = str(item.get("id") or "").strip()
-                if mod_id:
-                    index[mod_id] = item
-            else:
-                mod_id = str(getattr(item, "id", "") or "").strip()
-                if mod_id:
-                    index[mod_id] = {
-                        "id": mod_id,
-                        "name": str(getattr(item, "name", "") or mod_id),
-                        "category": str(getattr(item, "category", "") or ""),
-                        "description": str(getattr(item, "description", "") or ""),
-                    }
-        # Include mod services returned by the API even if cache is stale.
-        for sid in list(by_id):
-            mod_id = self._mod_id_from_service(sid)
-            if mod_id and mod_id not in index and mod_id not in installed:
-                index[mod_id] = {"id": mod_id}
-        existing_mod_ids = {
-            self._mod_id_from_service(sid) for sid in by_id if self._mod_id_from_service(sid)
-        }
-        all_mod_ids = sorted(set(installed) | existing_mod_ids)
-        for mod_id in all_mod_ids:
-            sid = self._mod_service_id(mod_id)
-            metadata = self._mod_metadata(mod_id)
-            lower_text = " ".join(str(metadata.get(k, "") or "") for k in ("id", "name", "category")).lower()
-            if "shizapret" in lower_text:
-                continue
-            name = str(metadata.get("name") or mod_id).strip() or mod_id
-            group = self._mod_category_group(mod_id)
-            description = str(metadata.get("description") or "").strip()
-            is_installed = mod_id in installed
-            entry = installed.get(mod_id)
-            enabled = bool(self._obj_field(entry, "enabled", True)) if entry is not None else False
-            existing = by_id.get(sid)
-            parts = []
-            if existing is not None and isinstance(existing.get("parts"), list):
-                for part in existing["parts"]:
-                    if isinstance(part, dict):
-                        parts.append(dict(part))
-            domains: list[str] = []
-            for part in parts:
-                for domain in part.get("domains") or []:
-                    domain_text = str(domain or "").strip()
-                    if domain_text and domain_text not in domains:
-                        domains.append(domain_text)
-            if is_installed and not domains:
-                domains = self._read_mod_service_domains(mod_id)
-            if not parts:
-                parts = [{
-                    "id": "mod",
-                    "name": name,
-                    "kind": "mixed",
-                    "domains": domains,
-                    "ips": [],
-                    "test_targets": [
-                        {"name": domain, "url": f"https://{domain}"}
-                        for domain in domains[:12]
-                    ],
-                }]
-            service = {
-                "id": sid,
-                "name": name,
-                "group": group,
-                "icon": str((existing or {}).get("icon") or "mods.svg"),
-                "always_apply": False,
-                "selected": bool((existing or {}).get("selected", False)),
-                "parts": parts,
-                "description": description or (existing or {}).get("description", ""),
-                "_mod_installed": is_installed,
-                "_mod_enabled": enabled,
-                "_mod_id": mod_id,
-            }
-            by_id[sid] = service
-        return list(by_id.values())
 
     def _set_service_catalog(self, services: list[object]) -> None:
-        normalized = [item for item in services if isinstance(item, dict)]
+        normalized = [
+            item
+            for item in services
+            if isinstance(item, dict)
+            and not str(item.get("id") or "").strip().startswith("mod:")
+        ]
         base_ids = {preset.id for preset in SERVICE_PRESETS}
         presets: dict[str, ServicePreset] = {}
-        icons_dir = getattr(self, "_service_icons_dir", None)
         for service in normalized:
             sid = str(service.get("id") or "").strip()
             if not sid or sid in base_ids:
                 continue
             name = str(service.get("name") or sid).strip() or sid
-            icon = str(service.get("icon") or "").strip() or "document.svg"
-            if icons_dir is not None and not (icons_dir / icon).exists():
-                icon = "mods.svg" if str(sid).startswith("mod:") and (icons_dir / "mods.svg").exists() else "document.svg"
-                if icons_dir is not None and not (icons_dir / icon).exists():
-                    icon = ""
             desc_ru = str(service.get("description") or "").strip() or self._t("Маршрутизация сервиса", "Service routing")
             presets[sid] = ServicePreset(
-                sid, name, name, desc_ru, desc_ru, icon, "#7380ff",
+                sid, name, name, desc_ru, desc_ru, "", DEFAULT_ACCENT,
                 desc_ru, desc_ru,
             )
         if (
-            getattr(self, "_category_cards", None)
-            and normalized == getattr(self, "_catalog_services", None)
+            normalized == getattr(self, "_catalog_services", None)
             and presets == getattr(self, "_catalog_presets", None)
         ):
             return
@@ -9965,21 +10814,289 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._set_service_catalog(self._augment_services_with_mods(normalized))
 
     def _rebuild_main_service_cards(self) -> None:
-        layout = getattr(self, "_services_cards_layout", None)
-        if layout is None:
-            return
-        while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-        self._category_layout_signature = None
         self._services_refresh_signature = None
-        self._category_cards = self._create_category_cards(scope="main")
-        self._layout_category_cards()
+        view = getattr(self, "_services_catalog_view", None)
+        if view is not None:
+            view._signature = None
+            self._refresh_services_catalog_view()
         self.refresh_services()
         QTimer.singleShot(0, self._fit_category_cards)
+
+    # ── Services catalog data (Stage 2) ──────────────────────────────────────
+
+    def _service_catalog_record(self, service_id: str) -> dict | None:
+        for service in getattr(self, "_catalog_services", None) or []:
+            if isinstance(service, dict) and str(service.get("id") or "") == service_id:
+                return service
+        return None
+
+    def _service_always_apply(self, service_id: str) -> bool:
+        if service_id in ALWAYS_APPLY_SERVICE_IDS:
+            return True
+        record = self._service_catalog_record(service_id)
+        return bool(record.get("always_apply")) if isinstance(record, dict) else False
+
+    def _service_is_supported(self, service_id: str, preset: ServicePreset | None) -> bool:
+        """Whether the current build/catalog can actually route this service.
+
+        Hardcoded category ids that have neither a bundled preset nor a catalog
+        definition are hidden, and catalog entries with no domains, addresses
+        or test targets are treated as unsupported instead of shown as empty
+        cards.
+        """
+        sid = str(service_id or "").strip()
+        if not sid:
+            return False
+        if sid.startswith("mod:"):
+            mod_id = self._mod_id_from_service(sid)
+            return bool(mod_id) and (
+                self._mod_installed_entry(mod_id) is not None
+                or self._service_catalog_record(sid) is not None
+            )
+        record = self._service_catalog_record(sid)
+        if isinstance(record, dict):
+            if bool(record.get("always_apply")):
+                return True
+            for part in record.get("parts") or []:
+                if not isinstance(part, dict):
+                    continue
+                if (
+                    part.get("domains")
+                    or part.get("google_domains")
+                    or part.get("ips")
+                    or part.get("hosts")
+                    or part.get("test_targets")
+                ):
+                    return True
+            # A minimal backend snapshot may omit parts while the catalog
+            # entry itself exists; keep known static presets visible.
+            if preset is not None and sid in SERVICE_PRESET_IDS:
+                return True
+            if preset is not None and (self._service_domains(sid) or self._service_test_targets(sid)):
+                return True
+            return False
+        if preset is None:
+            return False
+        if sid in SERVICE_PRESET_IDS:
+            return True
+        return bool(self._service_domains(sid) or self._service_test_targets(sid))
+
+    def _service_availability_state(self, service_id: str) -> str:
+        checking = service_id in (getattr(self, "_service_checking_ids", None) or set())
+        record = self._service_availability(service_id)
+        error = str((record or {}).get("error") or "") if isinstance(record, dict) else ""
+        return availability_state(record, checking=checking, error=error)
+
+    def _service_last_check_text(self, service_id: str) -> str:
+        record = self._service_availability(service_id)
+        stamp = ""
+        if isinstance(record, dict):
+            raw = record.get("checked_at")
+            if raw in (None, ""):
+                raw = record.get("checked_at_unix_ms")
+            stamp = self._format_check_timestamp(raw) if raw not in (None, "") else ""
+        if not stamp:
+            state = getattr(self, "_routing_api_state", None)
+            if isinstance(state, dict):
+                stamp = self._format_check_timestamp(state.get("last_check_at_unix_ms"))
+        return stamp
+
+    def _service_route_meta(self, service_id: str) -> dict[str, object]:
+        config = getattr(self, "_routing_api_config", None)
+        config = config if isinstance(config, dict) else {}
+        mode = self._service_mode_for(service_id)
+        global_strategy = ""
+        global_manual = False
+        global_cfg = config.get("global") if isinstance(config.get("global"), dict) else {}
+        global_strategy_cfg = global_cfg.get("strategy") if isinstance(global_cfg.get("strategy"), dict) else {}
+        if str(global_strategy_cfg.get("kind") or "") == "zapret":
+            global_strategy = str(global_strategy_cfg.get("strategy_id") or "").strip()
+        global_manual = bool(global_cfg.get("manual"))
+        if not global_strategy:
+            try:
+                global_strategy = str(self.context.settings.get().selected_zapret_general or "").strip()
+            except Exception:
+                global_strategy = ""
+        own_rule: dict | None = None
+        rules = config.get("rules") if isinstance(config.get("rules"), list) else []
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            if (
+                str(rule.get("service_id") or "") == service_id
+                or str(rule.get("id") or "") == f"service:{service_id}"
+            ):
+                own_rule = rule
+                break
+        own_strategy_id = ""
+        own_enabled = False
+        if isinstance(own_rule, dict):
+            own_enabled = bool(own_rule.get("enabled", True))
+            strategy = own_rule.get("strategy") if isinstance(own_rule.get("strategy"), dict) else {}
+            own_strategy_id = str(strategy.get("strategy_id") or own_rule.get("strategy_id") or "").strip()
+        service_modes = config.get("service_modes") if isinstance(config.get("service_modes"), dict) else {}
+        entry = service_modes.get(service_id) if isinstance(service_modes.get(service_id), dict) else None
+        if isinstance(entry, dict):
+            mode = str(entry.get("mode") or mode)
+            if not own_strategy_id:
+                own_strategy_id = str(entry.get("strategy_id") or "").strip()
+        always_apply = self._service_always_apply(service_id)
+        selected = service_id in set(self._selected_service_ids())
+        enabled = bool(selected or always_apply)
+        state = route_state(
+            mode=mode,
+            enabled=enabled,
+            always_apply=always_apply,
+            own_route_enabled=own_enabled,
+            own_strategy_id=own_strategy_id,
+            global_strategy_id=global_strategy,
+        )
+        if mode == "own":
+            strategy_id = own_strategy_id
+        elif mode == "general":
+            strategy_id = global_strategy
+        else:
+            strategy_id = global_strategy or self._routing_default_strategy()
+        return {
+            "mode": mode,
+            "strategy_id": strategy_id,
+            "own_strategy_id": own_strategy_id,
+            "own_route_enabled": own_enabled,
+            "global_strategy_id": global_strategy,
+            "global_manual": global_manual,
+            "route_state": state,
+            "route_active": state == "active",
+            "enabled": enabled,
+            "always_apply": always_apply,
+            "selected": selected,
+        }
+
+    def _service_catalog_entry(self, preset: ServicePreset, category_id: str) -> ServiceCatalogEntry:
+        settings = self.context.settings.get()
+        try:
+            favorites = {str(item) for item in (settings.favorite_service_ids or [])}
+        except Exception:
+            favorites = set()
+        _, description = self._service_card_texts(preset, scope="main")
+        meta = self._service_route_meta(preset.id)
+        state = self._service_availability_state(preset.id)
+        availability_text = self._service_availability_text(preset.id)
+        search_text = " ".join(
+            item
+            for item in (
+                preset.id,
+                preset.title_ru,
+                preset.title_en,
+                preset.description_ru,
+                preset.description_en,
+                preset.short_description_ru,
+                preset.short_description_en,
+            )
+            if item
+        )
+        return ServiceCatalogEntry(
+            id=preset.id,
+            name=self._service_title_by_id(preset.id),
+            description=description,
+            category_id=category_id,
+            enabled=bool(meta["enabled"]),
+            always_apply=bool(meta["always_apply"]),
+            favorite=preset.id in favorites,
+            mode=str(meta["mode"]),
+            strategy_id=str(meta["strategy_id"]),
+            availability=state,
+            availability_text=availability_text,
+            last_check=self._service_last_check_text(preset.id),
+            route_state="checking" if preset.id in self._service_checking_ids else str(meta["route_state"]),
+            route_active=bool(meta["route_active"]),
+            checking=preset.id in self._service_checking_ids,
+            error=str((self._service_availability(preset.id) or {}).get("error") or ""),
+            supported=True,
+            search_text=search_text,
+        )
+
+    def _services_catalog_data(self) -> tuple[list[ServiceCatalogEntry], list[ServiceCatalogCategory]]:
+        preset_map = {
+            preset.id: preset
+            for preset in self._all_service_presets()
+            if self._service_is_supported(preset.id, preset)
+        }
+        entries_by_id: dict[str, ServiceCatalogEntry] = {}
+        categories: list[ServiceCatalogCategory] = []
+        assigned: set[str] = set()
+        for cat in self._all_service_categories():
+            cat_entries: list[ServiceCatalogEntry] = []
+            for sid in cat.member_ids:
+                if sid in assigned or sid not in preset_map:
+                    continue
+                entry = self._service_catalog_entry(preset_map[sid], cat.id)
+                entries_by_id[sid] = entry
+                cat_entries.append(entry)
+                assigned.add(sid)
+            if cat_entries:
+                categories.append(
+                    ServiceCatalogCategory(
+                        id=cat.id,
+                        title=self._t(cat.title_ru, cat.title_en),
+                        description=self._t(cat.description_ru, cat.description_en),
+                        entries=tuple(cat_entries),
+                    )
+                )
+        remaining = [sid for sid in preset_map if sid not in assigned]
+        if remaining:
+            other_entries: list[ServiceCatalogEntry] = []
+            for sid in remaining:
+                entry = self._service_catalog_entry(preset_map[sid], "other")
+                entries_by_id[sid] = entry
+                other_entries.append(entry)
+            categories.append(
+                ServiceCatalogCategory(
+                    id="other",
+                    title=self._t("Другое", "Other"),
+                    description=self._t("Прочие сервисы", "Other services"),
+                    entries=tuple(other_entries),
+                )
+            )
+        try:
+            favorite_ids = [
+                str(item)
+                for item in (self.context.settings.get().favorite_service_ids or [])
+                if str(item)
+            ]
+        except Exception:
+            favorite_ids = []
+        favorites: list[ServiceCatalogEntry] = []
+        seen_fav: set[str] = set()
+        for sid in favorite_ids:
+            if sid in seen_fav or sid not in entries_by_id:
+                continue
+            seen_fav.add(sid)
+            favorites.append(entries_by_id[sid])
+        return favorites, categories
+
+    def _refresh_services_catalog_view(self) -> None:
+        view = getattr(self, "_services_catalog_view", None)
+        if view is None:
+            return
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        view.set_tokens(tokens)
+        favorites, categories = self._services_catalog_data()
+        self._services_favorites_entries = favorites
+        preset_map = {preset.id: preset for preset in self._all_service_presets()}
+
+        def _icon_provider(entry: ServiceCatalogEntry) -> QPixmap:
+            preset = preset_map.get(entry.id)
+            if preset is None:
+                return QPixmap()
+            return self._service_icon_pixmap(
+                preset,
+                30,
+                selected=bool(entry.enabled or entry.always_apply),
+            )
+
+        view.set_data(favorites, categories, icon_provider=_icon_provider)
+        self._update_service_selection_summary()
 
     def _service_mode_for(self, service_id: str) -> str:
         config = getattr(self, "_routing_api_config", None)
@@ -10076,6 +11193,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return params
 
     def _set_service_favorite(self, service_id: str, favorite: bool) -> None:
+        service_id = str(service_id or "").strip()
+        if not service_id:
+            return
         settings = self.context.settings.get()
         current = [str(item) for item in (getattr(settings, "favorite_service_ids", None) or []) if str(item)]
         updated = [item for item in current if item != service_id]
@@ -10083,6 +11203,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             updated.append(service_id)
         self.context.settings.update(favorite_service_ids=updated)
         self._refresh_dashboard_favorites()
+        try:
+            self._refresh_services_catalog_view()
+        except Exception:
+            pass
 
     def _service_availability(self, service_id: str) -> dict | None:
         return (getattr(self, "_service_availability_cache", None) or {}).get(str(service_id))
@@ -10093,16 +11217,25 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             cache = {}
             self._service_availability_cache = cache
         cache[str(service_id)] = dict(result)
+        self._service_checking_ids.discard(str(service_id))
         refresh = getattr(self, "_refresh_dashboard_favorites", None)
         if callable(refresh):
             try:
                 refresh()
             except Exception:
                 pass
+        try:
+            self._refresh_services_catalog_view()
+        except Exception:
+            pass
 
     def _service_availability_text(self, service_id: str) -> str:
+        if service_id in (getattr(self, "_service_checking_ids", None) or set()):
+            return self._t("проверка", "checking")
         record = self._service_availability(service_id)
         if isinstance(record, dict) and record:
+            if str(record.get("status") or "").lower() == "error" or str(record.get("error") or "").strip():
+                return self._t("ошибка проверки", "check error")
             passed = int(record.get("passed_targets", 0) or 0)
             total = int(record.get("total_targets", 0) or 0)
             if total:
@@ -10142,9 +11275,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if panel is not None:
             panel.setVisible(True)
         row_host = QWidget()
-        row = QHBoxLayout(row_host)
+        row = QVBoxLayout(row_host)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
+        row.setSpacing(2)
         selected = set(self._selected_service_ids())
         for sid in favorite_ids:
             preset = presets[sid]
@@ -10152,19 +11285,1232 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             mode = self._service_mode_for(sid)
             state = self._t("выбран", "selected") if sid in selected else self._t("не выбран", "not selected")
             availability = self._service_availability_text(sid)
-            btn = QPushButton(f"{name} · {state} · {mode} · {availability}")
+            btn = QPushButton(f"{name} · {state}")
             btn.setToolTip(self._t(
-                f"Доступность: {availability}",
-                f"Availability: {availability}",
+                f"Режим: {mode} · Доступность: {availability}",
+                f"Mode: {mode} · Availability: {availability}",
             ))
             btn.setObjectName(f"FavoriteService_{sid}")
-            btn.setProperty("class", "action")
+            btn.setProperty("class", "dashboardFavorite")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setMinimumHeight(30)
+            btn.setMinimumHeight(22)
             btn.clicked.connect(lambda _=False, service_id=sid: self._show_service_details(service_id))
             row.addWidget(btn)
-        row.addStretch(1)
         layout.addWidget(row_host)
+
+    def _dashboard_status_items(self, *, startup_loading: bool = False) -> list[dict[str, str]]:
+        """Build real component status rows from backend definitions/states."""
+        defs = self._component_defs()
+        states = self._component_states()
+        if not defs:
+            # The bootstrap snapshot is kept in the page payload cache while
+            # the live backend attaches.  Use it when the runtime cache has not
+            # been populated yet, instead of rendering an empty or fake list.
+            cache = getattr(self, "_page_payload_cache", None)
+            cached = cache.get("components") if isinstance(cache, dict) else None
+            updater = getattr(self, "_update_runtime_snapshot_from_payload", None)
+            if isinstance(cached, dict) and callable(updater):
+                updater(cached)
+                defs = self._component_defs()
+                states = self._component_states()
+        preferred = ["zapret", "tg-ws-proxy", "dns-manager"]
+        if defs:
+            ids = [cid for cid in preferred if cid in defs]
+            ids.extend(sorted(cid for cid in defs if cid not in ids))
+        else:
+            # Before the first real snapshot arrives the list shows the known
+            # components as loading; nothing is reported active.
+            ids = list(preferred)
+        active_ids = set(self._master_active_components())
+        loading_global = (
+            startup_loading
+            or not self._startup_snapshot_ready
+            or self._autostart_in_progress
+            or not defs
+        )
+        toggle_loading = bool(self._toggle_in_progress)
+        toggle_connect = self._loading_action == "connect"
+        items: list[dict[str, str]] = []
+        for cid in ids:
+            definition = defs.get(cid)
+            name = self._component_display_name(cid)
+            if definition is not None and str(getattr(definition, "name", "") or "").strip():
+                name = str(definition.name).strip()
+            state = states.get(cid)
+            status_value = str(getattr(state, "status", "") or "").lower()
+            last_error = str(getattr(state, "last_error", "") or "").strip()
+            enabled = bool(getattr(definition, "enabled", True)) if definition is not None else True
+
+            if cid in self._component_loading_buttons:
+                status, text = "loading", "LOADING..."
+            elif loading_global:
+                status, text = "loading", "LOADING..."
+            elif toggle_loading and (cid in active_ids or status_value == "running" or (definition is not None and enabled)):
+                status, text = "loading", ("STARTING..." if toggle_connect else "STOPPING...")
+            elif self._strategy_selection_active and (cid == "zapret" or status_value == "running"):
+                status, text = "loading", "LOADING..."
+            elif last_error or status_value == "error":
+                status, text = "error", "ERROR"
+            elif status_value == "running":
+                status, text = "active", "ACTIVE"
+            elif status_value in {"starting", "stopping", "loading"}:
+                status, text = "loading", "LOADING..."
+            elif definition is not None and not enabled:
+                status, text = "disabled", "DISABLED"
+            else:
+                status, text = "disabled", "DISABLED"
+            # Disabled services are intentionally omitted from the compact
+            # Dashboard status list; only active/loading/error rows are shown.
+            if status == "disabled":
+                continue
+            items.append({"id": cid, "name": name, "status": status, "state": text})
+        return items
+
+    def _refresh_dashboard_status_list(self, *, startup_loading: bool = False) -> None:
+        status_list = getattr(self, "_dashboard_status_list", None)
+        if status_list is None:
+            return
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        status_list.set_theme_tokens(tokens)
+        items = self._dashboard_status_items(startup_loading=startup_loading)
+        status_list.set_items(items)
+        status_list.setVisible(bool(items))
+
+    def _update_dashboard_power_state(self, state_key: str, text: str) -> None:
+        label = getattr(self, "_dashboard_power_state", None)
+        if label is None:
+            return
+        label.setText(text)
+        label.setProperty("state", state_key)
+        label.style().unpolish(label)
+        label.style().polish(label)
+        label.update()
+
+    def _set_label_state(self, label: QLabel, text: str, state: str = "") -> None:
+        label.setText(str(text))
+        if state:
+            label.setProperty("state", state)
+        else:
+            label.setProperty("state", "")
+        try:
+            label.style().unpolish(label)
+            label.style().polish(label)
+            label.update()
+        except Exception:
+            pass
+
+    # ── Mods Manager (Stage 3) ───────────────────────────────────────────────
+
+    @staticmethod
+    def _mod_version_tuple(value: object) -> tuple[int, ...]:
+        numbers = re.findall(r"\d+", str(value or ""))
+        return tuple(int(item) for item in numbers[:4]) if numbers else ()
+
+    def _mod_manifest(self, mod_id: str, entry: object | None = None) -> tuple[dict, str]:
+        entry = entry if entry is not None else self._mod_installed_entry(mod_id)
+        if entry is None:
+            return {}, ""
+        path_text = str(self._obj_field(entry, "path", "") or "")
+        if not path_text:
+            return {}, self._t("Путь к моду не указан", "Mod path is not set")
+        root = Path(path_text)
+        if not root.is_dir():
+            return {}, self._t("Файлы мода не найдены", "Mod files are missing")
+        meta_path = root / "mod.json"
+        if not meta_path.is_file():
+            return {}, self._t("Файл mod.json не найден", "mod.json is missing")
+        try:
+            raw = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+        except Exception as error:  # noqa: BLE001
+            return {}, self._t(f"Некорректный mod.json: {error}", f"Invalid mod.json: {error}")
+        if not isinstance(raw, dict):
+            return {}, self._t("Некорректный mod.json", "Invalid mod.json")
+        return raw, ""
+
+    def _mod_compatibility_error(self, metadata: dict, *, installed: bool, load_error: str = "") -> str:
+        if load_error:
+            return load_error
+        identity = " ".join(
+            str(metadata.get(key, "") or "") for key in ("id", "folder", "name")
+        ).lower()
+        if "shizapret" in identity:
+            return self._t("Мод исключён из поддерживаемых", "Mod is excluded from supported mods")
+        core = str(metadata.get("core", "") or "").strip().lower()
+        if core and core not in {"zapret2"}:
+            return self._t(f"Неподдерживаемое ядро: {core}", f"Unsupported core: {core}")
+        schema = str(metadata.get("schema", "") or "").strip().lower()
+        if schema and not schema.startswith("zapret-zen-mod-v2"):
+            return self._t(
+                f"Неподдерживаемая схема манифеста: {schema}",
+                f"Unsupported manifest schema: {schema}",
+            )
+        min_version = str(metadata.get("min_app_version", "") or "").strip()
+        if min_version:
+            current = self._mod_version_tuple(__version__)
+            required = self._mod_version_tuple(min_version)
+            if required and current and current < required:
+                return self._t(
+                    f"Требуется версия приложения {min_version} или новее",
+                    f"Requires app version {min_version} or newer",
+                )
+        return ""
+
+    def _mod_icon_path(self, entry: object | None, metadata: dict) -> str:
+        try:
+            base = Path(self.context.paths.ui_assets_dir) / "icons"
+        except Exception:
+            base = Path(__file__).resolve().parents[3] / "ui_assets" / "icons"
+        for candidate in (base / "mod.svg", base / "mods.svg"):
+            if candidate.is_file():
+                return str(candidate)
+        return ""
+
+    @staticmethod
+    def _mod_manifest_settings(manifest: dict) -> dict:
+        raw = manifest.get("settings") if isinstance(manifest, dict) else None
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def _mods_catalog_data(self) -> list[ModCatalogCategory]:
+        def _field(obj: object, name: str, default: object = "") -> object:
+            if isinstance(obj, dict):
+                return obj.get(name, default)
+            return getattr(obj, name, default)
+
+        installed_items: dict[str, object] = {}
+        for key, entry in (getattr(self, "_mods_installed_cache", None) or {}).items():
+            mod_id = str(_field(entry, "id", "") or key).strip()
+            if mod_id:
+                installed_items[mod_id] = entry
+        index_map: dict[str, dict] = {}
+        for item in getattr(self, "_mods_index_cache", None) or []:
+            item_id = str(_field(item, "id", "") or "").strip()
+            if not item_id:
+                continue
+            index_map[item_id] = {
+                "id": item_id,
+                "name": str(_field(item, "name", item_id) or item_id),
+                "description": str(_field(item, "description", "") or ""),
+                "author": str(_field(item, "author", "") or ""),
+                "version": str(_field(item, "version", "") or ""),
+                "source_url": str(_field(item, "source_url", "") or ""),
+                "category": str(_field(item, "category", "") or ""),
+                "changelog": str(_field(item, "changelog", "") or ""),
+                "core": str(_field(item, "core", "") or ""),
+                "schema": str(_field(item, "schema", "") or ""),
+                "min_app_version": str(_field(item, "min_app_version", "") or ""),
+            }
+
+        entries: dict[str, ModCatalogEntry] = {}
+        pending_ids = set(getattr(self, "_pending_mod_add_ids", set()) or set()) | set(
+            getattr(self, "_mods_pending_ids", set()) or set()
+        )
+        for mod_id, installed in installed_items.items():
+            indexed = index_map.get(mod_id, {})
+            manifest, load_error = self._mod_manifest(mod_id, installed)
+            metadata: dict = dict(indexed)
+            for key in ("name", "description", "author", "version", "source_url", "category"):
+                value = _field(installed, key, "")
+                if value not in (None, ""):
+                    metadata[key] = str(value)
+            metadata.update({k: v for k, v in manifest.items() if v not in (None, "")})
+            name = str(metadata.get("name") or mod_id).strip() or mod_id
+            identity = f"{mod_id} {name} {manifest.get('folder', '')}".lower()
+            if "shizapret" in identity:
+                continue
+            enabled = bool(_field(installed, "enabled", False))
+            compat_error = self._mod_compatibility_error(metadata, installed=True, load_error=load_error)
+            available = not compat_error
+            custom_valid, _ = normalize_mod_domain_list(metadata.get("domains") or [])
+            try:
+                all_domains = list(self._read_mod_service_domains(mod_id))
+            except Exception:
+                all_domains = []
+            if not all_domains:
+                all_domains = list(custom_valid)
+            custom_set = set(custom_valid)
+            detected = tuple(domain for domain in all_domains if domain not in custom_set)
+            description = str(metadata.get("description", "") or "").strip()
+            state = "unavailable" if not available else ("enabled" if enabled else "disabled")
+            if mod_id in pending_ids:
+                state = "loading"
+            entries[mod_id] = ModCatalogEntry(
+                id=mod_id,
+                name=name,
+                description=description,
+                category_id=mod_category_id(metadata.get("category")),
+                author=str(metadata.get("author", "") or ""),
+                version=str(metadata.get("version", "") or ""),
+                installed=True,
+                enabled=enabled,
+                available=available,
+                state=state,
+                compatibility_error=compat_error,
+                load_error=load_error,
+                source_url=str(metadata.get("source_url", "") or ""),
+                changelog=str(metadata.get("changelog", "") or ""),
+                icon_path=self._mod_icon_path(installed, metadata),
+                custom_domains=tuple(custom_valid),
+                detected_domains=detected,
+                manifest=manifest,
+                path=str(_field(installed, "path", "") or ""),
+                settings=self._mod_manifest_settings(manifest),
+                search_text=f"{mod_id} {name} {description} {metadata.get('category', '')}",
+            )
+
+        for mod_id, indexed in index_map.items():
+            if mod_id in entries:
+                continue
+            metadata = dict(indexed)
+            name = str(metadata.get("name") or mod_id).strip() or mod_id
+            if "shizapret" in f"{mod_id} {name}".lower():
+                continue
+            compat_error = self._mod_compatibility_error(metadata, installed=False)
+            available = not compat_error
+            state = "unavailable" if not available else "available"
+            if mod_id in pending_ids:
+                state = "loading"
+            description = str(metadata.get("description", "") or "").strip()
+            entries[mod_id] = ModCatalogEntry(
+                id=mod_id,
+                name=name,
+                description=description,
+                category_id=mod_category_id(metadata.get("category")),
+                author=str(metadata.get("author", "") or ""),
+                version=str(metadata.get("version", "") or ""),
+                installed=False,
+                enabled=False,
+                available=available,
+                state=state,
+                compatibility_error=compat_error,
+                source_url=str(metadata.get("source_url", "") or ""),
+                changelog=str(metadata.get("changelog", "") or ""),
+                icon_path=self._mod_icon_path(None, metadata),
+                search_text=f"{mod_id} {name} {description} {metadata.get('category', '')}",
+            )
+
+        grouped: dict[str, list[ModCatalogEntry]] = {key: [] for key in MOD_CATEGORY_ORDER}
+        for entry in entries.values():
+            grouped.setdefault(entry.category_id or "other", []).append(entry)
+        order_rank = {"enabled": 0, "loading": 1, "disabled": 2, "available": 3, "unavailable": 4, "error": 5}
+        categories: list[ModCatalogCategory] = []
+        for category_id in MOD_CATEGORY_ORDER:
+            category_entries = grouped.get(category_id) or []
+            if not category_entries:
+                continue
+            category_entries.sort(
+                key=lambda entry: (order_rank.get(entry.state, 6), entry.name.casefold(), entry.id)
+            )
+            labels = MOD_CATEGORY_LABELS.get(category_id, ("Другое", "Other", "", ""))
+            categories.append(
+                ModCatalogCategory(
+                    id=category_id,
+                    title=self._t(labels[0], labels[1]),
+                    description=self._t(labels[2], labels[3]) if labels[2] or labels[3] else "",
+                    entries=tuple(category_entries),
+                )
+            )
+        return categories
+
+    def _mods_catalog_entry(self, mod_id: str) -> ModCatalogEntry | None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id:
+            return None
+        for category in self._mods_catalog_data():
+            for entry in category.entries:
+                if entry.id == mod_id:
+                    return entry
+        return None
+
+    def _refresh_mods_catalog_view(self) -> None:
+        view = getattr(self, "_mods_catalog_view", None)
+        if view is None:
+            return
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        view.set_tokens(tokens)
+        categories = self._mods_catalog_data()
+        loading = bool(getattr(self, "_mods_catalog_loading", False) and not categories)
+        view.set_data(categories, loading=loading)
+        total = sum(len(category.entries) for category in categories)
+        installed_count = sum(
+            1 for category in categories for entry in category.entries if entry.installed
+        )
+        enabled_count = sum(
+            1
+            for category in categories
+            for entry in category.entries
+            if entry.installed and entry.enabled
+        )
+        if self._mods_count_label is not None:
+            self._mods_count_label.setText(
+                self._t(
+                    f"Всего: {total} · установлено: {installed_count}",
+                    f"Total: {total} · installed: {installed_count}",
+                )
+            )
+        if self._mods_enabled_label is not None:
+            self._mods_enabled_label.setText(
+                self._t(f"Активно: {enabled_count}", f"Enabled: {enabled_count}")
+            )
+
+    def refresh_mods(self, payload: object | None = None) -> None:
+        if isinstance(payload, dict):
+            self._update_mods_cache_from_payload(payload, refresh=False)
+        self._show_mod_welcome_once()
+        self._refresh_mods_catalog_view()
+
+    def _on_mod_toggle_requested(self, mod_id: str, enabled: bool) -> None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id or self._mod_installed_entry(mod_id) is None:
+            return
+        self._toggle_mod_by_id(mod_id)
+
+    def _on_mod_install_requested(self, mod_id: str) -> None:
+        mod_id = str(mod_id or "").strip()
+        entry = self._mods_catalog_entry(mod_id)
+        if not mod_id or entry is None or not entry.available or entry.installed:
+            return
+        self._pending_mod_add_ids.add(mod_id)
+        self.refresh_mods()
+        self._install_mod_from_catalog(mod_id)
+
+    def _show_mod_details(self, mod_id: str) -> None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id:
+            return
+        entry = self._mods_catalog_entry(mod_id)
+        if entry is None:
+            metadata = self._mod_metadata(mod_id)
+            installed_entry = self._mod_installed_entry(mod_id)
+            installed = installed_entry is not None
+            enabled = bool(self._obj_field(installed_entry, "enabled", False)) if installed else False
+            entry = ModCatalogEntry(
+                id=mod_id,
+                name=str(metadata.get("name") or mod_id),
+                description=str(metadata.get("description") or ""),
+                category_id=mod_category_id(metadata.get("category")),
+                author=str(metadata.get("author") or ""),
+                version=str(metadata.get("version") or ""),
+                installed=installed,
+                enabled=enabled,
+                available=True,
+                state="enabled" if installed and enabled else ("disabled" if installed else "available"),
+                path=str(self._obj_field(installed_entry, "path", "") or "") if installed_entry is not None else "",
+            )
+
+        dialog = AppDialog(self, self.context, entry.name)
+        dialog.setObjectName("ModDetailsDialog")
+        dialog.setMinimumWidth(660)
+        dialog.setMaximumWidth(720)
+        dialog_body = dialog.body_layout
+        scroll = QScrollArea(dialog)
+        scroll.setObjectName("ModDetailsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setMinimumHeight(620)
+        scroll.setMaximumHeight(740)
+        scroll_content = QWidget(scroll)
+        scroll_content.setObjectName("ModDetailsContent")
+        body = QVBoxLayout(scroll_content)
+        body.setContentsMargins(0, 0, 6, 0)
+        body.setSpacing(10)
+        scroll.setWidget(scroll_content)
+        dialog_body.addWidget(scroll)
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        service_id = self._mod_service_id(mod_id)
+
+        def _current() -> ModCatalogEntry:
+            latest = self._mods_catalog_entry(mod_id)
+            if latest is not None:
+                return latest
+            return entry
+
+        # Header: icon frame, name, terminal status and description.
+        header = QFrame(dialog)
+        header.setProperty("class", "routingSummary")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 12, 14, 12)
+        header_layout.setSpacing(12)
+        icon_frame = ModIconFrame(48, header)
+        icon_frame.set_tokens(tokens)
+        dialog._mod_icon_frame = icon_frame  # type: ignore[attr-defined]
+        header_layout.addWidget(icon_frame, 0, Qt.AlignmentFlag.AlignTop)
+        header_text = QVBoxLayout()
+        header_text.setContentsMargins(0, 0, 0, 0)
+        header_text.setSpacing(4)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        name_label = QLabel(entry.name, header)
+        name_label.setProperty("class", "modsHeading")
+        title_row.addWidget(name_label, 1)
+        spinner = ModStatusSpinner(header, size=16)
+        spinner.set_accent_color(tokens.accent)
+        spinner.hide()
+        dialog._mod_spinner = spinner  # type: ignore[attr-defined]
+        title_row.addWidget(spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_label = QLabel(header)
+        status_label.setProperty("class", "modStatus")
+        status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        dialog._mod_status_label = status_label  # type: ignore[attr-defined]
+        title_row.addWidget(status_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_text.addLayout(title_row)
+        description = entry.description or self._t("Без описания", "No description")
+        desc_label = QLabel(description, header)
+        desc_label.setProperty("class", "muted")
+        desc_label.setWordWrap(True)
+        header_text.addWidget(desc_label)
+        meta_parts = [part for part in (
+            str(entry.author or "").strip(),
+            f"v{entry.version}" if entry.version else "",
+            self._t("установлен", "installed") if entry.installed else self._t("из каталога", "from catalog"),
+        ) if part]
+        meta_label = QLabel(" · ".join(meta_parts), header)
+        meta_label.setProperty("class", "muted")
+        meta_label.setWordWrap(True)
+        header_text.addWidget(meta_label)
+        header_layout.addLayout(header_text, 1)
+        body.addWidget(header)
+
+        # Integration status and lifecycle actions.
+        integration = QFrame(dialog)
+        integration.setProperty("class", "routingSection")
+        integration_layout = QVBoxLayout(integration)
+        integration_layout.setContentsMargins(14, 12, 14, 12)
+        integration_layout.setSpacing(8)
+        integration_title = QLabel(self._t("Интеграция", "Integration"), integration)
+        integration_title.setProperty("class", "routingSummaryTitle")
+        integration_layout.addWidget(integration_title)
+        integration_form = QFormLayout()
+        integration_form.setContentsMargins(0, 0, 0, 0)
+        integration_form.setHorizontalSpacing(14)
+        integration_form.setVerticalSpacing(5)
+        status_value = QLabel("", integration)
+        status_value.setProperty("class", "serviceDetailValue")
+        enabled_value = QLabel("", integration)
+        enabled_value.setProperty("class", "serviceDetailValue")
+        route_value = QLabel("", integration)
+        route_value.setProperty("class", "serviceDetailValue")
+        route_value.setWordWrap(True)
+        compat_value = QLabel("", integration)
+        compat_value.setProperty("class", "serviceDetailValue")
+        compat_value.setWordWrap(True)
+        path_value = QLabel("", integration)
+        path_value.setProperty("class", "serviceDetailValue")
+        path_value.setWordWrap(True)
+        for caption, widget in (
+            (self._t("Статус", "Status"), status_value),
+            (self._t("Включение", "Enabled"), enabled_value),
+            (self._t("Интеграция маршрутизации", "Routing integration"), route_value),
+            (self._t("Совместимость", "Compatibility"), compat_value),
+            (self._t("Расположение", "Location"), path_value),
+        ):
+            caption_label = QLabel(caption, integration)
+            caption_label.setProperty("class", "serviceDetailKey")
+            integration_form.addRow(caption_label, widget)
+        integration_layout.addLayout(integration_form)
+
+        integration_actions = QHBoxLayout()
+        integration_actions.setContentsMargins(0, 0, 0, 0)
+        integration_actions.setSpacing(8)
+        toggle_btn: QPushButton | None = None
+        install_btn: QPushButton | None = None
+        if entry.installed:
+            toggle_btn = QPushButton(
+                self._t("Выключить", "Disable") if entry.enabled else self._t("Включить", "Enable"),
+                integration,
+            )
+            toggle_btn.setObjectName("ModDetailsToggleButton")
+            dialog._mod_toggle_btn = toggle_btn  # type: ignore[attr-defined]
+            integration_actions.addWidget(toggle_btn)
+            edit_btn = QPushButton(self._t("Редактировать файлы", "Edit files"), integration)
+            edit_btn.clicked.connect(lambda _=False: (dialog.accept(), self._open_mod_editor(mod_id)))
+            integration_actions.addWidget(edit_btn)
+            export_btn = QPushButton(self._t("Экспорт", "Export"), integration)
+            export_btn.clicked.connect(lambda _=False: (dialog.accept(), self._request_mod_export(mod_id)))
+            integration_actions.addWidget(export_btn)
+            remove_btn = QPushButton(self._t("Удалить", "Delete"), integration)
+            remove_btn.setProperty("class", "danger")
+            remove_btn.clicked.connect(
+                lambda _=False: (dialog.accept(), self._remove_mod_with_confirmation(mod_id))
+            )
+            integration_actions.addWidget(remove_btn)
+        else:
+            install_btn = QPushButton(self._t("Установить", "Install"), integration)
+            install_btn.setObjectName("ModDetailsInstallButton")
+            install_btn.setProperty("class", "primary")
+            install_btn.setEnabled(bool(entry.available))
+            dialog._mod_install_btn = install_btn  # type: ignore[attr-defined]
+            integration_actions.addWidget(install_btn)
+        integration_actions.addStretch(1)
+        integration_layout.addLayout(integration_actions)
+        error_label = QLabel("", integration)
+        error_label.setProperty("class", "serviceDetailValue")
+        error_label.setWordWrap(True)
+        error_label.hide()
+        integration_layout.addWidget(error_label)
+        body.addWidget(integration)
+
+        def _refresh_state(latest: ModCatalogEntry | None = None) -> None:
+            latest = latest or _current()
+            ru, en = MOD_STATE_LABELS.get(latest.state, (latest.state.upper(), latest.state.upper()))
+            status_text = self._t(ru, en)
+            self._set_label_state(status_label, status_text, latest.state)
+            self._set_label_state(status_value, status_text, latest.state)
+            loading = latest.state == "loading"
+            spinner.setVisible(loading)
+            spinner.set_running(loading)
+            icon_frame.set_tokens(tokens)
+            icon_frame.set_state(latest.state)
+            icon_frame.set_icon_path(latest.icon_path)
+            enabled_text = (
+                self._t("Включён", "Enabled")
+                if latest.installed and latest.enabled
+                else (self._t("Выключен", "Disabled") if latest.installed else self._t("Не установлен", "Not installed"))
+            )
+            self._set_label_state(
+                enabled_value,
+                enabled_text,
+                "active" if latest.installed and latest.enabled else "inactive",
+            )
+            try:
+                route_meta = self._service_route_meta(service_id) if latest.installed else {}
+            except Exception:
+                route_meta = {}
+            route_key = str(route_meta.get("route_state") or "inactive")
+            route_text_map = {
+                "active": self._t("АКТИВЕН", "ACTIVE"),
+                "inactive": self._t("НЕАКТИВЕН", "INACTIVE"),
+                "error": self._t("ОШИБКА", "ERROR"),
+                "checking": self._t("ПРОВЕРКА", "CHECKING"),
+            }
+            route_text = f"{service_id} · {route_text_map.get(route_key, route_key.upper())}"
+            self._set_label_state(route_value, route_text, route_key)
+            compat_text = latest.compatibility_error or self._t(
+                "Поддерживается (zapret2)", "Supported (zapret2)"
+            )
+            self._set_label_state(
+                compat_value, compat_text, "error" if latest.compatibility_error else "active"
+            )
+            path_value.setText(latest.path or self._t("не указан", "not set"))
+            if toggle_btn is not None:
+                toggle_btn.setText(
+                    self._t("Выключить", "Disable") if latest.enabled else self._t("Включить", "Enable")
+                )
+                toggle_btn.setEnabled(
+                    bool(latest.installed and latest.available and latest.state != "loading")
+                )
+            if install_btn is not None:
+                install_btn.setEnabled(
+                    bool(latest.available and not latest.installed and latest.state != "loading")
+                )
+            if latest.compatibility_error:
+                error_label.setText(latest.compatibility_error)
+                error_label.setProperty("state", "error")
+                error_label.show()
+            elif latest.load_error:
+                error_label.setText(latest.load_error)
+                error_label.setProperty("state", "error")
+                error_label.show()
+            else:
+                error_label.hide()
+
+        def _toggle_action() -> None:
+            if not entry.installed:
+                return
+            try:
+                self._toggle_mod_by_id(mod_id)
+            except Exception as error:  # noqa: BLE001
+                self._set_label_state(status_label, str(error), "error")
+                return
+            _refresh_state()
+
+        if toggle_btn is not None:
+            toggle_btn.clicked.connect(_toggle_action)
+
+        def _install_action() -> None:
+            if entry.installed or not entry.available:
+                return
+            try:
+                self._pending_mod_add_ids.add(mod_id)
+                self._install_mod_from_catalog(mod_id)
+            except Exception as error:  # noqa: BLE001
+                self._pending_mod_add_ids.discard(mod_id)
+                self._set_label_state(status_label, str(error), "error")
+                return
+            self._set_label_state(status_label, self._t("УСТАНОВКА...", "INSTALLING..."), "loading")
+            spinner.setVisible(True)
+            spinner.set_running(True)
+
+        if install_btn is not None:
+            install_btn.clicked.connect(_install_action)
+
+        # Mod-specific routing: own/general/auto strategy for mod:<id>.
+        client = self._get_routing_api() if hasattr(self, "_get_routing_api") else None
+        api_available = bool(
+            client is not None and callable(getattr(client, "set_service_mode", None))
+        )
+        config = getattr(self, "_routing_api_config", None)
+        config = config if isinstance(config, dict) else {}
+        service_modes = config.get("service_modes") if isinstance(config.get("service_modes"), dict) else {}
+        mode_entry = service_modes.get(service_id) if isinstance(service_modes.get(service_id), dict) else {}
+        current_mode = str(mode_entry.get("mode") or "").strip().lower()
+        if not current_mode:
+            try:
+                current_mode = str(self._service_mode_for(service_id) or "own").strip().lower()
+            except Exception:
+                current_mode = "own"
+        if current_mode not in {"auto", "general", "own"}:
+            current_mode = "auto"
+        current_rule: dict | None = None
+        for rule in config.get("rules") or []:
+            if not isinstance(rule, dict):
+                continue
+            if (
+                str(rule.get("service_id") or "") == service_id
+                or str(rule.get("id") or "") == f"service:{service_id}"
+            ):
+                current_rule = rule
+                break
+        current_strategy = str(mode_entry.get("strategy_id") or "") if isinstance(mode_entry, dict) else ""
+        if not current_strategy and isinstance(current_rule, dict):
+            strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
+            current_strategy = str(strategy_obj.get("strategy_id") or "")
+        if not current_strategy:
+            try:
+                current_strategy = str(self._service_effective_strategy(service_id) or "")
+            except Exception:
+                current_strategy = ""
+        initial_sections: list[str] = []
+        if isinstance(mode_entry, dict):
+            initial_sections = [str(item) for item in (mode_entry.get("sections") or [])]
+        if not initial_sections and isinstance(current_rule, dict):
+            strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
+            initial_sections = [str(item) for item in (strategy_obj.get("sections") or [])]
+
+        routing_section = QFrame(dialog)
+        routing_section.setProperty("class", "routingSection")
+        routing_layout = QVBoxLayout(routing_section)
+        routing_layout.setContentsMargins(14, 12, 14, 12)
+        routing_layout.setSpacing(8)
+        routing_title = QLabel(self._t("Маршрутизация мода", "Mod routing"), routing_section)
+        routing_title.setProperty("class", "routingSummaryTitle")
+        routing_layout.addWidget(routing_title)
+        routing_hint = QLabel(
+            self._t(
+                f"Отдельная стратегия для мода (service {service_id}); не меняет общий маршрут сервисов.",
+                f"Independent strategy for this mod (service {service_id}); it does not change general service routing.",
+            ),
+            routing_section,
+        )
+        routing_hint.setProperty("class", "muted")
+        routing_hint.setWordWrap(True)
+        routing_layout.addWidget(routing_hint)
+        routing_supported = bool(entry.installed and entry.available and entry.enabled)
+        if not entry.installed:
+            routing_hint.setText(self._t("Установите мод, чтобы настроить его маршрут.", "Install this mod to configure its route."))
+        elif not entry.available:
+            routing_hint.setText(self._t("Недоступный мод нельзя маршрутизировать.", "An unavailable mod cannot be routed."))
+        elif not entry.enabled:
+            routing_hint.setText(self._t("Включите мод, чтобы настроить его маршрут.", "Enable this mod to configure its route."))
+        controls_enabled = api_available and routing_supported
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
+        mode_group = QButtonGroup(dialog)
+        mode_buttons: dict[str, QPushButton] = {}
+        for label, value in (
+            (self._t("Авто", "Auto"), "auto"),
+            (self._t("Общий маршрут", "General Route"), "general"),
+            (self._t("Свой маршрут", "Own Route"), "own"),
+        ):
+            btn = QPushButton(label, routing_section)
+            btn.setProperty("class", "routingModeButton")
+            btn.setCheckable(True)
+            btn.setChecked(value == current_mode)
+            btn.setEnabled(controls_enabled)
+            mode_group.addButton(btn)
+            mode_buttons[value] = btn
+            mode_row.addWidget(btn)
+        mode_row.addStretch(1)
+        routing_layout.addLayout(mode_row)
+        mode_hint = QLabel("", routing_section)
+        mode_hint.setProperty("class", "muted")
+        mode_hint.setWordWrap(True)
+        routing_layout.addWidget(mode_hint)
+        strategy_label = QLabel(self._t("Стратегия для своего маршрута:", "Strategy for Own Route:"), routing_section)
+        strategy_label.setProperty("class", "muted")
+        routing_layout.addWidget(strategy_label)
+        strategy_combo = QComboBox(routing_section)
+        options = list(getattr(self, "_routing_strategy_options", None) or [])
+        if not options:
+            options = list(getattr(self, "_general_options_cache", None) or [])
+        for option in options:
+            if isinstance(option, dict):
+                sid = str(option.get("id") or "")
+                if sid:
+                    name = str(option.get("name") or sid)
+                    if option.get("available") is False:
+                        name += " " + self._t("(недоступна)", "(unavailable)")
+                    strategy_combo.addItem(name, sid)
+        if current_strategy and strategy_combo.findData(current_strategy) < 0:
+            strategy_combo.addItem(
+                self._t(f"(отсутствует) {current_strategy}", f"(missing) {current_strategy}"),
+                current_strategy,
+            )
+        if current_strategy:
+            index = strategy_combo.findData(current_strategy)
+            if index >= 0:
+                strategy_combo.setCurrentIndex(index)
+        elif strategy_combo.count():
+            strategy_combo.setCurrentIndex(0)
+        strategy_combo.setEnabled(controls_enabled and current_mode == "own")
+        routing_layout.addWidget(strategy_combo)
+        sections_label = QLabel(self._t("Профили стратегии:", "Strategy sections:"), routing_section)
+        sections_label.setProperty("class", "muted")
+        sections_host = QWidget(routing_section)
+        sections_layout = QHBoxLayout(sections_host)
+        sections_layout.setContentsMargins(0, 0, 0, 0)
+        sections_layout.setSpacing(10)
+        routing_layout.addWidget(sections_label)
+        routing_layout.addWidget(sections_host)
+        section_checks: list[QCheckBox] = []
+
+        def _current_mode() -> str:
+            return next(
+                (value for value, button in mode_buttons.items() if button.isChecked()),
+                "auto",
+            )
+
+        def _selected_sections() -> list[str]:
+            return [box.text() for box in section_checks if box.isChecked()]
+
+        def _refresh_sections() -> None:
+            while sections_layout.count():
+                item = sections_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            section_checks.clear()
+            if not controls_enabled or _current_mode() != "own":
+                sections_label.hide()
+                sections_host.hide()
+                return
+            chosen = str(strategy_combo.currentData() or "")
+            option = next(
+                (
+                    item
+                    for item in options
+                    if isinstance(item, dict) and str(item.get("id") or "") == chosen
+                ),
+                {},
+            )
+            raw_sections = option.get("sections") if isinstance(option, dict) else []
+            sections = [str(item) for item in (raw_sections or []) if str(item).strip()]
+            if not sections:
+                sections_label.hide()
+                sections_host.hide()
+                return
+            sections_label.show()
+            sections_host.show()
+            for token in sections:
+                box = QCheckBox(token, sections_host)
+                box.setChecked(token in initial_sections or not initial_sections)
+                section_checks.append(box)
+                sections_layout.addWidget(box)
+            sections_layout.addStretch(1)
+
+        def _update_mode_hint() -> None:
+            mode = _current_mode()
+            hints = {
+                "auto": self._t(
+                    "Автоматический маршрут: приложение само выбирает правило для мода.",
+                    "Automatic route: the app chooses the route for this mod itself.",
+                ),
+                "general": self._t(
+                    "Общий маршрут: мод использует общую стратегию приложения.",
+                    "General route: the mod uses the shared application strategy.",
+                ),
+                "own": self._t(
+                    "Свой маршрут: для мода используется отдельная стратегия.",
+                    "Own route: this mod uses its own independent strategy.",
+                ),
+            }
+            mode_hint.setText(hints.get(mode, ""))
+            strategy_combo.setEnabled(controls_enabled and mode == "own")
+            strategy_label.setVisible(mode == "own")
+            strategy_combo.setVisible(mode == "own")
+            _refresh_sections()
+
+        mode_group.buttonClicked.connect(lambda _button=None: _update_mode_hint())
+        strategy_combo.currentIndexChanged.connect(lambda _index=0: _refresh_sections())
+        _update_mode_hint()
+        routing_status_label = QLabel("", routing_section)
+        routing_status_label.setProperty("class", "muted")
+        routing_status_label.setWordWrap(True)
+        if not api_available:
+            routing_status_label.setText(
+                self._t("API маршрутизации недоступен", "Routing API is unavailable")
+            )
+        routing_layout.addWidget(routing_status_label)
+        routing_save_btn = QPushButton(self._t("Сохранить маршрут", "Save route"), routing_section)
+        routing_save_btn.setObjectName("ModRoutingSaveButton")
+        routing_save_btn.setProperty("class", "primary")
+        routing_save_btn.setEnabled(controls_enabled)
+        dialog._mod_routing_save_btn = routing_save_btn  # type: ignore[attr-defined]
+        routing_layout.addWidget(routing_save_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        def _save_routing() -> None:
+            mode = _current_mode()
+            strategy_id = str(strategy_combo.currentData() or "") if mode == "own" else ""
+            if mode == "own" and not strategy_id:
+                routing_status_label.setText(self._t("Выберите стратегию", "Choose a strategy"))
+                return
+            if not api_available:
+                routing_status_label.setText(
+                    self._t("API маршрутизации недоступен", "Routing API is unavailable")
+                )
+                return
+            sections = _selected_sections() if mode == "own" else []
+            routing_save_btn.setEnabled(False)
+            routing_status_label.setText(self._t("Сохранение…", "Saving…"))
+
+            def _done(result) -> None:
+                routing_save_btn.setEnabled(True)
+                state = result.get("state") if isinstance(result, dict) else None
+                config_obj = state.get("config") if isinstance(state, dict) else None
+                if isinstance(config_obj, dict) and hasattr(self, "_apply_api_routing_config"):
+                    try:
+                        self._apply_api_routing_config(config_obj)
+                    except Exception:
+                        pass
+                routing_status_label.setText(self._t("Сохранено", "Saved"))
+                _refresh_state()
+                try:
+                    self._refresh_services_catalog_view()
+                except Exception:
+                    pass
+                try:
+                    self.refresh_mods()
+                except Exception:
+                    pass
+
+            def _error(error) -> None:
+                routing_save_btn.setEnabled(True)
+                routing_status_label.setText(str(error))
+
+            try:
+                client.set_service_mode(
+                    service_id,
+                    mode,
+                    strategy_id=strategy_id,
+                    sections=sections,
+                    expected_revision=getattr(self, "_routing_api_revision", None),
+                    on_done=_done,
+                    on_error=_error,
+                )
+            except Exception as error:  # noqa: BLE001
+                routing_save_btn.setEnabled(True)
+                routing_status_label.setText(str(error))
+
+        routing_save_btn.clicked.connect(_save_routing)
+        body.addWidget(routing_section)
+
+        # Mod-specific domains (stored in mod.json and read by the Rust catalog).
+        domains_section = QFrame(dialog)
+        domains_section.setProperty("class", "routingSection")
+        domains_layout = QVBoxLayout(domains_section)
+        domains_layout.setContentsMargins(14, 12, 14, 12)
+        domains_layout.setSpacing(8)
+        domains_title = QLabel(self._t("Домены мода", "Mod domains"), domains_section)
+        domains_title.setProperty("class", "routingSummaryTitle")
+        domains_layout.addWidget(domains_title)
+        domains_hint = QLabel(
+            self._t(
+                "Домены относятся только к этому моду и не изменяют общий маршрут сервисов.",
+                "These domains belong to this mod only and do not change general service routing.",
+            ),
+            domains_section,
+        )
+        domains_hint.setProperty("class", "muted")
+        domains_hint.setWordWrap(True)
+        domains_layout.addWidget(domains_hint)
+        detected = tuple(entry.detected_domains or ())
+        detected_text = (
+            self._t(
+                f"Найдено в файлах мода: {len(detected)}" + (": " + ", ".join(detected[:6]) + ("…" if len(detected) > 6 else "") if detected else ""),
+                f"Detected in mod files: {len(detected)}" + (": " + ", ".join(detected[:6]) + ("…" if len(detected) > 6 else "") if detected else ""),
+            )
+            if detected
+            else self._t("В файлах мода домены не найдены", "No domains found in mod files")
+        )
+        detected_label = QLabel(detected_text, domains_section)
+        detected_label.setProperty("class", "muted")
+        detected_label.setWordWrap(True)
+        domains_layout.addWidget(detected_label)
+        domains_input = QPlainTextEdit(domains_section)
+        domains_input.setObjectName("ModDomainsInput")
+        domains_input.setPlaceholderText(
+            self._t("Один домен в строке, например: example.com", "One domain per line, for example: example.com")
+        )
+        domains_input.setPlainText("\n".join(entry.custom_domains or ()))
+        domains_input.setFixedHeight(88)
+        domains_input.setEnabled(bool(entry.installed and entry.available))
+        dialog._mod_domains_input = domains_input  # type: ignore[attr-defined]
+        domains_layout.addWidget(domains_input)
+        domains_status = QLabel("", domains_section)
+        domains_status.setProperty("class", "muted")
+        domains_status.setWordWrap(True)
+        dialog._mod_domains_status = domains_status  # type: ignore[attr-defined]
+        domains_layout.addWidget(domains_status)
+        domains_save_btn = QPushButton(self._t("Сохранить домены", "Save domains"), domains_section)
+        domains_save_btn.setObjectName("ModDomainsSaveButton")
+        domains_save_btn.setProperty("class", "primary")
+        domains_save_btn.setEnabled(bool(entry.installed and entry.available))
+        dialog._mod_domains_save_btn = domains_save_btn  # type: ignore[attr-defined]
+        domains_layout.addWidget(domains_save_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        def _save_domains() -> None:
+            valid, invalid = split_mod_domains_text(domains_input.toPlainText())
+            if invalid:
+                self._set_label_state(
+                    domains_status,
+                    self._t("Некорректные домены: ", "Invalid domains: ") + ", ".join(invalid),
+                    "error",
+                )
+                return
+            domains_save_btn.setEnabled(False)
+            self._set_label_state(domains_status, self._t("Сохранение…", "Saving…"), "checking")
+
+            def _done(payload) -> None:
+                domains_save_btn.setEnabled(True)
+                if isinstance(payload, dict) and ("index" in payload or "installed" in payload):
+                    try:
+                        self._update_mods_cache_from_payload(payload)
+                    except Exception:
+                        pass
+                entry.manifest["domains"] = list(valid)
+                entry.custom_domains = tuple(valid)
+                self._set_label_state(domains_status, self._t("Домены сохранены", "Domains saved"), "active")
+                _refresh_state()
+                try:
+                    self.refresh_mods()
+                except Exception:
+                    pass
+                try:
+                    self._mark_dirty("mods", "services")
+                except Exception:
+                    pass
+
+            def _error(error) -> None:
+                domains_save_btn.setEnabled(True)
+                self._set_label_state(
+                    domains_status,
+                    self._t("Ошибка", "Error") + ": " + str(error),
+                    "error",
+                )
+
+            try:
+                self._submit_backend_call(
+                    "update_mod_config",
+                    {"mod_id": mod_id, "domains": valid},
+                    _done,
+                    _error,
+                )
+            except Exception as error:  # noqa: BLE001
+                domains_save_btn.setEnabled(True)
+                self._set_label_state(
+                    domains_status,
+                    self._t("Ошибка", "Error") + ": " + str(error),
+                    "error",
+                )
+
+        domains_save_btn.clicked.connect(_save_domains)
+        body.addWidget(domains_section)
+
+        # Declared configuration options (validated and persisted by the core).
+        raw_settings = dict(entry.settings or {})
+        options_section = QFrame(dialog)
+        options_section.setProperty("class", "routingSection")
+        options_layout = QVBoxLayout(options_section)
+        options_layout.setContentsMargins(14, 12, 14, 12)
+        options_layout.setSpacing(8)
+        options_title = QLabel(self._t("Параметры конфигурации", "Configuration options"), options_section)
+        options_title.setProperty("class", "routingSummaryTitle")
+        options_layout.addWidget(options_title)
+        option_controls: list[tuple[str, str, QWidget]] = []
+        if not raw_settings:
+            empty_options = QLabel(
+                self._t(
+                    "Мод не объявляет настраиваемых параметров.",
+                    "This mod does not declare configurable options.",
+                ),
+                options_section,
+            )
+            empty_options.setProperty("class", "muted")
+            empty_options.setWordWrap(True)
+            options_layout.addWidget(empty_options)
+        else:
+            setting_captions: dict[str, tuple[str, str]] = {
+                "zapret_ipset_mode": ("Режим IPSet", "IPSet mode"),
+                "zapret_game_filter_mode": ("Игровой режим", "Gaming mode"),
+                "zapret_udp_exclude_ports": ("Исключить UDP-порты", "Exclude UDP ports"),
+                "youtube_ws_mode": ("Обход YouTube (WS)", "YouTube WS"),
+                "tg_proxy_media_mode": ("Режим медиа", "Media mode"),
+                "tg_proxy_host": ("Хост", "Host"),
+                "tg_proxy_port": ("Порт", "Port"),
+                "tg_proxy_secret": ("Секрет", "Secret"),
+                "tg_proxy_dc_ip": ("DC → IP", "DC -> IP"),
+                "tg_proxy_cfproxy_enabled": ("Резервный Cloudflare", "Cloudflare fallback"),
+                "tg_proxy_cfproxy_priority": ("Пробовать Cloudflare первым", "Try Cloudflare first"),
+                "tg_proxy_cfproxy_domain": ("Домен CF", "CF domain"),
+                "tg_proxy_fake_tls_domain": ("Домен подмены TLS", "Fake TLS domain"),
+                "tg_proxy_buf_kb": ("Буфер, КБ", "Buffer, KB"),
+                "tg_proxy_pool_size": ("Размер пула", "Pool size"),
+            }
+            enum_captions: dict[str, tuple[str, str]] = {
+                "loaded": ("Загруженный", "Loaded"),
+                "none": ("Без списка", "None"),
+                "any": ("Любой", "Any"),
+                "disabled": ("Выключен", "Disabled"),
+                "tcp": ("Только TCP", "TCP only"),
+                "udp": ("Только UDP", "UDP only"),
+                "tcpudp": ("TCP + UDP", "TCP + UDP"),
+                "default": ("Стандартный", "Default"),
+                "media_fix": ("Исправление медиа", "Media fix"),
+                "empty": ("Без переопределения DC", "No DC override"),
+                "ws-fake": ("Подмена WS", "WS Fake"),
+                "ws-disorder": ("Перемешивание WS", "WS Disorder"),
+                "ws-disorder2": ("Перемешивание WS 2", "WS Disorder 2"),
+            }
+            options_form = QFormLayout()
+            options_form.setContentsMargins(0, 0, 0, 0)
+            options_form.setHorizontalSpacing(14)
+            options_form.setVerticalSpacing(6)
+            for raw_key, raw_value in raw_settings.items():
+                key_text = str(raw_key or "").strip()
+                canonical = MOD_SETTING_ALIASES.get(key_text, key_text)
+                caption_text = self._t(*setting_captions[canonical]) if canonical in setting_captions else canonical
+                caption = QLabel(caption_text, options_section)
+                caption.setProperty("class", "serviceDetailKey")
+                caption.setToolTip(key_text)
+                if canonical in MOD_SETTING_ENUM_OPTIONS:
+                    combo = QComboBox(options_section)
+                    for choice in MOD_SETTING_ENUM_OPTIONS[canonical]:
+                        choice_text = self._t(*enum_captions[choice]) if choice in enum_captions else choice
+                        combo.addItem(choice_text, choice)
+                    current_value = str(raw_value if raw_value is not None else "").strip().lower()
+                    if canonical == "zapret_game_filter_mode" and current_value == "all":
+                        current_value = "tcpudp"
+                    if current_value and combo.findData(current_value) < 0:
+                        current_text = self._t(*enum_captions[current_value]) if current_value in enum_captions else current_value
+                        combo.addItem(current_text, current_value)
+                    if current_value:
+                        index = combo.findData(current_value)
+                        if index >= 0:
+                            combo.setCurrentIndex(index)
+                    combo.setEnabled(bool(entry.installed and entry.available))
+                    option_controls.append((canonical, key_text, combo))
+                    options_form.addRow(caption, combo)
+                elif canonical in MOD_SETTING_BOOLS:
+                    check = QCheckBox(options_section)
+                    if isinstance(raw_value, bool):
+                        check.setChecked(raw_value)
+                    else:
+                        check.setChecked(str(raw_value).strip().lower() in {"1", "true", "yes", "on"})
+                    check.setEnabled(bool(entry.installed and entry.available))
+                    option_controls.append((canonical, key_text, check))
+                    options_form.addRow(caption, check)
+                elif canonical in MOD_SETTING_TEXT_KEYS:
+                    edit = QLineEdit(str(raw_value if raw_value is not None else ""), options_section)
+                    edit.setEnabled(bool(entry.installed and entry.available))
+                    option_controls.append((canonical, key_text, edit))
+                    options_form.addRow(caption, edit)
+                else:
+                    value_label = QLabel(str(raw_value if raw_value is not None else ""), options_section)
+                    value_label.setProperty("class", "muted")
+                    options_form.addRow(caption, value_label)
+            options_layout.addLayout(options_form)
+            options_status = QLabel("", options_section)
+            options_status.setProperty("class", "muted")
+            options_status.setWordWrap(True)
+            dialog._mod_options_status = options_status  # type: ignore[attr-defined]
+            options_layout.addWidget(options_status)
+            options_save_btn = QPushButton(self._t("Сохранить параметры", "Save options"), options_section)
+            options_save_btn.setObjectName("ModOptionsSaveButton")
+            options_save_btn.setProperty("class", "primary")
+            options_save_btn.setEnabled(bool(entry.installed and entry.available))
+            dialog._mod_options_save_btn = options_save_btn  # type: ignore[attr-defined]
+            options_layout.addWidget(options_save_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+            def _save_options() -> None:
+                payload_settings: dict[str, object] = {}
+                for canonical, _raw_key, widget in option_controls:
+                    if isinstance(widget, QComboBox):
+                        value = widget.currentData()
+                        payload_settings[canonical] = str(value if value is not None else widget.currentText())
+                    elif isinstance(widget, QCheckBox):
+                        payload_settings[canonical] = bool(widget.isChecked())
+                    elif isinstance(widget, QLineEdit):
+                        payload_settings[canonical] = str(widget.text())
+                options_save_btn.setEnabled(False)
+                self._set_label_state(options_status, self._t("Сохранение…", "Saving…"), "checking")
+
+                def _done(payload) -> None:
+                    options_save_btn.setEnabled(True)
+                    if isinstance(payload, dict) and ("index" in payload or "installed" in payload):
+                        try:
+                            self._update_mods_cache_from_payload(payload)
+                        except Exception:
+                            pass
+                    self._set_label_state(options_status, self._t("Параметры сохранены", "Options saved"), "active")
+                    try:
+                        self.refresh_mods()
+                    except Exception:
+                        pass
+                    try:
+                        self._mark_dirty("mods", "services")
+                    except Exception:
+                        pass
+
+                def _error(error) -> None:
+                    options_save_btn.setEnabled(True)
+                    self._set_label_state(
+                        options_status,
+                        self._t("Ошибка", "Error") + ": " + str(error),
+                        "error",
+                    )
+
+                try:
+                    self._submit_backend_call(
+                        "update_mod_config",
+                        {"mod_id": mod_id, "settings": payload_settings},
+                        _done,
+                        _error,
+                    )
+                except Exception as error:  # noqa: BLE001
+                    options_save_btn.setEnabled(True)
+                    self._set_label_state(
+                        options_status,
+                        self._t("Ошибка", "Error") + ": " + str(error),
+                        "error",
+                    )
+
+            options_save_btn.clicked.connect(_save_options)
+        body.addWidget(options_section)
+
+        _refresh_state(entry)
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_btn = QPushButton(self._t("Закрыть", "Close"), dialog)
+        close_btn.clicked.connect(dialog.accept)
+        close_row.addWidget(close_btn)
+        body.addLayout(close_row)
+        dialog.prepare_and_center()
+        dialog.exec()
 
     def _show_service_details(self, service_id: str) -> None:
         service_id = str(service_id or "").strip()
@@ -10173,27 +12519,102 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         preset = next((item for item in self._all_service_presets() if item.id == service_id), None)
         title = self._t(preset.title_ru, preset.title_en) if preset is not None else service_id
         dialog = AppDialog(self, self.context, title)
+        dialog.setObjectName("ServiceDetailsDialog")
+        dialog.setMinimumWidth(560)
         body = dialog.body_layout
+        settings = self.context.settings.get()
+        meta = self._service_route_meta(service_id)
         description = self._t(preset.description_ru, preset.description_en) if preset is not None else ""
+
+        # Header: name + description + pin control (no service icons).
+        header = QFrame(dialog)
+        header.setProperty("class", "routingSummary")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 12, 14, 12)
+        header_layout.setSpacing(12)
+        header_text = QVBoxLayout()
+        header_text.setContentsMargins(0, 0, 0, 0)
+        header_text.setSpacing(4)
+        name_label = QLabel(title, header)
+        name_label.setProperty("class", "servicesHeading")
+        header_text.addWidget(name_label)
         if description:
-            desc_label = QLabel(description)
+            desc_label = QLabel(description, header)
             desc_label.setProperty("class", "muted")
             desc_label.setWordWrap(True)
-            body.addWidget(desc_label)
+            header_text.addWidget(desc_label)
+        header_layout.addLayout(header_text, 1)
+        favorite_btn = QToolButton(header)
+        favorite_btn.setProperty("class", "servicePin")
+        favorite_btn.setCheckable(True)
+        favorite_btn.setFixedSize(38, 38)
+        favorite_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        favorite_btn.setToolTip(self._t("Закрепить сервис", "Pin service"))
+        try:
+            favorite_btn.setChecked(service_id in (settings.favorite_service_ids or []))
+        except Exception:
+            favorite_btn.setChecked(False)
+        favorite_btn.setText("★" if favorite_btn.isChecked() else "☆")
+
+        def _favorite_changed(checked: bool) -> None:
+            favorite_btn.setText("★" if checked else "☆")
+            self._set_service_favorite(service_id, bool(checked))
+
+        favorite_btn.toggled.connect(_favorite_changed)
+        header_layout.addWidget(favorite_btn, 0, Qt.AlignmentFlag.AlignTop)
+        body.addWidget(header)
+
+        # Status summary: real availability, routing mode/strategy/status.
+        summary = QFrame(dialog)
+        summary.setProperty("class", "routingSummary")
+        summary_layout = QFormLayout(summary)
+        summary_layout.setContentsMargins(14, 10, 14, 10)
+        summary_layout.setHorizontalSpacing(14)
+        summary_layout.setVerticalSpacing(6)
+
+        availability_value = QLabel("", summary)
+        availability_value.setProperty("class", "serviceDetailValue")
+        availability_value.setWordWrap(True)
+        last_check_value = QLabel("", summary)
+        last_check_value.setProperty("class", "serviceDetailValue")
+        mode_value = QLabel("", summary)
+        mode_value.setProperty("class", "serviceDetailValue")
+        strategy_value = QLabel("", summary)
+        strategy_value.setProperty("class", "serviceDetailValue")
+        strategy_value.setWordWrap(True)
+        route_value = QLabel("", summary)
+        route_value.setProperty("class", "serviceDetailValue")
+        for caption, widget in (
+            (self._t("Доступность", "Availability"), availability_value),
+            (self._t("Последняя проверка", "Last check"), last_check_value),
+            (self._t("Режим маршрутизации", "Routing mode"), mode_value),
+            (self._t("Стратегия", "Strategy"), strategy_value),
+            (self._t("Статус маршрута", "Routing status"), route_value),
+        ):
+            caption_label = QLabel(caption, summary)
+            caption_label.setProperty("class", "serviceDetailKey")
+            summary_layout.addRow(caption_label, widget)
+        body.addWidget(summary)
+
         domains = self._service_domains(service_id)
+        targets = self._service_test_targets(service_id)
+        if domains:
+            shown_domains = ", ".join(domains[:5])
+            remaining_domains = len(domains) - 5
+            if remaining_domains > 0:
+                shown_domains += " " + self._t(
+                    f"и ещё {remaining_domains}", f"and {remaining_domains} more"
+                )
+        else:
+            shown_domains = self._t("из каталога", "from catalog")
         domains_label = QLabel(
-            self._t("Домены:", "Domains:") + " "
-            + (", ".join(domains[:24]) + (" …" if len(domains) > 24 else "") if domains else self._t("из каталога", "from catalog"))
+            self._t("Домены: ", "Domains: ")
+            + shown_domains
+            + self._t(f" · проверочных целей: {len(targets)}", f" · test targets: {len(targets)}")
         )
         domains_label.setProperty("class", "muted")
         domains_label.setWordWrap(True)
         body.addWidget(domains_label)
-        availability_label = QLabel(
-            self._t("Доступность: ", "Availability: ") + self._service_availability_text(service_id)
-        )
-        availability_label.setProperty("class", "muted")
-        availability_label.setWordWrap(True)
-        body.addWidget(availability_label)
 
         mod_id = self._mod_id_from_service(service_id)
         mod_entry = self._mod_installed_entry(mod_id) if mod_id else None
@@ -10244,18 +12665,37 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 dialog.exec()
                 return
 
-        favorite_check = QCheckBox(self._t("В избранном", "Favorite"))
-        try:
-            favorite_check.setChecked(service_id in (self.context.settings.get().favorite_service_ids or []))
-        except Exception:
-            favorite_check.setChecked(False)
-        favorite_check.toggled.connect(lambda checked: self._set_service_favorite(service_id, bool(checked)))
-        body.addWidget(favorite_check)
+        # Routing controls.
+        client = self._get_routing_api()
+        api_available = bool(
+            client is not None and callable(getattr(client, "set_service_mode", None))
+        )
+        routing_section = QFrame(dialog)
+        routing_section.setProperty("class", "routingSection")
+        routing_layout = QVBoxLayout(routing_section)
+        routing_layout.setContentsMargins(14, 12, 14, 12)
+        routing_layout.setSpacing(8)
+        routing_title = QLabel(self._t("Маршрутизация сервиса", "Service routing"), routing_section)
+        routing_title.setProperty("class", "routingSummaryTitle")
+        routing_layout.addWidget(routing_title)
+
+        enabled_check = QCheckBox(
+            self._t("Участвует в маршрутизации", "Enabled for routing"), routing_section
+        )
+        enabled_check.setChecked(bool(meta["enabled"]))
+        if bool(meta["always_apply"]):
+            enabled_check.setChecked(True)
+            enabled_check.setEnabled(False)
+            enabled_check.setToolTip(
+                self._t("Сервис применяется всегда", "This service is always applied")
+            )
+        routing_layout.addWidget(enabled_check)
 
         mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
         mode_group = QButtonGroup(dialog)
         mode_buttons: dict[str, QPushButton] = {}
-        current_mode = self._service_mode_for(service_id)
+        current_mode = str(meta["mode"] or "auto")
         if mod_id and current_mode == "auto":
             current_mode = "own"
         for label, value in (
@@ -10263,15 +12703,28 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             (self._t("Общий маршрут", "General Route"), "general"),
             (self._t("Свой маршрут", "Own Route"), "own"),
         ):
-            btn = QPushButton(label)
+            btn = QPushButton(label, routing_section)
+            btn.setProperty("class", "routingModeButton")
             btn.setCheckable(True)
             btn.setChecked(value == current_mode)
+            btn.setEnabled(api_available)
             mode_group.addButton(btn)
             mode_buttons[value] = btn
             mode_row.addWidget(btn)
-        body.addLayout(mode_row)
+        mode_row.addStretch(1)
+        routing_layout.addLayout(mode_row)
 
-        strategy_combo = QComboBox()
+        mode_hint = QLabel("", routing_section)
+        mode_hint.setProperty("class", "muted")
+        mode_hint.setWordWrap(True)
+        routing_layout.addWidget(mode_hint)
+
+        strategy_label = QLabel(
+            self._t("Стратегия для своего маршрута:", "Strategy for Own Route:"), routing_section
+        )
+        strategy_label.setProperty("class", "muted")
+        routing_layout.addWidget(strategy_label)
+        strategy_combo = QComboBox(routing_section)
         options = list(getattr(self, "_routing_strategy_options", None) or [])
         if not options:
             options = list(getattr(self, "_general_options_cache", None) or [])
@@ -10279,35 +12732,213 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if isinstance(option, dict):
                 sid = str(option.get("id") or "")
                 if sid:
-                    strategy_combo.addItem(str(option.get("name") or sid), sid)
-        current_rule = None
+                    name = str(option.get("name") or sid)
+                    if option.get("available") is False:
+                        name += " " + self._t("(недоступна)", "(unavailable)")
+                    strategy_combo.addItem(name, sid)
         config = getattr(self, "_routing_api_config", None)
-        if isinstance(config, dict):
-            for rule in config.get("rules") or []:
-                if isinstance(rule, dict) and str(rule.get("service_id") or "") == service_id:
-                    current_rule = rule
-                    break
-        if current_rule is not None:
-            strategy = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
-            chosen = str(strategy.get("strategy_id") or "")
-            if chosen:
-                index = strategy_combo.findData(chosen)
-                if index >= 0:
-                    strategy_combo.setCurrentIndex(index)
-        strategy_label = QLabel(self._t("Стратегия для своего маршрута:", "Strategy for Own Route:"))
-        strategy_label.setProperty("class", "muted")
-        body.addWidget(strategy_label)
-        body.addWidget(strategy_combo)
+        config = config if isinstance(config, dict) else {}
+        current_rule: dict | None = None
+        for rule in config.get("rules") or []:
+            if not isinstance(rule, dict):
+                continue
+            if (
+                str(rule.get("service_id") or "") == service_id
+                or str(rule.get("id") or "") == f"service:{service_id}"
+            ):
+                current_rule = rule
+                break
+        current_strategy = str(meta.get("own_strategy_id") or "")
+        if not current_strategy and isinstance(current_rule, dict):
+            strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
+            current_strategy = str(strategy_obj.get("strategy_id") or "")
+        initial_sections: list[str] = []
+        if isinstance(current_rule, dict):
+            strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
+            initial_sections = [str(item) for item in (strategy_obj.get("sections") or [])]
+        if not initial_sections:
+            service_modes = config.get("service_modes") if isinstance(config.get("service_modes"), dict) else {}
+            entry = service_modes.get(service_id) if isinstance(service_modes.get(service_id), dict) else None
+            if isinstance(entry, dict):
+                initial_sections = [str(item) for item in (entry.get("sections") or [])]
+        if current_strategy and strategy_combo.findData(current_strategy) < 0:
+            strategy_combo.addItem(
+                self._t(f"(отсутствует) {current_strategy}", f"(missing) {current_strategy}"),
+                current_strategy,
+            )
+        if current_strategy:
+            index = strategy_combo.findData(current_strategy)
+            if index >= 0:
+                strategy_combo.setCurrentIndex(index)
+        elif strategy_combo.count():
+            strategy_combo.setCurrentIndex(0)
+        strategy_combo.setEnabled(api_available and current_mode == "own")
+        routing_layout.addWidget(strategy_combo)
 
-        status_label = QLabel("")
+        sections_label = QLabel(self._t("Профили стратегии:", "Strategy sections:"), routing_section)
+        sections_label.setProperty("class", "muted")
+        sections_host = QWidget(routing_section)
+        sections_layout = QHBoxLayout(sections_host)
+        sections_layout.setContentsMargins(0, 0, 0, 0)
+        sections_layout.setSpacing(10)
+        routing_layout.addWidget(sections_label)
+        routing_layout.addWidget(sections_host)
+        section_checks: list[QCheckBox] = []
+
+        def _current_mode() -> str:
+            return next(
+                (value for value, button in mode_buttons.items() if button.isChecked()),
+                "auto",
+            )
+
+        def _selected_sections() -> list[str]:
+            return [box.text() for box in section_checks if box.isChecked()]
+
+        def _refresh_sections() -> None:
+            while sections_layout.count():
+                item = sections_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            section_checks.clear()
+            if not api_available or _current_mode() != "own":
+                sections_label.hide()
+                sections_host.hide()
+                return
+            chosen = str(strategy_combo.currentData() or "")
+            option = next(
+                (
+                    item
+                    for item in options
+                    if isinstance(item, dict) and str(item.get("id") or "") == chosen
+                ),
+                {},
+            )
+            raw_sections = option.get("sections") if isinstance(option, dict) else []
+            sections = [str(item) for item in (raw_sections or []) if str(item).strip()]
+            if not sections:
+                sections_label.hide()
+                sections_host.hide()
+                return
+            sections_label.show()
+            sections_host.show()
+            for token in sections:
+                box = QCheckBox(token, sections_host)
+                box.setChecked(token in initial_sections or not initial_sections)
+                section_checks.append(box)
+                sections_layout.addWidget(box)
+            sections_layout.addStretch(1)
+
+        def _update_mode_hint() -> None:
+            mode = _current_mode()
+            hints = {
+                "auto": self._t(
+                    "Автоматический маршрут: приложение само выбирает правило для сервиса.",
+                    "Automatic route: the app chooses the route for this service itself.",
+                ),
+                "general": self._t(
+                    "Общий маршрут: сервис использует общую стратегию приложения.",
+                    "General route: the service uses the shared application strategy.",
+                ),
+                "own": self._t(
+                    "Свой маршрут: для сервиса используется отдельная стратегия.",
+                    "Own route: this service uses its own independent strategy.",
+                ),
+            }
+            mode_hint.setText(hints.get(mode, ""))
+            strategy_combo.setEnabled(api_available and mode == "own")
+            strategy_label.setVisible(mode == "own")
+            strategy_combo.setVisible(mode == "own")
+            _refresh_sections()
+
+        def _refresh_details_state() -> None:
+            meta_now = self._service_route_meta(service_id)
+            availability_key = self._service_availability_state(service_id)
+            availability_text = self._service_availability_text(service_id)
+            availability_labels = {
+                "checking": self._t("Проверка…", "Checking…"),
+                "available": self._t("Доступно", "Available"),
+                "unavailable": self._t("Недоступно", "Unavailable"),
+                "error": self._t("Ошибка проверки", "Check error"),
+                "unknown": self._t("Не проверялось", "Not checked"),
+            }
+            detail = availability_text
+            base_label = availability_labels.get(availability_key, availability_labels["unknown"])
+            if detail and detail.lower() not in {base_label.lower(), availability_labels["unknown"].lower()}:
+                base_text = f"{base_label} · {detail}"
+            else:
+                base_text = base_label
+            self._set_label_state(availability_value, base_text, availability_key)
+            last = self._service_last_check_text(service_id)
+            last_check_value.setText(
+                last if last else self._t("ещё не проверялось", "not checked yet")
+            )
+            mode_now = str(meta_now.get("mode") or "auto")
+            mode_text = {
+                "auto": self._t("Авто (автоматически)", "Auto (automatic)"),
+                "general": self._t("Общий маршрут (вручную)", "General route (manual)"),
+                "own": self._t("Свой маршрут (вручную)", "Own route (manual)"),
+            }.get(mode_now, mode_now)
+            mode_value.setText(mode_text)
+            strategy_now = str(meta_now.get("strategy_id") or "")
+            if mode_now == "auto":
+                strategy_text = self._t(
+                    f"Автоматически · {strategy_now}" if strategy_now else "Автоматически",
+                    f"Automatic · {strategy_now}" if strategy_now else "Automatic",
+                )
+            else:
+                strategy_text = strategy_now or self._t("не выбрана", "not selected")
+            strategy_value.setText(strategy_text)
+            route_now = "checking" if service_id in self._service_checking_ids else str(meta_now.get("route_state") or "inactive")
+            route_text = {
+                "active": self._t("МАРШРУТ АКТИВЕН", "ROUTE ACTIVE"),
+                "inactive": self._t("МАРШРУТ НЕАКТИВЕН", "ROUTE INACTIVE"),
+                "error": self._t("ОШИБКА МАРШРУТА", "ROUTE ERROR"),
+                "checking": self._t("ПРОВЕРКА", "CHECKING"),
+            }.get(route_now, self._t("МАРШРУТ НЕАКТИВЕН", "ROUTE INACTIVE"))
+            self._set_label_state(route_value, route_text, route_now)
+            if not bool(meta_now.get("always_apply")):
+                enabled_check.blockSignals(True)
+                enabled_check.setChecked(bool(meta_now.get("enabled")))
+                enabled_check.blockSignals(False)
+
+        def _on_enabled_toggled(checked: bool) -> None:
+            self._on_service_card_toggled(service_id, bool(checked))
+            _refresh_details_state()
+
+        enabled_check.toggled.connect(_on_enabled_toggled)
+        mode_group.buttonClicked.connect(lambda _button=None: _update_mode_hint())
+        strategy_combo.currentIndexChanged.connect(lambda _index=0: _refresh_sections())
+        _update_mode_hint()
+        _refresh_details_state()
+        body.addWidget(routing_section)
+
+        status_label = QLabel("", dialog)
         status_label.setProperty("class", "muted")
         status_label.setWordWrap(True)
         body.addWidget(status_label)
+        if not api_available:
+            status_label.setText(
+                self._t("API маршрутизации недоступен", "Routing API is unavailable")
+            )
 
         actions = QHBoxLayout()
-        check_btn = QPushButton(self._t("Проверить доступность", "Check availability"))
+        check_btn = QPushButton(self._t("Проверить доступность", "Check availability"), dialog)
+        check_btn.setEnabled(api_available)
 
         def _start_check() -> None:
+            if not api_available:
+                status_label.setText(
+                    self._t("API маршрутизации недоступен", "Routing API is unavailable")
+                )
+                return
+            self._service_checking_ids.add(service_id)
+            status_label.setText(self._t("Проверка доступности…", "Checking availability…"))
+            _refresh_details_state()
+            try:
+                self._refresh_services_catalog_view()
+            except Exception:
+                pass
             params = self._service_check_params(service_id)
 
             def _progress(progress) -> None:
@@ -10324,8 +12955,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
 
             def _done(result) -> None:
+                self._service_checking_ids.discard(service_id)
                 if not isinstance(result, dict):
                     status_label.setText(self._t("Проверка завершена", "Check finished"))
+                    _refresh_details_state()
                     return
                 passed = int(result.get("passed_targets", 0) or 0)
                 total = int(result.get("total_targets", 0) or 0)
@@ -10342,12 +12975,22 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     "passed_targets": passed,
                     "total_targets": total,
                     "failed_targets": failed,
-                    "checked_at": result.get("checked_at_unix_ms"),
+                    "checked_at": result.get("checked_at_unix_ms") or int(time.time() * 1000),
                 })
-                availability_label.setText(self._t("Доступность: ", "Availability: ") + self._service_availability_text(service_id))
+                _refresh_details_state()
+                self._refresh_dashboard_favorites()
 
             def _error(error) -> None:
-                status_label.setText(str(error))
+                self._service_checking_ids.discard(service_id)
+                text = str(getattr(error, "message", error) or error)
+                status_label.setText(text)
+                self._set_service_availability(service_id, {
+                    "status": "error",
+                    "error": text,
+                    "checked_at": int(time.time() * 1000),
+                })
+                _refresh_details_state()
+                self._refresh_dashboard_favorites()
 
             started = self.start_routing_check_via_api(
                 params,
@@ -10356,13 +12999,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 on_error=_error,
             )
             if started is None and not status_label.text():
+                self._service_checking_ids.discard(service_id)
                 status_label.setText(self._t("API маршрутизации недоступен", "Routing API is unavailable"))
+                _refresh_details_state()
 
         check_btn.clicked.connect(_start_check)
         actions.addWidget(check_btn)
 
-        save_btn = QPushButton(self._t("Сохранить", "Save"))
+        save_btn = QPushButton(self._t("Сохранить", "Save"), dialog)
         save_btn.setProperty("class", "primary")
+        save_btn.setEnabled(api_available)
 
         def _save() -> None:
             mode = next((value for value, button in mode_buttons.items() if button.isChecked()), "auto")
@@ -10370,44 +13016,61 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if mode == "own" and not strategy_id:
                 status_label.setText(self._t("Выберите стратегию", "Choose a strategy"))
                 return
-            client = self._get_routing_api()
-            if client is None or not callable(getattr(client, "set_service_mode", None)):
-                status_label.setText(self._t("API маршрутизации недоступен", "Routing API is unavailable"))
+            if not api_available:
+                status_label.setText(
+                    self._t("API маршрутизации недоступен", "Routing API is unavailable")
+                )
                 return
+            sections = _selected_sections() if mode == "own" else []
+            save_btn.setEnabled(False)
+            status_label.setText(self._t("Сохранение…", "Saving…"))
+
             def _done(result) -> None:
+                save_btn.setEnabled(True)
                 state = result.get("state") if isinstance(result, dict) else None
-                config = state.get("config") if isinstance(state, dict) else None
-                if isinstance(config, dict):
-                    self._apply_api_routing_config(config)
+                config_obj = state.get("config") if isinstance(state, dict) else None
+                if isinstance(config_obj, dict):
+                    self._apply_api_routing_config(config_obj)
                 status_label.setText(self._t("Сохранено", "Saved"))
+                _refresh_details_state()
                 self._refresh_dashboard_favorites()
+                try:
+                    self._refresh_services_catalog_view()
+                except Exception:
+                    pass
+
             def _error(error) -> None:
+                save_btn.setEnabled(True)
                 status_label.setText(str(error))
+
             try:
                 client.set_service_mode(
                     service_id,
                     mode,
                     strategy_id=strategy_id,
-                    sections=[],
+                    sections=sections,
                     expected_revision=getattr(self, "_routing_api_revision", None),
                     on_done=_done,
                     on_error=_error,
                 )
             except Exception as error:  # noqa: BLE001
+                save_btn.setEnabled(True)
                 status_label.setText(str(error))
 
         save_btn.clicked.connect(_save)
         actions.addWidget(save_btn)
-        close_btn = QPushButton(self._t("Закрыть", "Close"))
+        close_btn = QPushButton(self._t("Закрыть", "Close"), dialog)
         close_btn.clicked.connect(dialog.accept)
         actions.addWidget(close_btn)
         body.addLayout(actions)
         dialog.exec()
 
     def _category_card_icon_pixmap(self, category: ServiceCategory, size: int, *, selected: bool, onboarding: bool = False) -> QPixmap:
-        theme = self.context.settings.get().theme
-        accent = ServiceCategoryCard.get_category_accents(self.context.settings.get().accent_color).get(category.id, self.context.settings.get().accent_color)
-        tint = QColor(accent) if selected else (QColor("#7b8798") if (onboarding or is_light_theme(theme)) else QColor("#6f7a8c"))
+        settings = self.context.settings.get()
+        theme = settings.theme
+        accent = ServiceCategoryCard.get_category_accents(settings.accent_color).get(category.id, settings.accent_color)
+        tokens = resolve_design_tokens(theme, accent)
+        tint = QColor(accent) if selected else QColor(tokens.text_muted)
         dpr = self._service_icon_device_ratio()
         cache_key = f"cat_{category.id}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
         cached = self._service_icon_cache.get(cache_key)
@@ -10527,49 +13190,56 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 result.append(service_id)
         return result
 
+    def _service_icon_path(self, preset: ServicePreset) -> Path | None:
+        icons_dir = getattr(self, "_service_icons_dir", None)
+        if icons_dir is None:
+            return None
+        candidates: list[str] = []
+        for raw in (preset.icon_file, f"{preset.id}.png"):
+            name = str(raw or "").strip()
+            if not name:
+                continue
+            if name.lower().endswith(".svg"):
+                name = name[:-4] + ".png"
+            if name not in candidates:
+                candidates.append(name)
+        for name in candidates:
+            path = icons_dir / name
+            if path.is_file():
+                return path
+        fallback = icons_dir / "document.png"
+        return fallback if fallback.is_file() else None
+
     def _service_icon_pixmap(self, preset: ServicePreset, size: int, *, selected: bool, onboarding: bool = False) -> QPixmap:
         settings = self.context.settings.get()
-        tint = QColor(str(settings.accent_color or "") or DEFAULT_ACCENT)
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        tint = QColor(tokens.accent_text if selected else tokens.text_muted)
         if not tint.isValid():
             tint = QColor(DEFAULT_ACCENT)
         dpr = self._service_icon_device_ratio()
-        cache_key = f"{preset.icon_file}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
+        cache_key = f"{preset.icon_file}|{preset.id}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
         cached = self._service_icon_cache.get(cache_key)
         if cached is not None and not cached.isNull():
             return cached
-        icon_path = self._service_icons_dir / preset.icon_file
+        icon_path = self._service_icon_path(preset)
         pixmap = QPixmap()
         physical_px = max(64, int(round(size * dpr)))
-        if icon_path.exists():
-            if icon_path.suffix.lower() == ".svg":
-                renderer = QSvgRenderer(str(icon_path))
-                if renderer.isValid():
-                    image = QImage(physical_px, physical_px, QImage.Format.Format_ARGB32_Premultiplied)
-                    image.fill(Qt.GlobalColor.transparent)
-                    painter = QPainter(image)
-                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                    renderer.render(painter, QRectF(0, 0, physical_px, physical_px))
-                    painter.end()
-                    image = self._trim_transparent_bounds(image, padding=max(2, physical_px // 10))
-                    pixmap = QPixmap.fromImage(image)
+        if icon_path is not None and icon_path.is_file():
+            image = QImage(str(icon_path))
+            if not image.isNull():
+                image = self._trim_transparent_bounds(image, padding=max(2, physical_px // 10))
+                scaled = image.scaled(
+                    physical_px,
+                    physical_px,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                pixmap = QPixmap.fromImage(scaled)
+                pixmap.setDevicePixelRatio(dpr)
+            else:
+                pixmap = QIcon(str(icon_path)).pixmap(QSize(physical_px, physical_px))
+                if not pixmap.isNull() and pixmap.devicePixelRatio() < dpr:
                     pixmap.setDevicePixelRatio(dpr)
-            if pixmap.isNull():
-                image = QImage(str(icon_path))
-                if not image.isNull():
-                    image = self._trim_transparent_bounds(image, padding=max(2, physical_px // 10))
-                    scaled = image.scaled(
-                        physical_px,
-                        physical_px,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                    pixmap = QPixmap.fromImage(scaled)
-                    pixmap.setDevicePixelRatio(dpr)
-                else:
-                    pixmap = QIcon(str(icon_path)).pixmap(QSize(physical_px, physical_px))
-                    if not pixmap.isNull() and pixmap.devicePixelRatio() < dpr:
-                        pixmap.setDevicePixelRatio(dpr)
         if pixmap.isNull():
             pixmap = self._fallback_service_icon_pixmap(preset, size)
         if not pixmap.isNull():
@@ -10612,6 +13282,33 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             painter.end()
             pixmap = tinted
         self._service_icon_cache[cache_key] = pixmap
+        return pixmap
+
+    def _fallback_service_icon_pixmap(self, preset: ServicePreset, size: int) -> QPixmap:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        fill = QColor(tokens.accent)
+        if not fill.isValid():
+            fill = QColor(DEFAULT_ACCENT)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        radius = max(6.0, size * 0.28)
+        painter.drawRoundedRect(QRectF(0, 0, size, size), radius, radius)
+        painter.setPen(QColor(tokens.accent_fg))
+        font = painter.font()
+        font.setBold(True)
+        font.setPointSizeF(max(8.0, size * 0.34))
+        painter.setFont(font)
+        painter.drawText(
+            QRectF(0, 0, size, size),
+            Qt.AlignmentFlag.AlignCenter,
+            (preset.title_en or preset.title_ru or "?")[0].upper(),
+        )
+        painter.end()
         return pixmap
 
     def _service_check_pixmap(self, size: int) -> QPixmap:
@@ -10679,47 +13376,130 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         bottom = min(height - 1, bottom + pad)
         return candidate.copy(left, top, right - left + 1, bottom - top + 1)
 
-    def _fallback_service_icon_pixmap(self, preset: ServicePreset, size: int) -> QPixmap:
-        settings = self.context.settings.get()
-        fill = QColor(str(settings.accent_color or "") or DEFAULT_ACCENT)
-        if not fill.isValid():
-            fill = QColor(DEFAULT_ACCENT)
-        pixmap = QPixmap(size, size)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(QRectF(0, 0, size, size), max(6.0, size * 0.28), max(6.0, size * 0.28))
-        painter.setPen(QColor("#ffffff"))
-        font = painter.font()
-        font.setBold(True)
-        font.setPointSizeF(max(8.0, size * 0.34))
-        painter.setFont(font)
-        painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, (preset.title_en or preset.title_ru or "?")[0].upper())
-        painter.end()
-        return pixmap
-
     def _build_components_group_page(self, component_id: str) -> tuple[QWidget, QWidget]:
+        titles = {
+            "zapret": self._t("Zapret", "Zapret"),
+            "dns": self._t("DNS", "DNS"),
+            "proxy": self._t("TG Proxy", "TG Proxy"),
+        }
+        subtitles = {
+            "zapret": self._t(
+                "Движок Zapret, общая конфигурация и параметры фильтрации.",
+                "The Zapret engine, shared configuration and filtering parameters.",
+            ),
+            "dns": self._t(
+                "DNS-сервер, пресеты и пользовательский DNS-over-HTTPS.",
+                "DNS server, presets and a custom DNS-over-HTTPS endpoint.",
+            ),
+            "proxy": self._t(
+                "Локальный Telegram Proxy: подключение, мост и параметры буфера.",
+                "Local Telegram Proxy: connection, bridge and buffer parameters.",
+            ),
+        }
         wrapper = QWidget()
         wrapper.setProperty("class", "pageRoot")
         root = QVBoxLayout(wrapper)
-        root.setContentsMargins(1, 0, 1, 0)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        page = ComponentsPage(self)
-        page.setObjectName(f"ComponentsPage_{component_id}")
-        root.addWidget(page, 1)
-        self._component_group_pages[component_id] = page
-        self._component_group_layouts[component_id] = page._cards_layout
-        self._component_group_scrolls[component_id] = page._scroll
-        if component_id == "zapret" or self._components_cards_layout is None:
-            self._components_page = page
-            self._components_scroll = page._scroll
-            self._components_cards_root = page._cards_root
-            self._components_cards_layout = page._cards_layout
-            self._components_card_by_id = page._card_by_id
-            self._components_scroll_target_component_id = page._scroll_target_component_id
-        return wrapper, page
+
+        scroll = QScrollArea()
+        scroll.setObjectName("AdvancedSettingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        canvas = QWidget()
+        canvas.setObjectName(f"ComponentsCanvas_{component_id}")
+        canvas.setProperty("class", "pageCanvas")
+        layout = QVBoxLayout(canvas)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+
+        title = QLabel(titles[component_id], canvas)
+        title.setProperty("class", "settingsPageTitle")
+        layout.addWidget(title)
+        subtitle = QLabel(subtitles[component_id], canvas)
+        subtitle.setProperty("class", "settingsPageSubtitle")
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+
+        status_section = QFrame(canvas)
+        status_section.setProperty("class", "settingsSection")
+        status_section_layout = QVBoxLayout(status_section)
+        status_section_layout.setContentsMargins(0, 0, 0, 0)
+        status_section_layout.setSpacing(10)
+        status_title = QLabel(self._t("Компонент", "Component"), status_section)
+        status_title.setProperty("class", "settingsSectionTitle")
+        status_section_layout.addWidget(status_title)
+        status_host = QWidget(status_section)
+        status_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        status_layout = QVBoxLayout(status_host)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(8)
+        status_section_layout.addWidget(status_host)
+        layout.addWidget(status_section)
+
+        ctrl = self._components_settings_ctrl()
+        if not isinstance(ctrl, dict):
+            ctrl = {}
+            self._components_settings_ctrl_dict = ctrl
+
+        settings_section = QFrame(canvas)
+        settings_section.setProperty("class", "settingsSection")
+        settings_layout = QVBoxLayout(settings_section)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
+        settings_layout.setSpacing(10)
+        settings_title = QLabel(
+            {
+                "zapret": self._t("Параметры Zapret", "Zapret settings"),
+                "dns": self._t("Параметры DNS", "DNS settings"),
+                "proxy": self._t("Параметры TG Proxy", "TG Proxy settings"),
+            }[component_id],
+            settings_section,
+        )
+        settings_title.setProperty("class", "settingsSectionTitle")
+        settings_layout.addWidget(settings_title)
+        if component_id == "zapret":
+            self._build_zapret_card_settings(settings_layout, ctrl)
+        elif component_id == "dns":
+            self._build_dns_settings(settings_layout, ctrl)
+        elif component_id == "proxy":
+            telegram_link = QLabel()
+            telegram_link.setProperty("class", "settingsHint")
+            tokens = resolve_design_tokens(
+                str(self.context.settings.get().theme or "system"),
+                str(self.context.settings.get().accent_color or DEFAULT_ACCENT),
+            )
+            telegram_link.setText(
+                f'<a style="color:{tokens.accent_text};" href="tg-download://telegram-desktop">{self._t("Download Telegram Desktop")}</a>'
+            )
+            telegram_link.setTextFormat(Qt.TextFormat.RichText)
+            telegram_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+            telegram_link.setOpenExternalLinks(False)
+            telegram_link.linkActivated.connect(self._open_external_url)
+            settings_layout.addWidget(telegram_link)
+            connect_btn = QPushButton(self._t("Connect to Telegram"))
+            connect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            connect_btn.clicked.connect(self._prompt_tg_proxy_connect)
+            self._attach_button_animations(connect_btn)
+            settings_layout.addWidget(connect_btn)
+            self._build_tg_card_settings(settings_layout, ctrl)
+        layout.addWidget(settings_section)
+        layout.addStretch(1)
+        scroll.setWidget(canvas)
+        root.addWidget(scroll, 1)
+
+        self._component_group_pages[component_id] = wrapper
+        self._component_group_layouts[component_id] = status_layout
+        self._component_group_scrolls[component_id] = scroll
+        if component_id == "zapret" or getattr(self, "_components_cards_layout", None) is None:
+            self._components_page = wrapper
+            self._components_scroll = scroll
+            self._components_cards_root = canvas
+            self._components_cards_layout = status_layout
+            self._components_card_by_id = {}
+            self._components_scroll_target_component_id = ""
+        return wrapper, wrapper
 
     def _component_layout_mapping(self) -> dict[str, QVBoxLayout]:
         mapping = getattr(self, "_component_group_layouts", None)
@@ -10830,7 +13610,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "files.svg",
             ),
             (
-                self._t("Системный Hosts", "System Hosts"),
+                self._t("Системный файл hosts", "System Hosts"),
                 self._t(
                     f"Добавить записи из модов в {platform_compat.system_hosts_path()}.",
                     f"Add mod entries to {platform_compat.system_hosts_path()}.",
@@ -11084,13 +13864,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._attach_button_animations(save_btn)
         self._files_save_btn = save_btn
         system_hosts_apply_btn = QPushButton(
-            self._t("Применить к системному hosts", "Apply to system hosts")
+            self._t(                    "Применить к системному файлу hosts", "Apply to system hosts")
         )
         system_hosts_apply_btn.clicked.connect(self._apply_system_hosts)
         self._attach_button_animations(system_hosts_apply_btn)
         self._files_system_hosts_apply_btn = system_hosts_apply_btn
         system_hosts_revert_btn = QPushButton(
-            self._t("Вернуть системный hosts", "Revert system hosts")
+            self._t(                    "Вернуть системный файл hosts", "Revert system hosts")
         )
         system_hosts_revert_btn.clicked.connect(self._revert_system_hosts)
         self._attach_button_animations(system_hosts_revert_btn)
@@ -11129,6 +13909,56 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     # ── Settings sub-tab builders ───────────────────────────────────────────────
 
+    def _autostart_state_for_ui(self, settings=None) -> bool:
+        """Combined Autostart state shown by the single checkbox.
+
+        The stored keys describe the complete startup behaviour; when an
+        AutostartManager is available, the real login entry is taken into
+        account as well so the checkbox never claims an entry exists when it
+        was removed outside the application.
+        """
+        current = settings if settings is not None else self.context.settings.get()
+        enabled = combined_autostart_enabled(current)
+        manager = getattr(getattr(self, "context", None), "autostart", None)
+        if enabled and manager is not None and callable(getattr(manager, "is_enabled", None)):
+            try:
+                enabled = bool(manager.is_enabled())
+            except Exception:
+                pass
+        return enabled
+
+    def _sync_autostart_entry(self) -> bool:
+        """Apply the combined Autostart state to the OS login entry."""
+        settings = self.context.settings.get()
+        desired = combined_autostart_enabled(settings)
+        manager = getattr(getattr(self, "context", None), "autostart", None)
+        if manager is None or not callable(getattr(manager, "set_enabled", None)):
+            return desired
+        try:
+            actual = bool(manager.is_enabled()) if callable(getattr(manager, "is_enabled", None)) else None
+            if actual == desired:
+                return desired
+            actual = bool(manager.set_enabled(desired))
+            if actual != desired:
+                self.context.settings.update(autostart_windows=actual)
+                try:
+                    self._toast_notification(
+                        "error",
+                        self._t("Autostart"),
+                        self._t(*platform_compat.autostart_error_hint()),
+                    )
+                except Exception:
+                    pass
+            return actual
+        except Exception as error:
+            logging = getattr(getattr(self, "context", None), "logging", None)
+            if logging is not None:
+                try:
+                    logging.log("warning", "autostart_sync_failed", error=str(error))
+                except Exception:
+                    pass
+            return desired
+
     def _build_app_settings_page(self) -> tuple[QWidget, dict]:
         page = QWidget()
         scroll = QScrollArea()
@@ -11142,7 +13972,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         canvas = QWidget()
         canvas.setObjectName("SettingsCanvas")
         layout = QVBoxLayout(canvas)
-        layout.setContentsMargins(24, 12, 24, 24)
+        layout.setContentsMargins(0, 0, 8, 0)
         layout.setSpacing(16)
         scroll.setWidget(canvas)
         root = QVBoxLayout(page)
@@ -11181,7 +14011,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             fl.setSpacing(10)
             if title:
                 lbl = QLabel(title)
-                lbl.setProperty("class", "title")
+                lbl.setProperty("class", "settingsSectionTitle")
                 fl.addWidget(lbl)
             layout.addWidget(frame)
             return fl
@@ -11195,7 +14025,23 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         settings = self.context.settings.get()
         ui_language = settings.language
 
-        app_section = _section(self._t("Основные", "General"))
+        page_title = QLabel(self._t("Настройки", "Settings"), canvas)
+        page_title.setObjectName("SettingsPageTitle")
+        page_title.setProperty("class", "settingsPageTitle")
+        layout.addWidget(page_title)
+        page_subtitle = QLabel(
+            self._t(
+                "Оформление, поведение приложения, обновления и вход в расширенные настройки.",
+                "Appearance, application behaviour, updates and access to advanced settings.",
+            ),
+            canvas,
+        )
+        page_subtitle.setObjectName("SettingsPageSubtitle")
+        page_subtitle.setProperty("class", "settingsPageSubtitle")
+        page_subtitle.setWordWrap(True)
+        layout.addWidget(page_subtitle)
+
+        appearance_section = _section(self._t("Оформление", "Appearance"))
         current_theme_mode = (
             str(settings.theme)
             if str(settings.theme) in THEME_MODES
@@ -11229,11 +14075,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             btn.setCheckable(True)
             btn.setChecked(hex_color == settings.accent_color)
             btn._palette_value = hex_color
-            is_sel = hex_color == settings.accent_color
-            btn.setStyleSheet(
-                f"QPushButton {{ background: {hex_color}; border-radius: 8px; border: {3 if is_sel else 2}px solid {'white' if is_sel else 'transparent'}; }}"
-                f"QPushButton:hover {{ border: 3px solid white; }}"
-            )
+            btn.setProperty("class", "accentSwatch")
+            btn.setToolTip(hex_color)
+            btn.setAccessibleName(hex_color)
+            # Only the swatch fill is dynamic; border, focus and checked state
+            # come from the centralized stylesheet (design_system.py).
+            btn.setStyleSheet(f"QPushButton {{ background: {hex_color}; }}")
             palette_group.addButton(btn, i)
             palette_layout.addWidget(btn, 1)
         palette_group.setExclusive(True)
@@ -11257,45 +14104,38 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         appearance_layout.addWidget(mode_w)
         appearance_layout.addWidget(arrow_lbl)
         appearance_layout.addWidget(palette_row, 1)
-        app_section.addWidget(QLabel(self._t("Theme")))
-        app_section.addWidget(appearance_row)
+        appearance_section.addWidget(QLabel(self._t("Theme")))
+        appearance_section.addWidget(appearance_row)
         lang_items = [(_language_display_name(l, ui_language), l) for l in ("ru", "en")]
         lang_w, _ = _segment(lang_items, settings.language, "language")
-        app_section.addWidget(QLabel(self._t("Language")))
-        app_section.addWidget(lang_w)
+        appearance_section.addWidget(QLabel(self._t("Language")))
+        appearance_section.addWidget(lang_w)
 
-        # Блок остальных чекбокс-опций — под заголовком, как Тема/Язык.
-        app_section.addWidget(QLabel(self._t("Options")))
-        autostart_group = QFrame()
-        autostart_group.setProperty("class", "autostartGroup")
-        autostart_layout = QVBoxLayout(autostart_group)
-        autostart_layout.setContentsMargins(12, 10, 12, 10)
-        autostart_layout.setSpacing(8)
-        autostart_title = QLabel(self._t("Autostart"))
-        autostart_title.setProperty("class", "groupTitle")
-        autostart_layout.addWidget(autostart_title)
-        autostart_cb = QCheckBox(
-            self._t("Запускать вместе с системой", "Launch at system startup")
-        )
-        autostart_cb.setChecked(settings.autostart_windows)
-        ctrl["autostart"] = autostart_cb
-        autostart_layout.addWidget(autostart_cb)
-        tray_cb = QCheckBox(
-            self._t("Запускать свёрнутым в системный трей", "Start minimized to system tray")
-        )
-        tray_cb.setChecked(settings.start_in_tray)
-        ctrl["tray"] = tray_cb
-        autostart_layout.addWidget(tray_cb)
-        auto_comp_cb = QCheckBox(
+        _divider()
+
+        app_section = _section(self._t("Поведение приложения", "Application behaviour"))
+        autostart_cb = QCheckBox(self._t("Autostart"))
+        autostart_cb.setObjectName("AutostartCheckBox")
+        initial_autostart = self._autostart_state_for_ui(settings)
+        autostart_cb.setChecked(initial_autostart)
+        autostart_cb._combined_state = initial_autostart
+        autostart_cb.setToolTip(
             self._t(
-                "Автоматически запускать компоненты приложения",
-                "Automatically start application components",
+                "Включает запуск приложения при входе в систему, сворачивание в трей и автоматический запуск компонентов.",
+                "Starts Zapret Zen with the system, hides it to the tray and starts enabled components automatically.",
             )
         )
-        auto_comp_cb.setChecked(settings.auto_run_components)
-        ctrl["auto_components"] = auto_comp_cb
-        autostart_layout.addWidget(auto_comp_cb)
-        app_section.addWidget(autostart_group)
+        ctrl["autostart"] = autostart_cb
+        app_section.addWidget(autostart_cb)
+        autostart_hint = QLabel(
+            self._t(
+                "Запуск при входе в систему, сворачивание в трей и автозапуск компонентов управляются одним переключателем.",
+                "System startup, start minimized to tray and auto-starting components are controlled together.",
+            )
+        )
+        autostart_hint.setProperty("class", "settingsHint")
+        autostart_hint.setWordWrap(True)
+        app_section.addWidget(autostart_hint)
         tray_notif_cb = QCheckBox(self._t("Tray notifications"))
         tray_notif_cb.setChecked(settings.tray_notifications_enabled)
         ctrl["tray_notifications"] = tray_notif_cb
@@ -11304,6 +14144,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         discord_rpc_cb.setChecked(settings.discord_rpc_enabled)
         ctrl["discord_rpc"] = discord_rpc_cb
         app_section.addWidget(discord_rpc_cb)
+        discord_hint = QLabel(
+            self._t(
+                "Отображает статус «Watching Zapret Zen» в Discord. Определение игр Discord не изменяется.",
+                "Shows “Watching Zapret Zen” in Discord. Discord game detection is left untouched.",
+            )
+        )
+        discord_hint.setProperty("class", "settingsHint")
+        discord_hint.setWordWrap(True)
+        app_section.addWidget(discord_hint)
 
         telegram_connect_btn = QPushButton(
             self._t("Подключить Telegram", "Connect Telegram")
@@ -11339,11 +14188,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             )
             aur_label.setWordWrap(True)
-            aur_label.setProperty("class", "subtitle")
-            aur_label.setStyleSheet(
-                "QLabel { background: rgba(115,128,255,0.12); border: 1px solid rgba(115,128,255,0.35);"
-                " border-radius: 8px; padding: 8px 10px; }"
-            )
+            aur_label.setProperty("class", "infoBanner")
             updates_section.addWidget(aur_label)
         check_upd_cb = QCheckBox(self._t("Auto-update"))
         check_upd_cb.setChecked(bool(settings.auto_update_enabled) and not install_context.managed_by_package_manager)
@@ -11488,14 +14333,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         accent_top = accent.lighter(118 if light else 116)
         accent_bottom = accent.darker(100)
         ar, ag, ab = accent.red(), accent.green(), accent.blue()
+        tokens = resolve_design_tokens(theme, accent_hex)
+        header_text = QColor(tokens.text)
+        hr, hg, hb = header_text.red(), header_text.green(), header_text.blue()
         if light:
-            title_color = "#10233d"
-            sub_color = "rgba(16, 35, 61, 168)"
-            btn_bg = "rgba(16, 35, 61, 190)"
-            btn_fg = "#ffffff"
-            btn_border = "rgba(16, 35, 61, 0)"
-            btn_hover = "rgba(16, 35, 61, 235)"
-            btn_pressed = "rgba(16, 35, 61, 255)"
+            title_color = tokens.text
+            sub_color = f"rgba({hr}, {hg}, {hb}, 168)"
+            btn_bg = f"rgba({hr}, {hg}, {hb}, 190)"
+            btn_fg = tokens.surface
+            btn_border = f"rgba({hr}, {hg}, {hb}, 0)"
+            btn_hover = f"rgba({hr}, {hg}, {hb}, 235)"
+            btn_pressed = f"rgba({hr}, {hg}, {hb}, 255)"
             top_a, bot_a, border_a = 44, 24, 64
         else:
             title_color = "#ffffff"
@@ -11625,6 +14473,162 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             elif isinstance(widget, QComboBox):
                 widget.currentIndexChanged.connect(self._schedule_settings_save)
 
+    @staticmethod
+    def _field_label(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setProperty("class", "settingsFieldLabel")
+        label.setWordWrap(True)
+        return label
+
+    @staticmethod
+    def _hint_label(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setProperty("class", "settingsHint")
+        label.setWordWrap(True)
+        return label
+
+    def _field_error_label(self) -> QLabel:
+        label = QLabel("")
+        label.setProperty("class", "fieldError")
+        label.setWordWrap(True)
+        label.hide()
+        return label
+
+    @staticmethod
+    def _set_field_error(label: object, message: str) -> bool:
+        if not isinstance(label, QLabel):
+            return not message
+        text = str(message or "")
+        label.setText(text)
+        label.setVisible(bool(text))
+        return not text
+
+    def _validate_int_text(
+        self,
+        value: str,
+        *,
+        minimum: int,
+        maximum: int | None = None,
+    ) -> int | None:
+        text = str(value or "").strip()
+        if not text.isdigit():
+            return None
+        number = int(text)
+        if number < minimum:
+            return None
+        if maximum is not None and number > maximum:
+            return None
+        return number
+
+    def _validate_zapret_fields(self, ctrl: dict) -> bool:
+        error = ctrl.get("udp_exclude_error")
+        widget = ctrl.get("udp_exclude")
+        if not isinstance(widget, QLineEdit):
+            return True
+        text = widget.text().strip()
+        valid = not text or bool(re.fullmatch(r"[0-9,\s-]+", text))
+        return self._set_field_error(
+            error,
+            ""
+            if valid
+            else self._t(
+                "Укажите порты через запятую или диапазоны, например 51820 или 5000-5010.",
+                "Use comma-separated ports or ranges, for example 51820 or 5000-5010.",
+            ),
+        )
+
+    def _validate_tg_fields(self, ctrl: dict) -> bool:
+        ok = True
+        host_widget = ctrl.get("tg_host")
+        if isinstance(host_widget, QLineEdit):
+            host = host_widget.text().strip()
+            ok = self._set_field_error(
+                ctrl.get("tg_host_error"),
+                "" if host else self._t("Укажите адрес узла прокси.", "Enter the proxy host."),
+            ) and ok
+        port_widget = ctrl.get("tg_port")
+        if isinstance(port_widget, QLineEdit):
+            ok = self._set_field_error(
+                ctrl.get("tg_port_error"),
+                ""
+                if self._validate_int_text(port_widget.text(), minimum=1, maximum=65535) is not None
+                else self._t("Порт должен быть числом от 1 до 65535.", "Port must be a number between 1 and 65535."),
+            ) and ok
+        buf_widget = ctrl.get("tg_buf")
+        if isinstance(buf_widget, QLineEdit):
+            ok = self._set_field_error(
+                ctrl.get("tg_buf_error"),
+                ""
+                if self._validate_int_text(buf_widget.text(), minimum=1) is not None
+                else self._t("Размер буфера должен быть положительным числом.", "Buffer size must be a positive number."),
+            ) and ok
+        pool_widget = ctrl.get("tg_pool")
+        if isinstance(pool_widget, QLineEdit):
+            ok = self._set_field_error(
+                ctrl.get("tg_pool_error"),
+                ""
+                if self._validate_int_text(pool_widget.text(), minimum=1) is not None
+                else self._t("Размер пула должен быть положительным числом.", "Pool size must be a positive number."),
+            ) and ok
+        dc_widget = ctrl.get("tg_dc")
+        if isinstance(dc_widget, QTextEdit):
+            lines = [line.strip() for line in dc_widget.toPlainText().splitlines() if line.strip()]
+            malformed = []
+            for line in lines:
+                if ":" not in line:
+                    malformed.append(line)
+                    continue
+                dc_id, address = (part.strip() for part in line.split(":", 1))
+                if not dc_id.isdigit() or not address:
+                    malformed.append(line)
+            ok = self._set_field_error(
+                ctrl.get("tg_dc_error"),
+                ""
+                if not malformed
+                else self._t(
+                    "Формат строки: DC:IP, например 2:149.154.167.220.",
+                    "Use DC:IP per line, for example 2:149.154.167.220.",
+                ),
+            ) and ok
+        return ok
+
+    def _validate_dns_fields(self, ctrl: dict) -> bool:
+        custom_cb = ctrl.get("dns_custom")
+        doh_input = ctrl.get("dns_custom_doh")
+        error = ctrl.get("dns_custom_doh_error")
+        if not isinstance(doh_input, QLineEdit):
+            return True
+        custom_on = bool(custom_cb.isChecked()) if isinstance(custom_cb, QCheckBox) else True
+        if not custom_on:
+            return self._set_field_error(error, "")
+        text = doh_input.text().strip()
+        if not text:
+            message = self._t(
+                "Укажите адрес DNS-over-HTTPS, например https://dns.example/dns-query.",
+                "Enter a DNS-over-HTTPS address, for example https://dns.example/dns-query.",
+            )
+        else:
+            parsed = urlparse(text)
+            valid = parsed.scheme.lower() == "https" and bool(parsed.netloc) and " " not in text
+            message = "" if valid else self._t(
+                "Адрес должен начинаться с https:// и содержать домен.",
+                "The address must start with https:// and include a host.",
+            )
+        return self._set_field_error(error, message)
+
+    def _validate_mods_url(self, widget: object, error: object) -> bool:
+        if not isinstance(widget, QLineEdit):
+            return True
+        text = widget.text().strip()
+        if not text:
+            return self._set_field_error(error, "")
+        parsed = urlparse(text)
+        valid = parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc) and " " not in text
+        return self._set_field_error(
+            error,
+            "" if valid else self._t("Укажите корректный http(s)-адрес каталога.", "Enter a valid http(s) catalog URL."),
+        )
+
     def _schedule_settings_save(self) -> None:
         marker = getattr(self, "_mark_advanced_settings_dirty", None)
         if callable(marker):
@@ -11639,7 +14643,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         timer.start()
 
     def _flush_settings_save_from_components(self) -> None:
-        page = self.pages.widget(2) if self.pages.count() > 2 else None
+        page = self.pages.widget(3) if self.pages.count() > 3 else None
         if page is None:
             return
         try:
@@ -11663,13 +14667,25 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _build_zapret_card_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
         settings = self.context.settings.get()
         ipset_current = self._current_settings_value(ctrl, "ipset_mode", settings.zapret_ipset_mode)
-        layout.addWidget(QLabel(self._t("IPSet mode")))
+        layout.addWidget(self._field_label(self._t("IPSet mode")))
         layout.addWidget(
             self._settings_segment(
-                [("loaded", "loaded"), ("none", "none"), ("any", "any")],
+                [
+                    (self._t("Загруженный", "Loaded"), "loaded"),
+                    (self._t("Без списка", "None"), "none"),
+                    (self._t("Любой", "Any"), "any"),
+                ],
                 ipset_current,
                 "ipset_mode",
                 ctrl,
+            )
+        )
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "Определяет, какой IPSet передаётся движку: загруженный список, без списка или любой доступный.",
+                    "Selects the IPSet passed to the engine: loaded list, no list or any available one.",
+                )
             )
         )
         game_items = [
@@ -11678,7 +14694,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             (self._t("tcp only"), "tcp"),
             (self._t("udp only"), "udp"),
         ]
-        layout.addWidget(QLabel(self._t("Gaming mode")))
+        layout.addWidget(self._field_label(self._t("Gaming mode")))
         layout.addWidget(
             self._settings_segment(
                 game_items,
@@ -11690,14 +14706,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         udp_excl = QLineEdit()
         udp_excl.setText(str(self._current_settings_value(ctrl, "udp_exclude", settings.zapret_udp_exclude_ports or "") or ""))
         ctrl["udp_exclude"] = udp_excl
-        layout.addWidget(QLabel(self._t("Exclude UDP ports")))
+        layout.addWidget(self._field_label(self._t("Exclude UDP ports")))
         layout.addWidget(udp_excl)
+        udp_error = self._field_error_label()
+        ctrl["udp_exclude_error"] = udp_error
+        layout.addWidget(udp_error)
         quic_cb = QCheckBox(self._t("Block QUIC (UDP 443)"))
         quic_cb.setChecked(bool(self._current_settings_value(ctrl, "block_quic", settings.zapret_block_quic)))
         ctrl["block_quic"] = quic_cb
         layout.addWidget(quic_cb)
 
-        ws_label = QLabel(self._t("Youtube WS"))
+        ws_label = self._field_label(self._t("Youtube WS"))
         ws_hint_text = self._t(
             "Trades a little speed for stable YouTube video buffering. "
             "Enabled by default upstream (zapret-discord-youtube 2.0.0); "
@@ -11708,9 +14727,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         ws_combo.setObjectName("YoutubeWsModeCombo")
         for label, value in (
             (self._t("Выключен", "Disabled"), "disabled"),
-            (self._t("WS Fake"), "ws-fake"),
-            (self._t("WS Disorder"), "ws-disorder"),
-            (self._t("WS Disorder 2"), "ws-disorder2"),
+            (self._t("Подмена WS", "WS Fake"), "ws-fake"),
+            (self._t("Перемешивание WS", "WS Disorder"), "ws-disorder"),
+            (self._t("Перемешивание WS 2", "WS Disorder 2"), "ws-disorder2"),
         ):
             ws_combo.addItem(label, value)
         ws_current = str(self._current_settings_value(ctrl, "youtube_ws_mode", settings.youtube_ws_mode) or "")
@@ -11720,35 +14739,54 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         ctrl["youtube_ws_mode"] = ws_combo
         layout.addWidget(ws_label)
         layout.addWidget(ws_combo)
-        ws_hint = QLabel(ws_hint_text)
-        ws_hint.setProperty("class", "muted")
-        ws_hint.setWordWrap(True)
-        layout.addWidget(ws_hint)
+        layout.addWidget(self._hint_label(ws_hint_text))
         self._wire_component_settings_widgets(ctrl["ipset_mode"], ctrl["gaming_mode"], udp_excl, quic_cb, ws_combo)
+        udp_excl.textChanged.connect(lambda _text="": self._validate_zapret_fields(ctrl))
+        self._validate_zapret_fields(ctrl)
 
     def _build_tg_card_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
         settings = self.context.settings.get()
         tg_host = QLineEdit()
         tg_host.setText(str(self._current_settings_value(ctrl, "tg_host", settings.tg_proxy_host or "") or ""))
+        tg_host.setPlaceholderText("127.0.0.1")
         ctrl["tg_host"] = tg_host
-        layout.addWidget(QLabel(self._t("Host")))
+        layout.addWidget(self._field_label(self._t("Host")))
         layout.addWidget(tg_host)
+        tg_host_error = self._field_error_label()
+        ctrl["tg_host_error"] = tg_host_error
+        layout.addWidget(tg_host_error)
+
         tg_port = QLineEdit()
         tg_port.setText(str(self._current_settings_value(ctrl, "tg_port", settings.tg_proxy_port or "") or ""))
+        tg_port.setPlaceholderText("1443")
         ctrl["tg_port"] = tg_port
-        layout.addWidget(QLabel(self._t("Port")))
+        layout.addWidget(self._field_label(self._t("Port")))
         layout.addWidget(tg_port)
+        tg_port_error = self._field_error_label()
+        ctrl["tg_port_error"] = tg_port_error
+        layout.addWidget(tg_port_error)
+
         tg_secret = QLineEdit()
         tg_secret.setText(str(self._current_settings_value(ctrl, "tg_secret", settings.tg_proxy_secret or "") or ""))
+        tg_secret.setPlaceholderText("dd0123456789abcdef…")
         ctrl["tg_secret"] = tg_secret
-        layout.addWidget(QLabel(self._t("Secret")))
+        layout.addWidget(self._field_label(self._t("Secret")))
         layout.addWidget(tg_secret)
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "Секрет берётся из ссылки на прокси Telegram; он хранится только в локальных настройках.",
+                    "The secret comes from the Telegram proxy link and stays in local settings only.",
+                )
+            )
+        )
+
         tg_media_items = [
             (self._t("Default"), "default"),
             (self._t("Media fix"), "media_fix"),
             (self._t("No DC override"), "empty"),
         ]
-        layout.addWidget(QLabel(self._t("Media mode")))
+        layout.addWidget(self._field_label(self._t("Media mode")))
         layout.addWidget(
             self._settings_segment(
                 tg_media_items,
@@ -11758,11 +14796,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
         )
         tg_dc = QTextEdit()
-        tg_dc.setFixedHeight(72)
+        tg_dc.setFixedHeight(76)
         tg_dc.setText(str(self._current_settings_value(ctrl, "tg_dc", settings.tg_proxy_dc_ip or "") or ""))
+        tg_dc.setPlaceholderText("2:149.154.167.220\n4:149.154.167.220")
         ctrl["tg_dc"] = tg_dc
-        layout.addWidget(QLabel(self._t("DC -> IP")))
+        layout.addWidget(self._field_label(self._t("DC -> IP")))
         layout.addWidget(tg_dc)
+        tg_dc_error = self._field_error_label()
+        ctrl["tg_dc_error"] = tg_dc_error
+        layout.addWidget(tg_dc_error)
+
         tg_cf_cb = QCheckBox(self._t("Cloudflare fallback"))
         tg_cf_cb.setChecked(bool(self._current_settings_value(ctrl, "tg_cfproxy", settings.tg_proxy_cfproxy_enabled)))
         ctrl["tg_cfproxy"] = tg_cf_cb
@@ -11774,23 +14817,31 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tg_cf_domain = QLineEdit()
         tg_cf_domain.setText(str(self._current_settings_value(ctrl, "tg_cf_domain", settings.tg_proxy_cfproxy_domain or "") or ""))
         ctrl["tg_cf_domain"] = tg_cf_domain
-        layout.addWidget(QLabel(self._t("CF domain")))
+        layout.addWidget(self._field_label(self._t("CF domain")))
         layout.addWidget(tg_cf_domain)
         tg_fake_tls = QLineEdit()
         tg_fake_tls.setText(str(self._current_settings_value(ctrl, "tg_fake_tls", settings.tg_proxy_fake_tls_domain or "") or ""))
         ctrl["tg_fake_tls"] = tg_fake_tls
-        layout.addWidget(QLabel(self._t("Fake TLS domain")))
+        layout.addWidget(self._field_label(self._t("Fake TLS domain")))
         layout.addWidget(tg_fake_tls)
+
         tg_buf = QLineEdit()
         tg_buf.setText(str(self._current_settings_value(ctrl, "tg_buf", settings.tg_proxy_buf_kb or "") or ""))
         ctrl["tg_buf"] = tg_buf
-        layout.addWidget(QLabel(self._t("Buffer, KB")))
+        layout.addWidget(self._field_label(self._t("Buffer, KB")))
         layout.addWidget(tg_buf)
+        tg_buf_error = self._field_error_label()
+        ctrl["tg_buf_error"] = tg_buf_error
+        layout.addWidget(tg_buf_error)
+
         tg_pool = QLineEdit()
         tg_pool.setText(str(self._current_settings_value(ctrl, "tg_pool", settings.tg_proxy_pool_size or "") or ""))
         ctrl["tg_pool"] = tg_pool
-        layout.addWidget(QLabel(self._t("Pool size")))
+        layout.addWidget(self._field_label(self._t("Pool size")))
         layout.addWidget(tg_pool)
+        tg_pool_error = self._field_error_label()
+        ctrl["tg_pool_error"] = tg_pool_error
+        layout.addWidget(tg_pool_error)
 
         media_grp = ctrl["tg_media_mode"]
 
@@ -11813,19 +14864,27 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         tune_layout = QHBoxLayout(tune_row)
         tune_layout.setContentsMargins(0, 8, 0, 0)
         tune_layout.setSpacing(8)
-        tune_fast_btn = QPushButton(self._t("Быстрый подбор моста [Beta]", "Pick bridge fast [Beta]"))
+        tune_fast_btn = QPushButton(self._t("Быстрый подбор моста [Бета]", "Pick bridge fast [Beta]"))
         tune_fast_btn.setProperty("class", "primary")
         tune_fast_btn.setMinimumHeight(36)
         tune_fast_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         tune_fast_btn.clicked.connect(lambda: self._start_tg_proxy_tuning_from_settings("fast"))
         tune_layout.addWidget(tune_fast_btn, 1)
-        tune_full_btn = QPushButton(self._t("Полный подбор [Beta]", "Pick best settings [Beta]"))
+        tune_full_btn = QPushButton(self._t("Полный подбор [Бета]", "Pick best settings [Beta]"))
         tune_full_btn.setProperty("class", "primary")
         tune_full_btn.setMinimumHeight(36)
         tune_full_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         tune_full_btn.clicked.connect(lambda: self._start_tg_proxy_tuning_from_settings("full"))
         tune_layout.addWidget(tune_full_btn, 1)
         layout.addWidget(tune_row)
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "Подбор проверяет варианты моста и заполняет поля выше. Настройки применяются при следующем запуске TG Proxy.",
+                    "The picker tests bridge options and fills the fields above. Settings apply the next time TG Proxy starts.",
+                )
+            )
+        )
 
         self._wire_component_settings_widgets(
             ctrl["tg_media_mode"],
@@ -11840,6 +14899,101 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             tg_buf,
             tg_pool,
         )
+        for widget in (tg_host, tg_port, tg_dc, tg_buf, tg_pool):
+            widget.textChanged.connect(lambda _text="": self._validate_tg_fields(ctrl))
+        self._validate_tg_fields(ctrl)
+
+    def _populate_dns_preset_combo(self, ctrl: dict | None = None) -> None:
+        ctrl = ctrl if isinstance(ctrl, dict) else (self._components_settings_ctrl() or {})
+        combo = ctrl.get("dns_preset") if isinstance(ctrl, dict) else None
+        if not isinstance(combo, QComboBox):
+            return
+        settings = self.context.settings.get()
+        selected = str(getattr(settings, "selected_dns_preset", "") or "")
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            presets = list(getattr(self, "_dns_presets_cache", []) or [])
+            if presets:
+                for preset in presets:
+                    if not isinstance(preset, dict):
+                        continue
+                    name = str(preset.get("name", preset.get("id", "")) or "")
+                    pid = str(preset.get("id", "") or "")
+                    if not pid:
+                        continue
+                    doh = str(preset.get("doh", "") or "")
+                    label = f"{name} — {doh}" if doh else name
+                    combo.addItem(label, pid)
+                if not selected:
+                    selected = str(combo.itemData(0) or "")
+                index = combo.findData(selected)
+                combo.setCurrentIndex(index if index >= 0 else 0)
+                custom_cb = ctrl.get("dns_custom")
+                custom_on = bool(custom_cb.isChecked()) if isinstance(custom_cb, QCheckBox) else False
+                combo.setEnabled(not custom_on)
+            else:
+                combo.addItem(self._t("Пресеты DNS недоступны", "DNS presets are unavailable"), "")
+                combo.setEnabled(False)
+        finally:
+            combo.blockSignals(False)
+
+    def _build_dns_settings(self, layout: QVBoxLayout, ctrl: dict) -> None:
+        settings = self.context.settings.get()
+        layout.addWidget(self._field_label(self._t("DNS-сервер", "DNS server")))
+        dns_combo = ClickSelectComboBox()
+        dns_combo.setObjectName("DnsPresetCombo")
+        ctrl["dns_preset"] = dns_combo
+        layout.addWidget(dns_combo)
+        custom_cb = QCheckBox(self._t("Свой DNS-сервер", "Custom server"))
+        custom_cb.setChecked(bool(getattr(settings, "dns_custom_server", False)))
+        ctrl["dns_custom"] = custom_cb
+        layout.addWidget(custom_cb)
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "Свой сервер использует указанный DNS-over-HTTPS адрес вместо выбранного пресета.",
+                    "The custom server uses the DNS-over-HTTPS address below instead of the selected preset.",
+                )
+            )
+        )
+        doh_label = self._field_label(self._t("Адрес DNS-over-HTTPS", "DNS-over-HTTPS address"))
+        doh_input = QLineEdit()
+        doh_input.setObjectName("DnsCustomDohInput")
+        doh_input.setPlaceholderText("https://…/dns-query")
+        doh_input.setText(str(getattr(settings, "dns_custom_doh", "") or ""))
+        ctrl["dns_custom_doh"] = doh_input
+        ctrl["dns_custom_doh_label"] = doh_label
+        layout.addWidget(doh_label)
+        layout.addWidget(doh_input)
+        doh_error = self._field_error_label()
+        ctrl["dns_custom_doh_error"] = doh_error
+        layout.addWidget(doh_error)
+        layout.addWidget(
+            self._hint_label(
+                self._t(
+                    "DNS Manager применяет настройки при запуске компонента. Платформенная поддержка зависит от доступности компонента DNS Manager.",
+                    "DNS Manager applies these settings when the component starts. Platform support depends on DNS Manager availability.",
+                )
+            )
+        )
+
+        def _sync_dns_custom_ui() -> None:
+            custom_on = custom_cb.isChecked()
+            if isinstance(dns_combo, QComboBox):
+                dns_combo.setEnabled(not custom_on and dns_combo.count() > 0 and bool(dns_combo.itemData(0)))
+            doh_label.setVisible(custom_on)
+            doh_input.setVisible(custom_on)
+            doh_error.setVisible(custom_on and bool(doh_error.text()))
+            self._validate_dns_fields(ctrl)
+
+        custom_cb.stateChanged.connect(lambda _state=0: _sync_dns_custom_ui())
+        doh_input.textChanged.connect(lambda _text="": self._validate_dns_fields(ctrl))
+        dns_combo.currentIndexChanged.connect(self._schedule_settings_save)
+        self._wire_component_settings_widgets(custom_cb, doh_input)
+        self._populate_dns_preset_combo(ctrl)
+        _sync_dns_custom_ui()
+        self._validate_dns_fields(ctrl)
 
     def _build_files_settings_page(self) -> tuple[QWidget, dict]:
         return self._build_files_page(), {}
@@ -11854,12 +15008,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             "zapret": self._t("Zapret", "Zapret"),
             "dns": self._t("DNS", "DNS"),
             "proxy": self._t("TG Proxy", "TG Proxy"),
-            "routing": self._t("Маршрутизация и каталог", "Routing & Catalog"),
+            "routing": self._t("Сервисы и маршрутизация", "Services & Routing"),
+            "mods": self._t("Моды", "Mods"),
             "system": self._t("Система", "System"),
             "updates": self._t("Обновления и бэкапы", "Updates & Backups"),
             "diagnostics": self._t("Диагностика", "Diagnostics"),
-            "files": self._t("Файлы и hosts", "Files & Hosts"),
+            "files": self._t("Файлы и хосты", "Files & Hosts"),
             "logs": self._t("Логи", "Logs"),
+            "about": self._t("О программе", "About"),
         }
 
     def _build_advanced_settings_window(self) -> None:
@@ -11887,6 +15043,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         except Exception as error:  # noqa: BLE001
             self.context.logging.log("error", "advanced_routing_page_failed", error=str(error))
         try:
+            mods_page = self._build_advanced_mods_page()
+            pages.append(("mods", labels["mods"], mods_page))
+            self._advanced_pages["mods"] = (mods_page, self._components_settings_ctrl_dict)
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_mods_page_failed", error=str(error))
+        try:
             pages.append(("system", labels["system"], self._build_advanced_system_page()))
         except Exception as error:  # noqa: BLE001
             self.context.logging.log("error", "advanced_system_page_failed", error=str(error))
@@ -11910,6 +15072,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._advanced_pages["logs"] = (logs_page, logs_ctrl if isinstance(logs_ctrl, dict) else {})
         except Exception as error:  # noqa: BLE001
             self.context.logging.log("error", "advanced_logs_page_failed", error=str(error))
+        try:
+            pages.append(("about", labels["about"], self._build_advanced_about_page()))
+        except Exception as error:  # noqa: BLE001
+            self.context.logging.log("error", "advanced_about_page_failed", error=str(error))
         title = self._t("Расширенные настройки — Zapret Zen", "Advanced Settings — Zapret Zen")
         self._advanced_settings_window = AdvancedSettingsWindow(
             self,
@@ -11942,7 +15108,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._flush_routing_save()
         except Exception:
             pass
-        page = self.pages.widget(2) if hasattr(self, "pages") and self.pages.count() > 2 else None
+        page = self.pages.widget(3) if hasattr(self, "pages") and self.pages.count() > 3 else None
         if page is not None:
             try:
                 self._save_settings_page(page)
@@ -12008,6 +15174,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._load_routing_controls()
             except Exception:
                 pass
+        elif key == "mods":
+            try:
+                self._refresh_advanced_mods_summary()
+            except Exception:
+                pass
         elif key in {"files", "logs"}:
             try:
                 if key == "logs":
@@ -12049,6 +15220,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._load_routing_controls()
             except Exception:
                 pass
+        elif window.current_key == "mods":
+            try:
+                self._refresh_advanced_mods_summary()
+            except Exception:
+                pass
 
     def _save_advanced_window_geometry(self) -> None:
         window = getattr(self, "_advanced_settings_window", None)
@@ -12061,45 +15237,255 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         except Exception:
             pass
 
-    def _advanced_page_shell(self, title_text: str) -> tuple[QWidget, QVBoxLayout]:
+    def _advanced_page_shell(
+        self,
+        title_text: str,
+        subtitle_text: str = "",
+        *,
+        canvas_cls: type[QWidget] | None = None,
+    ) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()
+        page.setProperty("class", "pageRoot")
         root = QVBoxLayout(page)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(12)
-        title = QLabel(title_text)
-        title.setProperty("class", "title")
-        root.addWidget(title)
-        return page, root
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setObjectName("AdvancedSettingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        canvas = (canvas_cls or QWidget)()
+        canvas.setObjectName("AdvancedSettingsCanvas")
+        canvas.setProperty("class", "pageCanvas")
+        layout = QVBoxLayout(canvas)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+        title = QLabel(title_text, canvas)
+        title.setProperty("class", "settingsPageTitle")
+        layout.addWidget(title)
+        if subtitle_text:
+            subtitle = QLabel(subtitle_text, canvas)
+            subtitle.setProperty("class", "settingsPageSubtitle")
+            subtitle.setWordWrap(True)
+            layout.addWidget(subtitle)
+        scroll.setWidget(canvas)
+        root.addWidget(scroll, 1)
+        return page, layout
+
+    def _advanced_section(
+        self,
+        layout: QVBoxLayout,
+        title_text: str,
+        hint_text: str = "",
+    ) -> QVBoxLayout:
+        section = QFrame()
+        section.setProperty("class", "settingsSection")
+        section_layout = QVBoxLayout(section)
+        section_layout.setContentsMargins(0, 0, 0, 0)
+        section_layout.setSpacing(10)
+        title = QLabel(title_text, section)
+        title.setProperty("class", "settingsSectionTitle")
+        section_layout.addWidget(title)
+        if hint_text:
+            hint = QLabel(hint_text, section)
+            hint.setProperty("class", "settingsHint")
+            hint.setWordWrap(True)
+            section_layout.addWidget(hint)
+        layout.addWidget(section)
+        return section_layout
 
     def _advanced_tool_button(self, layout: QVBoxLayout, text: str, slot) -> QPushButton:
         btn = QPushButton(text)
         btn.setMinimumHeight(34)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(slot)
         layout.addWidget(btn)
         return btn
 
+    def _build_advanced_mods_page(self) -> QWidget:
+        page, layout = self._advanced_page_shell(
+            self._t("Моды", "Mods"),
+            self._t(
+                "Источник каталога модов и сводка установленных модификаций. Отдельные настройки и маршрутизация модов открываются в менеджере модов.",
+                "Mod catalog source and a summary of installed modifications. Per-mod settings and routing live in the Mods Manager.",
+            ),
+        )
+        catalog_layout = self._advanced_section(
+            layout,
+            self._t("Каталог модов", "Mod catalog"),
+            self._t(
+                "URL каталога используется при обновлении списка модов. Пустое значение включает встроенный каталог.",
+                "The catalog URL is used when refreshing the mod list. Leave it empty to use the bundled catalog.",
+            ),
+        )
+        url_label = self._field_label(self._t("Источник каталога модов (URL)", "Mods catalog source URL"))
+        url_edit = QLineEdit()
+        url_edit.setObjectName("AdvancedModsUrlEdit")
+        url_edit.setPlaceholderText("https://…/mods_catalog.json")
+        url_edit.setText(str(getattr(self.context.settings.get(), "mods_index_url", "") or ""))
+        error_label = self._field_error_label()
+        ctrl = self._components_settings_ctrl()
+        if isinstance(ctrl, dict):
+            ctrl["mods_index_url"] = url_edit
+            ctrl["mods_index_url_error"] = error_label
+        self._advanced_mods_url_edit = url_edit
+        catalog_layout.addWidget(url_label)
+        catalog_layout.addWidget(url_edit)
+        catalog_layout.addWidget(error_label)
+        summary = QLabel("")
+        summary.setProperty("class", "settingsMeta")
+        summary.setWordWrap(True)
+        self._advanced_mods_summary = summary
+        catalog_layout.addWidget(summary)
+        url_edit.textChanged.connect(lambda _text="": self._validate_mods_url(url_edit, error_label))
+        url_edit.textChanged.connect(self._schedule_settings_save)
+        self._validate_mods_url(url_edit, error_label)
+
+        actions_layout = self._advanced_section(
+            layout,
+            self._t("Менеджер модов", "Mods Manager"),
+            self._t(
+                "Устанавливайте, включайте и настраивайте моды, задавайте их домены и маршрутизацию.",
+                "Install, enable and configure mods, and set their domains and routing.",
+            ),
+        )
+        open_btn = QPushButton(self._t("Открыть менеджер модов", "Open Mods Manager"))
+        open_btn.setProperty("class", "primary")
+        open_btn.setMinimumHeight(36)
+        open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def _open_mods_manager() -> None:
+            window = getattr(self, "_advanced_settings_window", None)
+            if window is not None:
+                try:
+                    self._save_advanced_window_geometry()
+                    window.hide()
+                except Exception:
+                    pass
+            try:
+                self._switch_page(2)
+            except Exception:
+                pass
+
+        open_btn.clicked.connect(_open_mods_manager)
+        actions_layout.addWidget(open_btn)
+        layout.addStretch(1)
+        self._refresh_advanced_mods_summary()
+        return page
+
+    def _refresh_advanced_mods_summary(self) -> None:
+        label = getattr(self, "_advanced_mods_summary", None)
+        if not isinstance(label, QLabel):
+            return
+        installed_raw = getattr(self, "_mods_installed_cache", {}) or {}
+        installed_list = list(installed_raw.values()) if isinstance(installed_raw, dict) else list(installed_raw)
+        installed = len(installed_list)
+        enabled = 0
+        for entry in installed_list:
+            if bool(self._obj_field(entry, "enabled", False)):
+                enabled += 1
+        catalog = len(list(getattr(self, "_mods_index_cache", []) or []))
+        label.setText(
+            self._t(
+                f"Установлено: {installed} · включено: {enabled} · в каталоге: {catalog}",
+                f"Installed: {installed} · enabled: {enabled} · in catalog: {catalog}",
+            )
+        )
+
     def _build_advanced_diagnostics_page(self) -> QWidget:
-        page, layout = self._advanced_page_shell(self._t("Диагностика", "Diagnostics"))
-        self._advanced_tool_button(layout, self._t("Find best configuration"), self._run_general_tests_popup)
-        self._advanced_tool_button(layout, self._t("Умный автоподбор", "Smart auto-select"), self._run_smart_autoselect_popup)
-        self._advanced_tool_button(layout, self._t("Find best settings"), self._run_settings_diagnostics_popup)
-        self._advanced_tool_button(layout, self._t("Run diagnostics"), self._run_diagnostics_popup)
+        page, layout = self._advanced_page_shell(
+            self._t("Диагностика", "Diagnostics"),
+            self._t(
+                "Проверьте конфигурацию, подберите стратегию и запустите диагностику сети.",
+                "Check the configuration, pick a strategy and run network diagnostics.",
+            ),
+        )
+        tools = self._advanced_section(
+            layout,
+            self._t("Инструменты диагностики", "Diagnostic tools"),
+            self._t(
+                "Каждый инструмент открывает отдельное окно с ходом проверки и результатами.",
+                "Each tool opens its own window with progress and results.",
+            ),
+        )
+        self._advanced_tool_button(
+            tools,
+            self._t("Подобрать конфигурацию", "Find best configuration"),
+            self._run_general_tests_popup,
+        )
+        self._advanced_tool_button(
+            tools,
+            self._t("Умный автоподбор", "Smart auto-select"),
+            self._run_smart_autoselect_popup,
+        )
+        self._advanced_tool_button(
+            tools,
+            self._t("Подобрать настройки", "Find best settings"),
+            self._run_settings_diagnostics_popup,
+        )
+        self._advanced_tool_button(
+            tools,
+            self._t("Запустить диагностику", "Run diagnostics"),
+            self._run_diagnostics_popup,
+        )
         layout.addStretch(1)
         return page
 
     def _build_advanced_updates_page(self) -> QWidget:
-        page, layout = self._advanced_page_shell(self._t("Обновления и бэкапы", "Updates & Backups"))
-        self._advanced_tool_button(layout, self._t("Check updates"), self._check_updates_popup)
-        self._advanced_tool_button(layout, self._t("Install from file"), self._update_from_file)
-        self._advanced_tool_button(layout, self._t("Откат к бэкапу", "Rollback to backup"), self._show_rollback_backup_dialog)
-        self._advanced_tool_button(layout, self._t("Менеджер обновлений", "Update Manager"), self._show_update_manager)
+        page, layout = self._advanced_page_shell(
+            self._t("Обновления и бэкапы", "Updates & Backups"),
+            self._t(
+                "Проверка обновлений приложения и управление резервными копиями.",
+                "Application update checks and backup management.",
+            ),
+        )
+        updates = self._advanced_section(
+            layout,
+            self._t("Обновления приложения", "Application updates"),
+            self._t(
+                "Автоматическая загрузка и ветка обновлений настраиваются в основных настройках приложения.",
+                "Automatic downloads and the update branch are configured in the application settings.",
+            ),
+        )
+        self._advanced_tool_button(
+            updates,
+            self._t("Проверить обновления", "Check updates"),
+            self._check_updates_popup,
+        )
+        self._advanced_tool_button(
+            updates,
+            self._t("Установить из файла", "Install from file"),
+            self._update_from_file,
+        )
+        self._advanced_tool_button(
+            updates,
+            self._t("Менеджер обновлений", "Update Manager"),
+            self._show_update_manager,
+        )
+
+        backups = self._advanced_section(
+            layout,
+            self._t("Резервные копии", "Backups"),
+            self._t(
+                "Количество сохраняемых копий задаётся в основных настройках приложения.",
+                "How many copies are kept is configured in the application settings.",
+            ),
+        )
+        self._advanced_tool_button(backups, self._t("Откат к бэкапу", "Rollback to backup"), self._show_rollback_backup_dialog)
         layout.addStretch(1)
         return page
 
     def _build_advanced_system_page(self) -> QWidget:
-        page, layout = self._advanced_page_shell(self._t("Система", "System"))
+        page, layout = self._advanced_page_shell(
+            self._t("Система", "System"),
+            self._t(
+                "Обслуживание среды выполнения, окно приложения и завершение работы.",
+                "Runtime maintenance, the application window and exiting the app.",
+            ),
+        )
         status = QLabel("")
-        status.setProperty("class", "muted")
+        status.setProperty("class", "settingsMeta")
         status.setWordWrap(True)
         self._advanced_system_status_label = status
 
@@ -12119,18 +15505,35 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:
                 status.setText(str(error))
 
-        self._advanced_tool_button(
+        runtime = self._advanced_section(
             layout,
-            self._t("Rebuild merged", "Rebuild merged"),
+            self._t("Среда выполнения", "Runtime"),
+            self._t(
+                "Пересборка объединённой среды и обновление состояния всех разделов приложения.",
+                "Rebuild the merged runtime and refresh the state of every application section.",
+            ),
+        )
+        self._advanced_tool_button(
+            runtime,
+            self._t("Пересобрать объединённую среду", "Rebuild merged"),
             lambda: _run(self._rebuild_runtime, self._t("Пересборка запущена", "Rebuild started")),
         )
         self._advanced_tool_button(
-            layout,
-            self._t("Refresh all", "Refresh all"),
+            runtime,
+            self._t("Обновить всё", "Refresh all"),
             lambda: _run(self._refresh_all_from_advanced, self._t("Обновлено", "Refreshed")),
         )
-        self._advanced_tool_button(
+
+        window_section = self._advanced_section(
             layout,
+            self._t("Окно и мастер настройки", "Window & setup wizard"),
+            self._t(
+                "Сбросьте размер окна или заново пройдите мастер первоначальной настройки.",
+                "Reset the window size or run the initial setup wizard again.",
+            ),
+        )
+        self._advanced_tool_button(
+            window_section,
             self._t("Вернуть стандартный размер окна", "Reset window size"),
             lambda: _run(self._reset_window_size, self._t("Размер окна сброшен", "Window size reset")),
         )
@@ -12142,11 +15545,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:
                 self._show_error(self._t("Система", "System"), str(error))
 
-        restart_btn = QPushButton(self._t("Configure again", "Configure again"))
+        restart_btn = QPushButton(self._t("Настроить заново", "Configure again"))
         restart_btn.setObjectName("RestartOnboardingButton")
         restart_btn.setMinimumHeight(38)
+        restart_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         restart_btn.clicked.connect(_configure_again)
-        layout.addWidget(restart_btn)
+        window_section.addWidget(restart_btn)
+
+        exit_section = self._advanced_section(
+            layout,
+            self._t("Завершение работы", "Exit"),
+            self._t(
+                "Завершает приложение и останавливает запущенные компоненты.",
+                "Closes the application and stops running components.",
+            ),
+        )
 
         def _exit_app() -> None:
             _hide_advanced_window()
@@ -12155,17 +15568,228 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:
                 self._show_error(self._t("Система", "System"), str(error))
 
-        self._advanced_tool_button(layout, self._t("Exit", "Exit"), _exit_app)
-        layout.addWidget(status)
-        credits = QLabel(
+        self._advanced_tool_button(exit_section, self._t("Выход", "Exit"), _exit_app)
+        exit_section.addWidget(status)
+        layout.addStretch(1)
+        return page
+
+    # ── About page ────────────────────────────────────────────────────────────
+
+    def _about_rich_label(self, html_text: str, class_name: str = "settingsHint") -> QLabel:
+        label = QLabel(html_text)
+        label.setProperty("class", class_name)
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setOpenExternalLinks(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        return label
+
+    def _add_about_dependency(self, layout: QVBoxLayout, dep, language: str) -> None:
+        from zapret_zen import third_party as tp  # noqa: PLC0415
+
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(1)
+        name = html.escape(str(dep.name))
+        version = html.escape(str(dep.version_text()))
+        license_text = html.escape(str(dep.license))
+        title = f"<b>{name}</b> {version} · {license_text}"
+        if getattr(dep, "url", ""):
+            url = html.escape(str(dep.url), quote=True)
+            title += f' · <a href="{url}">{html.escape(str(dep.url))}</a>'
+        row_layout.addWidget(self._about_rich_label(title, "settingsFieldLabel"))
+        meta_parts: list[str] = []
+        authors = str(getattr(dep, "authors", "") or "").strip()
+        if authors:
+            meta_parts.append(html.escape(authors))
+        note = dep.note(language) if hasattr(dep, "note") else ""
+        if note:
+            meta_parts.append(html.escape(str(note)))
+        if meta_parts:
+            row_layout.addWidget(self._about_rich_label(" — ".join(meta_parts), "settingsMeta"))
+        layout.addWidget(row)
+
+    def _build_advanced_about_page(self) -> QWidget:
+        from zapret_zen import third_party as tp  # noqa: PLC0415
+
+        language = "ru" if self.context.settings.get().language == "ru" else "en"
+        settings = self.context.settings.get()
+        page, layout = self._advanced_page_shell(
+            self._t("О программе", "About"),
             self._t(
-                "Данное приложения является fork версией Zapret-Hub от goshkow.",
-                "This application is a fork version of Zapret-Hub by goshkow.",
+                "Сведения о приложении, лицензии сторонних компонентов и атрибуция.",
+                "Application information, third-party licenses and attribution.",
+            ),
+            canvas_cls=_WrappingPageCanvas,
+        )
+
+        # Application information
+        info = self._advanced_section(
+            layout,
+            self._t("Приложение", "Application"),
+        )
+        info.addWidget(
+            self._about_rich_label(
+                f"<b>{tp.APP_NAME}</b> · {self._t('Версия', 'Version')} {html.escape(__version__)}",
+                "settingsComponentTitle",
             )
         )
-        credits.setProperty("class", "muted")
-        credits.setWordWrap(True)
-        layout.addWidget(credits)
+        description = (
+            tp.APP_DESCRIPTION_RU if language == "ru" else tp.APP_DESCRIPTION_EN
+        )
+        info.addWidget(self._about_rich_label(html.escape(description), "settingsHint"))
+        links_html = " · ".join(
+            f'<a href="{html.escape(url, quote=True)}">{html.escape(title_ru if language == "ru" else title_en)}</a>'
+            for title_ru, title_en, url in tp.PROJECT_LINKS
+        )
+        info.addWidget(self._about_rich_label(links_html, "settingsHint"))
+        info.addWidget(
+            self._about_rich_label(
+                self._t(
+                    "Лицензия исходного кода проекта: MIT. Полные тексты лицензий — ниже и в каталоге "
+                    "third-party-licenses/ поставки.",
+                    "Project source code is licensed under MIT. Full license texts are shown below and "
+                    "included in the distribution's third-party-licenses/ directory.",
+                ),
+                "settingsMeta",
+            )
+        )
+
+        # Third-party licenses
+        licenses_section = self._advanced_section(
+            layout,
+            self._t("Лицензии открытого кода", "Open-source licenses"),
+            self._t(
+                "Перечень сторонних зависимостей с точными версиями, лицензиями, авторами и ссылками на исходники.",
+                "Third-party dependencies with exact versions, licenses, authors and source links.",
+            ),
+        )
+
+        python_title = QLabel(self._t("Python-зависимости", "Python dependencies"))
+        python_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(python_title)
+        for dep in tp.PYTHON_DEPENDENCIES:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        rust_title = QLabel(
+            self._t(
+                f"Зависимости Rust ({len(tp.RUST_DEPENDENCIES)})",
+                f"Rust dependencies ({len(tp.RUST_DEPENDENCIES)})",
+            )
+        )
+        rust_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(rust_title)
+        licenses_section.addWidget(
+            self._about_rich_label(
+                tp.RUST_LICENSE_HINT_RU if language == "ru" else tp.RUST_LICENSE_HINT_EN,
+                "settingsMeta",
+            )
+        )
+        for dep in tp.RUST_DEPENDENCIES:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        bundled_title = QLabel(self._t("Встроенные компоненты", "Bundled components"))
+        bundled_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(bundled_title)
+        for dep in tp.BUNDLED_COMPONENTS:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        fonts_title = QLabel(self._t("Шрифты", "Fonts"))
+        fonts_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(fonts_title)
+        for dep in tp.FONTS:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        icons_title = QLabel(self._t("Иконки и внешние ресурсы", "Icons and external assets"))
+        icons_title.setProperty("class", "settingsFieldLabel")
+        licenses_section.addWidget(icons_title)
+        for dep in tp.ICON_ASSETS:
+            self._add_about_dependency(licenses_section, dep, language)
+
+        # License texts viewer
+        texts_section = self._advanced_section(
+            layout,
+            self._t("Тексты лицензий", "License texts"),
+            self._t(
+                "Полные тексты лицензий, включённые в поставку приложения.",
+                "Full license texts included with the application distribution.",
+            ),
+        )
+        license_combo = QComboBox()
+        license_combo.setObjectName("AboutLicenseCombo")
+        for _license_id, title_ru, title_en, _filename in tp.LICENSE_TEXTS:
+            license_combo.addItem(title_ru if language == "ru" else title_en)
+        texts_section.addWidget(license_combo)
+        license_viewer = QPlainTextEdit()
+        license_viewer.setObjectName("AboutLicenseText")
+        license_viewer.setReadOnly(True)
+        license_viewer.setMinimumHeight(220)
+        license_viewer.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        texts_section.addWidget(license_viewer)
+
+        ui_assets_dir = getattr(getattr(self.context, "paths", None), "ui_assets_dir", None)
+        license_candidates: list[Path] = []
+        if ui_assets_dir is not None:
+            license_candidates.append(Path(ui_assets_dir) / "licenses")
+        license_candidates.append(Path(__file__).resolve().parents[3] / "third-party-licenses")
+        license_dir = next((path for path in license_candidates if path.is_dir()), None)
+
+        def _show_license(index: int) -> None:
+            if index < 0 or index >= len(tp.LICENSE_TEXTS):
+                return
+            filename = tp.LICENSE_TEXTS[index][3]
+            text = ""
+            if license_dir is not None:
+                try:
+                    text = (license_dir / filename).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
+            if not text:
+                text = self._t(
+                    f"Файл {filename} не найден в поставке.",
+                    f"The license file {filename} is missing from the distribution.",
+                )
+            license_viewer.setPlainText(text)
+            license_viewer.verticalScrollBar().setValue(0)
+
+        license_combo.currentIndexChanged.connect(_show_license)
+        if license_combo.count() > 0:
+            license_combo.setCurrentIndex(0)
+            _show_license(0)
+
+        # Credits and attribution
+        credits = self._advanced_section(
+            layout,
+            self._t("Благодарности и атрибуция", "Credits & attribution"),
+        )
+        solar_text = tp.SOLAR_ATTRIBUTION_RU if language == "ru" else tp.SOLAR_ATTRIBUTION_EN
+        credits.addWidget(self._about_rich_label(html.escape(solar_text), "settingsHint"))
+        credits.addWidget(
+            self._about_rich_label(
+                f'<a href="{html.escape(tp.SOLAR_ICONS_URL, quote=True)}">{html.escape(tp.SOLAR_ICONS_URL)}</a> · '
+                f'<a href="{html.escape(tp.SOLAR_LICENSE_URL, quote=True)}">'
+                f'{html.escape(tp.SOLAR_LICENSE_NAME)}</a>',
+                "settingsHint",
+            )
+        )
+        credits.addWidget(
+            self._about_rich_label(
+                self._t(
+                    "Проекты, чьи компоненты используются в Zapret-Zen: zapret2 (bol-van), "
+                    "zapret-discord-youtube (Flowseal), netzapret (RixyPow), WinDivert (basil00), "
+                    "Cygwin, tg-ws-proxy (Flowseal / valnesfjord), PySide6 / Qt (Qt for Python Team). "
+                    "Иконки сервисов — товарные знаки соответствующих правообладателей.",
+                    "Projects whose components are used by Zapret-Zen: zapret2 (bol-van), "
+                    "zapret-discord-youtube (Flowseal), netzapret (RixyPow), WinDivert (basil00), "
+                    "Cygwin, tg-ws-proxy (Flowseal / valnesfjord), PySide6 / Qt (Qt for Python Team). "
+                    "Service icons are trademarks of their respective owners.",
+                ),
+                "settingsMeta",
+            )
+        )
+
         layout.addStretch(1)
         return page
 
@@ -12200,7 +15824,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         page.setObjectName("SettingsPage")
 
         root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(28, 20, 28, 20)
         root.setSpacing(0)
 
         self._settings_tab_bar = None
@@ -12312,7 +15936,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         lang_grp = all_ctrl.get("language")
         if isinstance(lang_grp, QButtonGroup):
             lang_grp.idClicked.connect(_lang_changed)
-        for key in ("autostart", "tray", "auto_components", "check_updates", "tray_notifications", "tg_cfproxy", "tg_cfproxy_priority", "discord_rpc"):
+        for key in ("autostart", "check_updates", "tray_notifications", "tg_cfproxy", "tg_cfproxy_priority", "discord_rpc"):
             cb = all_ctrl.get(key)
             if isinstance(cb, QCheckBox):
                 cb.stateChanged.connect(_ctrl_changed)
@@ -12365,7 +15989,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _sync_settings_components_if_visible(self) -> None:
         if not self._showing_components_settings_tab():
             return
-        if hasattr(self, "pages") and self.pages.currentIndex() == 2:
+        if hasattr(self, "pages") and self.pages.currentIndex() == 3:
             self._sync_component_card_layout()
             QTimer.singleShot(0, self._sync_component_card_layout)
             try:
@@ -12374,10 +15998,20 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 pass
 
     def _reload_settings_page(self) -> None:
-        page = self.pages.widget(2) if self.pages.count() > 2 else None
+        page = self.pages.widget(3) if self.pages.count() > 3 else None
         if page is None:
             return
         ctrl = dict(getattr(page, "_settings_ctrl", {}) or {})
+        components_ctrl = getattr(self, "_components_settings_ctrl_dict", None)
+        if isinstance(components_ctrl, dict):
+            ctrl = {
+                **{
+                    key: value
+                    for key, value in components_ctrl.items()
+                    if self._qt_object_alive(value)
+                },
+                **ctrl,
+            }
         if not ctrl:
             return
         settings = self.context.settings.get()
@@ -12406,21 +16040,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 is_selected = hex_color == settings.accent_color
                 if is_selected:
                     btn.setChecked(True)
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: {hex_color}; border-radius: 8px; border: {3 if is_selected else 2}px solid {'white' if is_selected else 'transparent'}; }}"
-                    f"QPushButton:hover {{ border: 3px solid white; }}"
-                )
+                btn.setStyleSheet(f"QPushButton {{ background: {hex_color}; }}")
             pal_grp.blockSignals(False)
         _set_seg("language", settings.language)
         cb = ctrl.get("autostart")
         if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.autostart_windows)
-        cb = ctrl.get("tray")
-        if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.start_in_tray)
-        cb = ctrl.get("auto_components")
-        if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.auto_run_components)
+            cb.blockSignals(True)
+            autostart_state = self._autostart_state_for_ui(settings)
+            cb.setChecked(autostart_state)
+            cb._combined_state = autostart_state
+            cb.blockSignals(False)
         cb = ctrl.get("check_updates")
         if isinstance(cb, QCheckBox):
             cb.setChecked(settings.auto_update_enabled)
@@ -12442,72 +16071,90 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             accent_color = QColor(settings.accent_color)
             tab_bar.set_accent(accent_color)
 
+        def _set_silently(widget, setter, value) -> None:
+            if widget is None:
+                return
+            blocked = widget.blockSignals(True)
+            try:
+                setter(value)
+            finally:
+                widget.blockSignals(blocked)
+
         _set_seg("ipset_mode", settings.zapret_ipset_mode)
         _set_seg("gaming_mode", settings.zapret_game_filter_mode)
         _set_seg("tg_media_mode", settings.tg_proxy_media_mode)
         combo = ctrl.get("youtube_ws_mode")
         if isinstance(combo, QComboBox):
-            combo.blockSignals(True)
             ws_index = combo.findData(str(settings.youtube_ws_mode or "ws-disorder"))
             if ws_index >= 0:
-                combo.setCurrentIndex(ws_index)
-            combo.blockSignals(False)
+                _set_silently(combo, combo.setCurrentIndex, ws_index)
         inp = ctrl.get("udp_exclude")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.zapret_udp_exclude_ports or "")
+            _set_silently(inp, inp.setText, settings.zapret_udp_exclude_ports or "")
         cb = ctrl.get("block_quic")
         if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.zapret_block_quic)
+            _set_silently(cb, cb.setChecked, settings.zapret_block_quic)
 
         inp = ctrl.get("tg_host")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.tg_proxy_host or "")
+            _set_silently(inp, inp.setText, settings.tg_proxy_host or "")
         inp = ctrl.get("tg_port")
         if isinstance(inp, QLineEdit):
-            inp.setText(str(settings.tg_proxy_port or ""))
+            _set_silently(inp, inp.setText, str(settings.tg_proxy_port or ""))
         inp = ctrl.get("tg_secret")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.tg_proxy_secret or "")
+            _set_silently(inp, inp.setText, settings.tg_proxy_secret or "")
         inp = ctrl.get("tg_dc")
         if isinstance(inp, QTextEdit):
-            inp.setPlainText(settings.tg_proxy_dc_ip or "")
+            _set_silently(inp, inp.setPlainText, settings.tg_proxy_dc_ip or "")
         cb = ctrl.get("tg_cfproxy")
         if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.tg_proxy_cfproxy_enabled)
+            _set_silently(cb, cb.setChecked, settings.tg_proxy_cfproxy_enabled)
         cb = ctrl.get("tg_cfproxy_priority")
         if isinstance(cb, QCheckBox):
-            cb.setChecked(settings.tg_proxy_cfproxy_priority)
+            _set_silently(cb, cb.setChecked, settings.tg_proxy_cfproxy_priority)
         inp = ctrl.get("tg_cf_domain")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.tg_proxy_cfproxy_domain or "")
+            _set_silently(inp, inp.setText, settings.tg_proxy_cfproxy_domain or "")
         inp = ctrl.get("tg_fake_tls")
         if isinstance(inp, QLineEdit):
-            inp.setText(settings.tg_proxy_fake_tls_domain or "")
+            _set_silently(inp, inp.setText, settings.tg_proxy_fake_tls_domain or "")
         inp = ctrl.get("tg_buf")
         if isinstance(inp, QLineEdit):
-            inp.setText(str(settings.tg_proxy_buf_kb or ""))
+            _set_silently(inp, inp.setText, str(settings.tg_proxy_buf_kb or ""))
         inp = ctrl.get("tg_pool")
         if isinstance(inp, QLineEdit):
-            inp.setText(str(settings.tg_proxy_pool_size or ""))
+            _set_silently(inp, inp.setText, str(settings.tg_proxy_pool_size or ""))
 
+        self._populate_dns_preset_combo(ctrl)
         combo = ctrl.get("dns_preset")
         if isinstance(combo, QComboBox):
-            combo.blockSignals(True)
             for i in range(combo.count()):
                 if str(combo.itemData(i) or "") == settings.selected_dns_preset:
-                    combo.setCurrentIndex(i)
+                    _set_silently(combo, combo.setCurrentIndex, i)
                     break
-            combo.blockSignals(False)
         cb = ctrl.get("dns_custom")
         if isinstance(cb, QCheckBox):
-            cb.blockSignals(True)
-            cb.setChecked(settings.dns_custom_server)
-            cb.blockSignals(False)
+            _set_silently(cb, cb.setChecked, settings.dns_custom_server)
         inp = ctrl.get("dns_custom_doh")
         if isinstance(inp, QLineEdit):
-            inp.blockSignals(True)
-            inp.setText(settings.dns_custom_doh or "")
-            inp.blockSignals(False)
+            _set_silently(inp, inp.setText, settings.dns_custom_doh or "")
+        custom_on = bool(cb.isChecked()) if isinstance(cb, QCheckBox) else False
+        doh_label = ctrl.get("dns_custom_doh_label")
+        if isinstance(doh_label, QLabel):
+            doh_label.setVisible(custom_on)
+        if isinstance(inp, QLineEdit):
+            inp.setVisible(custom_on)
+        if isinstance(combo, QComboBox):
+            combo.setEnabled(not custom_on and combo.count() > 0 and bool(combo.itemData(0)))
+        self._validate_dns_fields(ctrl)
+
+        inp = ctrl.get("mods_index_url")
+        if isinstance(inp, QLineEdit):
+            _set_silently(inp, inp.setText, str(getattr(settings, "mods_index_url", "") or ""))
+            self._validate_mods_url(inp, ctrl.get("mods_index_url_error"))
+        self._validate_zapret_fields(ctrl)
+        self._validate_tg_fields(ctrl)
 
         for btn in page.findChildren(QPushButton):
             if btn.property("class") == "settingsSegment":
@@ -12534,6 +16181,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not ctrl:
             return
         payload: dict[str, object] = {}
+        zapret_fields_valid = self._validate_zapret_fields(ctrl)
+        self._validate_tg_fields(ctrl)
+        self._validate_dns_fields(ctrl)
 
         def _read_seg(key: str) -> str | None:
             grp = ctrl.get(key)
@@ -12553,13 +16203,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             payload["language"] = val
         cb = ctrl.get("autostart")
         if isinstance(cb, QCheckBox):
-            payload["autostart_windows"] = cb.isChecked()
-        cb = ctrl.get("tray")
-        if isinstance(cb, QCheckBox):
-            payload["start_in_tray"] = cb.isChecked()
-        cb = ctrl.get("auto_components")
-        if isinstance(cb, QCheckBox):
-            payload["auto_run_components"] = cb.isChecked()
+            checked = cb.isChecked()
+            previous = getattr(cb, "_combined_state", None)
+            if previous is None or checked != previous:
+                payload.update(autostart_settings_payload(checked))
+                cb._combined_state = checked
         cb = ctrl.get("check_updates")
         if isinstance(cb, QCheckBox):
             payload["auto_update_enabled"] = cb.isChecked()
@@ -12583,8 +16231,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if val:
             payload["zapret_game_filter_mode"] = val
         inp = ctrl.get("udp_exclude")
-        if isinstance(inp, QLineEdit):
-            payload["zapret_udp_exclude_ports"] = inp.text()
+        if isinstance(inp, QLineEdit) and zapret_fields_valid:
+            payload["zapret_udp_exclude_ports"] = inp.text().strip()
         cb = ctrl.get("block_quic")
         if isinstance(cb, QCheckBox):
             payload["zapret_block_quic"] = cb.isChecked()
@@ -12595,17 +16243,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 payload["youtube_ws_mode"] = ws_mode
 
         inp = ctrl.get("tg_host")
-        if isinstance(inp, QLineEdit):
-            payload["tg_proxy_host"] = inp.text()
+        if isinstance(inp, QLineEdit) and inp.text().strip():
+            payload["tg_proxy_host"] = inp.text().strip()
         inp = ctrl.get("tg_port")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_port"] = inp.text()
+            port = self._validate_int_text(inp.text(), minimum=1, maximum=65535)
+            if port is not None:
+                payload["tg_proxy_port"] = port
         inp = ctrl.get("tg_secret")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_secret"] = inp.text()
-        inp = ctrl.get("tg_dc")
-        if isinstance(inp, QTextEdit):
-            payload["tg_proxy_dc_ip"] = inp.toPlainText()
+            payload["tg_proxy_secret"] = inp.text().strip()
+        dc_error = ctrl.get("tg_dc_error")
+        if not (isinstance(dc_error, QLabel) and dc_error.text().strip()):
+            inp = ctrl.get("tg_dc")
+            if isinstance(inp, QTextEdit):
+                payload["tg_proxy_dc_ip"] = inp.toPlainText()
         cb = ctrl.get("tg_cfproxy")
         if isinstance(cb, QCheckBox):
             payload["tg_proxy_cfproxy_enabled"] = cb.isChecked()
@@ -12614,29 +16266,44 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             payload["tg_proxy_cfproxy_priority"] = cb.isChecked()
         inp = ctrl.get("tg_cf_domain")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_cfproxy_domain"] = inp.text()
+            payload["tg_proxy_cfproxy_domain"] = inp.text().strip()
         inp = ctrl.get("tg_fake_tls")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_fake_tls_domain"] = inp.text()
+            payload["tg_proxy_fake_tls_domain"] = inp.text().strip()
         inp = ctrl.get("tg_buf")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_buf_kb"] = inp.text()
+            buf = self._validate_int_text(inp.text(), minimum=1)
+            if buf is not None:
+                payload["tg_proxy_buf_kb"] = buf
         inp = ctrl.get("tg_pool")
         if isinstance(inp, QLineEdit):
-            payload["tg_proxy_pool_size"] = inp.text()
+            pool = self._validate_int_text(inp.text(), minimum=1)
+            if pool is not None:
+                payload["tg_proxy_pool_size"] = pool
         val = _read_seg("tg_media_mode")
         if val:
             payload["tg_proxy_media_mode"] = val
 
         combo = ctrl.get("dns_preset")
         if isinstance(combo, QComboBox):
-            payload["selected_dns_preset"] = str(combo.currentData() or "")
+            preset = str(combo.currentData() or "")
+            if preset:
+                payload["selected_dns_preset"] = preset
         cb = ctrl.get("dns_custom")
         if isinstance(cb, QCheckBox):
             payload["dns_custom_server"] = cb.isChecked()
+        doh_error = ctrl.get("dns_custom_doh_error")
+        doh_valid = not (isinstance(doh_error, QLabel) and doh_error.text().strip())
         inp = ctrl.get("dns_custom_doh")
-        if isinstance(inp, QLineEdit):
-            payload["dns_custom_doh"] = inp.text()
+        if isinstance(inp, QLineEdit) and doh_valid:
+            payload["dns_custom_doh"] = inp.text().strip()
+
+        mods_url = ctrl.get("mods_index_url")
+        if isinstance(mods_url, QLineEdit):
+            mods_error = ctrl.get("mods_index_url_error")
+            self._validate_mods_url(mods_url, mods_error)
+            if not (isinstance(mods_error, QLabel) and mods_error.text().strip()):
+                payload["mods_index_url"] = mods_url.text().strip()
 
         cb = ctrl.get("discord_rpc")
         if isinstance(cb, QCheckBox):
@@ -13391,6 +17058,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         if isinstance(widget, AnimatedPowerButton):
             return
+        if isinstance(widget, WindowControlButton):
+            return
         if isinstance(widget, OnboardingServiceProgressButton):
             return
         if isinstance(widget, (QPushButton, QToolButton)):
@@ -13491,11 +17160,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     QTimer.singleShot(0, lambda: self._services_scroll.verticalScrollBar().setValue(0))
                 QTimer.singleShot(0, self._position_services_save_button)
                 self._sync_mod_services_from_mods()
-                self._request_page_refresh("mods")
+            elif index == 2:
+                self.refresh_mods()
+                if self._mods_scroll is not None:
+                    QTimer.singleShot(0, lambda: self._mods_scroll.verticalScrollBar().setValue(0))
             elif index == 0:
                 self.refresh_dashboard()
                 self._sync_power_aura_geometry()
-            elif index == 2:
+            elif index == 3:
                 self._reload_settings_page()
                 self.refresh_dashboard()
             self._animate_glow_for_page(index)
@@ -13513,7 +17185,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             section_map = {
                 0: "dashboard",
                 1: "services",
-                2: "settings",
+                2: "mods",
+                3: "settings",
             }
             section = section_map.get(index)
             if section:
@@ -13615,6 +17288,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.refresh_services()
                 self._fit_category_cards()
             elif self.pages.currentIndex() == 2:
+                self.refresh_mods()
+            elif self.pages.currentIndex() == 3:
                 self._sync_settings_components_if_visible()
                 self._schedule_files_page_geometry()
             self._page_transition_running = False
@@ -13710,6 +17385,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.context.discord_rpc.configure(enabled=True)
             else:
                 self.context.discord_rpc.stop()
+        if any(key in effective_payload for key in AUTOSTART_SETTING_KEYS):
+            # When the backend is present it returns autostart_changed and the
+            # OS entry is updated on its response.  Without a backend (tests,
+            # offline storage mode) reflect the change immediately.
+            if getattr(self.context, "backend", None) is None:
+                self._sync_autostart_entry()
         if theme_changed:
             self._apply_theme()
         if language_changed:
@@ -13778,14 +17459,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not hasattr(self, "pages"):
             return
         self._flush_routing_save()
-        old = self.pages.widget(2)
+        old = self.pages.widget(3)
         if old is None:
             return
         was_current = self.pages.currentWidget() is old
         self.pages.removeWidget(old)
         old.deleteLater()
         new_page = self._build_settings_page()
-        self.pages.insertWidget(2, new_page)
+        self.pages.insertWidget(3, new_page)
         if was_current:
             self.pages.setCurrentWidget(new_page)
             self._sync_nav_highlight(animated=True)
@@ -13800,6 +17481,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.refresh_services()
             self._sync_mod_services_from_mods()
         elif current_index == 2:
+            self.refresh_mods()
+        elif current_index == 3:
             self._reload_settings_page()
             self._sync_settings_components_if_visible()
 
@@ -13966,7 +17649,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._notify_component_errors_from_payload(payload)
         self._notify_telegram_proxy_status_from_payload(payload)
         self._notify_zapret_restart_from_payload(payload)
-        if action in {"toggle_mod", "toggle_component_enabled", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "rebuild_merge_runtime", "set_selected_services", "select_runtime_mode"}:
+        if action in {"toggle_mod", "toggle_component_enabled", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "update_mod_config", "rebuild_merge_runtime", "set_selected_services", "select_runtime_mode"}:
             self._page_payload_cache.clear()
             if action in {"toggle_mod", "move_mod", "set_mod_emoji", "install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path", "rebuild_merge_runtime"} and isinstance(payload, dict):
                 raw_index = payload.get("index")
@@ -13991,17 +17674,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._mark_dirty("dashboard", "services", "components", "mods", "files", "tray")
             return
         if action == "apply_settings":
-            desired_autostart = bool(self.context.settings.get().autostart_windows)
-            actual_autostart = self.context.autostart.is_enabled()
-            if bool(payload.get("autostart_changed")) or desired_autostart != actual_autostart:
-                actual_autostart = self.context.autostart.set_enabled(desired_autostart)
-                if actual_autostart != desired_autostart:
-                    self.context.settings.update(autostart_windows=actual_autostart)
-                    self._toast_notification(
-                        "error",
-                        self._t("Autostart"),
-                        self._t(*platform_compat.autostart_error_hint()),
-                    )
+            self._sync_autostart_entry()
             if bool(payload.get("theme_changed")):
                 self._apply_theme()
             if bool(payload.get("language_changed")):
@@ -14061,6 +17734,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if action == "toggle_mod":
             if isinstance(payload, dict):
                 mod_id = str(payload.get("mod_id", "") or "")
+                self._mods_pending_ids.discard(mod_id)
                 self._update_mods_cache_from_payload(payload)
                 self._show_mod_welcome_once()
                 self._page_payload_cache["mods"] = {
@@ -14069,19 +17743,27 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 }
             self._sync_mod_services_from_mods()
             self.refresh_services()
+            self.refresh_mods()
             self._mark_dirty("dashboard", "services", "mods", "files", "logs", "tray")
             return
         if action in {"install_mod", "remove_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
-            if isinstance(payload, dict) and action in {"install_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
-                self._show_mod_welcome_once()
+            if isinstance(payload, dict):
                 mod_finished_id = str(payload.get("mod_id", "") or "")
                 if mod_finished_id:
-                    self._pending_mod_add_ids.discard(mod_finished_id)
+                    self._mods_pending_ids.discard(mod_finished_id)
+                    if action in {"install_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
+                        self._pending_mod_add_ids.discard(mod_finished_id)
+                    if action == "remove_mod":
+                        self._mods_pending_ids.discard(mod_finished_id)
+                if action in {"install_mod", "import_mod_from_github", "import_mod_from_paths", "import_mod_from_path"}:
+                    self._show_mod_welcome_once()
             self._sync_mod_services_from_mods()
             self.refresh_services()
+            self.refresh_mods()
             self._mark_dirty("dashboard", "services", "mods", "components", "files", "logs", "tray")
             return
-        if action in {"move_mod", "set_mod_emoji"}:
+        if action in {"move_mod", "set_mod_emoji", "update_mod_config"}:
+            self.refresh_mods()
             self._mark_dirty("mods", "components", "files")
             return
         if action == "restart_zapret_if_running":
@@ -14104,7 +17786,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if action == "load_components_payload":
             if isinstance(payload, dict):
                 self._page_payload_cache["components"] = payload
-                if self.pages.currentIndex() == 2 and self._showing_components_settings_tab():
+                if self.pages.currentIndex() == 3 and self._showing_components_settings_tab():
                     self.refresh_components(payload)
             return
         if action == "write_file_text":
@@ -14258,10 +17940,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._close_tg_proxy_tuning_dialog()
             self._show_error(self._backend_error_title(source), error)
             return
-        if action == "install_mod":
+        if action in {"install_mod", "toggle_mod"}:
             if str(action_id).startswith("mod:"):
                 self._pending_mod_add_ids.discard(str(action_id)[4:])
+                self._mods_pending_ids.discard(str(action_id)[4:])
                 self._mark_dirty("mods")
+            if isinstance(message, dict):
+                payload = message.get("payload")
+                if isinstance(payload, dict) and payload.get("mod_id"):
+                    self._pending_mod_add_ids.discard(str(payload.get("mod_id")))
+                    self._mods_pending_ids.discard(str(payload.get("mod_id")))
         title = self._backend_error_title(source)
         self._toast_notification("error", title, error)
         self._show_error(title, error)
@@ -14468,6 +18156,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         settings = self.context.settings.get()
         theme = resolve_theme(settings.theme)
         accent = settings.accent_color
+        apply_application_theme(QApplication.instance(), settings.theme, accent)
         self._light_theme = is_light_theme(theme)
         self._icon_cache.clear()
         self._service_icon_cache.clear()
@@ -14482,6 +18171,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             theme, chevron_icon=chevron, check_icon=check, accent=accent
         )
         self._apply_window_corner_css()
+        root_frame = self.findChild(OnboardingFrame, "RootFrame")
+        if root_frame is not None:
+            root_frame.set_accent_color(accent)
         self._update_power_icon()
         if isinstance(self.power_button, AnimatedPowerButton):
             self.power_button.set_power_theme(theme, accent)
@@ -14526,6 +18218,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 overlay.set_surface_color(_files_inner_surface_color(theme))
             elif getattr(overlay, "_scrollable", None) is getattr(self, "_services_scroll", None):
                 overlay.set_surface_color(_content_surface_color(theme))
+            elif getattr(overlay, "_scrollable", None) is getattr(self, "_mods_scroll", None):
+                overlay.set_surface_color(_content_surface_color(theme))
             elif getattr(overlay, "_scrollable", None) is getattr(self, "_onboarding_services_scroll", None):
                 overlay.set_surface_color(_chrome_surface_color(theme))
             overlay._sync_state()
@@ -14543,7 +18237,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._file_search_toggle is not None:
             self._file_search_toggle.setIcon(self._icon("search.svg"))
         QTimer.singleShot(80, self.refresh_services)
-        if hasattr(self, "mods_cards_layout"):
+        if self._mods_catalog_view is not None:
             QTimer.singleShot(80, self.refresh_mods)
         self._update_profile_carousel()
         grid = getattr(self, "_settings_profiles_grid_layout", None)
@@ -14560,6 +18254,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._refresh_settings_profiles_header(str(accent), theme)
         except Exception:
             pass
+        self._refresh_dashboard_status_list()
+        self._refresh_dashboard_favorites()
         self._refresh_tray_icon()
 
     def _apply_onboarding_style(self) -> None:
@@ -14577,8 +18273,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         selected_accent = QColor(str(settings.accent_color or DEFAULT_ACCENT))
         if not selected_accent.isValid():
             selected_accent = QColor(DEFAULT_ACCENT)
-        accent = selected_accent.name()
-        accent_hover = selected_accent.lighter(118).name()
+        tokens = resolve_design_tokens(theme, selected_accent.name())
+        accent = tokens.accent
+        accent_hover = tokens.accent_hover
         accent_r, accent_g, accent_b = (
             selected_accent.red(),
             selected_accent.green(),
@@ -14592,29 +18289,30 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._apply_titlebar_icons(theme)
         if self._onboarding_wrap_widget is not None:
             self._onboarding_wrap_widget.setStyleSheet("background: transparent;")
+        heading_family = f"'{self._headers_font_family}'"
         if self._onboarding_intro_title_label is not None:
-            title_color = accent if onboarding_active else text_color
+            title_color = tokens.accent_text if onboarding_active else text_color
             self._onboarding_intro_title_label.setStyleSheet(
-                f"color: {title_color}; background: transparent; font-size: 28px; font-weight: 820;"
+                f"color: {title_color}; background: transparent; font-family: {heading_family}; font-size: 28px; font-weight: 820;"
             )
         if self._onboarding_intro_desc_label is not None:
             self._onboarding_intro_desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 10.5pt;")
         if self._onboarding_title_label is not None:
             title_size = 28 if self._onboarding_stage == "services" else 28
             self._onboarding_title_label.setStyleSheet(
-                f"color: {text_color}; background: transparent; font-size: {title_size}px; font-weight: 820;"
+                f"color: {text_color}; background: transparent; font-family: {heading_family}; font-size: {title_size}px; font-weight: 820;"
             )
         if self._onboarding_desc_label is not None:
             self._onboarding_desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 10.5pt;")
         if self._onboarding_running_title_label is not None:
             self._onboarding_running_title_label.setStyleSheet(
-                f"color: {text_color}; background: transparent; font-size: 28px; font-weight: 820;"
+                f"color: {text_color}; background: transparent; font-family: {heading_family}; font-size: 28px; font-weight: 820;"
             )
         if self._onboarding_running_desc_label is not None:
             self._onboarding_running_desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 10.5pt;")
         if self._onboarding_result_title_label is not None:
             self._onboarding_result_title_label.setStyleSheet(
-                f"color: {text_color}; background: transparent; font-size: 28px; font-weight: 820;"
+                f"color: {text_color}; background: transparent; font-family: {heading_family}; font-size: 28px; font-weight: 820;"
             )
         if self._onboarding_result_desc_label is not None:
             self._onboarding_result_desc_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 10.5pt;")
@@ -14634,8 +18332,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "QScrollArea#ServicesScroll > QWidget#qt_scrollarea_viewport, "
                 "QWidget#ServicesCanvas { background: transparent; border: none; }"
             )
+        if self._mods_scroll is not None:
+            self._mods_scroll.setStyleSheet(
+                "QScrollArea#ModsScroll, "
+                "QScrollArea#ModsScroll > QWidget#qt_scrollarea_viewport, "
+                "QWidget#ModsCanvas { background: transparent; border: none; }"
+            )
         if self._onboarding_service_action_btn is not None:
             self._onboarding_service_action_btn.set_theme(theme)
+            self._onboarding_service_action_btn.set_accent_color(selected_accent)
             self._onboarding_service_action_btn.set_force_light(True)
         if self._onboarding_result_card is not None:
             self._onboarding_result_card.setStyleSheet(
@@ -14650,10 +18355,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._onboarding_progress_counter_label is not None:
             self._onboarding_progress_counter_label.setStyleSheet(f"color: {muted_color}; background: transparent; border: none;")
         if isinstance(self._onboarding_progress_bar, RoundedProgressBar):
-            track = QColor(231, 238, 249, 210) if is_light_theme(theme) else QColor(166, 187, 222, 60)
-            border = QColor("#c7d4ea") if is_light_theme(theme) else QColor("#2f4467")
-            chunk_start = QColor(selected_accent)
-            chunk_end = QColor(selected_accent.lighter(125 if is_light_theme(theme) else 135))
+            track = QColor(tokens.border)
+            track.setAlpha(110 if is_light_theme(theme) else 140)
+            border = QColor(tokens.border_strong)
+            chunk_start = QColor(tokens.accent)
+            chunk_end = QColor(tokens.accent_hover)
             self._onboarding_progress_bar.set_theme_colors(
                 track=track,
                 border=border,
@@ -14682,7 +18388,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "}"
             )
         if self._onboarding_secondary_btn is not None:
-            secondary_color = "rgba(25, 32, 43, 0.58)"
+            secondary_color = muted_color
             self._onboarding_secondary_btn.setStyleSheet(
                 f"background: transparent; border: none; padding: 6px 10px; color: {secondary_color};"
             )
@@ -14762,15 +18468,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         panel = self._file_search_panel
         if panel is None:
             return
-        theme = self.context.settings.get().theme
+        settings = self.context.settings.get()
+        theme = settings.theme
+        tokens = resolve_design_tokens(theme, settings.accent_color)
         surface = _content_surface_color(theme)
         bg = f"rgba({surface.red()}, {surface.green()}, {surface.blue()}, 0.94)"
-        if is_light_theme(theme):
-            border = "rgba(131, 159, 212, 0.95)"
-            red = "rgba(239, 68, 68, 0.95)"
-        else:
-            border = "rgba(90, 122, 186, 0.95)"
-            red = "rgba(251, 94, 94, 0.95)"
+        border = tokens.accent_border
+        red = tokens.error
         panel.setStyleSheet(
             "QFrame#FileSearchPanel {"
             "background: transparent;"
@@ -14832,6 +18536,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         nav_tooltips = [
             self._t("Dashboard"),
             self._t("Services"),
+            self._t("Mods"),
             self._t("Settings"),
         ]
         for index, btn in enumerate(self._nav_buttons):
@@ -14879,9 +18584,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if getattr(self, "_onboarding_back_btn", None) is not None:
             self._onboarding_back_btn.setToolTip(self._t("Back"))
         if self._dashboard_title_label is not None:
-            self._dashboard_title_label.setText(self._t("Quick Access"))
+            self._dashboard_title_label.setText("ZAPRET ZEN")
+        if self._dashboard_favorites_title is not None:
+            self._dashboard_favorites_title.setText(self._t("ИЗБРАННОЕ", "FAVORITES"))
         if self._services_title_label is not None:
-            self._services_title_label.setText(self._t("Choose services"))
+            self._services_title_label.setText(self._t("Сервисы", "Services"))
         if self._services_subtitle_label is not None:
             self._services_subtitle_label.setText(
                 self._t(
@@ -14890,28 +18597,36 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             )
         if self._services_hint_label is not None:
-                self._services_hint_label.setText(
-                    self._t(
-                        "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам.",
-                        "The app automatically adjusts its behavior to provide access to the selected services.",
-                    )
+            self._services_hint_label.setText(
+                self._t(
+                    "Приложение автоматически настраивает свою работу для обеспечения доступа к выбранным сервисам. Нажмите на сервис, чтобы открыть его настройки и маршрутизацию.",
+                    "The app automatically configures itself for the services you select. Click a service to open its details and routing.",
                 )
+            )
+        if self._services_search_input is not None:
+            self._services_search_input.setPlaceholderText(
+                self._t("Поиск по сервисам…", "Search services…")
+            )
         if self._mods_title_label is not None:
-            self._mods_title_label.setText(self._t("Mods"))
+            self._mods_title_label.setText(self._t("Модификации", "Mods"))
         if self._mods_subtitle_label is not None:
             self._mods_subtitle_label.setText(
                 self._t(
-                    "Здесь можно аккуратно подключать свои сборки, не ломая базовую конфигурацию.",
-                    "This is where you can attach your own packs without touching the base configuration.",
+                    "Подключайте сборки и исправления, управляйте их маршрутизацией и доменами.",
+                    "Attach builds and fixes, manage their routing and domains.",
                 )
             )
         if self._mods_add_btn is not None:
-            self._mods_add_btn.setText(self._t("Add"))
-        if hasattr(self, "mods_import_hint") and self.mods_import_hint is not None:
-            self.mods_import_hint.setText(
+            self._mods_add_btn.setText(self._t("Добавить мод", "Add mod"))
+        if self._mods_search_input is not None:
+            self._mods_search_input.setPlaceholderText(
+                self._t("Поиск по модификациям…", "Search mods…")
+            )
+        if getattr(self, "_mods_hint_label", None) is not None:
+            self._mods_hint_label.setText(
                 self._t(
-                    "Можно добавить папку, ZIP, отдельные файлы или целый GitHub-репозиторий. Приложение само заберет general-файлы, списки и совместимые runtime-конфиги.",
-                    "You can add a folder, ZIP, selected files, or a full GitHub repository. The app will keep general files, lists, and compatible runtime configs.",
+                    "Каждый мод хранит собственные настройки, домены и стратегию маршрутизации. Нажмите на мод, чтобы открыть его конфигурацию.",
+                    "Each mod keeps its own options, domains and routing strategy. Click a mod to open its configuration.",
                 )
             )
         if self._files_intro_label is not None:
@@ -14978,6 +18693,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         elif self._onboarding_stage == "services":
             self._show_onboarding_services_stage()
         self.refresh_services()
+        if self._mods_catalog_view is not None:
+            self.refresh_mods()
         self._rebuild_logs_source_combo()
 
         for key in ("app", "zapret", "tg", "mods", "theme"):
@@ -15025,16 +18742,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return 0.0, 0.0
 
     def _emoji_popup_palette(self) -> tuple[str, str, str, str, str]:
-        theme = resolve_theme(self.context.settings.get().theme)
-        if theme == "light":
-            return "#f5f8fe", "#c8d7ee", "#152033", "#e6eefb", "#d6e4fa"
-        if theme == "light blue":
-            return "#edf6ff", "#bfd6f4", "#16324f", "#dcecff", "#d0e6fb"
-        if theme == "dark":
-            return "#1a1d23", "#3d4655", "#eef2fb", "#242a34", "#2b3340"
-        if is_light_theme(theme):
-            return "#f5f8fe", "#c8d7ee", "#152033", "#e6eefb", "#d6e4fa"
-        return "#141f32", "#304463", "#eef2fb", "#1d2740", "#273349"
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        return (
+            tokens.surface,
+            tokens.border_strong,
+            tokens.text,
+            tokens.surface_hover,
+            tokens.accent_soft,
+        )
 
     def _open_mod_emoji_menu(self, mod_id: str, button: QToolButton) -> None:
         if self._active_emoji_popup is not None:
@@ -15529,15 +19245,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 widget.deleteLater()
 
     def _create_file_tag_chip(self, value: str) -> QFrame:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
         chip = QFrame()
         chip.setProperty("class", "modMeta")
         chip.setProperty("tagValue", value)
         chip.setProperty("searchState", "idle")
         chip.setMinimumHeight(42)
         chip.setStyleSheet(
-            "QFrame { border-radius: 14px; border: 1px solid rgba(79, 96, 128, 0.24); background: rgba(79, 96, 128, 0.12); }"
-            "QFrame[searchState=\"match\"] { border-color: rgba(126, 164, 255, 0.62); background: rgba(126, 164, 255, 0.08); }"
-            "QFrame[searchState=\"active\"] { border-color: rgba(88, 101, 242, 0.95); background: rgba(88, 101, 242, 0.18); }"
+            f"QFrame {{ border-radius: 14px; border: 1px solid {tokens.border}; background: {tokens.inset}; }}"
+            f"QFrame[searchState=\"match\"] {{ border-color: {tokens.accent_border}; background: {tokens.accent_soft}; }}"
+            f"QFrame[searchState=\"active\"] {{ border-color: {tokens.accent}; background: {tokens.accent_soft_hover}; }}"
         )
         chip_layout = QHBoxLayout(chip)
         chip_layout.setContentsMargins(12, 6, 8, 6)
@@ -15546,7 +19264,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         label.setStyleSheet("background: transparent; border: none; padding: 0px; margin: 0px;")
         chip_layout.addWidget(label)
-        settings = self.context.settings.get()
         managed = core_bridge.collections_is_managed(
             core_bridge.serialize_paths(
                 self.context.paths, {"tg_proxy_host": settings.tg_proxy_host}
@@ -15570,12 +19287,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return chip
 
     def _create_file_tag_summary_chip(self, text: str) -> QFrame:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
         chip = QFrame()
         chip.setProperty("class", "modMeta")
         chip.setProperty("searchState", "idle")
         chip.setMinimumHeight(42)
         chip.setStyleSheet(
-            "QFrame { border-radius: 14px; border: 1px solid rgba(126, 164, 255, 0.34); background: rgba(126, 164, 255, 0.08); }"
+            f"QFrame {{ border-radius: 14px; border: 1px solid {tokens.accent_border}; background: {tokens.accent_soft}; }}"
         )
         layout = QHBoxLayout(chip)
         layout.setContentsMargins(12, 6, 12, 6)
@@ -15769,6 +19488,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._toggle_in_progress = True
         self.power_button.setEnabled(False)
         if isinstance(self.power_button, AnimatedPowerButton):
+            self.power_button.set_error_state(False)
             self.power_button.play_wave(outward=self._loading_action == "connect")
         if self.power_aura is not None:
             self.power_aura.play_wave(outward=self._loading_action == "connect")
@@ -15853,6 +19573,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.power_aura.set_idle_pulse_enabled(False)
             self.power_aura.set_status_glow_enabled(True)
         self._update_power_icon()
+        loading_text = "STARTING..." if self._loading_action == "connect" else "STOPPING..."
+        self._update_dashboard_power_state("loading", loading_text)
+        self._refresh_dashboard_status_list()
 
     def _start_selected_component(self) -> None:
         component_id = self._selected_component_id()
@@ -16900,11 +20623,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 banner_text_en = "The in-app updater is unavailable. " + str(release.get("error") or "Update manually from the release.")
             banner = QLabel(self._t(banner_text_ru, banner_text_en))
             banner.setWordWrap(True)
-            banner.setProperty("class", "subtitle")
-            banner.setStyleSheet(
-                "QLabel { background: rgba(115,128,255,0.12); border: 1px solid rgba(115,128,255,0.35);"
-                " border-radius: 8px; padding: 8px 10px; }"
-            )
+            banner.setProperty("class", "infoBanner")
             dialog.body_layout.addWidget(banner)
 
         releases = release.get("releases", [])
@@ -17736,6 +21455,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._update_file_search_controls()
 
     def _apply_file_search_highlights(self) -> None:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        accent = QColor(tokens.accent)
+        active_bg = QColor(accent)
+        active_bg.setAlpha(150)
+        active_fg = QColor(tokens.accent_fg)
+        match_bg = QColor(accent)
+        match_bg.setAlpha(70)
         selections: list[QTextEdit.ExtraSelection] = []
         for index, (start, end) in enumerate(self._file_search_matches):
             cursor = self.file_editor.textCursor()
@@ -17745,10 +21472,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             selection.cursor = cursor
             fmt = QTextCharFormat()
             if index == self._file_search_index:
-                fmt.setBackground(QColor(88, 101, 242, 145))
-                fmt.setForeground(QColor("#ffffff"))
+                fmt.setBackground(active_bg)
+                fmt.setForeground(active_fg)
             else:
-                fmt.setBackground(QColor(126, 164, 255, 72))
+                fmt.setBackground(match_bg)
             selection.format = fmt
             selections.append(selection)
         self.file_editor.setExtraSelections(selections)
@@ -18044,6 +21771,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if isinstance(self.power_button, AnimatedPowerButton):
                 self.power_button.set_loading_state(True, animate=not self._page_transition_running)
                 self.power_button.set_spinner_active(True)
+                self.power_button.set_error_state(False)
+            self._update_dashboard_power_state("loading", "INITIALIZING...")
+            self._refresh_dashboard_status_list(startup_loading=True)
             if self.power_aura is not None:
                 self.power_aura.set_idle_pulse_enabled(False)
                 self.power_aura.set_status_glow_enabled(True)
@@ -18055,6 +21785,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if isinstance(self.power_button, AnimatedPowerButton):
                 self.power_button.set_loading_state(True, animate=not self._page_transition_running)
                 self.power_button.set_spinner_active(True)
+                self.power_button.set_error_state(False)
+            self._update_dashboard_power_state("loading", "STARTING...")
+            self._refresh_dashboard_status_list(startup_loading=True)
             if self.power_aura is not None:
                 self.power_aura.set_idle_pulse_enabled(False)
                 self.power_aura.set_status_glow_enabled(True)
@@ -18064,30 +21797,56 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         states = self._component_states()
         components = self._component_defs()
         active_ids = self._master_active_components()
-        zapret_state = states.get("zapret", None)
-        tg_state = states.get("tg-ws-proxy", None)
         running_ids = {cid for cid in active_ids if states.get(cid) and states[cid].status == "running"}
         any_running = len(running_ids) > 0
         fully_running = bool(active_ids) and set(active_ids) == running_ids
 
+        error_ids = {
+            cid for cid in active_ids
+            if states.get(cid) and (
+                str(states[cid].status or "").lower() == "error"
+                or str(states[cid].last_error or "").strip()
+            )
+        }
+        has_error = bool(error_ids) and not fully_running
+
         partially_running = any_running and not fully_running
-        if partially_running:
+        if self._toggle_in_progress:
+            state_str = "loading"
+            power_label = "STARTING..." if self._loading_action == "connect" else "STOPPING..."
+        elif has_error and not partially_running:
+            state_str = "error"
+            power_label = "ERROR"
+        elif partially_running:
             state_str = "partial"
+            power_label = self._t("ЧАСТИЧНО", "PARTIAL")
         elif fully_running:
             state_str = "on"
+            power_label = self._t("АКТИВЕН", "ACTIVE")
         else:
             state_str = "off"
+            power_label = self._t("ОСТАНОВЛЕН", "STOPPED")
         self.power_button.setProperty("state", state_str)
         self._update_power_icon()
         self.power_button.setEnabled(not self._toggle_in_progress)
+        if isinstance(self.power_button, AnimatedPowerButton):
+            animate_power = not self._page_transition_running
+            if self._toggle_in_progress:
+                self.power_button.set_error_state(False)
+                self.power_button.set_loading_state(True, animate=animate_power)
+                self.power_button.set_spinner_active(True)
+            else:
+                self.power_button.set_loading_state(False, animate=animate_power)
+                self.power_button.set_spinner_active(False)
+                self.power_button.set_error_state(has_error and not partially_running)
+                self.power_button.set_active_state(fully_running, animate=animate_power)
+                self.power_button.set_partial_state(partially_running)
+        self._update_dashboard_power_state(state_str, power_label)
         if fully_running and settings.discord_rpc_enabled:
+            self.context.discord_rpc.set_state(self._t("Активен", "Active"))
             self.context.discord_rpc.configure(enabled=True)
         elif not fully_running or not settings.discord_rpc_enabled:
             self.context.discord_rpc.stop()
-        if isinstance(self.power_button, AnimatedPowerButton):
-            animate_power = not self._page_transition_running
-            self.power_button.set_active_state(fully_running, animate=animate_power)
-            self.power_button.set_partial_state(partially_running)
         if partially_running and self._partial_restart_count < 3 and not self._toggle_in_progress:
             if not self._partial_restart_timer.isActive():
                 self._partial_restart_timer.start()
@@ -18096,19 +21855,22 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self.power_aura is not None:
             self.power_aura.set_idle_pulse_enabled(fully_running and not self._toggle_in_progress)
             self.power_aura.set_status_glow_enabled(fully_running or self._toggle_in_progress)
+        self._refresh_dashboard_status_list()
         self._refresh_dashboard_favorites()
         self._refresh_tray_icon()
 
     def _power_status_palette(self, state: str) -> tuple[str, str, int]:
-        theme = self.context.settings.get().theme
-        light = is_light_theme(theme)
-        colors = {
-            "on": ("#132447" if light else "#dce5ff", "#1f4fbf" if light else "#6e8fff", 26),
-            "partial": ("#3d2b08" if light else "#ffe1a0", "#c77908" if light else "#f0a020", 24),
-            "loading": ("#132447" if light else "#dce5ff", "#1f4fbf" if light else "#4fbfe8", 22),
-            "off": ("#334155" if light else "#b4bfcd", "#526071" if light else "#8793a4", 14),
-        }
-        return colors.get(state, colors["off"])
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        if state == "on":
+            return tokens.accent_text, tokens.accent, 26
+        if state == "partial":
+            return tokens.warning, tokens.warning, 24
+        if state == "loading":
+            return tokens.accent_text, tokens.accent, 22
+        if state == "error":
+            return tokens.error, tokens.error, 22
+        return tokens.text_muted, tokens.border_strong, 14
 
     def _set_zapret_restart_active(self, active: bool, *, task_id: str = "") -> None:
         """Показывает/скрывает индикатор перезапуска zapret.
@@ -18231,6 +21993,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 pct = max(0, min(100, int(current * 100.0 / total)))
                 label = f"{label} {pct}%"
             self._toggle_status_label.setText(label)
+            self._update_dashboard_power_state("loading", "INITIALIZING...")
+            self._refresh_dashboard_status_list()
             if not self._toggle_status_card.isVisible():
                 self._toggle_status_card.setVisible(True)
                 self._start_toggle_pulse()
@@ -18243,6 +22007,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._toggle_status_label.setText("")
             self._toggle_status_card.setVisible(False)
             self._stop_toggle_pulse()
+            self._refresh_dashboard_status_list()
             self.refresh_dashboard()
 
     def _update_toggle_status(self, status_key: str) -> None:
@@ -18257,6 +22022,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if status_key not in labels:
             return
         self._toggle_status_label.setText(labels[status_key])
+        if status_key.startswith("start_") or status_key.startswith("stop_"):
+            self._loading_action = "connect" if status_key.startswith("start_") else "disconnect"
+            loading_text = "STARTING..." if self._loading_action == "connect" else "STOPPING..."
+            self._update_dashboard_power_state("loading", loading_text)
+        self._refresh_dashboard_status_list()
         if not self._toggle_status_card.isVisible():
             self._toggle_status_card.setVisible(True)
             self._start_toggle_pulse()
@@ -18536,12 +22306,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._page_transition_started_at = 0.0
         self._page_transition_target = self.pages.currentIndex() if hasattr(self, "pages") else -1
         if self._content_surface_layout is not None:
-            if visible:
-                self._content_surface_layout.setContentsMargins(0, 0, 0, 0)
-                self._content_surface_layout.setSpacing(0)
-            else:
-                self._content_surface_layout.setContentsMargins(12, 12, 12, 0)
-                self._content_surface_layout.setSpacing(8)
+            self._content_surface_layout.setContentsMargins(0, 0, 0, 0)
+            self._content_surface_layout.setSpacing(0)
         if self._sidebar_widget is not None:
             self._sidebar_widget.setVisible(not visible)
         if not visible and self._onboarding_service_action_btn is not None:
@@ -19279,7 +23045,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self._show_service_details(service_id)
                 return
         current = set(self._selected_service_ids())
-        selected = service_id not in current
+        selected = bool(selected)
         if selected:
             current.add(service_id)
         else:
@@ -19368,29 +23134,38 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     if sid in preset_map and sid in changed_ids
                 ]
                 if changed_presets:
-                    pixmaps = {
-                        preset.id: self._service_icon_pixmap(
-                            preset, 24, selected=preset.id in selected
-                        )
+                    display_names = {
+                        preset.id: self._t(preset.title_ru, preset.title_en)
                         for preset in changed_presets
                     }
-                    card.refresh_service_toggles(pixmaps, selected)
+                    card.refresh_service_toggles(None, selected, display_names)
             finally:
                 try:
                     card.blockSignals(False)
                 except Exception:
                     pass
+        try:
+            self._refresh_services_catalog_view()
+        except Exception:
+            pass
 
     def _update_service_selection_summary(self) -> None:
         selected = set(self._selected_service_ids())
         categories = self._all_service_categories()
         cat_count = sum(1 for cat in categories if any(sid in selected for sid in cat.member_ids))
         total_cats = len(categories)
+        supported = [
+            preset
+            for preset in self._all_service_presets()
+            if self._service_is_supported(preset.id, preset)
+        ]
+        supported_ids = {preset.id for preset in supported}
+        selected_supported = len([sid for sid in selected if sid in supported_ids])
         if self._services_count_label is not None:
             self._services_count_label.setText(
                 self._t(
-                    f"Выбрано: {cat_count} из {total_cats}",
-                    f"Selected: {cat_count} of {total_cats}",
+                    f"Выбрано: {selected_supported} из {len(supported)}",
+                    f"Selected: {selected_supported} of {len(supported)}",
                 )
             )
         if self._onboarding_services_count_label is not None:
@@ -19408,7 +23183,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             self._onboarding_services_count_label.setText(text)
             good = cat_count >= self._onboarding_services_minimum
-            color = "#4f73d9" if (good and is_light_theme(self.context.settings.get().theme)) else "#b86b4b" if is_light_theme(self.context.settings.get().theme) else "#7ea5ff" if good else "#d18a5e"
+            settings = self.context.settings.get()
+            tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+            color = tokens.accent_text if good else tokens.warning
             self._onboarding_services_count_label.setStyleSheet(
                 f"color: {color}; background: transparent;"
             )
@@ -19439,7 +23216,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         theme = settings.theme
         accent = settings.accent_color
         selected = set(self._selected_service_ids())
-        cards = self._all_category_cards()
+        cards = list(getattr(self, "_onboarding_category_cards", None) or []) + list(
+            getattr(self, "_category_cards", None) or []
+        )
         signature = (
             theme,
             str(accent),
@@ -19447,8 +23226,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             str(getattr(settings, "language", "")),
             tuple(id(card) for card in cards),
             int(getattr(self, "_service_catalog_revision", 0)),
+            int(getattr(self, "_routing_api_revision", 0) or 0),
+            tuple(sorted(self._service_checking_ids)),
+            tuple(
+                (sid, str((record or {}).get("status", "")), (record or {}).get("passed_targets"), (record or {}).get("total_targets"))
+                for sid, record in sorted((getattr(self, "_service_availability_cache", None) or {}).items())
+                if isinstance(record, dict)
+            ),
         )
         if signature == getattr(self, "_services_refresh_signature", None):
+            self._refresh_services_catalog_view()
             self._update_service_selection_summary()
             return
         preset_map = {preset.id: preset for preset in self._all_service_presets()}
@@ -19459,21 +23246,26 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 card.blockSignals(True)
                 card.set_theme(theme)
                 card.set_accent_color(accent)
-                card.set_texts(cat.title_en, self._t(cat.description_ru, cat.description_en))
+                card.set_texts(self._t(cat.title_ru, cat.title_en), self._t(cat.description_ru, cat.description_en))
                 card.set_icon_pixmap(self._category_card_icon_pixmap(cat, 28, selected=is_selected))
                 card.set_check_pixmap(self._service_check_pixmap(10))
                 card.set_selected(is_selected)
-                cat_presets = [preset_map[sid] for sid in cat.member_ids if sid in preset_map]
-                pixmaps: dict[str, QPixmap] = {}
-                for preset in cat_presets:
-                    pixmaps[preset.id] = self._service_icon_pixmap(preset, 24, selected=preset.id in selected)
-                card.refresh_service_toggles(pixmaps, selected)
+                cat_presets = [
+                    preset_map[sid]
+                    for sid in cat.member_ids
+                    if sid in preset_map and self._service_is_supported(sid, preset_map[sid])
+                ]
+                display_names = {
+                    preset.id: self._t(preset.title_ru, preset.title_en) for preset in cat_presets
+                }
+                card.refresh_service_toggles(None, selected, display_names)
             finally:
                 try:
                     card.blockSignals(False)
                 except Exception:
                     pass
         self._services_refresh_signature = signature
+        self._refresh_services_catalog_view()
         self._update_service_selection_summary()
 
     def _refresh_category_cards(self) -> None:
@@ -19491,12 +23283,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 card.set_check_pixmap(self._service_check_pixmap(10))
                 card.set_selected(is_selected)
                 cat_presets = [preset_map[sid] for sid in cat.member_ids if sid in preset_map]
-                pixmaps: dict[str, QPixmap] = {}
-                for preset in cat_presets:
-                    if changed_ids and preset.id not in changed_ids:
-                        continue
-                    pixmaps[preset.id] = self._service_icon_pixmap(preset, 24, selected=preset.id in selected)
-                card.refresh_service_toggles(pixmaps, selected)
+                display_names = {
+                    preset.id: self._t(preset.title_ru, preset.title_en)
+                    for preset in cat_presets
+                    if not changed_ids or preset.id in changed_ids
+                }
+                card.refresh_service_toggles(None, selected, display_names)
             finally:
                 try:
                     card.blockSignals(False)
@@ -20630,8 +24422,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
 
         component_ctrl = self._components_settings_ctrl()
-        if isinstance(component_ctrl, dict):
-            component_ctrl.clear()
+        if not isinstance(component_ctrl, dict):
+            component_ctrl = {}
+            self._components_settings_ctrl_dict = component_ctrl
         for target_layout in layouts:
             while target_layout.count():
                 layout_item = target_layout.takeAt(0)
@@ -20641,16 +24434,20 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         if not components:
             for target_layout in layouts:
-                empty, empty_layout = self._card()
-                empty_title = QLabel(self._t("Components are currently unavailable"))
-                empty_title.setProperty("class", "title")
+                empty = QWidget()
+                empty.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+                empty_layout = QVBoxLayout(empty)
+                empty_layout.setContentsMargins(0, 0, 0, 0)
+                empty_layout.setSpacing(4)
+                empty_title = QLabel(self._t("Компонент недоступен", "Component unavailable"))
+                empty_title.setProperty("class", "settingsComponentTitle")
                 empty_text = QLabel(
                     self._t(
-                        "Данные ещё подгружаются. Попробуйте открыть вкладку ещё раз через секунду.",
-                        "Data is still loading. Try opening this tab again in a second.",
+                        "Данные компонента ещё загружаются или компонент не установлен. Настройки ниже можно редактировать и сохранять.",
+                        "Component data is still loading or the component is not installed. The settings below can still be edited and saved.",
                     )
                 )
-                empty_text.setProperty("class", "muted")
+                empty_text.setProperty("class", "settingsHint")
                 empty_text.setWordWrap(True)
                 empty_layout.addWidget(empty_title)
                 empty_layout.addWidget(empty_text)
@@ -20681,15 +24478,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             state = states.get(component.id)
             status_text, _status_icon = self._component_badge_state(component, state, any_running=False)
             display_name = {"zapret": "Zapret", "dns-manager": "DNS Manager", "tg-ws-proxy": "TG Proxy"}.get(component.id, component.name)
-            card, card_layout = self._card()
-            card.setMinimumWidth(360)
+            card = QFrame()
+            card.setObjectName(f"ComponentStatus_{component.id}")
+            card.setProperty("class", "settingsComponentStatus")
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(0, 0, 0, 0)
+            card_layout.setSpacing(6)
             self._components_card_by_id[component.id] = card
-            self._add_component_card_heading(card_layout, component.id, display_name)
+            heading_label = QLabel(display_name)
+            heading_label.setProperty("class", "settingsComponentTitle")
+            card_layout.addWidget(heading_label)
 
             description_text = descriptions.get(component.id, component.description)
             desc = QLabel(description_text)
-            desc.setProperty("class", "muted")
+            desc.setProperty("class", "settingsHint")
             desc.setWordWrap(True)
             card_layout.addWidget(desc)
 
@@ -20698,11 +24501,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 component.source.rstrip("/").split("/")[-1] if "/" in component.source else component.source,
             )
             details = QLabel(
-                f"{self._t('Author')}: {source_author}\n"
-                f"{self._t('Status')}: {status_text}\n"
+                f"{self._t('Author')}: {source_author} · "
+                f"{self._t('Status')}: {status_text} · "
                 f"{self._t('Version')}: {component.version}"
             )
-            details.setProperty("class", "muted")
+            details.setProperty("class", "settingsMeta")
             details.setWordWrap(True)
             card_layout.addWidget(details)
 
@@ -20765,111 +24568,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 config_row.addWidget(favorite_btn, 0)
                 card_layout.addLayout(config_row)
                 card_layout.addWidget(config_status)
-                self._build_zapret_card_settings(card_layout, settings_ctrl)
-
-            if component.id == "tg-ws-proxy":
-                telegram_link = QLabel()
-                telegram_link.setProperty("class", "muted")
-                link_color = "#2563eb" if is_light_theme(self.context.settings.get().theme) else "#60a5fa"
-                telegram_link.setText(
-                    f'<a style="color:{link_color};" href="tg-download://telegram-desktop">{self._t("Download Telegram Desktop")}</a>'
-                )
-                telegram_link.setTextFormat(Qt.TextFormat.RichText)
-                telegram_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-                telegram_link.setOpenExternalLinks(False)
-                telegram_link.linkActivated.connect(self._open_external_url)
-                telegram_link.setContentsMargins(0, 6, 0, 0)
-                card_layout.addWidget(telegram_link)
-                connect_btn = QPushButton(self._t("Connect to Telegram"))
-                connect_btn.clicked.connect(self._prompt_tg_proxy_connect)
-                self._attach_button_animations(connect_btn)
-                card_layout.addWidget(connect_btn)
-                self._build_tg_card_settings(card_layout, settings_ctrl)
-
-            if component.id == "dns-manager":
-                settings_dns = self.context.settings.get()
-                dns_presets = self._dns_presets_cache
-                config_label = QLabel(self._t("DNS Server"))
-                config_label.setProperty("class", "muted")
-                config_label.setContentsMargins(0, 6, 0, 0)
-                card_layout.addWidget(config_label)
-                if dns_presets:
-                    dns_combo = ClickSelectComboBox()
-                    config_status = QLabel("")
-                    config_status.setProperty("class", "muted")
-                    config_status.hide()
-                    selected = str(
-                        self._current_settings_value(
-                            settings_ctrl, "dns_preset", getattr(settings_dns, "selected_dns_preset", "") or ""
-                        )
-                        or ""
-                    )
-                    first_id = ""
-                    for preset in dns_presets:
-                        name = str(preset.get("name", preset.get("id", "")))
-                        pid = str(preset.get("id", ""))
-                        doh = str(preset.get("doh", "") or "")
-                        label = f"{name} — {doh}" if doh else name
-                        dns_combo.addItem(label, pid)
-                        if not first_id:
-                            first_id = pid
-                    if not selected:
-                        selected = first_id
-                    picked_index = 0
-                    for i in range(dns_combo.count()):
-                        if dns_combo.itemData(i) == selected:
-                            picked_index = i
-                            break
-                    dns_combo.setCurrentIndex(picked_index)
-                    card_layout.addWidget(dns_combo)
-                    card_layout.addWidget(config_status)
-                    custom_dns_cb = QCheckBox(self._t("Свой DNS-сервер", "Custom server"))
-                    custom_dns_cb.setChecked(
-                        bool(
-                            self._current_settings_value(
-                                settings_ctrl,
-                                "dns_custom",
-                                bool(getattr(settings_dns, "dns_custom_server", False)),
-                            )
-                        )
-                    )
-                    custom_doh_label = QLabel(self._t("Адрес DNS-over-HTTPS", "DNS-over-HTTPS address"))
-                    custom_doh_label.setProperty("class", "muted")
-                    custom_doh_label.setContentsMargins(0, 6, 0, 0)
-                    custom_doh_input = QLineEdit()
-                    custom_doh_input.setPlaceholderText("https://…/dns-query")
-                    custom_doh_input.setText(
-                        str(
-                            self._current_settings_value(
-                                settings_ctrl,
-                                "dns_custom_doh",
-                                getattr(settings_dns, "dns_custom_doh", "") or "",
-                            )
-                            or ""
-                        )
-                    )
-                    def _sync_dns_custom_ui() -> None:
-                        custom_on = custom_dns_cb.isChecked()
-                        dns_combo.setEnabled(not custom_on)
-                        custom_doh_label.setVisible(custom_on)
-                        custom_doh_input.setVisible(custom_on)
-
-                    custom_dns_cb.stateChanged.connect(lambda _=0: _sync_dns_custom_ui())
-                    _sync_dns_custom_ui()
-                    card_layout.addWidget(custom_dns_cb)
-                    card_layout.addWidget(custom_doh_label)
-                    card_layout.addWidget(custom_doh_input)
-                    settings_ctrl["dns_preset"] = dns_combo
-                    settings_ctrl["dns_custom"] = custom_dns_cb
-                    settings_ctrl["dns_custom_doh"] = custom_doh_input
-                    self._wire_component_settings_widgets(dns_combo, custom_dns_cb, custom_doh_input)
 
             if state is not None and getattr(state, "last_error", ""):
                 error_label = QLabel(str(getattr(state, "last_error", "")))
-                error_label.setProperty("class", "muted")
+                error_label.setProperty("class", "fieldError")
                 error_label.setWordWrap(True)
                 card_layout.addWidget(error_label)
 
+            toggle_row = QHBoxLayout()
+            toggle_row.setContentsMargins(0, 4, 0, 0)
             toggle_btn = QPushButton(
                 self._t("Disable component")
                 if component.enabled
@@ -20878,9 +24585,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             toggle_btn.setProperty("class", "danger" if component.enabled else "primary")
             toggle_btn.clicked.connect(lambda _=False, cid=component.id, btn=toggle_btn: self._toggle_component_card(cid, btn))
             self._attach_button_animations(toggle_btn)
-            card_layout.addWidget(toggle_btn)
+            toggle_row.addWidget(toggle_btn)
+            toggle_row.addStretch(1)
+            card_layout.addLayout(toggle_row)
             component_cards.append(card)
             self._add_component_card(card, component.id)
+        if hasattr(self, "_populate_dns_preset_combo"):
+            self._populate_dns_preset_combo(component_ctrl)
         self._sync_component_card_layout(component_cards)
         if self._components_scroll_target_component_id:
             QTimer.singleShot(0, self._ensure_components_scroll_target_visible)
@@ -20899,17 +24610,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return self.context.settings.get().active_profile_id or "default"
 
     def _carousel_arrow_icon(self, direction: str, size: int) -> QIcon:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        arrow_color = QColor(tokens.text_muted).name(QColor.NameFormat.HexRgb)
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-            '<path d="M10.48,19a1,1,0,0,1-.7-.29L5.19,14.12a3,3,0,0,1,0-4.24L9.78,5.29a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L6.6,11.29a1,1,0,0,0,0,1.42l4.59,4.58a1,1,0,0,1,0,1.42A1,1,0,0,1,10.48,19Z" fill="#90a1c2"/>'
-            '<path d="M17.48,19a1,1,0,0,1-.7-.29l-6-6a1,1,0,0,1,0-1.42l6-6a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L12.9,12l5.29,5.29a1,1,0,0,1,0,1.42A1,1,0,0,1,17.48,19Z" fill="#90a1c2"/>'
+            '<path d="M10.48,19a1,1,0,0,1-.7-.29L5.19,14.12a3,3,0,0,1,0-4.24L9.78,5.29a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L6.6,11.29a1,1,0,0,0,0,1.42l4.59,4.58a1,1,0,0,1,0,1.42A1,1,0,0,1,10.48,19Z" fill="__ARROW__"/>'
+            '<path d="M17.48,19a1,1,0,0,1-.7-.29l-6-6a1,1,0,0,1,0-1.42l6-6a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L12.9,12l5.29,5.29a1,1,0,0,1,0,1.42A1,1,0,0,1,17.48,19Z" fill="__ARROW__"/>'
             '</svg>'
         ) if direction == "left" else (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-            '<path d="M13.1,19a1,1,0,0,1-.7-1.71L17,12.71a1,1,0,0,0,0-1.42L12.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0L18.4,9.88a3,3,0,0,1,0,4.24l-4.59,4.59A1,1,0,0,1,13.1,19Z" fill="#90a1c2"/>'
-            '<path d="M6.1,19a1,1,0,0,1-.7-1.71L10.69,12,5.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0l6,6a1,1,0,0,1,0,1.42l-6,6A1,1,0,0,1,6.1,19Z" fill="#90a1c2"/>'
+            '<path d="M13.1,19a1,1,0,0,1-.7-1.71L17,12.71a1,1,0,0,0,0-1.42L12.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0L18.4,9.88a3,3,0,0,1,0,4.24l-4.59,4.59A1,1,0,0,1,13.1,19Z" fill="__ARROW__"/>'
+            '<path d="M6.1,19a1,1,0,0,1-.7-1.71L10.69,12,5.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0l6,6a1,1,0,0,1,0,1.42l-6,6A1,1,0,0,1,6.1,19Z" fill="__ARROW__"/>'
             '</svg>'
         )
+        svg = svg.replace("__ARROW__", arrow_color)
         renderer = QSvgRenderer(QByteArray(svg.encode()))
         image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
         image.fill(Qt.GlobalColor.transparent)
@@ -21152,23 +24867,23 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 layout.activate()
             except Exception:
                 pass
-        pages = getattr(self, "_component_group_pages", None)
-        if isinstance(pages, dict) and pages:
-            for page in pages.values():
-                try:
-                    root = getattr(page, "_cards_root", None)
-                    if root is not None:
-                        root.updateGeometry()
-                    scroll = getattr(page, "_scroll", None)
-                    if scroll is not None and scroll.viewport() is not None:
-                        scroll.viewport().update()
-                except Exception:
-                    continue
-            return
+        scrolls = list((getattr(self, "_component_group_scrolls", None) or {}).values())
+        if self._components_scroll is not None and self._components_scroll not in scrolls:
+            scrolls.append(self._components_scroll)
+        for scroll in scrolls:
+            try:
+                if scroll is not None and scroll.viewport() is not None:
+                    widget = scroll.widget()
+                    if widget is not None:
+                        widget.updateGeometry()
+                    scroll.viewport().update()
+            except Exception:
+                continue
         if self._components_cards_root is not None:
-            self._components_cards_root.updateGeometry()
-        if self._components_scroll is not None and self._components_scroll.viewport() is not None:
-            self._components_scroll.viewport().update()
+            try:
+                self._components_cards_root.updateGeometry()
+            except Exception:
+                pass
 
     def _sync_mod_card_layout(self) -> None:
         scroll = getattr(self, "mods_scroll", None)
@@ -21197,6 +24912,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._show_error(self._t("Can't install modification"), str(e))
 
     def _toggle_mod_by_id(self, mod_id: str) -> None:
+        mod_id = str(mod_id or "").strip()
+        if not mod_id:
+            return
+        self._mods_pending_ids.add(mod_id)
         try:
             installed = dict(self._mods_installed_cache)
             target = installed.get(mod_id)
@@ -21211,10 +24930,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.refresh_services()
         except Exception:
             pass
-        self._submit_backend_task("toggle_mod", {"mod_id": mod_id}, action_id=f"mod:{mod_id}")
+        try:
+            if getattr(self, "_mods_catalog_view", None) is not None:
+                self.refresh_mods()
+        except Exception:
+            pass
+        try:
+            self._submit_backend_task("toggle_mod", {"mod_id": mod_id}, action_id=f"mod:{mod_id}")
+        except Exception:
+            self._mods_pending_ids.discard(mod_id)
+            raise
 
     def _mod_circle_action_style(self, role: str, *, active: bool) -> str:
-        theme = self.context.settings.get().theme
+        settings = self.context.settings.get()
+        theme = settings.theme
+        tokens = resolve_design_tokens(theme, settings.accent_color)
         if role == "power" and active:
             border = "#2f8f5d"
             fg = "#a8efc1" if not is_light_theme(theme) else "#1f6b45"
@@ -21226,16 +24956,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             fill = "rgba(239, 68, 68, 0.08)"
             hover = "rgba(239, 68, 68, 0.16)"
         else:
-            if is_light_theme(theme):
-                border = "#bfd2f0"
-                fg = "#37507e"
-                fill = "rgba(191, 210, 240, 0.18)"
-                hover = "rgba(148, 170, 205, 0.28)"
-            else:
-                border = "#35517f"
-                fg = "#dbe5fb"
-                fill = "rgba(53, 81, 127, 0.16)"
-                hover = "rgba(83, 108, 148, 0.26)"
+            border = tokens.border
+            fg = tokens.text_muted
+            fill = tokens.inset
+            hover = tokens.surface_hover
         return (
             "QToolButton {"
             f"border: 1px solid {border};"
@@ -21399,7 +25123,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         dialog.prepare_and_center()
         dialog.show()
 
-    def refresh_mods(self, payload: object | None = None) -> None:
+    def _refresh_mods_legacy(self, payload: object | None = None) -> None:
         self._show_mod_welcome_once()
 
         def _field(obj: object, name: str, default: object = "") -> object:

@@ -5,7 +5,7 @@
 //! live in the Python runtime; this module deliberately keeps `installed_mods`
 //! compatible with those paths by editing the same JSON file and `mod.json`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -498,6 +498,100 @@ impl Supervisor {
         Ok(())
     }
 
+    /// `update_mod_config`: save mod-specific domains and declared settings
+    /// into `mod.json` (and the mod-scoped settings container).  Domains are
+    /// normalized with the same Rust validator used by the smart autoselect
+    /// pipeline, so invalid entries are rejected instead of silently stored.
+    pub fn update_mod_config(
+        &mut self,
+        mod_id: &str,
+        domains: Option<Vec<String>>,
+        settings: Option<&serde_json::Map<String, Value>>,
+    ) -> Result<Value, ActionError> {
+        let root = self.mod_root(mod_id)?;
+        let metadata_path = root.join(METADATA_FILENAME);
+        let mut metadata = std::fs::read(&metadata_path)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .ok()
+            .and_then(|text| {
+                serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok()
+            })
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        let object = metadata
+            .as_object_mut()
+            .ok_or_else(|| ActionError::new("Modification metadata is not an object."))?;
+
+        if let Some(raw_domains) = domains {
+            let mut normalized: Vec<String> = Vec::new();
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut invalid: Vec<String> = Vec::new();
+            for raw in raw_domains {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let host = zen_core::smart_select::normalize_domain(
+                    trimmed.trim_start_matches("*.").trim_end_matches('.'),
+                );
+                if host.is_empty() {
+                    if !invalid.iter().any(|item| item == trimmed) {
+                        invalid.push(trimmed.to_string());
+                    }
+                    continue;
+                }
+                if seen.insert(host.clone()) {
+                    normalized.push(host);
+                }
+            }
+            if !invalid.is_empty() {
+                return Err(ActionError::new(format!(
+                    "Invalid domains: {}",
+                    invalid.join(", ")
+                )));
+            }
+            object.insert("domains".into(), json!(normalized));
+        }
+
+        if let Some(raw_settings) = settings {
+            let mut existing = object
+                .get("settings")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let mut applied: Vec<(String, Value)> = Vec::new();
+            for (raw_key, raw_value) in raw_settings {
+                let trimmed_key = raw_key.trim();
+                if trimmed_key.is_empty() {
+                    continue;
+                }
+                let canonical = mods::resolve_setting_alias(trimmed_key);
+                let Some(normalized) = mods::normalize_mod_setting(canonical, raw_value) else {
+                    return Err(ActionError::new(format!(
+                        "Invalid or unsupported setting: {trimmed_key}"
+                    )));
+                };
+                existing.retain(|key, _| mods::resolve_setting_alias(key.trim()) != canonical);
+                existing.insert(canonical.to_string(), normalized.clone());
+                applied.push((canonical.to_string(), normalized));
+            }
+            object.insert("settings".into(), Value::Object(existing));
+            let _ = applied;
+        }
+
+        let metadata = Value::Object(object.clone());
+        write_json_pretty(&metadata_path, &metadata)
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        if settings.is_some() {
+            self.apply_declared_settings(mod_id)?;
+        }
+        Ok(json!({
+            "mod_id": mod_id,
+            "domains": metadata.get("domains").cloned().unwrap_or_else(|| json!([])),
+            "settings": metadata.get("settings").cloned().unwrap_or_else(|| json!({})),
+        }))
+    }
+
     /// `toggle_mod`: enable/disable an installed mod, installing it on first use.
     pub fn toggle_mod(&mut self, mod_id: &str) -> Result<(), ActionError> {
         let mut items = self.installed_mods_raw();
@@ -689,6 +783,78 @@ mod tests {
         assert!(supervisor.list_mod_files(&id).unwrap().is_empty());
         supervisor.remove_mod(&id).unwrap();
         assert!(supervisor.find_installed_mod(&id).is_none());
+    }
+
+    #[test]
+    fn update_mod_config_validates_domains_and_persists_settings() {
+        let mut supervisor = supervisor("config");
+        let entry = supervisor.create_mod("Configurable", "", "").unwrap();
+        let id = string_field(&entry, "id");
+        let root = PathBuf::from(string_field(&entry, "path"));
+        std::fs::write(
+            root.join(METADATA_FILENAME),
+            r#"{"name":"Configurable","settings":{"ipset_mode":"none"}}"#,
+        )
+        .unwrap();
+        supervisor.toggle_mod(&id).unwrap();
+
+        let too_invalid = supervisor.update_mod_config(
+            &id,
+            Some(vec!["bad domain".into(), "https://Example.COM/x".into()]),
+            None,
+        );
+        assert!(too_invalid.is_err(), "invalid domains must be rejected");
+        let metadata_before = std::fs::read_to_string(root.join(METADATA_FILENAME)).unwrap();
+        assert!(!metadata_before.contains("Example.COM"));
+
+        let mut settings = serde_json::Map::new();
+        settings.insert("ipset_mode".into(), json!("any"));
+        settings.insert("game_mode".into(), json!("disabled"));
+        supervisor
+            .update_mod_config(
+                &id,
+                Some(vec![
+                    "Example.COM".into(),
+                    "*.cdn.example.com.".into(),
+                    "example.com".into(),
+                ]),
+                Some(&settings),
+            )
+            .unwrap();
+
+        let metadata = read_json_value(&root.join(METADATA_FILENAME), Value::Null);
+        assert_eq!(
+            metadata["domains"],
+            json!(["example.com", "cdn.example.com"])
+        );
+        assert_eq!(metadata["settings"]["zapret_ipset_mode"], "any");
+        assert_eq!(metadata["settings"]["zapret_game_filter_mode"], "disabled");
+        let mod_settings = read_json_value(
+            &supervisor.paths.data_dir.join("mod_settings.json"),
+            Value::Null,
+        );
+        assert_eq!(mod_settings[&id]["zapret_ipset_mode"], "any");
+        assert_eq!(mod_settings[&id]["zapret_game_filter_mode"], "disabled");
+
+        let mut bad_settings = serde_json::Map::new();
+        bad_settings.insert("ipset_mode".into(), json!("not-a-mode"));
+        assert!(
+            supervisor
+                .update_mod_config(&id, None, Some(&bad_settings))
+                .is_err()
+        );
+
+        let catalog = zen_core::routing::catalog::load_catalog(&supervisor.paths);
+        let service = catalog
+            .find_service(&format!("mod:{id}"))
+            .expect("mod service");
+        assert!(service.parts[0].domains.iter().any(|d| d == "example.com"));
+        assert!(
+            service.parts[0]
+                .domains
+                .iter()
+                .any(|d| d == "cdn.example.com")
+        );
     }
 
     #[test]
