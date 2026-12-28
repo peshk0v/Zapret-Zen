@@ -107,7 +107,7 @@
 
   function imageFor(section, theme) {
     var source = theme === 'dark' ? section.dark : section.light;
-    return source + '?v=3.7';
+    return source + '?v=3.8';
   }
 
   function altFor(section, theme) {
@@ -155,6 +155,9 @@
     if (description) description.textContent = section.description;
     if (meta) meta.textContent = section.meta + ' · ' + shotTheme;
     if (panel) panel.setAttribute('aria-labelledby', 'gallery-tab-' + section.id);
+    if (image) {
+      image.style.aspectRatio = section.id === 'dashboard' ? '860 / 520' : '';
+    }
 
     swapImage(imageFor(section, shotTheme), altFor(section, shotTheme));
 
