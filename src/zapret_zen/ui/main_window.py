@@ -370,11 +370,14 @@ class _WrappingPageCanvas(QWidget):
 class SidebarPanel(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._border_color = QColor("#24304a")
+        tokens = resolve_design_tokens("dark", DEFAULT_ACCENT)
+        self._border_color = QColor(tokens.border)
         self._cut_size = 18
         self._highlight_rect = QRect(0, 0, 0, 0)
-        self._highlight_fill = QColor(69, 81, 109, 72)
-        self._highlight_border = QColor("#4f73b3")
+        self._highlight_fill = QColor(DEFAULT_ACCENT)
+        self._highlight_fill.setAlpha(68)
+        self._highlight_border = QColor(DEFAULT_ACCENT)
+        self._highlight_border.setAlpha(180)
         self._highlight_animation: QPropertyAnimation | None = None
         self._accent_color = QColor(DEFAULT_ACCENT)
         self._nav_buttons: list[AnimatedNavButton] = []
@@ -442,13 +445,8 @@ class SidebarPanel(QFrame):
     def set_theme(self, theme: str) -> None:
         theme = resolve_theme(theme)
         self._theme_name = theme
-        light = is_light_theme(theme)
-        if light:
-            self._border_color = QColor("#d2ddeb")
-        elif theme == "night":
-            self._border_color = QColor("#24304a")
-        else:
-            self._border_color = QColor("#2f333a")
+        tokens = resolve_design_tokens(theme, self._accent_color.name())
+        self._border_color = QColor(tokens.border)
         self._recalc_highlight_colors()
 
     def paintEvent(self, event: QEvent) -> None:
@@ -1159,13 +1157,10 @@ class ProfileCardFrame(BaseServiceCard):
     def _sync_style(self) -> None:
         accent = QColor(self._accent_hex)
         selected = self._selected
-        theme = self._theme
-        light = is_light_theme(theme)
-        text_color = "#142033" if light else ("#f2f6ff" if selected else "#d2d9e5")
-        muted_color = "#5f6f86" if light else ("#c0ccdc" if selected else "#8d99aa")
-        if selected:
-            muted_color = "#334154" if light else "#d5def0"
-        btn_color = accent.name(QColor.NameFormat.HexArgb) if selected else muted_color
+        tokens = resolve_design_tokens(self._theme, self._accent_hex)
+        text_color = tokens.text
+        muted_color = tokens.text_muted
+        btn_color = tokens.accent_text if selected else muted_color
         self._name_label.setStyleSheet(f"color: {text_color}; background: transparent; font-size: 15px; font-weight: 700;")
         self._strategy_label.setStyleSheet(f"color: {muted_color}; background: transparent; font-size: 12px;")
         self._rename_btn.setStyleSheet(
@@ -1174,13 +1169,13 @@ class ProfileCardFrame(BaseServiceCard):
         )
         self._delete_btn.setStyleSheet(
             f"QPushButton {{ color: {muted_color}; border: none; font-size: 11px; padding: 0 6px; border-radius: 4px; background: transparent; }}"
-            f"QPushButton:hover {{ background: rgba(255, 80, 80, 25); color: #ff5050; }}"
+            f"QPushButton:hover {{ background: rgba(255, 80, 80, 25); color: {tokens.error}; }}"
         )
         if selected:
             self._active_badge.setText(self._t("Активный", "Active"))
             ac = accent
             self._active_badge.setStyleSheet(
-                f"color: {accent.name(QColor.NameFormat.HexRgb)};"
+                f"color: {tokens.accent_text};"
                 f"background: rgba({ac.red()}, {ac.green()}, {ac.blue()}, 26);"
                 f"border: 1px solid rgba({ac.red()}, {ac.green()}, {ac.blue()}, 62);"
                 "border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;"
@@ -1226,8 +1221,7 @@ class ServiceToggleCard(QFrame):
         self._details_btn.setFixedSize(22, 22)
         self._details_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._details_btn.setStyleSheet(
-            "QToolButton { border: none; background: transparent; color: #90a1c2; font-size: 16px; }"
-            "QToolButton:hover { color: #b8c7e0; }"
+            "QToolButton { border: none; background: transparent; font-size: 16px; }"
         )
         self._details_btn.clicked.connect(lambda: self.details_requested.emit(self._preset.id))
         layout.addWidget(self._details_btn)
@@ -1283,28 +1277,28 @@ class ServiceToggleCard(QFrame):
             self.toggled.emit(self._preset.id, not self._selected)
 
     def _sync_style(self) -> None:
-        light = is_light_theme(self._theme_name)
-        accent = self._accent_color.name(QColor.NameFormat.HexRgb)
+        tokens = resolve_design_tokens(self._theme_name, self._accent_color.name())
 
         if self._selected:
-            text_color = accent
+            text_color = tokens.accent_text
         else:
-            text_color = "#3a4a62" if light else "#a0b0c8"
+            text_color = tokens.text
 
         self._name_label.setStyleSheet(
             f"color: {text_color}; background: transparent; font-size: 13px; font-weight: 500;"
         )
+        self._details_btn.setStyleSheet(
+            "QToolButton { border: none; background: transparent;"
+            f" color: {tokens.text_muted}; font-size: 16px; }}"
+            f"QToolButton:hover {{ color: {tokens.text}; }}"
+        )
 
         if self._selected:
-            off_bg = "#c0c0c0"
-            off_fg = "#ffffff"
-            on_bg = accent
-            on_fg = accent_foreground(accent)
+            on_bg = tokens.accent
+            on_fg = tokens.accent_fg
         else:
-            off_bg = "#3a3f48" if not light else "#d0d4dc"
-            off_fg = "#7a7f88" if not light else "#9a9ea8"
-            on_bg = off_bg
-            on_fg = off_fg
+            on_bg = tokens.surface_hover
+            on_fg = tokens.text_muted
 
         self._toggle_switch.setText("ON" if self._selected else "OFF")
         self._toggle_switch.setStyleSheet(
@@ -1318,54 +1312,41 @@ class ServiceToggleCard(QFrame):
 
         w = float(self.width())
         h = float(self.height())
-        light = is_light_theme(self._theme_name)
+        tokens = resolve_design_tokens(self._theme_name, self._accent_color.name())
 
         rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
         radius = 8.0
 
-        base_fill = QColor("#ffffff" if light else "#1e232e")
-        if self._theme_name == "night":
-            base_fill = QColor("#1a1f2a")
+        base_fill = QColor(tokens.surface_alt)
+        accent = QColor(self._accent_color)
         if self._selected:
-            base_fill = QColor(base_fill.lighter(104))
-            border_color = QColor(self._accent_color)
-            border_color.setAlpha(80 if light else 60)
+            base_fill = QColor(
+                int(base_fill.red() * 0.88 + accent.red() * 0.12),
+                int(base_fill.green() * 0.88 + accent.green() * 0.12),
+                int(base_fill.blue() * 0.88 + accent.blue() * 0.12),
+            )
+            border_color = QColor(accent)
+            border_color.setAlpha(180 if tokens.is_light else 160)
+        elif self._hovered:
+            base_fill = QColor(tokens.surface_hover)
+            border_color = QColor(tokens.border_strong)
         else:
-            border_color = QColor("#d9e3f1" if light else "#2a3340")
+            border_color = QColor(tokens.border)
 
-        painter.setPen(QPen(border_color, 1.0))
+        painter.setPen(QPen(border_color, 1.5 if self._selected else 1.0))
         painter.setBrush(base_fill)
         painter.drawRoundedRect(rect, radius, radius)
 
-        if self._hovered:
-            highlight = QColor(self._accent_color)
-            highlight.setAlphaF(0.06 if light else 0.10)
+        if self._hovered and not self._selected:
+            highlight = QColor(accent)
+            highlight.setAlpha(18 if tokens.is_light else 26)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(highlight)
             painter.drawRoundedRect(rect, radius, radius)
-            border_color.setAlpha(180)
-            fill_color = QColor(self._accent_color)
-            fill_color.setAlpha(18 if light else 24)
-        elif self._hovered:
-            border_color = QColor(self._accent_color)
-            border_color.setAlpha(80)
-            fill_color = QColor(self._accent_color)
-            fill_color.setAlpha(8 if light else 12)
-        else:
-            if light:
-                border_color = QColor("#d9e3f1")
-                fill_color = QColor("#ffffff")
-            else:
-                border_color = QColor("#2a3342")
-                fill_color = QColor("#1a2028")
-
-        painter.setPen(QPen(border_color, 1.5 if self._selected else 1.0))
-        painter.setBrush(fill_color)
-        painter.drawRoundedRect(rect, radius, radius)
 
         if self._selected:
             glow = QRadialGradient(rect.center(), max(rect.width(), rect.height()) * 0.6)
-            glow_color = QColor(self._accent_color)
+            glow_color = QColor(accent)
             glow_color.setAlpha(12)
             glow.setColorAt(0.0, glow_color)
             glow_color.setAlpha(0)
@@ -1813,12 +1794,10 @@ class ServiceCategoryCard(BaseServiceCard):
     def _sync_style(self) -> None:
         accent = self._card_accent()
         selected = bool(self._selected)
-        light = is_light_theme(self._theme)
-        text_color = "#142033" if light else ("#f2f6ff" if selected else "#d2d9e5")
-        muted_color = "#5f6f86" if light else ("#c0ccdc" if selected else "#8d99aa")
-        desc_color = "#3a4a62" if light else ("#a0b0c8" if selected else "#6f7f95")
-        if self._selected:
-            muted_color = "#334154" if light else "#d5def0"
+        tokens = resolve_design_tokens(self._theme, accent.name())
+        text_color = tokens.text
+        muted_color = tokens.text_muted
+        desc_color = tokens.text if selected else tokens.text_muted
         self._title_label.setStyleSheet(f"color: {text_color}; background: transparent; font-family: '{self._headers_font_family}'; font-size: 22px; font-weight: 400;")
         self._desc_label.setStyleSheet(f"color: {desc_color}; background: transparent; font-size: 14px; font-weight: 500;")
         if self._selected:
@@ -3370,31 +3349,13 @@ class ScrollArrowOverlay(QWidget):
 
 
 def _content_surface_color(theme: str) -> QColor:
-    theme = resolve_theme(theme)
-    if theme == "light":
-        return QColor("#f4f7fc")
-    if theme == "light blue":
-        return QColor("#e4f0ff")
-    if theme == "dark":
-        return QColor("#15171a")
-    if is_light_theme(theme):
-        return QColor("#f4f7fc")
-    return QColor("#0d1320")
+    tokens = resolve_design_tokens(resolve_theme(theme))
+    return QColor(tokens.content_bg)
 
 
 def _files_inner_surface_color(theme: str) -> QColor:
-    theme = resolve_theme(theme)
-    if theme == "light":
-        return QColor("#ffffff")
-    if theme == "light blue":
-        return QColor("#f7fbff")
-    if theme == "night":
-        return QColor("#19263f")
-    if theme == "dark":
-        return QColor("#1a1c20")
-    if is_light_theme(theme):
-        return QColor("#ffffff")
-    return QColor("#1a1c20")
+    tokens = resolve_design_tokens(resolve_theme(theme))
+    return QColor(tokens.surface)
 
 
 def _files_inner_surface_css(theme: str) -> str:
@@ -3402,39 +3363,32 @@ def _files_inner_surface_css(theme: str) -> str:
 
 
 def _dialog_surface_color(theme: str) -> QColor:
-    theme = resolve_theme(theme)
-    if theme == "light blue":
-        return QColor("#ffffff")
-    if theme == "light":
-        return QColor("#ffffff")
-    if theme == "dark":
-        return QColor("#181b1f")
-    if is_light_theme(theme):
-        return QColor("#ffffff")
-    return QColor("#151f33")
+    tokens = resolve_design_tokens(resolve_theme(theme))
+    return QColor(tokens.surface)
 
 
 def _chrome_surface_color(theme: str) -> QColor:
-    theme = resolve_theme(theme)
-    if theme == "dark":
-        return QColor("#181a1d")
-    if theme == "light blue":
-        return QColor("#eef4ff")
-    if is_light_theme(theme):
-        return QColor("#f3f6fd")
-    return QColor("#101726")
+    tokens = resolve_design_tokens(resolve_theme(theme))
+    return QColor(tokens.bg)
 
 
 def _window_surface_color(theme: str, accent: str = "") -> QColor:
     """Root window surface colour, including the light-theme accent tint."""
-    base = _chrome_surface_color(theme)
-    if accent and is_light_theme(theme):
+    resolved = resolve_theme(theme)
+    tokens = resolve_design_tokens(resolved, accent or None)
+    base = QColor(tokens.bg)
+    if accent and tokens.is_light:
         c = QColor(accent)
-        return QColor(
-            int(255 * 0.92 + c.red() * 0.08),
-            int(255 * 0.92 + c.green() * 0.08),
-            int(255 * 0.92 + c.blue() * 0.08),
-        )
+        if c.isValid():
+            from zapret_zen.ui.design_system import base_palette
+
+            strength = float(base_palette(resolved).get("tint_strength", 0.0) or 0.0)
+            if strength > 0.0:
+                return QColor(
+                    int(255 * (1.0 - strength) + c.red() * strength),
+                    int(255 * (1.0 - strength) + c.green() * strength),
+                    int(255 * (1.0 - strength) + c.blue() * strength),
+                )
     return base
 
 
@@ -3449,11 +3403,11 @@ def _load_headers_font_family(ui_assets_dir: Path) -> str:
 
 
 def _onboarding_text_color(theme: str) -> str:
-    return "#16202f" if is_light_theme(theme) else "#f6f8fc"
+    return resolve_design_tokens(resolve_theme(theme)).text
 
 
 def _onboarding_muted_color(theme: str) -> str:
-    return "#4b5d78" if is_light_theme(theme) else "#9db2d8"
+    return resolve_design_tokens(resolve_theme(theme)).text_muted
 
 
 
@@ -3912,14 +3866,16 @@ class OnboardingFrame(QFrame):
             glow.setColorAt(1.0, zero)
             painter.fillRect(rect, glow)
             side = QLinearGradient(rect.left(), 0, rect.right(), 0)
-            side_color = QColor(70, 118, 210, 10 if not light else 8)
+            side_color = QColor(accent)
+            side_color.setAlpha(8 if light else 10)
             side.setColorAt(0.0, side_color)
             side.setColorAt(0.34, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
             side.setColorAt(0.66, QColor(side_color.red(), side_color.green(), side_color.blue(), 0))
             side.setColorAt(1.0, side_color)
             painter.fillRect(rect, side)
             painter.restore()
-        border = QColor("#24304a" if not light else "#d2ddeb")
+        tokens = resolve_design_tokens("light" if light else "dark", self._accent_color.name())
+        border = QColor(tokens.border)
         painter.setPen(QPen(border, 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if radius > 0.0:
@@ -4067,6 +4023,8 @@ class OnboardingServiceProgressButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         light = self._force_light or is_light_theme(self._theme_name)
+        theme_for_tokens = "light" if light else self._theme_name
+        tokens = resolve_design_tokens(theme_for_tokens, getattr(self, "_accent_color", DEFAULT_ACCENT))
         morph = max(0.0, min(1.0, self._morph_progress))
         fill_progress = max(0.0, min(1.0, self._fill_progress))
 
@@ -4075,13 +4033,13 @@ class OnboardingServiceProgressButton(QPushButton):
         rect = QRectF((self.width() - width) / 2.0, (self.height() - height) / 2.0, width, height)
         radius = height / 2.0
 
-        shadow = QColor(17, 24, 39, 70 if not light else 30)
+        shadow = QColor(0, 0, 0, 60 if not light else 28)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(shadow)
         painter.drawRoundedRect(rect.translated(0, 5), radius, radius)
 
-        track = QColor("#e5edf8" if light else "#202838")
-        border = QColor("#c9d6eb" if light else "#33415a")
+        track = QColor(tokens.inset)
+        border = QColor(tokens.border)
         painter.setBrush(track)
         painter.setPen(QPen(border, 1))
         painter.drawRoundedRect(rect, radius, radius)
@@ -4091,11 +4049,8 @@ class OnboardingServiceProgressButton(QPushButton):
             track_path = QPainterPath()
             track_path.addRoundedRect(rect, radius, radius)
             gradient = QLinearGradient(fill_rect.left(), fill_rect.top(), fill_rect.right(), fill_rect.bottom())
-            accent = QColor(getattr(self, "_accent_color", DEFAULT_ACCENT))
-            accent_end = QColor(accent)
-            accent_end = accent_end.lighter(120) if light else accent_end.darker(112)
-            gradient.setColorAt(0.0, accent)
-            gradient.setColorAt(1.0, accent_end)
+            gradient.setColorAt(0.0, QColor(tokens.accent))
+            gradient.setColorAt(1.0, QColor(tokens.accent_hover))
             painter.save()
             painter.setClipPath(track_path)
             painter.fillRect(fill_rect, gradient)
@@ -4116,8 +4071,8 @@ class OnboardingServiceProgressButton(QPushButton):
         continue_text = self.text()
         progress_opacity = max(0.0, min(1.0, 1.0 - (morph - 0.52) / 0.24))
         continue_opacity = max(0.0, min(1.0, (morph - 0.68) / 0.26))
-        progress_color = QColor("#ffffff") if fill_progress > 0.45 else QColor("#667389" if light else "#b4bfd0")
-        continue_color = QColor("#ffffff")
+        progress_color = QColor(tokens.accent_fg) if fill_progress > 0.45 else QColor(tokens.text_muted)
+        continue_color = QColor(tokens.accent_fg)
         if progress_opacity > 0.0:
             painter.save()
             painter.setOpacity(progress_opacity)
@@ -7417,6 +7372,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.context.settings.add_on_save_callback(self._save_active_profile_snapshot)
 
         self._icons_dir = self.context.paths.ui_assets_dir / "icons"
+        self._service_icons_dir = self.context.paths.ui_assets_dir / "service_icons"
         self._icon_cache: dict[str, QIcon] = {}
         self._tray_icon_cache_key: tuple[str, int] | None = None
         self._tray_icon_cache: QIcon | None = None
@@ -7536,10 +7492,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _themed_icon_color(self, filename: str) -> QColor | None:
         if filename not in {"power.svg", "share.svg", "trash.svg", "search.svg"}:
             return None
-        theme = self.context.settings.get().theme
-        if is_light_theme(theme):
-            return QColor("#2d3c57")
-        return QColor("#f3f7ff")
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        return QColor(tokens.text)
 
     def _compose_icon_slot_pixmap(
         self,
@@ -8312,7 +8267,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if accent.isValid():
                 return accent
         # Светлая иконка на тёмной системной панели и наоборот.
-        return QColor("#f3f7ff") if self._system_theme_is_dark() else QColor("#2d3c57")
+        return QColor("#f2f4f7") if self._system_theme_is_dark() else QColor("#2d3238")
 
     def _runtime_tray_icon(self, color: QColor | None = None) -> QIcon:
         svg_path = self._icons_dir / "tray.svg"
@@ -8320,7 +8275,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             svg_path = self._icons_dir / "services.svg"
         tint = QColor(color) if color is not None else self._tray_icon_color()
         if not tint.isValid():
-            tint = QColor("#f3f7ff")
+            tint = QColor("#f2f4f7")
         cache_key = (str(svg_path), int(tint.rgba()))
         if cache_key == self._tray_icon_cache_key and self._tray_icon_cache is not None:
             return self._tray_icon_cache
@@ -10158,12 +10113,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         hint.setWordWrap(True)
         self._services_hint_label = hint
         meta_row.addWidget(hint, 1)
-        add_mod_btn = QPushButton(self._t("Добавить мод", "Add mod"))
-        add_mod_btn.setProperty("class", "primary")
-        add_mod_btn.setMinimumHeight(32)
-        add_mod_btn.clicked.connect(self._import_mod_any)
-        self._services_add_mod_btn = add_mod_btn
-        meta_row.addWidget(add_mod_btn)
         hero_layout.addLayout(meta_row)
         services_root.addWidget(hero)
 
@@ -11134,7 +11083,19 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         view.set_tokens(tokens)
         favorites, categories = self._services_catalog_data()
         self._services_favorites_entries = favorites
-        view.set_data(favorites, categories)
+        preset_map = {preset.id: preset for preset in self._all_service_presets()}
+
+        def _icon_provider(entry: ServiceCatalogEntry) -> QPixmap:
+            preset = preset_map.get(entry.id)
+            if preset is None:
+                return QPixmap()
+            return self._service_icon_pixmap(
+                preset,
+                30,
+                selected=bool(entry.enabled or entry.always_apply),
+            )
+
+        view.set_data(favorites, categories, icon_provider=_icon_provider)
         self._update_service_selection_summary()
 
     def _service_mode_for(self, service_id: str) -> str:
@@ -13105,9 +13066,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         dialog.exec()
 
     def _category_card_icon_pixmap(self, category: ServiceCategory, size: int, *, selected: bool, onboarding: bool = False) -> QPixmap:
-        theme = self.context.settings.get().theme
-        accent = ServiceCategoryCard.get_category_accents(self.context.settings.get().accent_color).get(category.id, self.context.settings.get().accent_color)
-        tint = QColor(accent) if selected else (QColor("#7b8798") if (onboarding or is_light_theme(theme)) else QColor("#6f7a8c"))
+        settings = self.context.settings.get()
+        theme = settings.theme
+        accent = ServiceCategoryCard.get_category_accents(settings.accent_color).get(category.id, settings.accent_color)
+        tokens = resolve_design_tokens(theme, accent)
+        tint = QColor(accent) if selected else QColor(tokens.text_muted)
         dpr = self._service_icon_device_ratio()
         cache_key = f"cat_{category.id}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
         cached = self._service_icon_cache.get(cache_key)
@@ -13226,6 +13189,127 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if any(token in failed_text for token in tokens):
                 result.append(service_id)
         return result
+
+    def _service_icon_path(self, preset: ServicePreset) -> Path | None:
+        icons_dir = getattr(self, "_service_icons_dir", None)
+        if icons_dir is None:
+            return None
+        candidates: list[str] = []
+        for raw in (preset.icon_file, f"{preset.id}.png"):
+            name = str(raw or "").strip()
+            if not name:
+                continue
+            if name.lower().endswith(".svg"):
+                name = name[:-4] + ".png"
+            if name not in candidates:
+                candidates.append(name)
+        for name in candidates:
+            path = icons_dir / name
+            if path.is_file():
+                return path
+        fallback = icons_dir / "document.png"
+        return fallback if fallback.is_file() else None
+
+    def _service_icon_pixmap(self, preset: ServicePreset, size: int, *, selected: bool, onboarding: bool = False) -> QPixmap:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        tint = QColor(tokens.accent_text if selected else tokens.text_muted)
+        if not tint.isValid():
+            tint = QColor(DEFAULT_ACCENT)
+        dpr = self._service_icon_device_ratio()
+        cache_key = f"{preset.icon_file}|{preset.id}|{size}|{dpr:.2f}|{tint.name(QColor.NameFormat.HexArgb)}"
+        cached = self._service_icon_cache.get(cache_key)
+        if cached is not None and not cached.isNull():
+            return cached
+        icon_path = self._service_icon_path(preset)
+        pixmap = QPixmap()
+        physical_px = max(64, int(round(size * dpr)))
+        if icon_path is not None and icon_path.is_file():
+            image = QImage(str(icon_path))
+            if not image.isNull():
+                image = self._trim_transparent_bounds(image, padding=max(2, physical_px // 10))
+                scaled = image.scaled(
+                    physical_px,
+                    physical_px,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                pixmap = QPixmap.fromImage(scaled)
+                pixmap.setDevicePixelRatio(dpr)
+            else:
+                pixmap = QIcon(str(icon_path)).pixmap(QSize(physical_px, physical_px))
+                if not pixmap.isNull() and pixmap.devicePixelRatio() < dpr:
+                    pixmap.setDevicePixelRatio(dpr)
+        if pixmap.isNull():
+            pixmap = self._fallback_service_icon_pixmap(preset, size)
+        if not pixmap.isNull():
+            source = QPixmap(physical_px, physical_px)
+            source.fill(Qt.GlobalColor.transparent)
+            source.setDevicePixelRatio(dpr)
+            source_painter = QPainter(source)
+            source_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            source_painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            if hasattr(QPainter.RenderHint, "LosslessImageRendering"):
+                source_painter.setRenderHint(QPainter.RenderHint.LosslessImageRendering, True)
+            source_size = pixmap.deviceIndependentSize() if hasattr(pixmap, "deviceIndependentSize") else QSizeF(
+                float(pixmap.width()) / max(1.0, float(pixmap.devicePixelRatio())),
+                float(pixmap.height()) / max(1.0, float(pixmap.devicePixelRatio())),
+            )
+            target_width = float(source_size.width())
+            target_height = float(source_size.height())
+            max_box = float(size) * 0.84
+            if target_width > 0.0 and target_height > 0.0:
+                scale = min(max_box / target_width, max_box / target_height, 1.0)
+                target_width *= scale
+                target_height *= scale
+            source_painter.drawPixmap(
+                QRectF((size - target_width) / 2.0, (size - target_height) / 2.0, target_width, target_height),
+                pixmap,
+                QRectF(0, 0, pixmap.width(), pixmap.height()),
+            )
+            source_painter.end()
+            tinted = QPixmap(source.size())
+            tinted.fill(Qt.GlobalColor.transparent)
+            tinted.setDevicePixelRatio(dpr)
+            painter = QPainter(tinted)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            if hasattr(QPainter.RenderHint, "LosslessImageRendering"):
+                painter.setRenderHint(QPainter.RenderHint.LosslessImageRendering, True)
+            painter.drawPixmap(0, 0, source)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+            painter.fillRect(tinted.rect(), tint)
+            painter.end()
+            pixmap = tinted
+        self._service_icon_cache[cache_key] = pixmap
+        return pixmap
+
+    def _fallback_service_icon_pixmap(self, preset: ServicePreset, size: int) -> QPixmap:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        fill = QColor(tokens.accent)
+        if not fill.isValid():
+            fill = QColor(DEFAULT_ACCENT)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        radius = max(6.0, size * 0.28)
+        painter.drawRoundedRect(QRectF(0, 0, size, size), radius, radius)
+        painter.setPen(QColor(tokens.accent_fg))
+        font = painter.font()
+        font.setBold(True)
+        font.setPointSizeF(max(8.0, size * 0.34))
+        painter.setFont(font)
+        painter.drawText(
+            QRectF(0, 0, size, size),
+            Qt.AlignmentFlag.AlignCenter,
+            (preset.title_en or preset.title_ru or "?")[0].upper(),
+        )
+        painter.end()
+        return pixmap
 
     def _service_check_pixmap(self, size: int) -> QPixmap:
         theme = self.context.settings.get().theme
@@ -14249,14 +14333,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         accent_top = accent.lighter(118 if light else 116)
         accent_bottom = accent.darker(100)
         ar, ag, ab = accent.red(), accent.green(), accent.blue()
+        tokens = resolve_design_tokens(theme, accent_hex)
+        header_text = QColor(tokens.text)
+        hr, hg, hb = header_text.red(), header_text.green(), header_text.blue()
         if light:
-            title_color = "#10233d"
-            sub_color = "rgba(16, 35, 61, 168)"
-            btn_bg = "rgba(16, 35, 61, 190)"
-            btn_fg = "#ffffff"
-            btn_border = "rgba(16, 35, 61, 0)"
-            btn_hover = "rgba(16, 35, 61, 235)"
-            btn_pressed = "rgba(16, 35, 61, 255)"
+            title_color = tokens.text
+            sub_color = f"rgba({hr}, {hg}, {hb}, 168)"
+            btn_bg = f"rgba({hr}, {hg}, {hb}, 190)"
+            btn_fg = tokens.surface
+            btn_border = f"rgba({hr}, {hg}, {hb}, 0)"
+            btn_hover = f"rgba({hr}, {hg}, {hb}, 235)"
+            btn_pressed = f"rgba({hr}, {hg}, {hb}, 255)"
             top_a, bot_a, border_a = 44, 24, 64
         else:
             title_color = "#ffffff"
@@ -18186,8 +18273,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         selected_accent = QColor(str(settings.accent_color or DEFAULT_ACCENT))
         if not selected_accent.isValid():
             selected_accent = QColor(DEFAULT_ACCENT)
-        accent = selected_accent.name()
-        accent_hover = selected_accent.lighter(118).name()
+        tokens = resolve_design_tokens(theme, selected_accent.name())
+        accent = tokens.accent
+        accent_hover = tokens.accent_hover
         accent_r, accent_g, accent_b = (
             selected_accent.red(),
             selected_accent.green(),
@@ -18203,7 +18291,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._onboarding_wrap_widget.setStyleSheet("background: transparent;")
         heading_family = f"'{self._headers_font_family}'"
         if self._onboarding_intro_title_label is not None:
-            title_color = accent if onboarding_active else text_color
+            title_color = tokens.accent_text if onboarding_active else text_color
             self._onboarding_intro_title_label.setStyleSheet(
                 f"color: {title_color}; background: transparent; font-family: {heading_family}; font-size: 28px; font-weight: 820;"
             )
@@ -18267,10 +18355,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._onboarding_progress_counter_label is not None:
             self._onboarding_progress_counter_label.setStyleSheet(f"color: {muted_color}; background: transparent; border: none;")
         if isinstance(self._onboarding_progress_bar, RoundedProgressBar):
-            track = QColor(231, 238, 249, 210) if is_light_theme(theme) else QColor(166, 187, 222, 60)
-            border = QColor("#c7d4ea") if is_light_theme(theme) else QColor("#2f4467")
-            chunk_start = QColor(selected_accent)
-            chunk_end = QColor(selected_accent.lighter(125 if is_light_theme(theme) else 135))
+            track = QColor(tokens.border)
+            track.setAlpha(110 if is_light_theme(theme) else 140)
+            border = QColor(tokens.border_strong)
+            chunk_start = QColor(tokens.accent)
+            chunk_end = QColor(tokens.accent_hover)
             self._onboarding_progress_bar.set_theme_colors(
                 track=track,
                 border=border,
@@ -18299,7 +18388,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "}"
             )
         if self._onboarding_secondary_btn is not None:
-            secondary_color = "rgba(25, 32, 43, 0.58)"
+            secondary_color = muted_color
             self._onboarding_secondary_btn.setStyleSheet(
                 f"background: transparent; border: none; padding: 6px 10px; color: {secondary_color};"
             )
@@ -18653,16 +18742,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return 0.0, 0.0
 
     def _emoji_popup_palette(self) -> tuple[str, str, str, str, str]:
-        theme = resolve_theme(self.context.settings.get().theme)
-        if theme == "light":
-            return "#f5f8fe", "#c8d7ee", "#152033", "#e6eefb", "#d6e4fa"
-        if theme == "light blue":
-            return "#edf6ff", "#bfd6f4", "#16324f", "#dcecff", "#d0e6fb"
-        if theme == "dark":
-            return "#1a1d23", "#3d4655", "#eef2fb", "#242a34", "#2b3340"
-        if is_light_theme(theme):
-            return "#f5f8fe", "#c8d7ee", "#152033", "#e6eefb", "#d6e4fa"
-        return "#141f32", "#304463", "#eef2fb", "#1d2740", "#273349"
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        return (
+            tokens.surface,
+            tokens.border_strong,
+            tokens.text,
+            tokens.surface_hover,
+            tokens.accent_soft,
+        )
 
     def _open_mod_emoji_menu(self, mod_id: str, button: QToolButton) -> None:
         if self._active_emoji_popup is not None:
@@ -24522,17 +24610,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         return self.context.settings.get().active_profile_id or "default"
 
     def _carousel_arrow_icon(self, direction: str, size: int) -> QIcon:
+        settings = self.context.settings.get()
+        tokens = resolve_design_tokens(settings.theme, settings.accent_color)
+        arrow_color = QColor(tokens.text_muted).name(QColor.NameFormat.HexRgb)
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-            '<path d="M10.48,19a1,1,0,0,1-.7-.29L5.19,14.12a3,3,0,0,1,0-4.24L9.78,5.29a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L6.6,11.29a1,1,0,0,0,0,1.42l4.59,4.58a1,1,0,0,1,0,1.42A1,1,0,0,1,10.48,19Z" fill="#90a1c2"/>'
-            '<path d="M17.48,19a1,1,0,0,1-.7-.29l-6-6a1,1,0,0,1,0-1.42l6-6a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L12.9,12l5.29,5.29a1,1,0,0,1,0,1.42A1,1,0,0,1,17.48,19Z" fill="#90a1c2"/>'
+            '<path d="M10.48,19a1,1,0,0,1-.7-.29L5.19,14.12a3,3,0,0,1,0-4.24L9.78,5.29a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L6.6,11.29a1,1,0,0,0,0,1.42l4.59,4.58a1,1,0,0,1,0,1.42A1,1,0,0,1,10.48,19Z" fill="__ARROW__"/>'
+            '<path d="M17.48,19a1,1,0,0,1-.7-.29l-6-6a1,1,0,0,1,0-1.42l6-6a1,1,0,0,1,1.41,0,1,1,0,0,1,0,1.42L12.9,12l5.29,5.29a1,1,0,0,1,0,1.42A1,1,0,0,1,17.48,19Z" fill="__ARROW__"/>'
             '</svg>'
         ) if direction == "left" else (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-            '<path d="M13.1,19a1,1,0,0,1-.7-1.71L17,12.71a1,1,0,0,0,0-1.42L12.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0L18.4,9.88a3,3,0,0,1,0,4.24l-4.59,4.59A1,1,0,0,1,13.1,19Z" fill="#90a1c2"/>'
-            '<path d="M6.1,19a1,1,0,0,1-.7-1.71L10.69,12,5.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0l6,6a1,1,0,0,1,0,1.42l-6,6A1,1,0,0,1,6.1,19Z" fill="#90a1c2"/>'
+            '<path d="M13.1,19a1,1,0,0,1-.7-1.71L17,12.71a1,1,0,0,0,0-1.42L12.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0L18.4,9.88a3,3,0,0,1,0,4.24l-4.59,4.59A1,1,0,0,1,13.1,19Z" fill="__ARROW__"/>'
+            '<path d="M6.1,19a1,1,0,0,1-.7-1.71L10.69,12,5.4,6.71a1,1,0,0,1,0-1.42,1,1,0,0,1,1.41,0l6,6a1,1,0,0,1,0,1.42l-6,6A1,1,0,0,1,6.1,19Z" fill="__ARROW__"/>'
             '</svg>'
         )
+        svg = svg.replace("__ARROW__", arrow_color)
         renderer = QSvgRenderer(QByteArray(svg.encode()))
         image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
         image.fill(Qt.GlobalColor.transparent)
@@ -24850,7 +24942,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             raise
 
     def _mod_circle_action_style(self, role: str, *, active: bool) -> str:
-        theme = self.context.settings.get().theme
+        settings = self.context.settings.get()
+        theme = settings.theme
+        tokens = resolve_design_tokens(theme, settings.accent_color)
         if role == "power" and active:
             border = "#2f8f5d"
             fg = "#a8efc1" if not is_light_theme(theme) else "#1f6b45"
@@ -24862,16 +24956,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             fill = "rgba(239, 68, 68, 0.08)"
             hover = "rgba(239, 68, 68, 0.16)"
         else:
-            if is_light_theme(theme):
-                border = "#bfd2f0"
-                fg = "#37507e"
-                fill = "rgba(191, 210, 240, 0.18)"
-                hover = "rgba(148, 170, 205, 0.28)"
-            else:
-                border = "#35517f"
-                fg = "#dbe5fb"
-                fill = "rgba(53, 81, 127, 0.16)"
-                hover = "rgba(83, 108, 148, 0.26)"
+            border = tokens.border
+            fg = tokens.text_muted
+            fill = tokens.inset
+            hover = tokens.surface_hover
         return (
             "QToolButton {"
             f"border: 1px solid {border};"

@@ -287,11 +287,12 @@ class ServicesCatalogWidgetTests(unittest.TestCase):
         self.assertIsNotNone(youtube_tile)
         self.assertEqual(discord_tile._availability_chip.text(), "Available")
         self.assertEqual(youtube_tile._availability_chip.text(), "Unavailable")
-        self.assertFalse(hasattr(discord_tile, "_icon_frame"))
+        self.assertTrue(hasattr(discord_tile, "_icon_frame"))
         self.assertFalse(hasattr(discord_tile, "_state_chip"))
         self.assertFalse(hasattr(discord_tile, "_route_chip"))
         self.assertFalse(hasattr(discord_tile, "_mode_chip"))
         self.assertFalse(hasattr(discord_tile, "_pin_btn"))
+        self.assertEqual(discord_tile._icon_frame._tokens.accent, "#3b82f6")
         self.assertTrue(discord_tile._toggle_btn.isChecked())
         self.assertEqual(discord_tile._toggle_btn.text(), "ON")
         self.assertEqual(discord_tile._tokens.accent, "#3b82f6")
@@ -299,6 +300,8 @@ class ServicesCatalogWidgetTests(unittest.TestCase):
         widget.set_tokens(light)
         self.assertEqual(widget.tile_for("discord")._tokens.accent, "#22c55e")
         self.assertEqual(widget.tile_for("discord")._tokens.is_light, True)
+        self.assertEqual(widget.tile_for("discord")._icon_frame._tokens.accent, "#22c55e")
+        self.assertEqual(widget.tile_for("discord")._icon_frame._tokens.is_light, True)
         # In-place updates keep the same tile and update its status.
         updated = ServiceCatalogEntry(
             id="discord", name="Discord", description="Voice", category_id="socials",
@@ -335,7 +338,7 @@ class ServicesCatalogWidgetTests(unittest.TestCase):
         QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
         self.assertEqual(details_events, ["discord"])
 
-    def test_service_cards_are_square_with_only_core_content(self) -> None:
+    def test_service_cards_are_square_with_compact_icon_and_core_content(self) -> None:
         widget = ServicesCatalogWidget()
         entries = [
             ServiceCatalogEntry(
@@ -355,7 +358,7 @@ class ServicesCatalogWidgetTests(unittest.TestCase):
         )
         tile = widget.tile_for("service-0")
         self.assertIsNotNone(tile)
-        self.assertFalse(hasattr(tile, "_icon_frame"))
+        self.assertTrue(hasattr(tile, "_icon_frame"))
         self.assertLess(tile.height(), tile.width())
         self.assertGreaterEqual(tile.height(), int(tile.width() * 0.78))
         self.assertLessEqual(tile.height(), int(tile.width() * 0.86))

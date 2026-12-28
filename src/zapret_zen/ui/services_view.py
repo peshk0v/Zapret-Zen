@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -119,6 +119,96 @@ class ServiceCatalogCategory:
     title: str
     description: str = ""
     entries: tuple[ServiceCatalogEntry, ...] = field(default_factory=tuple)
+
+
+class ServiceIconFrame(QWidget):
+    """Rounded, theme-aware frame for the bundled service PNG icon."""
+
+    def __init__(self, size: int = 30, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._size = max(24, int(size))
+        self.setFixedSize(self._size, self._size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._pixmap = QPixmap()
+        self._tokens: DesignTokens | None = None
+        self._selected = False
+        self._muted = False
+
+    def set_tokens(self, tokens: DesignTokens) -> None:
+        self._tokens = tokens
+        self.update()
+
+    def set_icon(self, pixmap: QPixmap | None) -> None:
+        self._pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
+        self.update()
+
+    def set_selected(self, selected: bool) -> None:
+        selected = bool(selected)
+        if self._selected != selected:
+            self._selected = selected
+            self.update()
+
+    def set_muted(self, muted: bool) -> None:
+        muted = bool(muted)
+        if self._muted != muted:
+            self._muted = muted
+            self.update()
+
+    def paintEvent(self, event: QEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        tokens = self._tokens or resolve_tokens("dark", DEFAULT_ACCENT_COLOR)
+        size = float(self._size)
+        radius = max(7.0, size * 0.28)
+        rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        accent = QColor(tokens.accent)
+        base = QColor(tokens.surface_alt)
+        if self._selected:
+            # Subtle accent glow around the selected frame.
+            for spread, alpha in ((2.6, 20), (1.2, 32)):
+                glow = QColor(accent)
+                glow.setAlpha(alpha)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(glow)
+                painter.drawRoundedRect(
+                    rect.adjusted(-spread, -spread, spread, spread),
+                    radius + spread,
+                    radius + spread,
+                )
+            fill = QColor(
+                int(base.red() * 0.86 + accent.red() * 0.14),
+                int(base.green() * 0.86 + accent.green() * 0.14),
+                int(base.blue() * 0.86 + accent.blue() * 0.14),
+            )
+            border = QColor(accent)
+            border.setAlpha(170)
+        elif self._muted:
+            fill = QColor(tokens.surface_alt)
+            border = QColor(tokens.border_subtle)
+        else:
+            fill = base
+            border = QColor(tokens.border)
+        painter.setPen(QPen(border, 1.0))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(rect, radius, radius)
+        if not self._pixmap.isNull():
+            painter.save()
+            box = rect.adjusted(size * 0.22, size * 0.22, -size * 0.22, -size * 0.22)
+            source = QRectF(0, 0, float(self._pixmap.width()), float(self._pixmap.height()))
+            if source.width() > 0 and source.height() > 0:
+                scale = min(box.width() / source.width(), box.height() / source.height())
+                width = source.width() * scale
+                height = source.height() * scale
+                target = QRectF(
+                    box.center().x() - width / 2.0,
+                    box.center().y() - height / 2.0,
+                    width,
+                    height,
+                )
+                painter.drawPixmap(target, self._pixmap, source)
+            painter.restore()
+        painter.end()
 
 
 class ServiceStatusSpinner(QWidget):
@@ -254,9 +344,15 @@ class ServiceTile(QFrame):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(6)
 
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(8)
+        self._icon_frame = ServiceIconFrame(30, self)
+        header.addWidget(self._icon_frame, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._name_label = ElidedLabel(entry.name, self)
         self._name_label.setProperty("class", "serviceTileName")
-        root.addWidget(self._name_label)
+        header.addWidget(self._name_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(header)
 
         self._desc_label = ElidedLabel(entry.description, self)
         self._desc_label.setProperty("class", "serviceTileDesc")
@@ -298,12 +394,16 @@ class ServiceTile(QFrame):
     def set_tokens(self, tokens: DesignTokens) -> None:
         self._tokens = tokens
         self._spinner.set_accent_color(tokens.accent)
+        self._icon_frame.set_tokens(tokens)
+        selected = bool(self._entry.enabled or self._entry.always_apply)
+        self._icon_frame.set_selected(selected)
+        self._icon_frame.set_muted(not selected)
         self.update()
 
     def entry(self) -> ServiceCatalogEntry:
         return self._entry
 
-    def set_entry(self, entry: ServiceCatalogEntry) -> None:
+    def set_entry(self, entry: ServiceCatalogEntry, icon_pixmap: QPixmap | None = None) -> None:
         self._entry = entry
         self.service_id = entry.id
         self.setObjectName(f"ServiceTile_{entry.id}")
@@ -311,6 +411,10 @@ class ServiceTile(QFrame):
         self._desc_label.set_full_text(entry.description or self._t("Без описания", "No description"))
 
         enabled = bool(entry.enabled or entry.always_apply)
+        self._icon_frame.set_selected(enabled)
+        self._icon_frame.set_muted(not enabled)
+        if icon_pixmap is not None:
+            self._icon_frame.set_icon(icon_pixmap)
         availability_text, availability_key = self._availability_text(entry)
         self._availability_chip.setText(availability_text)
         self._availability_chip.setProperty("state", availability_key)
@@ -568,6 +672,7 @@ class ServicesCatalogWidget(QWidget):
         self._tokens: DesignTokens | None = None
         self._entries: dict[str, ServiceCatalogEntry] = {}
         self._tiles: dict[str, list[ServiceTile]] = {}
+        self._icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None = None
         self._grids: list[AdaptiveServiceGrid] = []
         self._sections: list[QWidget] = []
         self._section_records: list[dict] = []
@@ -595,6 +700,8 @@ class ServicesCatalogWidget(QWidget):
         self,
         favorites: list[ServiceCatalogEntry],
         categories: list[ServiceCatalogCategory],
+        *,
+        icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None = None,
     ) -> None:
         signature = (
             tuple(entry.id for entry in favorites),
@@ -609,14 +716,16 @@ class ServicesCatalogWidget(QWidget):
         ]:
             entries[entry.id] = entry
         self._entries = entries
+        self._icon_provider = icon_provider
         if signature != self._signature:
-            self._rebuild(favorites, categories)
+            self._rebuild(favorites, categories, icon_provider=icon_provider)
             self._signature = signature
             self._apply_filter_to_sections()
             return
         for service_id, entry in entries.items():
+            icon = icon_provider(entry) if icon_provider is not None else None
             for tile in self._tiles.get(service_id, []):
-                tile.set_entry(entry)
+                tile.set_entry(entry, icon)
         self._apply_filter_to_sections()
 
     def set_filter(self, text: str) -> None:
@@ -668,11 +777,16 @@ class ServicesCatalogWidget(QWidget):
         self._tiles = {}
         self._empty_label = None
 
-    def _make_tile(self, entry: ServiceCatalogEntry) -> ServiceTile:
+    def _make_tile(
+        self,
+        entry: ServiceCatalogEntry,
+        icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None = None,
+    ) -> ServiceTile:
         tile = ServiceTile(entry, translator=self._translator)
         if self._tokens is not None:
             tile.set_tokens(self._tokens)
-        tile.set_entry(entry)
+        icon = icon_provider(entry) if icon_provider is not None else None
+        tile.set_entry(entry, icon)
         tile.details_requested.connect(self.details_requested.emit)
         tile.selection_toggled.connect(self.selection_toggled.emit)
         self._tiles.setdefault(entry.id, []).append(tile)
@@ -686,6 +800,7 @@ class ServicesCatalogWidget(QWidget):
         count: int,
         description: str,
         entries: list[ServiceCatalogEntry],
+        icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None = None,
     ) -> QWidget:
         section = QWidget(self)
         section.setObjectName(object_name)
@@ -710,7 +825,7 @@ class ServicesCatalogWidget(QWidget):
             layout.addWidget(desc_label)
         grid = AdaptiveServiceGrid(section)
         grid.setObjectName(f"{object_name}_Grid")
-        tiles = [self._make_tile(entry) for entry in entries]
+        tiles = [self._make_tile(entry, icon_provider) for entry in entries]
         grid.set_tiles(tiles)
         layout.addWidget(grid)
         self._grids.append(grid)
@@ -729,6 +844,8 @@ class ServicesCatalogWidget(QWidget):
         self,
         favorites: list[ServiceCatalogEntry],
         categories: list[ServiceCatalogCategory],
+        *,
+        icon_provider: Callable[[ServiceCatalogEntry], QPixmap] | None = None,
     ) -> None:
         self._clear_sections()
         while self._root.count():
@@ -747,6 +864,7 @@ class ServicesCatalogWidget(QWidget):
                     "Quick access to the services you pinned.",
                 ),
                 entries=favorites,
+                icon_provider=icon_provider,
             )
             self._root.addWidget(favorite_section)
         for category in categories:
@@ -758,6 +876,7 @@ class ServicesCatalogWidget(QWidget):
                 count=len(category.entries),
                 description=category.description,
                 entries=list(category.entries),
+                icon_provider=icon_provider,
             )
             self._root.addWidget(section)
         self._empty_label = QLabel(
