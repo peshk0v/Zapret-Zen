@@ -100,7 +100,13 @@ class DiscordRPCService:
         self._running = False
         self._stop_event.set()
         self._update_event.set()
+        thread = self._thread
         self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            # Bounded wait so the UI thread is never blocked by a slow socket.
+            thread.join(timeout=0.2)
+        with self._lock:
+            self._last_presence = None
         logger.info("Discord RPC: stopped")
 
     def _connect(self):
@@ -172,6 +178,8 @@ class DiscordRPCService:
             try:
                 self._close(rpc)
                 rpc = self._connect()
+                if stop.is_set() or not self._running:
+                    break
                 self._consecutive_failures = 0
                 logger.info("Discord RPC: connected")
                 if not self._set_activity(rpc):
@@ -188,7 +196,10 @@ class DiscordRPCService:
                         self._consecutive_failures += 1
                         logger.info("Discord RPC: reconnecting...")
                         break
-                break
+                if self._running and not stop.is_set():
+                    # The inner loop ended because Discord dropped or rejected
+                    # the presence; back off and reconnect instead of exiting.
+                    self._wait_refresh(stop, timeout=self._backoff_seconds())
             except Exception as exc:
                 self._consecutive_failures += 1
                 logger.warning("Discord RPC: %s", exc)
