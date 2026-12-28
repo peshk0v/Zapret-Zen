@@ -368,8 +368,10 @@ class LinuxDialectTests(unittest.TestCase):
             )
             self.assertFalse(any(arg == "--name=GooglevideoWS" for arg in argv))
             self.assertFalse(any("wssize" in arg for arg in argv))
-            self.assertTrue(
-                any("Windows-only" in warning and "ws-disorder" in warning for warning in plan["warnings"])
+            # The default ws-disorder is intentionally applied as ipcache-only on
+            # POSIX; it must not emit a Windows-only warning on every launch.
+            self.assertFalse(
+                any("youtube ws mode" in warning for warning in plan["warnings"])
             )
 
     def test_vpn_raw_part_is_reported_and_removed_on_linux(self) -> None:
