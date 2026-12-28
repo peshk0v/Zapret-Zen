@@ -685,7 +685,8 @@ pub fn compile(
     if options.include_service_extensions() {
         let selected = selected_service_ids(&settings);
         let lists_dir = context.lists_dir.to_string_lossy();
-        argv.extend(service_rules::collect_command_extensions(
+        let catalog = crate::routing::catalog::load_catalog(paths);
+        argv.extend(catalog.command_extensions_with_legacy(
             &selected,
             service_rules::load_rules(),
             &lists_dir,

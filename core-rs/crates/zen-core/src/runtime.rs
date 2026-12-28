@@ -18,6 +18,7 @@ use crate::error::{CoreError, Result};
 use crate::jsonio::{python_str, python_truthy, read_json_value, read_text_lossy, string_array};
 use crate::lists;
 use crate::paths::AppPaths;
+use crate::routing::catalog::{self, ServiceCatalog};
 use crate::service_rules::{self, ServiceRule};
 
 /// Folders overlaid from an enabled bundle on top of the base runtime.
@@ -518,13 +519,65 @@ fn hosts_key(line: &str) -> String {
         .to_lowercase()
 }
 
-fn merge_service_hosts(active_root: &Path, service_ids: &[String]) -> Result<()> {
+/// Effective service ids: the legacy always-apply list followed by the
+/// selection, plus any catalog service marked `always_apply`.
+fn effective_service_ids(selected: &[String], catalog: &ServiceCatalog) -> Vec<String> {
+    let mut ids = service_rules::effective_service_ids(selected);
+    for service in &catalog.services {
+        if service.always_apply && !ids.contains(&service.id) {
+            ids.push(service.id.clone());
+        }
+    }
+    ids
+}
+
+/// Entries for one list file from all selected services. Legacy rules keep
+/// their hand-maintained payload; extended catalog services (RuTracker etc.)
+/// contribute first/all parts from the embedded catalog.
+fn service_list_entries(
+    catalog: &ServiceCatalog,
+    service_ids: &[String],
+    filename: &str,
+    legacy_attribute: &str,
+) -> Vec<String> {
+    let mut incoming = Vec::new();
+    for id in service_ids {
+        if let Some(rule) = service_rules::find_rule(id) {
+            incoming.extend(rule_list(rule, legacy_attribute).iter().cloned());
+            continue;
+        }
+        let Some(service) = catalog.find_service(id) else {
+            continue;
+        };
+        for part in &service.parts {
+            for entry in part.list_for(filename) {
+                if !incoming.contains(entry) {
+                    incoming.push(entry.clone());
+                }
+            }
+        }
+    }
+    incoming
+}
+
+fn service_hosts(catalog: &ServiceCatalog, service_ids: &[String]) -> Vec<String> {
     let mut incoming = Vec::new();
     for id in service_ids {
         if let Some(rule) = service_rules::find_rule(id) {
             incoming.extend(rule.hosts.iter().cloned());
+            continue;
+        }
+        let Some(service) = catalog.find_service(id) else {
+            continue;
+        };
+        for part in &service.parts {
+            incoming.extend(part.hosts.iter().cloned());
         }
     }
+    incoming
+}
+
+fn merge_service_hosts(active_root: &Path, incoming: &[String]) -> Result<()> {
     if incoming.is_empty() {
         return Ok(());
     }
@@ -555,13 +608,9 @@ fn apply_service_list(
     filename: &str,
     attribute: &str,
     service_ids: &[String],
+    catalog: &ServiceCatalog,
 ) -> Result<()> {
-    let mut incoming = Vec::new();
-    for id in service_ids {
-        if let Some(rule) = service_rules::find_rule(id) {
-            incoming.extend(rule_list(rule, attribute).iter().cloned());
-        }
-    }
+    let incoming = service_list_entries(catalog, service_ids, filename, attribute);
     if incoming.is_empty() {
         return Ok(());
     }
@@ -584,49 +633,71 @@ fn apply_selected_service_rules(
     active_root: &Path,
     selected: &[String],
 ) -> Result<()> {
-    let service_ids = service_rules::effective_service_ids(selected);
+    let catalog = catalog::load_catalog(paths);
+    let service_ids = effective_service_ids(selected, &catalog);
     let lists_dir = active_root.join("lists");
     std::fs::create_dir_all(&lists_dir).map_err(|error| CoreError::io(&lists_dir, error))?;
 
     for (filename, attribute) in SERVICE_LIST_FILES {
-        apply_service_list(&lists_dir, filename, attribute, &service_ids)?;
+        apply_service_list(&lists_dir, filename, attribute, &service_ids, &catalog)?;
     }
 
+    let mut extra_lists: Vec<(String, Vec<String>)> = Vec::new();
+    let mut extra_list_files: Vec<(String, String)> = Vec::new();
     for id in &service_ids {
-        let Some(rule) = service_rules::find_rule(id) else {
+        if let Some(rule) = service_rules::find_rule(id) {
+            extra_lists.extend(rule.extra_lists.iter().cloned());
+            extra_list_files.extend(rule.extra_list_files.iter().cloned());
+            continue;
+        }
+        let Some(service) = catalog.find_service(id) else {
             continue;
         };
-        for (filename, lines) in &rule.extra_lists {
-            let Some(safe_name) = Path::new(filename).file_name() else {
-                continue;
-            };
-            let safe_name = safe_name.to_string_lossy().into_owned();
-            if !safe_name.ends_with(".txt") {
-                continue;
-            }
-            merge_list_file(&lists_dir, &safe_name, lines)?;
-        }
-        for (filename, relative_source) in &rule.extra_list_files {
-            let Some(safe_name) = Path::new(filename).file_name() else {
-                continue;
-            };
-            let safe_name = safe_name.to_string_lossy().into_owned();
-            if !safe_name.ends_with(".txt") {
-                continue;
-            }
-            let source = paths.install_root.join(relative_source);
-            if !source.is_file() {
-                continue;
-            }
-            let incoming = lists::read_list_lines(&source)?;
-            if incoming.is_empty() {
-                continue;
-            }
-            merge_list_file(&lists_dir, &safe_name, &incoming)?;
+        for part in &service.parts {
+            extra_lists.extend(part.extra_lists.iter().cloned());
+            extra_list_files.extend(part.extra_list_files.iter().cloned());
         }
     }
+    for (filename, lines) in extra_lists {
+        let Some(safe_name) = Path::new(&filename).file_name() else {
+            continue;
+        };
+        let safe_name = safe_name.to_string_lossy().into_owned();
+        if !safe_name.ends_with(".txt") {
+            continue;
+        }
+        merge_list_file(&lists_dir, &safe_name, &lines)?;
+    }
+    for (filename, relative_source) in extra_list_files {
+        let Some(safe_name) = Path::new(&filename).file_name() else {
+            continue;
+        };
+        let safe_name = safe_name.to_string_lossy().into_owned();
+        if !safe_name.ends_with(".txt") {
+            continue;
+        }
+        let source = paths.install_root.join(relative_source);
+        if !source.is_file() {
+            continue;
+        }
+        let incoming = lists::read_list_lines(&source)?;
+        if incoming.is_empty() {
+            continue;
+        }
+        merge_list_file(&lists_dir, &safe_name, &incoming)?;
+    }
 
-    merge_service_hosts(active_root, &service_ids)
+    let hosts = service_hosts(&catalog, &service_ids);
+    merge_service_hosts(active_root, &hosts)
+}
+
+/// Selected-service hosts entries (legacy rules plus extended catalog).
+pub fn collect_service_hosts(paths: &AppPaths, selected: &[String]) -> Vec<String> {
+    let catalog = catalog::load_catalog(paths);
+    let mut ids = effective_service_ids(selected, &catalog);
+    ids.sort();
+    ids.dedup();
+    service_hosts(&catalog, &ids)
 }
 
 fn apply_user_collection_overrides(paths: &AppPaths, lists_dir: &Path) -> Result<()> {
@@ -693,24 +764,13 @@ pub fn collect_mod_hosts_entries(paths: &AppPaths, selected: &[String]) -> Vec<S
         }
     }
 
-    let mut linked: Vec<String> = selected.to_vec();
-    for id in service_rules::ALWAYS_APPLY_SERVICE_IDS {
-        linked.push(id.to_string());
-    }
-    linked.sort();
-    linked.dedup();
-    for id in linked {
-        let Some(rule) = service_rules::find_rule(&id) else {
+    for entry in collect_service_hosts(paths, selected) {
+        let key = hosts_key(&entry);
+        if seen.contains(&key) {
             continue;
-        };
-        for entry in &rule.hosts {
-            let key = hosts_key(entry);
-            if seen.contains(&key) {
-                continue;
-            }
-            seen.push(key);
-            entries.push(entry.clone());
         }
+        seen.push(key);
+        entries.push(entry);
     }
     entries
 }
@@ -1041,6 +1101,48 @@ mod tests {
         assert_eq!(
             plan.bundles.last().map(|bundle| bundle.path.clone()),
             Some(paths.zapret_runtime(crate::paths::LINUX_RUNTIME_PACK))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn catalog_only_selected_service_is_applied_to_runtime_lists() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "zen-runtime-catalog-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = AppPaths::portable(&root);
+        let base = paths.zapret_runtime(crate::paths::WINDOWS_RUNTIME_PACK);
+        for folder in ["bin", "lists", "lua", "utils", "windivert.filter"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        std::fs::write(
+            base.join("general.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80 --new\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("bin").join("winws2.exe"), b"").unwrap();
+
+        let selection = PrepareSelection {
+            bundle_root: base.clone(),
+            bundle_id: "base".into(),
+            script_name: "general.bat".into(),
+            // RuTracker exists only in the extended catalog, not in
+            // service_rules.json; selecting it must still reach the runtime.
+            service_ids: vec!["rutracker".into()],
+        };
+        let plan = prepare_runtime(&paths, &selection).expect("runtime");
+        let general =
+            std::fs::read_to_string(plan.active_root.join("lists").join("list-general.txt"))
+                .unwrap();
+        assert!(
+            general.lines().any(|line| line == "rutracker.org"),
+            "catalog service domain was not applied: {general}"
         );
         let _ = std::fs::remove_dir_all(root);
     }
