@@ -27,8 +27,16 @@ THIRD_PARTY_LICENSES = "third-party-licenses"
 REQUIRED_PATHS = [
     "THIRD_PARTY_NOTICES.md",
     f"{THIRD_PARTY_LICENSES}/MIT.txt",
+    f"{THIRD_PARTY_LICENSES}/Apache-2.0.txt",
     f"{THIRD_PARTY_LICENSES}/LGPL-3.0.txt",
     f"{THIRD_PARTY_LICENSES}/GPL-3.0.txt",
+    f"{THIRD_PARTY_LICENSES}/MPL-2.0.txt",
+    f"{THIRD_PARTY_LICENSES}/CC-BY-4.0.txt",
+    f"{THIRD_PARTY_LICENSES}/OFL-1.1.txt",
+    f"{THIRD_PARTY_LICENSES}/Unicode-3.0.txt",
+    f"{THIRD_PARTY_LICENSES}/Zlib.txt",
+    f"{THIRD_PARTY_LICENSES}/0BSD.txt",
+    f"{THIRD_PARTY_LICENSES}/Unlicense.txt",
     "LICENSE",
 ]
 
@@ -110,6 +118,26 @@ def check_readme_link() -> list[str]:
     return problems
 
 
+def check_solar_attribution() -> list[str]:
+    """CC BY 4.0 требует атрибуцию Solar Icons, ссылку на лицензию и отметку изменений."""
+    problems: list[str] = []
+    if not (REPO_ROOT / NOTICES).is_file():
+        return [f"отсутствует {NOTICES}"]
+    text = read_text(NOTICES)
+    for needle, label in (
+        ("Solar Icons", "название Solar Icons"),
+        ("480 Design", "автор/правообладатель 480 Design"),
+        ("icons.d2studio.dev", "ссылка на https://icons.d2studio.dev/"),
+        ("CC BY 4.0", "упоминание лицензии CC BY 4.0"),
+        ("Изменения", "отметка об изменениях"),
+    ):
+        if needle not in text:
+            problems.append(f"{NOTICES}: отсутствует {label}")
+    if "third-party-licenses/CC-BY-4.0.txt" not in text:
+        problems.append(f"{NOTICES}: нет ссылки на текст CC-BY-4.0.txt")
+    return problems
+
+
 def main() -> int:
     # Windows consoles default to cp1252; the report below is Russian.
     try:
@@ -122,6 +150,7 @@ def main() -> int:
     problems += check_license_detection_layout()
     problems += check_zapret2_mit()
     problems += check_readme_link()
+    problems += check_solar_attribution()
 
     if problems:
         print("Лицензионная проверка НЕ прошла:")

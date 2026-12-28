@@ -36,9 +36,26 @@ class LicenseLayoutTests(unittest.TestCase):
         self.assertEqual(candidates, ["LICENSE"])
 
     def test_third_party_texts_are_kept(self) -> None:
-        for name in ("MIT.txt", "LGPL-3.0.txt", "GPL-3.0.txt", "NOTICE.md"):
+        for name in (
+            "MIT.txt",
+            "Apache-2.0.txt",
+            "LGPL-3.0.txt",
+            "GPL-3.0.txt",
+            "MPL-2.0.txt",
+            "CC-BY-4.0.txt",
+            "OFL-1.1.txt",
+            "Unicode-3.0.txt",
+            "Zlib.txt",
+            "0BSD.txt",
+            "Unlicense.txt",
+            "NOTICE.md",
+        ):
             self.assertTrue((THIRD_PARTY / name).is_file(), name)
         self.assertTrue((REPO_ROOT / "THIRD_PARTY_NOTICES.md").is_file())
+        ui_licenses = REPO_ROOT / "ui_assets" / "licenses"
+        self.assertTrue(ui_licenses.is_dir(), "ui_assets/licenses is missing")
+        for name in ("MIT.txt", "CC-BY-4.0.txt", "MPL-2.0.txt", "OFL-1.1.txt", "Apache-2.0.txt"):
+            self.assertTrue((ui_licenses / name).is_file(), f"ui_assets/licenses/{name}")
 
     def test_component_licenses_stay_next_to_their_files(self) -> None:
         for relative in (

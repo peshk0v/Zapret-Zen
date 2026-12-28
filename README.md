@@ -574,12 +574,18 @@ Zapret-Zen распространяется под лицензией [MIT](LICE
 | tg-ws-proxy-rs | Telegram WS-прокси | MIT |
 | WinDivert | драйвер перехвата (Windows) | LGPLv3 или GPLv2 |
 | Cygwin | POSIX-слой (Windows-runtime) | GPLv3 + исключение |
-| PySide6 / Qt | GUI | LGPLv3, динамическая линковка |
-| Uicons / Flaticon | иконки интерфейса | по условиям Flaticon |
+| PySide6 / Qt 6.12.1 | GUI | LGPLv3, динамическая линковка |
+| certifi 2026.11.20 | корневые сертификаты Mozilla | MPL-2.0 |
+| pypresence 4.6.2 | Discord Rich Presence | MIT |
+| Крейты Rust (77 шт.) | ядро `core-rs/` | MIT OR Apache-2.0 и др. |
+| Solar Icons (Bold Duotone) | иконки интерфейса | CC BY 4.0, © 480 Design |
+| JetBrains Mono 1.0.3 / Space Grotesk 2.000 | шрифты интерфейса | Apache-2.0 / OFL-1.1 |
 
 Тексты лицензий сторонних компонентов сохраняются рядом с их файлами
 (`runtime/tg-ws-proxy/LICENSE`, `runtime/zapret-discord-youtube/LICENSE.txt`,
-`strategies/zapret/LICENSE.txt`, `strategies/netzapret/LICENSE.txt`).
+`strategies/zapret/LICENSE.txt`, `strategies/netzapret/LICENSE.txt`) и в
+каталоге [`third-party-licenses/`](third-party-licenses/). Тот же перечень
+доступен в приложении: Advanced Mode → «О программе».
 
 ### Происхождение
 

@@ -23,7 +23,12 @@
 | **WinDivert** (`WinDivert.dll`, `WinDivert64.sys`) | Драйвер перехвата трафика (Windows) | LGPLv3 **или** GPLv2 (на выбор) | Текст лицензии, ссылка на исходники, без изменений |
 | **Cygwin** (`cygwin1.dll` 3.4.10) | Совместимостный слой POSIX (Windows-runtime) | GPLv3 + исключение (Cygwin special exception) | Текст лицензии и предложение исходников |
 | **tg-ws-proxy-rs** | Прокси для Telegram через WebSocket (`tg-ws-proxy`) | MIT | Уведомление об авторстве в этом файле и в разделе About |
-| **PySide6 / Qt** | GUI-библиотека | LGPLv3 | Динамическая линковка, текст лицензии, замена библиотеки пользователем |
+| **PySide6 / Qt** | GUI-библиотека (PySide6 6.12.1, shiboken6, Essentials, Addons, WebEngine, Pdf) | LGPL-3.0 (или GPL-2.0/GPL-3.0 на выбор) | Динамическая линковка, текст лицензии, замена библиотеки пользователем |
+| **certifi** 2026.11.20 | Набор корневых сертификатов Mozilla | MPL-2.0 | Текст MPL-2.0 ([`MPL-2.0.txt`](third-party-licenses/MPL-2.0.txt)) |
+| **pypresence** 4.6.2 | Клиент Discord Rich Presence | MIT | Уведомление об авторстве в этом файле и в About |
+| **Крейты Rust** (77 шт.) | Ядро `core-rs/` и Python-расширение (см. `core-rs/Cargo.lock`) | MIT OR Apache-2.0 и др. | Тексты MIT/Apache-2.0/Unicode-3.0/Zlib/0BSD/Unlicense; каталог в About |
+| **Solar Icons** (Bold Duotone) | Иконки интерфейса | CC BY 4.0 | Атрибуция 480 Design, ссылка на лицензию, отметка об изменениях ([`CC-BY-4.0.txt`](third-party-licenses/CC-BY-4.0.txt)) |
+| **Шрифты** | JetBrains Mono 1.0.3, Space Grotesk 2.000, JetBrains Sans 1.308, DRUZHOK | Apache-2.0 / OFL-1.1; два шрифта — не подтверждено | Тексты Apache-2.0 и OFL-1.1; неподтверждённые шрифты помечены ниже |
 
 ## Подробности по компонентам
 
@@ -153,3 +158,88 @@
     совместимые версии.
 - **Ссылка на upstream:** <https://www.qt.io/licensing/>,
   <https://doc.qt.io/qtforpython-6/>.
+- **Версии в сборке:** PySide6 6.12.1, shiboken6 6.12.1, PySide6-Essentials 6.12.1,
+  PySide6-Addons 6.12.1, PySide6-WebEngine 6.12.1.140, PySide6-Pdf 6.12.1.140.
+- **Лицензирование:** метаданные PyPI — `LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only`;
+  приложение использует вариант LGPLv3. Шибокен и модули PySide6 распространяются
+  на тех же условиях.
+
+### certifi 2026.11.20 — MPL-2.0
+
+- **Что поставляем:** пакет `certifi` с корневым набором сертификатов Mozilla
+  (`cacert.pem`).
+- **Лицензия:** Mozilla Public License 2.0 (MPL-2.0). Текст —
+  [`third-party-licenses/MPL-2.0.txt`](third-party-licenses/MPL-2.0.txt).
+- **Авторы:** Kenneth Reitz и участники проекта `certifi/python-certifi`.
+- **Ссылка на upstream:** <https://github.com/certifi/python-certifi>.
+
+### pypresence 4.6.2 — MIT
+
+- **Что поставляем:** Python-пакет `pypresence` для Discord Rich Presence.
+- **Лицензия:** MIT, `Copyright (c) 2022 qwertyquerty`. Текст —
+  [`third-party-licenses/MIT.txt`](third-party-licenses/MIT.txt).
+- **Ссылка на upstream:** <https://github.com/qwertyquerty/pypresence>.
+
+### Крейты Rust (77 сторонних зависимостей) — MIT / Apache-2.0 и др.
+
+- **Что поставляем:** скомпилированные в состав ядра `core-rs/` зависимости из
+  `core-rs/Cargo.lock` (а также Python-расширение `zapret-zen-core`, собранное
+  через PyO3). Полный список с точными версиями, лицензиями, авторами и
+  ссылками отображается в разделе Advanced Mode → «О программе».
+- **Лицензии:** преимущественно `MIT OR Apache-2.0`; встречаются `Unicode-3.0`
+  (крейты ICU4X), `Zlib` (foldhash, zlib-rs), `0BSD` (adler2), `Unlicense OR MIT`
+  (memchr), `Apache-2.0 WITH LLVM-exception` (target-lexicon, linux-raw-sys,
+  rustix).
+- **Тексты лицензий:** [`MIT.txt`](third-party-licenses/MIT.txt),
+  [`Apache-2.0.txt`](third-party-licenses/Apache-2.0.txt),
+  [`Unicode-3.0.txt`](third-party-licenses/Unicode-3.0.txt),
+  [`Zlib.txt`](third-party-licenses/Zlib.txt),
+  [`0BSD.txt`](third-party-licenses/0BSD.txt),
+  [`Unlicense.txt`](third-party-licenses/Unlicense.txt).
+- **Собственные крейты проекта** (zen-core, zen-api, zen-platform,
+  zen-supervisor, zen-core-cli, zen-privileged, zapret-zen-core-py) входят в
+  исходный код Zapret Zen и лицензированы MIT.
+- **Примечание:** для каждого крейта указана лицензия из его `Cargo.toml`,
+  проверенная через `cargo metadata`.
+
+### Шрифты
+
+- **JetBrains Mono 1.0.3** (`JetBrainsMono-*.ttf`) — Apache-2.0 (указана в
+  метаданных файлов: `© 2000-2020 JetBrains s.r.o.`). Текст —
+  [`third-party-licenses/Apache-2.0.txt`](third-party-licenses/Apache-2.0.txt).
+  Актуальный upstream <https://github.com/JetBrains/JetBrainsMono> использует
+  OFL-1.1, но в поставляемых файлах версии 1.0.3 встроена Apache-2.0.
+- **Space Grotesk 2.000** (`SpaceGrotesk[wght].ttf`) — SIL Open Font License
+  1.1, `Copyright 2020 The Space Grotesk Project Authors`
+  (<https://github.com/floriankarsten/space-grotesk>). Текст —
+  [`third-party-licenses/OFL-1.1.txt`](third-party-licenses/OFL-1.1.txt).
+- **JetBrains Sans 1.308** (`JetBrainsSans[wght]-VF.ttf`) — лицензия не
+  подтверждена: в метаданных файла лицензия не указана, официальный репозиторий
+  не найден. Шрифт не загружается интерфейсом (`typography.py` использует
+  только JetBrains Mono и Space Grotesk); до релиза необходимо подтвердить
+  лицензию или исключить файл.
+- **DRUZHOK 1.000** (`Headers.otf`) — лицензия не подтверждена: метаданные
+  шрифта не содержат лицензии, публичные источники расходятся (CC BY 4.0 /
+  free for commercial use). Файл не загружается интерфейсом; до релиза
+  необходимо подтвердить лицензию или исключить файл.
+
+### Solar Icons — CC BY 4.0
+
+- **Что поставляем:** SVG-иконки интерфейса в стиле **Solar Bold Duotone**
+  (`ui_assets/icons/`, а также копия в `src/zapret_zen/assets/icons/`).
+- **Автор и правообладатель:** 480 Design (автор — Damir Tuarshe),
+  <https://icons.d2studio.dev/>.
+- **Лицензия:** Creative Commons Attribution 4.0 International (CC BY 4.0),
+  <https://creativecommons.org/licenses/by/4.0/>. Текст —
+  [`third-party-licenses/CC-BY-4.0.txt`](third-party-licenses/CC-BY-4.0.txt).
+- **Обязательная атрибуция:** «Solar Icons (Bold Duotone) © 480 Design,
+  https://icons.d2studio.dev/, лицензия CC BY 4.0». Указана централизованно в
+  Advanced Mode → «О программе» (раздел «Благодарности и атрибуция»).
+- **Изменения:** цвета иконок адаптированы под тему приложения (`currentColor`
+  и палитра темы); форма и стиль Bold Duotone сохранены. Факт изменений
+  указан в атрибуции согласно CC BY 4.0.
+- **Исключения:** иконка Mods (`mods.svg`) и иконка мода (`mod.svg`)
+  предоставлены владельцем проекта в составе выбранного набора и сохранены без
+  изменений; логотип GitHub (`github.svg`) — товарный знак GitHub, Inc.;
+  иконки сервисов (`ui_assets/service_icons/`) — товарные знаки
+  соответствующих правообладателей.

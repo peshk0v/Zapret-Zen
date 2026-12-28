@@ -8,9 +8,20 @@ Zen. Ниже — соответствие «файл ↔ компонент», 
 
 | Файл | Компонент(ы) | Получен откуда |
 | --- | --- | --- |
-| [`MIT.txt`](MIT.txt) | сам проект Zapret Zen (`src/`, `core-rs/`) | скопирован дословно из корневого [`LICENSE`](../LICENSE) |
-| [`LGPL-3.0.txt`](LGPL-3.0.txt) | WinDivert (выбор LGPLv3), PySide6/Qt | официальный текст GNU LGPL v3, 29 июня 2007 |
+| [`MIT.txt`](MIT.txt) | сам проект Zapret Zen (`src/`, `core-rs/`), крейты Rust, pypresence, RixyPow/netzapret, Flowseal/zapret-discord-youtube, tg-ws-proxy-rs | скопирован дословно из корневого [`LICENSE`](../LICENSE) |
+| [`Apache-2.0.txt`](Apache-2.0.txt) | крейты Rust (вариант Apache-2.0), JetBrains Mono 1.0.3 | официальный текст Apache License 2.0 (SPDX) |
+| [`LGPL-3.0.txt`](LGPL-3.0.txt) | WinDivert (выбор LGPLv3), PySide6/Qt (PySide6, shiboken6, Essentials, Addons, WebEngine, Pdf) | официальный текст GNU LGPL v3, 29 июня 2007 |
 | [`GPL-3.0.txt`](GPL-3.0.txt) | WinDivert (выбор GPLv2 не имеет своего файла здесь; GPLv3 — для Cygwin), Cygwin | официальный текст GNU GPL v3, 29 июня 2007 |
+| [`MPL-2.0.txt`](MPL-2.0.txt) | certifi 2026.11.20 | официальный текст Mozilla Public License 2.0 |
+| [`CC-BY-4.0.txt`](CC-BY-4.0.txt) | Solar Icons (Bold Duotone) | официальный текст CC BY 4.0 (creativecommons.org) |
+| [`OFL-1.1.txt`](OFL-1.1.txt) | Space Grotesk 2.000 | официальный текст SIL Open Font License 1.1 |
+| [`Unicode-3.0.txt`](Unicode-3.0.txt) | крейты Rust ICU4X (`icu_*`, `litemap`, `tinystr`, `writeable`, `yoke`, `zerovec` и др.) | официальный текст Unicode License v3 (unicode.org) |
+| [`Zlib.txt`](Zlib.txt) | крейты Rust `foldhash`, `zlib-rs` | официальный текст zlib License (zlib.net) |
+| [`0BSD.txt`](0BSD.txt) | крейт Rust `adler2` | текст BSD Zero Clause License (SPDX) |
+| [`Unlicense.txt`](Unlicense.txt) | крейт Rust `memchr` (вариант Unlicense) | официальный текст The Unlicense (unlicense.org) |
+
+Копии этих же текстов лежат в `ui_assets/licenses/` и отображаются в
+Advanced Mode → «О программе» (раздел «Тексты лицензий»).
 
 Тексты GNU (LGPL-3.0, GPL-3.0) взяты с официального сайта
 <https://www.gnu.org/licenses/>, у них включена пометка FSF о том, что копирование
@@ -44,6 +55,18 @@ GPL v2 можно получить по ссылке <https://www.gnu.org/licens
   список файлов — в [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
   Списки каталога также происходят из Zapret GUI (censorliber, MIT) и
   v2fly/domain-list-community (MIT).
+- **Solar Icons:** CC BY 4.0, © 480 Design (автор — Damir Tuarshe),
+  <https://icons.d2studio.dev/>. Атрибуция и отметка об изменениях цветов
+  приведены в [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) и в
+  Advanced Mode → «О программе». Текст —
+  [`CC-BY-4.0.txt`](CC-BY-4.0.txt).
+- **JetBrains Mono 1.0.3:** Apache-2.0 (в метаданных поставляемых файлов;
+  текст — [`Apache-2.0.txt`](Apache-2.0.txt)).
+- **Space Grotesk 2.000:** OFL-1.1, © 2020 The Space Grotesk Project Authors
+  (текст — [`OFL-1.1.txt`](OFL-1.1.txt)).
+- **JetBrains Sans 1.308 и DRUZHOK (Headers.otf):** лицензия не подтверждена
+  (метаданные файлов не содержат лицензии); шрифты не загружаются интерфейсом
+  и требуют подтверждения лицензии или исключения до релиза.
 - **tg-ws-proxy-rs (`tg-ws-proxy`):** MIT, © Flowseal; Rust-порт —
   <https://github.com/valnesfjord/tg-ws-proxy-rs>, upstream —
   <https://github.com/Flowseal/tg-ws-proxy>. Текст лицензии —
