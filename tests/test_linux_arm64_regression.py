@@ -157,7 +157,9 @@ class HomebrewPathRegressionTests(unittest.TestCase):
 
     def test_linuxbrew_autostart_targets_the_stable_prefix_as_user(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            prefix = Path(tmp) / ".linuxbrew"
+            # Resolve so Windows short (RUNNER~1) temp paths compare equal to
+            # the resolved paths returned by homebrew_stable_path().
+            prefix = Path(tmp).resolve() / ".linuxbrew"
             keg_bin = prefix / "Cellar" / "zapret-zen" / "3.1.0" / "bin"
             keg_bin.mkdir(parents=True)
             real_exe = keg_bin / "zapret-zen"
