@@ -9,6 +9,7 @@ the `self-test` handshake used by CI and the release scripts.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -151,8 +152,114 @@ class PackagingContractTests(unittest.TestCase):
         )
 
 
+class DevHelperDiscoveryTests(unittest.TestCase):
+    """The helper is found in both native and target-triple cargo layouts."""
+
+    def test_dev_candidates_follow_the_host_architecture(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "src"))
+        from zapret_zen.services import platform_compat
+
+        with mock.patch(
+            "zapret_zen.services.platform_compat.platform.machine",
+            return_value="aarch64",
+        ):
+            candidates = platform_compat._dev_helper_candidates(REPO_ROOT)
+        self.assertIn(
+            REPO_ROOT
+            / "core-rs"
+            / "target"
+            / "aarch64-unknown-linux-gnu"
+            / "release"
+            / "zapret-zen-privileged",
+            candidates,
+        )
+        self.assertIn(
+            REPO_ROOT / "core-rs" / "target" / "release" / "zapret-zen-privileged",
+            candidates,
+        )
+
+        with mock.patch(
+            "zapret_zen.services.platform_compat.platform.machine",
+            return_value="amd64",
+        ):
+            candidates = platform_compat._dev_helper_candidates(REPO_ROOT)
+        self.assertIn(
+            REPO_ROOT
+            / "core-rs"
+            / "target"
+            / "x86_64-unknown-linux-gnu"
+            / "release"
+            / "zapret-zen-privileged",
+            candidates,
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+@unittest.skipUnless(
+    sys.platform.startswith("linux"), "pkexec helper trust is Linux-only"
+)
+class PrivilegedHelperTrustTests(unittest.TestCase):
+    """pkexec must never be pointed at a user-writable helper (Linuxbrew etc.)."""
+
+    def test_user_writable_helper_is_rejected(self) -> None:
+        import tempfile
+
+        sys.path.insert(0, str(REPO_ROOT / "src"))
+        from zapret_zen.services import platform_compat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "zapret-zen-privileged"
+            helper.write_bytes(b"#!/bin/sh\n")
+            helper.chmod(0o755)
+            self.assertFalse(platform_compat.is_trusted_privileged_helper(helper))
+
+    def test_linuxbrew_cellar_helper_is_not_selected(self) -> None:
+        import tempfile
+
+        sys.path.insert(0, str(REPO_ROOT / "src"))
+        from zapret_zen import runtime_env
+        from zapret_zen.runtime_env import homebrew_cellar_info, homebrew_stable_path
+        from zapret_zen.services import platform_compat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp).resolve() / "homebrew"
+            keg = prefix / "Cellar" / "zapret-zen" / "3.1.0"
+            libexec = keg / "libexec"
+            libexec.mkdir(parents=True)
+            helper = libexec / "zapret-zen-privileged"
+            helper.write_bytes(b"#!/bin/sh\n")
+            helper.chmod(0o755)
+            self.assertEqual(
+                homebrew_cellar_info(helper),
+                (prefix, "zapret-zen", "3.1.0", "libexec/zapret-zen-privileged"),
+            )
+            opt = prefix / "opt" / "zapret-zen"
+            opt.parent.mkdir(parents=True)
+            opt.symlink_to(keg)
+            self.assertEqual(
+                homebrew_stable_path(helper),
+                opt / "libexec" / "zapret-zen-privileged",
+            )
+            with mock.patch.dict(
+                os.environ, {platform_compat.HELPER_ENV: "", "PATH": ""}
+            ):
+                with mock.patch.object(
+                    runtime_env, "is_packaged_runtime", return_value=True
+                ), mock.patch.object(
+                    runtime_env, "is_appimage", return_value=False
+                ), mock.patch.object(
+                    runtime_env, "packaged_install_root", return_value=keg
+                ), mock.patch.object(
+                    platform_compat, "HELPER_INSTALL_PATHS", ()
+                ), mock.patch.object(
+                    platform_compat, "_dev_helper_candidates", return_value=[]
+                ), mock.patch.object(
+                    platform_compat.shutil, "which", return_value=None
+                ):
+                    self.assertIsNone(platform_compat.find_privileged_helper())
 
 
 class WorkerLifetimeContractTests(unittest.TestCase):

@@ -31,6 +31,10 @@ def release_asset_labels(version: str) -> dict[str, str]:
         f"zapret-zen-v{version}-linux-x86_64.rpm": "Linux RPM",
         f"zapret-zen-v{version}-linux-x86_64.tar.gz": "Linux TAR GZ",
         "Zapret-Zen-x86_64.AppImage": "Linux APPIMAGE",
+        f"zapret-zen-v{version}-linux-aarch64.deb": "Linux DEB ARM64",
+        f"zapret-zen-v{version}-linux-aarch64.rpm": "Linux RPM ARM64",
+        f"zapret-zen-v{version}-linux-aarch64.tar.gz": "Linux TAR GZ ARM64",
+        "Zapret-Zen-aarch64.AppImage": "Linux APPIMAGE ARM64",
     }
 
 

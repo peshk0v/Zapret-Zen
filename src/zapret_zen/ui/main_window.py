@@ -14433,7 +14433,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         try:
             actual = bool(manager.is_enabled()) if callable(getattr(manager, "is_enabled", None)) else None
             if actual == desired:
-                return desired
+                # A stale entry file (e.g. an old invalid Exec line) is not
+                # "enabled", but disabling must still remove it.
+                has_entry = getattr(manager, "has_entry", None)
+                if desired or not callable(has_entry) or not has_entry():
+                    return desired
             actual = bool(manager.set_enabled(desired))
             if actual != desired:
                 self.context.settings.update(autostart_windows=actual)
@@ -14441,7 +14445,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     self._toast_notification(
                         "error",
                         self._t("Autostart"),
-                        self._t(*platform_compat.autostart_error_hint()),
+                        self._t(*platform_compat.autostart_error_hint(desired)),
                     )
                 except Exception:
                     pass
@@ -14453,6 +14457,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     logging.log("warning", "autostart_sync_failed", error=str(error))
                 except Exception:
                     pass
+            try:
+                self._toast_notification(
+                    "error",
+                    self._t("Autostart"),
+                    self._t(*platform_compat.autostart_error_hint(desired)),
+                )
+            except Exception:
+                pass
             return desired
 
     def _build_app_settings_page(self) -> tuple[QWidget, dict]:

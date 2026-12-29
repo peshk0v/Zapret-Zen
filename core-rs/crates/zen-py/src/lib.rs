@@ -479,7 +479,7 @@ fn check_updates_rows_json(current_version: &str, app_release_json: &str) -> PyR
 
 /// Current target architecture as used in release asset names.
 fn current_target_arch() -> TargetArch {
-    TargetArch::parse(std::env::consts::ARCH).unwrap_or(TargetArch::X86_64)
+    TargetArch::host_or_x86_64()
 }
 
 /// Linux classification when the native package-owner probes are unavailable
@@ -1276,6 +1276,14 @@ mod tests {
         assert_eq!(
             expected_asset_name("linux_deb", "x86_64", "3.0"),
             "zapret-zen-v3.0-linux-x86_64.deb"
+        );
+        assert_eq!(
+            expected_asset_name("linux_deb", "aarch64", "3.0"),
+            "zapret-zen-v3.0-linux-aarch64.deb"
+        );
+        assert_eq!(
+            expected_asset_name("linux_appimage", "aarch64", "3.0"),
+            "Zapret-Zen-aarch64.AppImage"
         );
         let sums = format!("{}  zapret-zen-v3.0-linux-x86_64.deb\n", "a".repeat(64));
         assert_eq!(

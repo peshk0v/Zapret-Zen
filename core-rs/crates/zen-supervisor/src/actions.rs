@@ -1214,8 +1214,7 @@ impl Registry {
             let force = payload
                 .get("force")
                 .is_some_and(zen_core::jsonio::python_truthy);
-            let arch = zen_core::install::TargetArch::parse(std::env::consts::ARCH)
-                .unwrap_or(zen_core::install::TargetArch::X86_64);
+            let arch = zen_core::install::TargetArch::host_or_x86_64();
             let request = crate::app_update::CheckRequest {
                 current_version: &current_version,
                 update_branch: &update_branch,
@@ -1276,8 +1275,7 @@ impl Registry {
         handlers.insert("prepare_app_update", |supervisor, payload, progress| {
             let release = payload.get("release").cloned().unwrap_or(payload);
             let method = supervisor.host_install_method();
-            let arch = zen_core::install::TargetArch::parse(std::env::consts::ARCH)
-                .unwrap_or(zen_core::install::TargetArch::X86_64);
+            let arch = zen_core::install::TargetArch::host_or_x86_64();
             let mut emit = |stage: &str,
                             detail: &str,
                             fraction: Option<f64>,

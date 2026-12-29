@@ -4,10 +4,11 @@ import os
 from pathlib import Path
 import shutil
 import secrets
+import sys
 from typing import Any
 
 from zapret_zen.domain import AppPaths
-from zapret_zen.runtime_env import development_install_root, is_appimage, is_packaged_runtime, packaged_install_root, packaged_resource_root
+from zapret_zen.runtime_env import development_install_root, is_appimage, is_homebrew_path, is_packaged_runtime, packaged_install_root, packaged_resource_root
 from zapret_zen.services import core_bridge
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.ui.theme import load_theme_registry
@@ -31,12 +32,17 @@ logger = logging.getLogger(__name__)
 
 
 def _is_system_install(install_root: Path) -> bool:
-    """Системная установка (deb/rpm/AUR/AppImage) в отличие от распакованного tar.gz."""
+    """Системная установка (deb/rpm/AUR/AppImage/Homebrew) в отличие от распакованного tar.gz."""
     if not platform.IS_LINUX:
         return False
     if is_appimage():
         # AppImage смонтирован только для чтения: состояние должно жить в
         # ~/.zapret-zen, как у deb/rpm/AUR, а не рядом с бинарником.
+        return True
+    # Homebrew/Linuxbrew kegs live under a user-writable prefix, but brew owns
+    # and replaces them on upgrade; user state belongs in ~/.zapret-zen, not in
+    # the versioned Cellar directory.
+    if is_homebrew_path(install_root) or is_homebrew_path(sys.executable):
         return True
     try:
         resolved = str(install_root.resolve())

@@ -124,8 +124,11 @@ detect_arch() {
         x86_64|amd64)
             ARCH="x86_64"
             ;;
+        aarch64|arm64)
+            ARCH="aarch64"
+            ;;
         *)
-            die "unsupported architecture: $(uname -m). Linux releases are built for x86_64."
+            die "unsupported architecture: $(uname -m). Supported Linux architectures: x86_64, aarch64."
             ;;
     esac
 }
@@ -188,7 +191,9 @@ choose_method() {
 
     AUR_HELPER="$(command -v yay 2>/dev/null || command -v paru 2>/dev/null || true)"
 
-    if [ "$EXPLICIT_VERSION" -eq 0 ] && has pacman && [ -n "$AUR_HELPER" ] \
+    # The published AUR PKGBUILDs declare arch=('x86_64') and carry a single
+    # checksum, so do not route aarch64 hosts to them until AUR lists aarch64.
+    if [ "$ARCH" = "x86_64" ] && [ "$EXPLICIT_VERSION" -eq 0 ] && has pacman && [ -n "$AUR_HELPER" ] \
         && { [ "$(id -u)" -ne 0 ] || [ -n "${SUDO_USER:-}" ]; }; then
         PM="aur"
         ASSET=""
@@ -439,14 +444,30 @@ uninstall() {
         fi
     fi
 
-    if [ "$PURGE" -eq 1 ]; then
-        local user="${SUDO_USER:-${USER:-}}"
-        local home=""
-        if [ -n "$user" ] && has getent; then
-            home="$(getent passwd "$user" | cut -d: -f6)"
-        elif [ -n "${HOME:-}" ]; then
-            home="$HOME"
+    local user="${SUDO_USER:-${USER:-}}"
+    local home=""
+    if [ -n "$user" ] && has getent; then
+        home="$(getent passwd "$user" | cut -d: -f6)"
+    elif [ -n "${HOME:-}" ]; then
+        home="$HOME"
+    fi
+
+    # Remove the per-user XDG autostart entry so the next login does not try
+    # to launch a removed installation. The user profile under ~/.zapret-zen
+    # is kept unless --purge was requested.
+    if [ -n "$home" ]; then
+        local autostart_dir="${XDG_CONFIG_HOME:-$home/.config}/autostart"
+        local autostart_entry="$autostart_dir/zapret-zen.desktop"
+        if [ -f "$autostart_entry" ]; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                log "Would remove $autostart_entry"
+            else
+                rm -f "$autostart_entry"
+            fi
         fi
+    fi
+
+    if [ "$PURGE" -eq 1 ]; then
         if [ -n "$home" ] && [ -d "$home/.zapret-zen" ]; then
             if [ "$DRY_RUN" -eq 1 ]; then
                 log "Would remove $home/.zapret-zen"

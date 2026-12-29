@@ -117,6 +117,26 @@ class DetectionTests(unittest.TestCase):
     def test_tar_gz_is_the_fallback(self) -> None:
         self.assertIs(self._context().method, InstallMethod.LINUX_TAR_GZ)
 
+    def test_linuxbrew_keg_is_managed_by_brew(self) -> None:
+        keg = self.root / "Cellar" / "zapret-zen" / "3.1.0"
+        keg.mkdir(parents=True)
+        executable = keg / "zapret-zen"
+        executable.write_bytes(b"#!/bin/sh\n")
+        context = detect_install_context(
+            install_root=keg,
+            executable=executable,
+            os_name="linux",
+            env={},
+            machine="aarch64",
+            use_native=False,
+        )
+        self.assertIs(context.method, InstallMethod.LINUX_TAR_GZ)
+        self.assertTrue(context.homebrew_managed)
+        self.assertTrue(context.managed_by_package_manager)
+        self.assertFalse(context.self_update_allowed)
+        self.assertIn("brew", context.package_manager_hint)
+        self.assertIn("Homebrew", context.block_reason)
+
     def test_appimage_environment_allows_self_update(self) -> None:
         context = detect_install_context(
             install_root=self.root,
@@ -166,6 +186,18 @@ class AssetTests(unittest.TestCase):
             "zapret-zen-v3.0b1-linux-aarch64.tar.gz",
         )
         self.assertEqual(
+            expected_asset_name(InstallMethod.LINUX_DEB, "aarch64", "3.0"),
+            "zapret-zen-v3.0-linux-aarch64.deb",
+        )
+        self.assertEqual(
+            expected_asset_name(InstallMethod.LINUX_RPM, "aarch64", "3.0"),
+            "zapret-zen-v3.0-linux-aarch64.rpm",
+        )
+        self.assertEqual(
+            expected_asset_name(InstallMethod.LINUX_APPIMAGE, "aarch64", "3.0"),
+            "Zapret-Zen-aarch64.AppImage",
+        )
+        self.assertEqual(
             expected_asset_name(InstallMethod.LINUX_APPIMAGE, "x86_64", "3.0"),
             "Zapret-Zen-x86_64.AppImage",
         )
@@ -197,6 +229,33 @@ class AssetTests(unittest.TestCase):
                 "Zapret-Zen-x86_64.AppImage", InstallMethod.LINUX_APPIMAGE, "aarch64"
             )
         )
+        self.assertTrue(
+            asset_matches(
+                "zapret-zen-v3.0-linux-aarch64.deb", InstallMethod.LINUX_DEB, "aarch64"
+            )
+        )
+        self.assertTrue(
+            asset_matches(
+                "zapret-zen-v3.0-linux-aarch64.rpm", InstallMethod.LINUX_RPM, "aarch64"
+            )
+        )
+        self.assertTrue(
+            asset_matches(
+                "zapret-zen-v3.0-linux-aarch64.tar.gz",
+                InstallMethod.LINUX_TAR_GZ,
+                "aarch64",
+            )
+        )
+        self.assertTrue(
+            asset_matches(
+                "Zapret-Zen-aarch64.AppImage", InstallMethod.LINUX_APPIMAGE, "aarch64"
+            )
+        )
+        self.assertFalse(
+            asset_matches(
+                "zapret-zen-v3.0-linux-aarch64.deb", InstallMethod.LINUX_DEB, "x86_64"
+            )
+        )
         self.assertFalse(asset_matches("SHA256SUMS.txt", InstallMethod.LINUX_DEB, "x86_64"))
 
     def test_select_release_asset_returns_the_platform_file(self) -> None:
@@ -226,6 +285,39 @@ class AssetTests(unittest.TestCase):
             "appimage",
         )
         self.assertIsNone(select_release_asset(assets, InstallMethod.LINUX_AUR, "x86_64"))
+
+    def test_select_release_asset_returns_the_aarch64_file(self) -> None:
+        assets = [
+            {"name": "zapret-zen-v3.0-linux-x86_64.deb", "browser_download_url": "deb-x64"},
+            {"name": "zapret-zen-v3.0-linux-aarch64.deb", "browser_download_url": "deb-arm"},
+            {"name": "zapret-zen-v3.0-linux-aarch64.rpm", "browser_download_url": "rpm-arm"},
+            {"name": "zapret-zen-v3.0-linux-aarch64.tar.gz", "browser_download_url": "tar-arm"},
+            {"name": "Zapret-Zen-aarch64.AppImage", "browser_download_url": "appimage-arm"},
+        ]
+        self.assertEqual(
+            select_release_asset(assets, InstallMethod.LINUX_DEB, "aarch64")[
+                "browser_download_url"
+            ],
+            "deb-arm",
+        )
+        self.assertEqual(
+            select_release_asset(assets, InstallMethod.LINUX_RPM, "aarch64")[
+                "browser_download_url"
+            ],
+            "rpm-arm",
+        )
+        self.assertEqual(
+            select_release_asset(assets, InstallMethod.LINUX_TAR_GZ, "aarch64")[
+                "browser_download_url"
+            ],
+            "tar-arm",
+        )
+        self.assertEqual(
+            select_release_asset(assets, InstallMethod.LINUX_APPIMAGE, "aarch64")[
+                "browser_download_url"
+            ],
+            "appimage-arm",
+        )
 
     def test_sha256sums_parsing_and_verification(self) -> None:
         payload = b"update"

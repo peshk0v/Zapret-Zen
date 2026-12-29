@@ -1,0 +1,62 @@
+name: Rust core on Linux (reusable)
+
+# Shared Rust core / PyO3 / nfqws2 checks for native x86_64 and aarch64 hosts.
+# Called from ci.yml (core-linux, core-linux-arm64) so both architectures run
+# the same formatting, lint, test and native build steps.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: "Native runner label (ubuntu-latest / ubuntu-24.04-arm)"
+        required: true
+        type: string
+
+jobs:
+  core:
+    name: Rust core checks
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install netfilter headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config \
+            libnetfilter-queue-dev libnfnetlink-dev libmnl-dev libcap-dev \
+            libluajit-5.1-dev zlib1g-dev libpcap-dev python3-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Verify runtime fixtures are tracked
+        run: |
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/data/installed_mods.json
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/mods/bundle-one/general.bat
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        env:
+          PYO3_PYTHON: python3
+        run: cargo test --workspace
+
+      - name: Build PyO3 extension module
+        working-directory: core-rs
+        env:
+          PYO3_PYTHON: python3
+        run: cargo build --release -p zapret-zen-core-py --features extension-module
+
+      - name: Build nfqws2 runtime pack
+        env:
+          ZAPRET2_REF: v1.0.9
+        run: bash scripts/build_nfqws2.sh

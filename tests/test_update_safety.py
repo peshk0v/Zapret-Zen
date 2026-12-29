@@ -22,6 +22,30 @@ class PreserveListTests(unittest.TestCase):
         self.assertIn("portable.flag", rust.read_text(encoding="utf-8"))
         self.assertIn("portable.flag", ps1.read_text(encoding="utf-8"))
 
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"), "Linux system install paths"
+    )
+    def test_linux_system_install_detection_reads_sys_executable(self) -> None:
+        from zapret_zen import bootstrap
+        from zapret_zen.services import platform_compat
+
+        with (
+            mock.patch.object(platform_compat, "IS_LINUX", True),
+            mock.patch.object(bootstrap, "is_appimage", return_value=False),
+            mock.patch.object(
+                bootstrap,
+                "is_homebrew_path",
+                side_effect=lambda value: str(value).startswith("/home/linuxbrew"),
+            ),
+        ):
+            # Installed deb/rpm layout: must inspect sys.executable without
+            # raising NameError (regression test for the missing import).
+            self.assertTrue(bootstrap._is_system_install(Path("/usr/lib/zapret-zen")))
+            self.assertTrue(
+                bootstrap._is_system_install(Path("/home/linuxbrew/.linuxbrew/Cellar/zapret-zen/3.1"))
+            )
+            self.assertFalse(bootstrap._is_system_install(Path("/tmp/zapret-zen-portable")))
+
     def test_updater_kills_the_rust_sidecar(self) -> None:
         root = Path(__file__).resolve().parents[1]
         ps1 = root / "src" / "zapret_zen" / "scripts" / "apply_update.ps1"
