@@ -471,7 +471,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("zen-engine-args-long-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let argv = vec!["x".repeat(ENGINE_CONFIG_MAX_BYTES + 100)];
+        let argv = vec!["x".repeat(COMMAND_LINE_LIMIT + 100)];
         let error = maybe_launch_via_file(&root, Path::new("winws2.exe"), &argv).unwrap_err();
         assert!(error.to_string().contains("too long"));
         assert!(!root.join(CONFIG_FILENAME).exists());

@@ -824,6 +824,7 @@ mod tests {
 
     /// Build the expected Windows path for a file under `fixture.root`, using
     /// backslashes as separators no matter which host runs the test.
+    #[cfg(not(target_os = "windows"))]
     fn win_path(fixture: &Fixture, folder: &str, file: &str) -> String {
         format!("{}\\{file}", fixture.root.join(folder).to_string_lossy())
     }
@@ -841,17 +842,22 @@ mod tests {
             &fixture.options(),
         );
         assert_eq!(plan.executable, fixture.root.join("bin").join(WINWS2_EXE));
-        assert_eq!(
-            plan.argv,
-            vec![
-                "--wf-tcp-out=80,443,12".to_string(),
-                format!("--lua-init=@{}", win_path(&fixture, "lua", "blobs.lua")),
-                format!(
-                    "--hostlist={}",
-                    win_path(&fixture, "lists", "list-general.txt")
-                ),
-            ]
-        );
+        #[cfg(target_os = "windows")]
+        let expected = vec![
+            "--wf-tcp-out=80,443,12".to_string(),
+            "--lua-init=@..\\lua\\blobs.lua".to_string(),
+            "--hostlist=..\\lists\\list-general.txt".to_string(),
+        ];
+        #[cfg(not(target_os = "windows"))]
+        let expected = vec![
+            "--wf-tcp-out=80,443,12".to_string(),
+            format!("--lua-init=@{}", win_path(&fixture, "lua", "blobs.lua")),
+            format!(
+                "--hostlist={}",
+                win_path(&fixture, "lists", "list-general.txt")
+            ),
+        ];
+        assert_eq!(plan.argv, expected);
         assert_eq!(plan.capture.tcp_out, vec![(80, 80), (443, 443), (12, 12)]);
     }
 
@@ -1084,13 +1090,16 @@ mod tests {
             r#"{"selected_service_ids":["league-of-legends"]}"#,
             &fixture.options(),
         );
-        let lists_path = fixture.root.join("lists");
-        let lists = lists_path.to_string_lossy();
         assert!(plan.argv.contains(&"--name=League of Legends".to_string()));
-        assert!(
-            plan.argv
-                .contains(&format!("--ipset={lists}/ipset-lol.txt"))
-        );
+        #[cfg(target_os = "windows")]
+        let expected_ipset = "--ipset=..\\lists\\ipset-lol.txt".to_string();
+        #[cfg(not(target_os = "windows"))]
+        let expected_ipset = {
+            let lists_path = fixture.root.join("lists");
+            let lists = lists_path.to_string_lossy();
+            format!("--ipset={lists}/ipset-lol.txt")
+        };
+        assert!(plan.argv.contains(&expected_ipset));
         assert_eq!(plan.argv.iter().filter(|arg| *arg == "--new").count(), 2);
     }
 
