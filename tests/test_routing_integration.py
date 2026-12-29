@@ -111,6 +111,11 @@ class RoutingLaunchTests(unittest.TestCase):
         harness._apply_routing_rules = lambda command, **kwargs: ProcessManager._apply_routing_rules(
             harness, command, **kwargs
         )
+        harness._compact_windows_command_paths = (
+            lambda command, **kwargs: ProcessManager._compact_windows_command_paths(
+                harness, command, **kwargs
+            )
+        )
         harness._routing_strategies = lambda rules, **kwargs: ProcessManager._routing_strategies(
             harness, rules, **kwargs
         )

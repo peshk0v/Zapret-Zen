@@ -775,7 +775,14 @@ pub fn collect_mod_hosts_entries(paths: &AppPaths, selected: &[String]) -> Vec<S
     entries
 }
 
-fn cleanup_inactive_runtimes(runtime_root: &Path) {
+fn same_runtime_path(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn cleanup_inactive_runtimes(runtime_root: &Path, protected: Option<&Path>) {
     if !runtime_root.exists() {
         return;
     }
@@ -784,8 +791,42 @@ fn cleanup_inactive_runtimes(runtime_root: &Path) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("_active_") && name != "_active_0" && entry.path().is_dir() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let is_active = name.starts_with("_active_");
+        let is_staging = name.starts_with("_staging_");
+        if !is_active && !is_staging {
+            continue;
+        }
+        // A running engine owns its active directory. Never remove it even
+        // when a new configuration is generated in parallel.
+        if let Some(protected) = protected {
+            if same_runtime_path(&path, protected) {
+                continue;
+            }
+        }
+        // Keep the legacy `_active_0` when the caller did not name a protected
+        // tree (runtime golden compatibility and a driver service may still
+        // reference it).
+        if protected.is_none() && is_active && name == "_active_0" {
+            continue;
+        }
+        // A driver service (WinDivert) may hold a reference to the tree.
+        if is_active && path.join(".driver_path_in_use").exists() {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+    // Stale staging trees are always safe to remove: no engine ever starts
+    // from a staging directory.
+    if let Ok(entries) = std::fs::read_dir(runtime_root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("_staging_") && entry.path().is_dir() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
         }
     }
 }
@@ -853,18 +894,49 @@ pub fn prepare_runtime_with_layout(
     runtime_pack: &str,
     runtime_layout_root: Option<&Path>,
 ) -> Result<RuntimePlan> {
+    prepare_runtime_with_layout_protected(paths, selection, runtime_pack, runtime_layout_root, None)
+}
+
+/// Like [`prepare_runtime_with_layout`], additionally protecting the active
+/// runtime directory of a running engine from cleanup and never leaving a
+/// partially generated configuration directory behind on failure.
+pub fn prepare_runtime_with_layout_protected(
+    paths: &AppPaths,
+    selection: &PrepareSelection,
+    runtime_pack: &str,
+    runtime_layout_root: Option<&Path>,
+    protected_runtime: Option<&Path>,
+) -> Result<RuntimePlan> {
     let layout_root = runtime_layout_root.unwrap_or(&paths.merged_runtime_dir);
-    cleanup_inactive_runtimes(layout_root);
+    cleanup_inactive_runtimes(layout_root, protected_runtime);
     if layout_root != paths.merged_runtime_dir {
-        cleanup_inactive_runtimes(&paths.merged_runtime_dir);
+        cleanup_inactive_runtimes(&paths.merged_runtime_dir, protected_runtime);
     }
     let active_root = next_active_runtime_dir(layout_root)?;
+    let result = build_runtime_into(paths, selection, runtime_pack, &active_root);
+    match result {
+        Ok(plan) => Ok(plan),
+        Err(error) => {
+            // A failed generation must not leave a half-written directory that
+            // a later start could mistake for a valid active runtime.
+            let _ = std::fs::remove_dir_all(&active_root);
+            Err(error)
+        }
+    }
+}
+
+fn build_runtime_into(
+    paths: &AppPaths,
+    selection: &PrepareSelection,
+    runtime_pack: &str,
+    active_root: &Path,
+) -> Result<RuntimePlan> {
     let base_root = paths.zapret_runtime(runtime_pack);
 
     if base_root.exists() {
-        copy_tree_filtered(&base_root, &active_root)?;
+        copy_tree_filtered(&base_root, active_root)?;
     } else {
-        copy_tree_filtered(&selection.bundle_root, &active_root)?;
+        copy_tree_filtered(&selection.bundle_root, active_root)?;
     }
 
     let lists_target = active_root.join("lists");
@@ -872,11 +944,18 @@ pub fn prepare_runtime_with_layout(
         let target = active_root.join(folder);
         std::fs::create_dir_all(&target).map_err(|error| CoreError::io(&target, error))?;
     }
+    // Presets with `--writable=user/winws2` resolve the path against the
+    // engine working directory (`bin/`). The engine validates the parent
+    // directory during argument parsing (`bad file 'user/winws2'`) and only
+    // then creates the final component, so materialize the parent (and the
+    // expected writable directory) in the active runtime.
+    let writable_dir = active_root.join("bin").join("user").join("winws2");
+    std::fs::create_dir_all(&writable_dir).map_err(|error| CoreError::io(&writable_dir, error))?;
 
     let bundles = get_zapret_bundles_for_pack(paths, runtime_pack, true);
     for bundle in &bundles {
         if bundle.id != "base" {
-            overlay_bundle_runtime(&active_root, &bundle.path)?;
+            overlay_bundle_runtime(active_root, &bundle.path)?;
         }
         let lists_source = bundle.path.join("lists");
         if lists_source.exists() {
@@ -884,7 +963,7 @@ pub fn prepare_runtime_with_layout(
         }
     }
 
-    apply_selected_service_rules(paths, &active_root, &selection.service_ids)?;
+    apply_selected_service_rules(paths, active_root, &selection.service_ids)?;
 
     let selected_script = selection.bundle_root.join(&selection.script_name);
     let selected_script_copied = if selected_script.is_file() {
@@ -901,11 +980,11 @@ pub fn prepare_runtime_with_layout(
 
     apply_user_collection_overrides(paths, &lists_target)?;
     let hosts_entries = collect_mod_hosts_entries(paths, &selection.service_ids);
-    materialize_visible_runtime(paths, &active_root)?;
+    materialize_visible_runtime(paths, active_root)?;
 
-    let files = collect_files(&active_root)?;
+    let files = collect_files(active_root)?;
     Ok(RuntimePlan {
-        active_root,
+        active_root: active_root.to_path_buf(),
         merged_root: paths.merged_runtime_dir.join("zapret"),
         selected_bundle_root: selection.bundle_root.clone(),
         selected_bundle_id: selection.bundle_id.clone(),
@@ -939,6 +1018,32 @@ pub fn prepare_runtime_json_with_pack(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_preserves_the_protected_active_runtime_and_removes_stale_ones() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "zen-runtime-cleanup-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let active = root.join("_active_1");
+        let stale = root.join("_active_2");
+        let staging = root.join("_staging_dead");
+        std::fs::create_dir_all(&active).unwrap();
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(active.join("command.args"), "--new\n").unwrap();
+
+        cleanup_inactive_runtimes(&root, Some(&active));
+        assert!(active.join("command.args").is_file());
+        assert!(!stale.exists());
+        assert!(!staging.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn ignored_names_match_the_python_filter() {

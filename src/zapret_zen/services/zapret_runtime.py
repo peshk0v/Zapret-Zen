@@ -119,7 +119,14 @@ class ZapretRuntimeBuilder:
             modified_rank = 0
         return (modified_rank, -number, lowered)
 
-    def prepare_active_zapret_runtime(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:
+    def prepare_active_zapret_runtime(
+        self,
+        selected_bundle_root: Path,
+        selected_bundle_id: str,
+        selected_script_name: str,
+        *,
+        protected_root: Path | None = None,
+    ) -> Path:
         if core_bridge.enabled():
             active_root = self._prepare_active_zapret_runtime_with_rust(
                 selected_bundle_root, selected_bundle_id, selected_script_name
@@ -131,7 +138,10 @@ class ZapretRuntimeBuilder:
                 self._apply_system_hosts_from_mods()
                 return active_root
         return self._prepare_active_zapret_runtime_python(
-            selected_bundle_root, selected_bundle_id, selected_script_name
+            selected_bundle_root,
+            selected_bundle_id,
+            selected_script_name,
+            protected_root=protected_root,
         )
 
     def _prepare_active_zapret_runtime_with_rust(
@@ -169,43 +179,60 @@ class ZapretRuntimeBuilder:
                 pass
             return None
 
-    def _prepare_active_zapret_runtime_python(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:
-        self._cleanup_inactive_zapret_runtimes()
+    def _prepare_active_zapret_runtime_python(
+        self,
+        selected_bundle_root: Path,
+        selected_bundle_id: str,
+        selected_script_name: str,
+        *,
+        protected_root: Path | None = None,
+    ) -> Path:
+        self._cleanup_inactive_zapret_runtimes(protected_root)
         active_root = self._next_active_runtime_dir()
-        base_root = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
-        if base_root.exists():
-            shutil.copytree(base_root, active_root, dirs_exist_ok=True, ignore=self._runtime_copy_ignore)
-        else:
-            shutil.copytree(selected_bundle_root, active_root, dirs_exist_ok=True, ignore=self._runtime_copy_ignore)
+        try:
+            base_root = self.storage.paths.runtime_dir / BASE_RUNTIME_DIRNAME
+            if base_root.exists():
+                shutil.copytree(base_root, active_root, dirs_exist_ok=True, ignore=self._runtime_copy_ignore)
+            else:
+                shutil.copytree(selected_bundle_root, active_root, dirs_exist_ok=True, ignore=self._runtime_copy_ignore)
 
-        lists_target = active_root / "lists"
-        bin_target = active_root / "bin"
-        lua_target = active_root / "lua"
-        utils_target = active_root / "utils"
-        lists_target.mkdir(parents=True, exist_ok=True)
-        bin_target.mkdir(parents=True, exist_ok=True)
-        lua_target.mkdir(parents=True, exist_ok=True)
-        utils_target.mkdir(parents=True, exist_ok=True)
+            lists_target = active_root / "lists"
+            bin_target = active_root / "bin"
+            lua_target = active_root / "lua"
+            utils_target = active_root / "utils"
+            lists_target.mkdir(parents=True, exist_ok=True)
+            bin_target.mkdir(parents=True, exist_ok=True)
+            lua_target.mkdir(parents=True, exist_ok=True)
+            utils_target.mkdir(parents=True, exist_ok=True)
+            # `--writable=user/winws2` in NetZapret presets resolves against
+            # the engine working directory (`bin/`). The engine validates the
+            # parent during argument parsing and only creates the final
+            # component, so the runtime must provide `bin/user/winws2`.
+            (bin_target / "user" / "winws2").mkdir(parents=True, exist_ok=True)
 
-        layered_bundles = self.get_zapret_bundles(enabled_only=True)
-        for bundle in layered_bundles:
-            bundle_id = bundle["id"]
-            bundle_root = Path(bundle["path"])
-            if bundle_id != "base":
-                self._overlay_bundle_runtime(active_root, bundle_root)
-            lists_source = bundle_root / "lists"
-            if lists_source.exists():
-                self._merge_lists_into_target(lists_target, lists_source)
+            layered_bundles = self.get_zapret_bundles(enabled_only=True)
+            for bundle in layered_bundles:
+                bundle_id = bundle["id"]
+                bundle_root = Path(bundle["path"])
+                if bundle_id != "base":
+                    self._overlay_bundle_runtime(active_root, bundle_root)
+                lists_source = bundle_root / "lists"
+                if lists_source.exists():
+                    self._merge_lists_into_target(lists_target, lists_source)
 
-        self._apply_selected_service_rules(active_root)
+            self._apply_selected_service_rules(active_root)
 
-        selected_script = selected_bundle_root / selected_script_name
-        if selected_script.exists():
-            shutil.copy2(selected_script, active_root / selected_script.name)
+            selected_script = selected_bundle_root / selected_script_name
+            if selected_script.exists():
+                shutil.copy2(selected_script, active_root / selected_script.name)
 
-        self._apply_user_collection_overrides(lists_target)
+            self._apply_user_collection_overrides(lists_target)
+            self._materialize_visible_merged_runtime(active_root)
+        except BaseException:
+            # A failed generation must not leave a half-written active tree.
+            shutil.rmtree(active_root, ignore_errors=True)
+            raise
         self._apply_system_hosts_from_mods()
-        self._materialize_visible_merged_runtime(active_root)
         return active_root
 
     def _overlay_bundle_runtime(self, active_root: Path, bundle_root: Path) -> None:
@@ -520,13 +547,26 @@ class ZapretRuntimeBuilder:
                 return candidate
         return merged_root / "_active_fallback"
 
-    def _cleanup_inactive_zapret_runtimes(self) -> None:
+    def _cleanup_inactive_zapret_runtimes(self, protected_root: Path | None = None) -> None:
         merged_root = self.storage.paths.merged_runtime_dir
         if not merged_root.exists():
             return
+        protected_resolved: Path | None = None
+        if protected_root is not None:
+            try:
+                protected_resolved = protected_root.resolve()
+            except Exception:
+                protected_resolved = protected_root
         for entry in merged_root.iterdir():
-            if entry.is_dir() and entry.name.startswith("_active_") and entry.name != "_active_0":
-                try:
-                    shutil.rmtree(entry, ignore_errors=True)
-                except Exception:
-                    pass
+            if not entry.is_dir() or not entry.name.startswith("_active_"):
+                continue
+            try:
+                if protected_resolved is not None and entry.resolve() == protected_resolved:
+                    continue
+                if protected_resolved is None and entry.name == "_active_0":
+                    continue
+                if (entry / ".driver_path_in_use").exists():
+                    continue
+                shutil.rmtree(entry, ignore_errors=True)
+            except Exception:
+                pass

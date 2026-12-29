@@ -164,6 +164,14 @@ fn rust_runtime_matches_the_python_golden_snapshot() {
         plan.active_root,
         root.join("merged_runtime").join("_active_0")
     );
+    assert!(
+        plan.active_root
+            .join("bin")
+            .join("user")
+            .join("winws2")
+            .is_dir(),
+        "presets with --writable=user/winws2 need the writable directory"
+    );
     assert!(plan.selected_script_copied);
     assert_eq!(plan.merged_root, root.join("merged_runtime").join("zapret"));
 

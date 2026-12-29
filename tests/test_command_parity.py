@@ -267,7 +267,7 @@ class WindowsCommandParityTests(unittest.TestCase):
                 plan["argv"],
             )
             self.assertIn(
-                f"--ipset-exclude={lists_dir / 'ipset-vpn-exclude.txt'}",
+                "--ipset-exclude=..\\lists\\ipset-vpn-exclude.txt",
                 plan["argv"],
             )
             self.assertEqual(

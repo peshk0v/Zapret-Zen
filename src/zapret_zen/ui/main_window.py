@@ -7298,6 +7298,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._initial_refresh_pending = False
         self._merge_ensure_in_progress = False
         self._page_refresh_in_progress: set[str] = set()
+        self._page_refresh_queued: set[str] = set()
+        self._page_refresh_tokens: dict[str, int] = {}
+        self._page_refresh_timers: dict[str, QTimer] = {}
+        self._page_refresh_tasks: dict[str, tuple[str, int]] = {}
+        self._page_refresh_actions: dict[str, str] = {}
+        self._page_refresh_started_at: dict[str, float] = {}
         self._page_payload_cache: dict[str, object] = {}
         self._state_generation = 0
         self._task_generation: dict[str, int] = {}
@@ -17449,6 +17455,15 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._loading_timer.stop()
         self._component_loading_timer.stop()
         self._general_test_eta_timer.stop()
+        for timer in list(getattr(self, "_page_refresh_timers", {}).values()):
+            try:
+                timer.stop()
+            except Exception:
+                pass
+        if hasattr(self, "_page_refresh_timers"):
+            self._page_refresh_timers.clear()
+        if hasattr(self, "_page_refresh_queued"):
+            self._page_refresh_queued.clear()
         self._general_test_running = False
         try:
             if self.context.backend is not None:
@@ -18098,6 +18113,21 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception as error:  # noqa: BLE001 - UI callback must not kill polling
                 self.context.logging.log("warning", "Backend callback failed", error=str(error))
             return
+        if action == "load_mods_payload":
+            section, token = self._page_refresh_tasks.pop(
+                task_id,
+                ("mods", int(self._page_refresh_tokens.get("mods", 0))),
+            )
+            accepted = self._finish_page_refresh_request(
+                section,
+                token,
+                payload if isinstance(payload, dict) else None,
+                success=True,
+            )
+            if accepted:
+                self._mods_catalog_loading = False
+                self.refresh_mods(payload if isinstance(payload, dict) else None)
+            return
         service_response_revision = 0
         settings_response_revision = 0
         if action == "set_selected_services" and isinstance(payload, dict):
@@ -18291,14 +18321,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 if self.pages.currentIndex() == 3 and self._showing_components_settings_tab():
                     self.refresh_components(payload)
             return
-        if action == "load_mods_payload":
-            self._page_refresh_in_progress.discard("mods")
-            if isinstance(payload, dict):
-                self._page_payload_cache["mods"] = payload
-                self._update_mods_cache_from_payload(payload, refresh=False)
-            self._mods_catalog_loading = False
-            self.refresh_mods(payload if isinstance(payload, dict) else None)
-            return
         if action == "write_file_text":
             saved_path = str(payload.get("path", "") or "")
             if saved_path:
@@ -18418,12 +18440,22 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._mods_catalog_loading = False
             self._mark_dirty("dashboard", "components", "mods", "tray")
             return
-        if action in {"load_mods_payload", "load_components_payload"}:
-            section = "mods" if action == "load_mods_payload" else "components"
-            self._page_refresh_in_progress.discard(section)
-            if section == "mods":
+        if action == "load_mods_payload":
+            section, token = self._page_refresh_tasks.pop(
+                task_id,
+                ("mods", int(self._page_refresh_tokens.get("mods", 0))),
+            )
+            accepted = self._finish_page_refresh_request(
+                section, token, None, success=False
+            )
+            if accepted:
                 self._mods_catalog_loading = False
-                self.refresh_mods()
+                self.refresh_mods(self._page_payload_cache.get("mods"))
+                self._mark_dirty("mods")
+        elif action == "load_components_payload":
+            self._page_refresh_in_progress.discard("components")
+            self._cancel_page_refresh_timer("components")
+            self._page_refresh_started_at.pop("components", None)
         if action in {"toggle_master_runtime", "start_enabled_components", "select_general"}:
             self._profile_restart_pending = False
             self._ui_signals.toggle_done.emit()
@@ -22411,12 +22443,38 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 self.refresh_mods(cached)
             if self.context.backend is not None:
                 if section in self._page_refresh_in_progress:
+                    # Keep the latest request intent without freezing the UI:
+                    # once the in-flight reply arrives (or times out) exactly
+                    # one fresh load is issued.
+                    self._page_refresh_queued.add(section)
+                    self.context.logging.log(
+                        "debug",
+                        "Page refresh queued: backend request pending",
+                        section=section,
+                        pending_seconds=round(
+                            max(
+                                0.0,
+                                time.monotonic()
+                                - self._page_refresh_started_at.get(section, time.monotonic()),
+                            ),
+                            3,
+                        ),
+                        action_id=self._page_refresh_actions.get(section, "load_mods_payload"),
+                    )
                     return
-                self._page_refresh_in_progress.add(section)
+                token = self._begin_page_refresh_request(
+                    section, action_id="load_mods_payload"
+                )
                 try:
-                    self._submit_backend_task("load_mods_payload", action_id="__mods_payload__")
+                    task_id = self._submit_backend_task(
+                        "load_mods_payload",
+                        {"_token": token},
+                        action_id="__mods_payload__",
+                    )
+                    self._page_refresh_tasks[task_id] = (section, token)
                 except Exception as error:
-                    self._page_refresh_in_progress.discard(section)
+                    self._page_refresh_queued.discard(section)
+                    self._clear_page_refresh_request(section, token)
                     self._mods_catalog_loading = False
                     self.context.logging.log(
                         "warning",
@@ -22446,10 +22504,111 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             elif section == "logs":
                 self.refresh_logs(cached)
         if section in self._page_refresh_in_progress:
+            self._page_refresh_queued.add(section)
+            self.context.logging.log(
+                "debug",
+                "Page refresh queued: backend request pending",
+                section=section,
+                pending_seconds=round(
+                    max(
+                        0.0,
+                        time.monotonic()
+                        - self._page_refresh_started_at.get(section, time.monotonic()),
+                    ),
+                    3,
+                ),
+            )
             return
         self._page_refresh_in_progress.add(section)
+        self._page_refresh_started_at[section] = time.monotonic()
         self.context.logging.log(
             "warning", "Page refresh skipped: backend reply pending", section=section
+        )
+
+    # ---- backend page request synchronization ---------------------------
+    PAGE_REFRESH_TIMEOUT_MS = 20000
+
+    def _begin_page_refresh_request(self, section: str, *, action_id: str) -> int:
+        token = int(self._page_refresh_tokens.get(section, 0)) + 1
+        self._page_refresh_tokens[section] = token
+        self._page_refresh_in_progress.add(section)
+        self._page_refresh_queued.discard(section)
+        self._page_refresh_actions[section] = action_id
+        self._page_refresh_started_at[section] = time.monotonic()
+        self._cancel_page_refresh_timer(section)
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(int(self.PAGE_REFRESH_TIMEOUT_MS))
+        timer.timeout.connect(lambda s=section, t=token: self._on_page_refresh_timeout(s, t))
+        self._page_refresh_timers[section] = timer
+        timer.start()
+        return token
+
+    def _cancel_page_refresh_timer(self, section: str) -> None:
+        timer = self._page_refresh_timers.pop(section, None)
+        if timer is not None:
+            try:
+                timer.stop()
+                timer.deleteLater()
+            except Exception:
+                pass
+
+    def _clear_page_refresh_request(self, section: str, token: int | None = None) -> bool:
+        if token is not None and self._page_refresh_tokens.get(section) != token:
+            return False
+        self._cancel_page_refresh_timer(section)
+        self._page_refresh_in_progress.discard(section)
+        self._page_refresh_started_at.pop(section, None)
+        return True
+
+    def _finish_page_refresh_request(
+        self,
+        section: str,
+        token: int,
+        payload: object,
+        *,
+        success: bool,
+    ) -> bool:
+        if self._page_refresh_tokens.get(section) != token:
+            self.context.logging.log(
+                "debug",
+                "Stale page payload ignored",
+                section=section,
+                token=token,
+                current_token=self._page_refresh_tokens.get(section),
+            )
+            return False
+        self._clear_page_refresh_request(section, token)
+        if success and payload is not None:
+            self._page_payload_cache[section] = payload
+            if section == "mods" and isinstance(payload, dict):
+                self._update_mods_cache_from_payload(payload, refresh=False)
+        if section in self._page_refresh_queued:
+            self._page_refresh_queued.discard(section)
+            QTimer.singleShot(0, lambda: self._request_page_refresh(section))
+        return True
+
+    def _on_page_refresh_timeout(self, section: str, token: int) -> None:
+        if self._page_refresh_tokens.get(section) != token:
+            return
+        if section not in self._page_refresh_in_progress:
+            return
+        started = self._page_refresh_started_at.get(section, time.monotonic())
+        pending_seconds = round(max(0.0, time.monotonic() - started), 3)
+        action_id = self._page_refresh_actions.get(section, "")
+        self._clear_page_refresh_request(section, token)
+        self._page_refresh_timers.pop(section, None)
+        self._page_refresh_queued.discard(section)
+        if section == "mods":
+            self._mods_catalog_loading = False
+            self.refresh_mods(self._page_payload_cache.get("mods"))
+        self.context.logging.log(
+            "warning",
+            "Backend page request timed out; refresh is available again",
+            section=section,
+            token=token,
+            action_id=action_id,
+            pending_seconds=pending_seconds,
         )
 
     def _on_page_payload_ready(self, section: str, payload: object) -> None:
@@ -22462,6 +22621,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._refresh_file_search_matches()
             self._set_file_editor_loading(False)
             return
+        self._cancel_page_refresh_timer(section)
+        self._page_refresh_started_at.pop(section, None)
         self._page_refresh_in_progress.discard(section)
         if section == "files" and isinstance(payload, dict):
             if int(payload.get("_token", 0) or 0) != self._files_refresh_token:
@@ -22481,12 +22642,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             QTimer.singleShot(0, self._sync_component_card_layout)
             self.context.logging.log("info", "components_render_done")
         elif section == "mods":
+            self._mods_catalog_loading = False
             self._update_mods_cache_from_payload(payload)
             self._sync_mod_services_from_mods()
         elif section == "files":
             self.refresh_files(payload)
         elif section == "logs":
             self.refresh_logs(payload)
+        if section in self._page_refresh_queued:
+            self._page_refresh_queued.discard(section)
+            QTimer.singleShot(0, lambda: self._request_page_refresh(section))
         if self._loading_overlay_context == f"page:{section}":
             self._hide_loading_overlay()
 
