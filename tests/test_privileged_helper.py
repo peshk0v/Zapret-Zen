@@ -198,6 +198,9 @@ if __name__ == "__main__":
     unittest.main(verbosity=2)
 
 
+@unittest.skipUnless(
+    sys.platform.startswith("linux"), "pkexec helper trust is Linux-only"
+)
 class PrivilegedHelperTrustTests(unittest.TestCase):
     """pkexec must never be pointed at a user-writable helper (Linuxbrew etc.)."""
 
@@ -222,7 +225,7 @@ class PrivilegedHelperTrustTests(unittest.TestCase):
         from zapret_zen.services import platform_compat
 
         with tempfile.TemporaryDirectory() as tmp:
-            prefix = Path(tmp) / "homebrew"
+            prefix = Path(tmp).resolve() / "homebrew"
             keg = prefix / "Cellar" / "zapret-zen" / "3.1.0"
             libexec = keg / "libexec"
             libexec.mkdir(parents=True)

@@ -169,7 +169,15 @@ class HomebrewPathRegressionTests(unittest.TestCase):
             stable_exe.symlink_to(real_exe)
 
             config = Path(tmp) / "config"
-            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config)}):
+            with (
+                mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config)}),
+                mock.patch(
+                    "zapret_zen.services.platform_compat.IS_LINUX", True
+                ),
+                mock.patch(
+                    "zapret_zen.services.platform_compat.IS_WINDOWS", False
+                ),
+            ):
                 from zapret_zen.services.autostart import AutostartManager
 
                 manager = AutostartManager(_StubLogging())  # type: ignore[arg-type]

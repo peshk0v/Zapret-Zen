@@ -214,9 +214,11 @@ class LinuxArm64PackagingTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.package._verify_stage_matches_tree("test", stage, tree)
         target.write_bytes(b"tool")
-        target.chmod(0o644)
-        with self.assertRaises(SystemExit):
-            self.package._verify_stage_matches_tree("test", stage, tree)
+        if os.name == "posix":
+            # Windows has no POSIX permission bits to flip.
+            target.chmod(0o644)
+            with self.assertRaises(SystemExit):
+                self.package._verify_stage_matches_tree("test", stage, tree)
         target.chmod(0o755)
         target.unlink()
         with self.assertRaises(SystemExit):

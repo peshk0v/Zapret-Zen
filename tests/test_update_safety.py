@@ -22,6 +22,9 @@ class PreserveListTests(unittest.TestCase):
         self.assertIn("portable.flag", rust.read_text(encoding="utf-8"))
         self.assertIn("portable.flag", ps1.read_text(encoding="utf-8"))
 
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"), "Linux system install paths"
+    )
     def test_linux_system_install_detection_reads_sys_executable(self) -> None:
         from zapret_zen import bootstrap
         from zapret_zen.services import platform_compat
