@@ -66,10 +66,87 @@ class LinuxAutostartTests(unittest.TestCase):
         self.assertFalse(self.manager.is_enabled())
 
     def test_disable_removes_the_entry(self) -> None:
-        self.manager.set_enabled(True)
-        self.assertTrue(self.manager.set_enabled(False))
+        self.assertTrue(self.manager.set_enabled(True))
+        self.assertFalse(self.manager.set_enabled(False))
         self.assertFalse(self.entry.exists())
         self.assertFalse(self.manager.is_enabled())
+
+    def test_disable_can_be_repeated_and_reenabled(self) -> None:
+        self.assertTrue(self.manager.set_enabled(True))
+        self.assertFalse(self.manager.set_enabled(False))
+        self.assertFalse(self.manager.set_enabled(False))
+        self.assertTrue(self.manager.set_enabled(True))
+        self.assertTrue(self.manager.is_enabled())
+
+    def test_disabled_desktop_flags_are_not_reported_as_enabled(self) -> None:
+        self.manager.set_enabled(True)
+        body = self.entry.read_text(encoding="utf-8")
+        self.entry.write_text(
+            body.replace(
+                "X-GNOME-Autostart-enabled=true",
+                "X-GNOME-Autostart-enabled=false",
+            ),
+            encoding="utf-8",
+        )
+        self.assertFalse(self.manager.is_enabled())
+        self.assertTrue(self.manager.has_entry())
+
+    def test_hidden_desktop_entry_is_not_reported_as_enabled(self) -> None:
+        self.manager.set_enabled(True)
+        self.entry.write_text(
+            "[Desktop Entry]\nType=Application\nHidden=true\nExec=zapret-zen --autostart-launch\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(self.manager.is_enabled())
+
+    def test_autostart_error_hints_distinguish_enable_and_disable(self) -> None:
+        from zapret_zen.services import platform_compat
+
+        enable_ru, enable_en = platform_compat.autostart_error_hint(True)
+        disable_ru, disable_en = platform_compat.autostart_error_hint(False)
+        self.assertIn("включить", enable_ru)
+        self.assertIn("enable", enable_en)
+        self.assertIn("отключить", disable_ru)
+        self.assertIn("disable", disable_en)
+        self.assertNotEqual(enable_ru, disable_ru)
+
+    def test_linuxbrew_autostart_uses_stable_prefix_path_as_user(self) -> None:
+        prefix = Path(self.temp.name) / "homebrew"
+        cellar_bin = prefix / "Cellar" / "zapret-zen" / "3.1.0" / "bin"
+        cellar_bin.mkdir(parents=True)
+        real_exe = cellar_bin / "zapret-zen"
+        real_exe.write_bytes(b"#!/bin/sh\n")
+        real_exe.chmod(0o755)
+        opt_bin = prefix / "opt" / "zapret-zen" / "bin"
+        opt_bin.mkdir(parents=True)
+        stable_exe = opt_bin / "zapret-zen"
+        stable_exe.symlink_to(real_exe)
+        with mock.patch(
+            "zapret_zen.services.autostart.sys.executable", str(real_exe)
+        ):
+            command = self.manager._linux_command()
+        self.assertEqual(command, f'"{stable_exe}"')
+        self.assertNotIn("pkexec", command)
+        self.assertNotIn("sudo", command)
+        self.assertIn("/opt/zapret-zen/", command)
+        self.assertNotIn("Cellar", command)
+
+    def test_linuxbrew_command_falls_back_to_bin_wrapper(self) -> None:
+        prefix = Path(self.temp.name) / "homebrew2"
+        cellar_bin = prefix / "Cellar" / "zapret-zen" / "3.1.0" / "bin"
+        cellar_bin.mkdir(parents=True)
+        real_exe = cellar_bin / "zapret-zen"
+        real_exe.write_bytes(b"#!/bin/sh\n")
+        real_exe.chmod(0o755)
+        wrapper = prefix / "bin" / "zapret-zen"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text("#!/bin/sh\nexec \"$(dirname \"$0\")/../opt/zapret-zen/zapret-zen\" \"$@\"\n", encoding="utf-8")
+        wrapper.chmod(0o755)
+        with mock.patch(
+            "zapret_zen.services.autostart.sys.executable", str(real_exe)
+        ):
+            command = self.manager._linux_command()
+        self.assertEqual(command, f'"{wrapper}"')
 
     def test_packaged_build_uses_the_launcher(self) -> None:
         with mock.patch.dict(os.environ, {"ZAPRET_ZEN_PACKAGE_FORMAT": "deb"}):

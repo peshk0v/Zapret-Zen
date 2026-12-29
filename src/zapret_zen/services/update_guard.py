@@ -15,6 +15,7 @@ from pathlib import Path
 
 from zapret_zen.runtime_env import (
     development_install_root,
+    is_homebrew_path,
     is_packaged_runtime,
     packaged_install_root,
 )
@@ -28,7 +29,9 @@ def _resolve_roots() -> tuple[Path, Path]:
     else:
         install_root = development_install_root(__file__)
     portable_flag = install_root / "portable.flag"
-    is_portable = not is_packaged_runtime() or portable_flag.exists()
+    is_portable = not is_packaged_runtime() or (
+        portable_flag.exists() and not is_homebrew_path(install_root)
+    )
     if is_portable:
         return install_root, install_root
     from zapret_zen.services import platform_compat

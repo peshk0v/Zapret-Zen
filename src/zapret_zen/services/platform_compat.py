@@ -13,6 +13,7 @@ import os
 import platform
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -385,12 +386,60 @@ def _dev_helper_candidates(repo_root: Path) -> list[Path]:
     return candidates
 
 
+def is_trusted_privileged_helper(path: Path) -> bool:
+    """Whether ``path`` is safe to execute as root through ``pkexec``.
+
+    A helper run with administrator privileges must live in a root-owned
+    directory tree and must not be writable by group/other users. This rejects
+    user-writable installations (Homebrew/Linuxbrew Cellar, extracted archives
+    under a home directory, ``/tmp``) that pkexec would otherwise launch as the
+    superuser after asking for a password.
+    """
+    if IS_WINDOWS:
+        return True
+    try:
+        resolved = path.resolve(strict=True)
+        info = resolved.stat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    # Homebrew/Linuxbrew kegs are user-managed and are never covered by the
+    # system polkit action/rule installed for /usr/libexec/zapret-zen; never
+    # ask pkexec to elevate a helper from a Cellar (even if root-owned).
+    if "Cellar" in resolved.parts:
+        return False
+    if info.st_uid != 0 or (info.st_mode & 0o022) != 0:
+        return False
+    parent = resolved.parent
+    while True:
+        try:
+            parent_info = parent.stat()
+        except OSError:
+            return False
+        if not stat.S_ISDIR(parent_info.st_mode):
+            return False
+        if parent_info.st_uid != 0 or (parent_info.st_mode & 0o022) != 0:
+            return False
+        if parent == Path("/") or parent == parent.parent:
+            break
+        parent = parent.parent
+    return True
+
+
 def find_privileged_helper() -> Path | None:
     override = os.environ.get(HELPER_ENV, "").strip()
     if override:
         candidate = Path(override)
         if candidate.is_file():
-            return candidate
+            if is_trusted_privileged_helper(candidate):
+                return candidate
+            set_helper_error(
+                "Привилегированный помощник из пользовательского каталога "
+                f"отклонён: {candidate}. Установите системный пакет "
+                "zapret-zen или системный помощник /usr/libexec/zapret-zen/"
+                "zapret-zen-privileged."
+            )
     try:
         from zapret_zen.runtime_env import is_appimage, is_packaged_runtime, packaged_install_root
 
@@ -403,12 +452,12 @@ def find_privileged_helper() -> Path | None:
                 root / "libexec" / HELPER_NAME,
                 root / HELPER_NAME,
             ):
-                if candidate.is_file():
+                if candidate.is_file() and is_trusted_privileged_helper(candidate):
                     return candidate
     except Exception:
         pass
     for candidate in HELPER_INSTALL_PATHS:
-        if candidate.is_file():
+        if candidate.is_file() and is_trusted_privileged_helper(candidate):
             return candidate
     # Запуск из исходников: Rust-helper лежит в core-rs/target/{release,debug}
     # или в core-rs/target/<triple>/{release,debug} при сборке с --target.
@@ -420,7 +469,11 @@ def find_privileged_helper() -> Path | None:
     except (IndexError, OSError):
         pass
     found = shutil.which(HELPER_NAME)
-    return Path(found) if found else None
+    if found:
+        candidate = Path(found)
+        if is_trusted_privileged_helper(candidate):
+            return candidate
+    return None
 
 
 def elevation_prefix() -> list[str] | None:
@@ -538,16 +591,26 @@ def desktop_exec_quote(value: str) -> str:
     return f'"{escaped}"'
 
 
-def autostart_error_hint() -> tuple[str, str]:
-    """``(ru, en)`` reason shown when the autostart entry cannot be written."""
+def autostart_error_hint(enabled: bool = True) -> tuple[str, str]:
+    """``(ru, en)`` reason shown when an autostart change fails."""
     if IS_WINDOWS:
+        if enabled:
+            return (
+                "Не удалось включить автозапуск. Проверьте права и политики безопасности Windows.",
+                "Could not enable autostart. Check Windows permissions or security policies.",
+            )
         return (
-            "Не удалось включить автозапуск. Проверьте права и политики безопасности Windows.",
-            "Could not enable autostart. Check Windows permissions or security policies.",
+            "Не удалось отключить автозапуск. Проверьте права и политики безопасности Windows.",
+            "Could not disable autostart. Check Windows permissions or security policies.",
+        )
+    if enabled:
+        return (
+            "Не удалось включить автозапуск. Проверьте права на запись в ~/.config/autostart.",
+            "Could not enable autostart. Check write access to ~/.config/autostart.",
         )
     return (
-        "Не удалось включить автозапуск. Проверьте права на запись в ~/.config/autostart.",
-        "Could not enable autostart. Check write access to ~/.config/autostart.",
+        "Не удалось отключить автозапуск. Проверьте права на запись в ~/.config/autostart.",
+        "Could not disable autostart. Check write access to ~/.config/autostart.",
     )
 
 

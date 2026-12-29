@@ -340,6 +340,21 @@ class Stage4SettingsTests(unittest.TestCase):
         self.assertFalse(harness2._sync_autostart_entry())
         self.assertFalse(settings2.autostart_windows)
         self.assertTrue(harness2.toasts)
+        self.assertIn("enable", harness2.toasts[-1][2])
+
+        # A failed disable must keep the settings enabled and report disable.
+        settings3 = AppSettings(
+            autostart_windows=True,
+            start_in_tray=True,
+            auto_run_components=True,
+        )
+        failing_disable = _FakeAutostartManager(enabled=True, fail=True)
+        harness3 = _AutostartHarness(settings3, failing_disable)
+        for key in AUTOSTART_SETTING_KEYS:
+            setattr(settings3, key, False)
+        self.assertTrue(harness3._sync_autostart_entry())
+        self.assertTrue(settings3.autostart_windows)
+        self.assertIn("disable", harness3.toasts[-1][2])
 
     # -- Settings page controls ------------------------------------------------
 

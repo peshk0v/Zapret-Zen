@@ -75,6 +75,109 @@ def is_packaged_runtime() -> bool:
     return False
 
 
+def _resolved_path(path: str | Path) -> Path:
+    try:
+        return Path(path).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError):
+        return Path(path).expanduser()
+
+
+def homebrew_cellar_info(
+    path: str | Path,
+) -> tuple[Path, str, str, str] | None:
+    """Return ``(prefix, formula, version, relative)`` for a Homebrew keg path.
+
+    Homebrew and Linuxbrew install formulae under
+    ``<prefix>/Cellar/<formula>/<version>/...``. The prefix is derived from the
+    path itself so any Homebrew prefix (including a per-user one) works without
+    hardcoding a home directory or ``/home/linuxbrew/.linuxbrew``.
+    """
+    resolved = _resolved_path(path)
+    parts = resolved.parts
+    for index, part in enumerate(parts):
+        if part != "Cellar" or index == 0 or index + 2 >= len(parts):
+            continue
+        prefix = Path(*parts[:index])
+        formula = parts[index + 1]
+        version = parts[index + 2]
+        relative = "/".join(parts[index + 3 :])
+        return prefix, formula, version, relative
+    return None
+
+
+def is_homebrew_path(path: str | Path) -> bool:
+    return homebrew_cellar_info(path) is not None
+
+
+def _same_homebrew_formula(
+    candidate: Path, prefix: Path, formula: str
+) -> bool:
+    try:
+        resolved = candidate.resolve(strict=False)
+    except OSError:
+        return False
+    prefix_parts = prefix.parts
+    resolved_parts = resolved.parts
+    if len(resolved_parts) <= len(prefix_parts):
+        return False
+    if resolved_parts[: len(prefix_parts)] != prefix_parts:
+        return False
+    tail = resolved_parts[len(prefix_parts) :]
+    return len(tail) >= 3 and tail[0] == "Cellar" and tail[1] == formula
+
+
+def homebrew_stable_path(
+    path: str | Path, *, prefer_bin: bool = True
+) -> Path | None:
+    """Map a versioned Cellar path to Homebrew's stable launcher.
+
+    ``Cellar/<formula>/<version>/...`` changes after every ``brew upgrade``.
+    ``opt/<formula>/...`` and ``bin/<name>`` stay stable, so autostart entries
+    should point at one of them. Returns ``None`` when the path is not inside a
+    Homebrew Cellar or no stable file exists.
+    """
+    info = homebrew_cellar_info(path)
+    if info is None:
+        return None
+    prefix, formula, _version, relative = info
+    relative_path = Path(relative) if relative else Path()
+    opt_candidate = (
+        prefix / "opt" / formula / relative_path
+        if relative_path.parts
+        else prefix / "opt" / formula
+    )
+    bin_candidate = (
+        prefix / "bin" / relative_path.name if relative_path.name else None
+    )
+    candidates = [opt_candidate]
+    if prefer_bin and bin_candidate is not None:
+        candidates.insert(0, bin_candidate)
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        try:
+            if not candidate.is_file():
+                continue
+        except OSError:
+            continue
+        resolved = _resolved_path(candidate)
+        # Accept a real symlink into the same formula keg (opt/bin layout),
+        # or a wrapper script Homebrew generated directly in prefix/bin.
+        if _same_homebrew_formula(resolved, prefix, formula):
+            return candidate
+        if candidate == opt_candidate:
+            return candidate
+        if (
+            candidate == bin_candidate
+            and candidate.exists()
+            and not candidate.is_symlink()
+        ):
+            # A Homebrew wrapper script generated in prefix/bin (not a
+            # symlink to another formula's keg).
+            return candidate
+    return None
+
+
 def development_install_root(anchor: str | Path) -> Path:
     return Path(anchor).resolve().parents[2]
 

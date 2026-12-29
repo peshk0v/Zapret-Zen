@@ -79,13 +79,57 @@ fn dev_build_helper_candidates(target_dir: &Path) -> Vec<PathBuf> {
     candidates
 }
 
+/// Whether `path` is safe to execute as root through `pkexec`.
+///
+/// The helper must be root-owned and neither it nor any parent directory may
+/// be writable by group/other users. A helper inside a Homebrew/Linuxbrew
+/// Cellar, an extracted archive under `$HOME`, or `/tmp` is deliberately
+/// rejected: `pkexec` on such a path is both a privilege-escalation risk and
+/// the cause of an unexpected authentication dialog at desktop login.
+fn helper_is_trusted(path: &Path) -> bool {
+    let Ok(resolved) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(metadata) = std::fs::metadata(&resolved) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    // Homebrew/Linuxbrew kegs are user-managed and not covered by the system
+    // polkit action/rule; never elevate a helper from a Cellar.
+    if resolved
+        .components()
+        .any(|component| component.as_os_str() == "Cellar")
+    {
+        return false;
+    }
+    if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+        return false;
+    }
+    let mut parent = resolved.parent();
+    while let Some(directory) = parent {
+        let Ok(info) = std::fs::metadata(directory) else {
+            return false;
+        };
+        if !info.is_dir() {
+            return false;
+        }
+        if info.uid() != 0 || info.mode() & 0o022 != 0 {
+            return false;
+        }
+        parent = directory.parent();
+    }
+    true
+}
+
 /// Locate the helper: package paths, `PATH`, then the dev build tree.
 pub fn find_helper() -> Option<PathBuf> {
     for env_name in ["ZAPRET_ZEN_PRIVILEGED", "ZAPRET_ZEN_HELPER"] {
         if let Ok(explicit) = std::env::var(env_name) {
             if !explicit.trim().is_empty() {
                 let path = PathBuf::from(explicit);
-                if path.is_file() {
+                if path.is_file() && helper_is_trusted(&path) {
                     return Some(path);
                 }
             }
@@ -100,14 +144,14 @@ pub fn find_helper() -> Option<PathBuf> {
         // the read-only FUSE mount.
         PathBuf::from(APPIMAGE_HELPER_PATH),
     ] {
-        if candidate.is_file() {
+        if candidate.is_file() && helper_is_trusted(&candidate) {
             return Some(candidate);
         }
     }
     if let Ok(path) = std::env::var("PATH") {
         for directory in path.split(':') {
             let candidate = Path::new(directory).join(HELPER_NAME);
-            if candidate.is_file() {
+            if candidate.is_file() && helper_is_trusted(&candidate) {
                 return Some(candidate);
             }
         }
@@ -730,6 +774,23 @@ mod tests {
         assert!(candidates.contains(&target.join("release").join(HELPER_NAME)));
         assert!(candidates.contains(&target.join("debug").join(HELPER_NAME)));
         assert!(candidates.iter().all(|path| path.ends_with(HELPER_NAME)));
+    }
+
+    #[test]
+    fn user_writable_helper_paths_are_not_trusted() {
+        let root = std::env::temp_dir().join(format!(
+            "zen-priv-trust-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let helper = root.join(HELPER_NAME);
+        std::fs::write(&helper, b"#!/bin/sh\n").unwrap();
+        assert!(!helper_is_trusted(&helper));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

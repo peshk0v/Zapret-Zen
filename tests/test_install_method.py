@@ -117,6 +117,26 @@ class DetectionTests(unittest.TestCase):
     def test_tar_gz_is_the_fallback(self) -> None:
         self.assertIs(self._context().method, InstallMethod.LINUX_TAR_GZ)
 
+    def test_linuxbrew_keg_is_managed_by_brew(self) -> None:
+        keg = self.root / "Cellar" / "zapret-zen" / "3.1.0"
+        keg.mkdir(parents=True)
+        executable = keg / "zapret-zen"
+        executable.write_bytes(b"#!/bin/sh\n")
+        context = detect_install_context(
+            install_root=keg,
+            executable=executable,
+            os_name="linux",
+            env={},
+            machine="aarch64",
+            use_native=False,
+        )
+        self.assertIs(context.method, InstallMethod.LINUX_TAR_GZ)
+        self.assertTrue(context.homebrew_managed)
+        self.assertTrue(context.managed_by_package_manager)
+        self.assertFalse(context.self_update_allowed)
+        self.assertIn("brew", context.package_manager_hint)
+        self.assertIn("Homebrew", context.block_reason)
+
     def test_appimage_environment_allows_self_update(self) -> None:
         context = detect_install_context(
             install_root=self.root,

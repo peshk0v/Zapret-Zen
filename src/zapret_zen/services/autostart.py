@@ -8,7 +8,11 @@ from subprocess import CompletedProcess
 import subprocess
 import sys
 
-from zapret_zen.runtime_env import is_appimage
+from zapret_zen.runtime_env import (
+    homebrew_stable_path,
+    is_appimage,
+    is_homebrew_path,
+)
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.services.logging_service import LoggingManager
 
@@ -77,7 +81,19 @@ class AutostartManager:
             return self._task_exists() or self._run_entry_exists()
         return self._linux_entry_is_valid()
 
+    def has_entry(self) -> bool:
+        """Whether an OS login entry file/task exists (even if it is stale)."""
+        if platform.IS_WINDOWS:
+            return self._task_exists() or self._run_entry_exists()
+        return platform.autostart_desktop_path().is_file()
+
     def set_enabled(self, enabled: bool) -> bool:
+        """Apply ``enabled`` and return the resulting *actual* enabled state.
+
+        Callers compare the result with the requested state to detect failures
+        (including a failed disable), so the return value must never be a
+        plain "operation succeeded" flag.
+        """
         if platform.IS_WINDOWS:
             return self._set_enabled_windows(enabled)
         return self._set_enabled_linux(enabled)
@@ -117,16 +133,41 @@ class AutostartManager:
                 "Cannot resolve the AppImage path for autostart",
             )
             return ""
+        executable = Path(sys.executable)
+        if platform.IS_LINUX and is_homebrew_path(executable):
+            # Linuxbrew/Homebrew: never point autostart at a versioned Cellar
+            # path (it disappears on `brew upgrade`), and never use pkexec or
+            # sudo here — the GUI must start as the logged-in user.
+            return self._linuxbrew_command(executable)
         if self._linux_is_installed():
             # Always go through /usr/bin/zapret-zen: the wrapper exports the
             # install marker that the updater and autostart rely on.
             return "zapret-zen"
-        executable = Path(sys.executable)
         if platform.IS_LINUX and not _is_python_executable(executable):
             return platform.desktop_exec_quote(str(executable))
         main_module = Path(__file__).resolve().parents[1] / "main.py"
         python = platform.desktop_exec_quote(str(executable))
         module = platform.desktop_exec_quote(str(main_module))
+        return f"{python} {module}"
+
+    def _linuxbrew_command(self, executable: Path) -> str:
+        """Autostart command for a Homebrew/Linuxbrew installation.
+
+        Resolves the prefix from the executable path (no hardcoded home or
+        `/home/linuxbrew`), prefers the stable `bin/` or `opt/` launcher and
+        launches the GUI directly as the regular user.
+        """
+        python_launcher = _is_python_executable(executable)
+        stable = homebrew_stable_path(executable, prefer_bin=not python_launcher)
+        if stable is None:
+            stable = homebrew_stable_path(executable)
+        target = stable or executable
+        if not python_launcher:
+            return platform.desktop_exec_quote(str(target))
+        main_module = Path(__file__).resolve().parents[1] / "main.py"
+        stable_module = homebrew_stable_path(main_module) or main_module
+        python = platform.desktop_exec_quote(str(target))
+        module = platform.desktop_exec_quote(str(stable_module))
         return f"{python} {module}"
 
     def repair_linux_entry(self) -> bool:
@@ -149,11 +190,19 @@ class AutostartManager:
             return False
         if "X-GNOME-Autostart-enabled=false" in text:
             return False
-        if self._linux_entry_is_valid():
-            return False
         command = self._linux_command()
         if not command:
             return False
+        if self._linux_entry_is_valid():
+            # Repair a stale versioned Homebrew Cellar path even while the old
+            # keg still exists: brew upgrades replace the current version.
+            if f"Exec={command} --autostart-launch" in text:
+                return False
+            existing = self._linux_entry_exec_line(text)
+            if not existing or not (
+                is_homebrew_path(existing) or is_homebrew_path(command)
+            ):
+                return False
         try:
             target.write_text(self._render_desktop_entry(), encoding="utf-8")
             target.chmod(0o644)
@@ -168,11 +217,20 @@ class AutostartManager:
         return True
 
     @staticmethod
+    def _linux_entry_exec_line(text: str) -> str:
+        for line in text.splitlines():
+            if line.startswith("Exec="):
+                return line[len("Exec=") :].strip()
+        return ""
+
+    @staticmethod
     def _linux_is_installed() -> bool:
         if any(
             os.environ.get(name)
             for name in ("ZAPRET_ZEN_INSTALLED", "ZAPRET_ZEN_PACKAGE_FORMAT", "ZAPRET_ZEN_AUR_INSTALL")
         ):
+            return True
+        if is_homebrew_path(sys.executable):
             return True
         if not getattr(sys, "frozen", False):
             return False
@@ -180,7 +238,7 @@ class AutostartManager:
         return any(root in executable.parents for root in (Path("/usr/lib"), Path("/usr/bin"), Path("/opt")))
 
     def _linux_entry_is_valid(self) -> bool:
-        """An existing entry counts only while its command still resolves."""
+        """An existing entry counts only while enabled and its command resolves."""
         target = platform.autostart_desktop_path()
         if not target.is_file():
             return False
@@ -188,18 +246,34 @@ class AutostartManager:
             lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             return True
+        disabled = False
+        exec_line = ""
         for line in lines:
-            if not line.startswith("Exec="):
-                continue
-            try:
-                argv = shlex.split(line[len("Exec=") :].strip(), posix=True)
-            except ValueError:
-                return True
-            if not argv:
-                return False
-            command = argv[0]
-            return bool(shutil.which(command) or Path(command).is_file())
-        return True
+            stripped = line.strip()
+            if stripped.startswith("Hidden="):
+                if stripped.split("=", 1)[1].strip().lower() == "true":
+                    disabled = True
+            elif stripped.startswith("X-GNOME-Autostart-enabled="):
+                if stripped.split("=", 1)[1].strip().lower() == "false":
+                    disabled = True
+            elif line.startswith("Exec="):
+                exec_line = line
+        if disabled:
+            return False
+        if not exec_line:
+            return False
+        try:
+            argv = shlex.split(exec_line[len("Exec=") :].strip(), posix=True)
+        except ValueError:
+            return False
+        if not argv:
+            return False
+        command = argv[0]
+        if shutil.which(command) or Path(command).is_file():
+            return True
+        if command == "zapret-zen" and self._linux_is_installed():
+            return True
+        return False
 
     def _set_enabled_linux(self, enabled: bool) -> bool:
         target = platform.autostart_desktop_path()
@@ -208,25 +282,39 @@ class AutostartManager:
                 target.unlink(missing_ok=True)
             except OSError as error:
                 self.logging.log("warning", "Failed to remove autostart entry", error=str(error))
-                return False
-            self.logging.log("info", "Linux autostart disabled", path=str(target))
-            return True
+                return self.is_enabled()
+            actual = self.is_enabled()
+            if actual:
+                self.logging.log(
+                    "warning", "Linux autostart entry still present after disable", path=str(target)
+                )
+            else:
+                self.logging.log("info", "Linux autostart disabled", path=str(target))
+            return actual
         command = self._linux_command()
         if not command:
             self.logging.log(
                 "warning",
                 "Failed to enable autostart: launch command is unavailable",
             )
-            return False
+            return self.is_enabled()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(self._render_desktop_entry(), encoding="utf-8")
             target.chmod(0o644)
         except OSError as error:
             self.logging.log("warning", "Failed to write autostart entry", error=str(error))
-            return False
-        self.logging.log("info", "Linux autostart enabled", path=str(target))
-        return True
+            return self.is_enabled()
+        actual = self.is_enabled()
+        if not actual:
+            self.logging.log(
+                "warning",
+                "Linux autostart entry was written but its command does not resolve",
+                path=str(target),
+            )
+        else:
+            self.logging.log("info", "Linux autostart enabled", path=str(target))
+        return actual
 
     def _render_desktop_entry(self) -> str:
         return (

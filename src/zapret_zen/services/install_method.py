@@ -20,7 +20,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable, Mapping
 
-from zapret_zen.runtime_env import is_appimage
+from zapret_zen.runtime_env import is_appimage, is_homebrew_path
 from zapret_zen.services import core_bridge
 
 AUR_MARKER_NAME = ".aur-install"
@@ -112,8 +112,22 @@ class InstallContext:
     reason: str = ""
 
     @property
+    def homebrew_managed(self) -> bool:
+        """True for a Homebrew/Linuxbrew keg installation.
+
+        The generic install method for a keg is ``linux_tar_gz`` (the payload
+        has the same layout as the tar.gz release), but Homebrew owns the
+        Cellar tree and replaces it on ``brew upgrade``. In-place self-update
+        would break the keg and bypass the package manager, so treat it like
+        the AUR installation.
+        """
+        return self.method is InstallMethod.LINUX_TAR_GZ and (
+            is_homebrew_path(self.executable) or is_homebrew_path(self.install_root)
+        )
+
+    @property
     def managed_by_package_manager(self) -> bool:
-        return self.method.managed_by_package_manager
+        return self.method.managed_by_package_manager or self.homebrew_managed
 
     @property
     def install_root_writable(self) -> bool:
@@ -145,6 +159,8 @@ class InstallContext:
 
     @property
     def package_manager_hint(self) -> str:
+        if self.homebrew_managed:
+            return "brew upgrade zapret-zen"
         if self.managed_by_package_manager:
             return "yay -Syu  (or paru -Syu)"
         return {
@@ -159,6 +175,11 @@ class InstallContext:
     def block_reason(self) -> str:
         if self.reason:
             return self.reason
+        if self.homebrew_managed:
+            return (
+                "Zapret-Zen is installed with Homebrew/Linuxbrew and is upgraded by "
+                "Homebrew. Run `brew upgrade zapret-zen`."
+            )
         if self.managed_by_package_manager:
             package = self.aur_package or "the AUR package"
             return (
