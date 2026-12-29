@@ -26,6 +26,18 @@ case "$ARCH" in
     exit 1
     ;;
 esac
+# Every binary in the bundle (Nuitka, Rust core, nfqws2, tg-ws-proxy-rs) is
+# compiled for the build host. Refuse to relabel a host bundle as another
+# architecture; ARM64 packages must be built on a native aarch64 host/runner.
+case "$(uname -m)" in
+  x86_64|amd64) HOST_ARCH="x86_64" ;;
+  aarch64|arm64) HOST_ARCH="aarch64" ;;
+  *) HOST_ARCH="$(uname -m)" ;;
+esac
+if [[ "$ARCH" != "$HOST_ARCH" ]]; then
+  echo "error: native builds only: ARCH=$ARCH does not match host $HOST_ARCH" >&2
+  exit 1
+fi
 if [[ "$ARCH" == "x86_64" ]]; then
   # Release binaries must run on baseline x86-64 CPUs (no AVX2 required).
   export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"

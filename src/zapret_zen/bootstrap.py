@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import secrets
+import sys
 from typing import Any
 
 from zapret_zen.domain import AppPaths

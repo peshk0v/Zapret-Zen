@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import importlib.util
+import os
 import struct
 import sys
 import tempfile
@@ -15,6 +17,8 @@ PACKAGE_SCRIPT = REPO_ROOT / "scripts" / "package_linux.py"
 INSTALL_SCRIPT = REPO_ROOT / "scripts" / "install_linux.sh"
 BUNDLE_SCRIPT = REPO_ROOT / "scripts" / "build_linux_bundle.sh"
 NFQWS2_SCRIPT = REPO_ROOT / "scripts" / "build_nfqws2.sh"
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 
 
 def _load_package_module():
@@ -155,6 +159,141 @@ class LinuxArm64PackagingTests(unittest.TestCase):
         install = INSTALL_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("autostart_entry", install)
         self.assertIn("zapret-zen.desktop", install)
+
+    def test_native_host_guard_rejects_foreign_arch_packaging(self) -> None:
+        with mock.patch.object(self.package.platform, "machine", return_value="x86_64"):
+            self.package._require_native_host("x86_64", "rpm")
+            with self.assertRaises(SystemExit) as raised:
+                self.package._require_native_host("aarch64", "rpm")
+            self.assertIn("native aarch64 host", str(raised.exception))
+        with mock.patch.object(self.package.platform, "machine", return_value="aarch64"):
+            self.package._require_native_host("arm64", "deb")
+            with self.assertRaises(SystemExit):
+                self.package._require_native_host("x86_64", "deb")
+        bundle = BUNDLE_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("native builds only", bundle)
+        self.assertIn("HOST_ARCH", bundle)
+
+    def test_appimage_exec_command_supports_emulated_runner_override(self) -> None:
+        target = self.root / "Zapret-Zen-aarch64.AppImage"
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("APPIMAGE_RUNNER", None)
+            self.assertEqual(self.package._appimage_exec_command(target), [str(target)])
+        with mock.patch.dict(os.environ, {"APPIMAGE_RUNNER": "/usr/bin/qemu-aarch64-static"}):
+            self.assertEqual(
+                self.package._appimage_exec_command(target),
+                ["/usr/bin/qemu-aarch64-static", str(target)],
+            )
+
+    def test_payload_elf_arch_validation_rejects_foreign_binaries(self) -> None:
+        files = {
+            "usr/lib/zapret-zen/zapret-zen-core": (0o100755, _elf_header(183)),
+            "usr/lib/zapret-zen/tool": (0o100755, _elf_header(62)),
+        }
+        with self.assertRaises(SystemExit) as raised:
+            self.package._verify_payload_elf_arch("test", files, "aarch64")
+        self.assertIn("EM_X86_64", str(raised.exception))
+        files["usr/lib/zapret-zen/tool"] = (0o100755, _elf_header(183))
+        self.package._verify_payload_elf_arch("test", files, "aarch64")
+
+    def test_stage_payload_matching_detects_missing_altered_and_permission_changes(self) -> None:
+        stage = self.root / "stage"
+        tree = self.root / "tree"
+        (stage / "usr" / "lib").mkdir(parents=True)
+        (tree / "usr" / "lib").mkdir(parents=True)
+        source = stage / "usr" / "lib" / "tool"
+        target = tree / "usr" / "lib" / "tool"
+        source.write_bytes(b"tool")
+        source.chmod(0o755)
+        target.write_bytes(b"tool")
+        target.chmod(0o755)
+        self.package._verify_stage_matches_tree("test", stage, tree)
+        target.write_bytes(b"changed")
+        with self.assertRaises(SystemExit):
+            self.package._verify_stage_matches_tree("test", stage, tree)
+        target.write_bytes(b"tool")
+        target.chmod(0o644)
+        with self.assertRaises(SystemExit):
+            self.package._verify_stage_matches_tree("test", stage, tree)
+        target.chmod(0o755)
+        target.unlink()
+        with self.assertRaises(SystemExit):
+            self.package._verify_stage_matches_tree("test", stage, tree)
+
+    def test_rpm_parser_reads_legacy_cpio_gzip_payload_and_arch_tags(self) -> None:
+        def header(tags: dict[int, bytes]) -> bytes:
+            index: list[bytes] = []
+            store = bytearray()
+            for tag in sorted(tags):
+                value = tags[tag]
+                index.append(struct.pack(">IIII", tag, 6, len(store), 1))
+                store.extend(value + b"\x00")
+            return (
+                b"\x8e\xad\xe8\x01\x00\x00\x00\x00"
+                + struct.pack(">II", len(index), len(store))
+                + b"".join(index)
+                + bytes(store)
+            )
+
+        def cpio_entry(name: str, mode: int, content: bytes = b"") -> bytes:
+            name_bytes = name.encode("utf-8") + b"\x00"
+            fields = [0, mode, 0, 0, 1, 0, len(content), 0, 0, 0, 0, len(name_bytes), 0]
+            entry = b"070701" + b"".join(f"{value:08x}".encode() for value in fields)
+            entry += name_bytes
+            entry += b"\x00" * ((-len(entry)) % 4)
+            entry += content
+            entry += b"\x00" * ((-len(entry)) % 4)
+            return entry
+
+        lead = b"\xed\xab\xee\xdb" + bytes([3]) + b"\x00" * 91
+        signature = header({})
+        main = header(
+            {
+                self.package._RPM_TAG_ARCH: b"aarch64",
+                self.package._RPM_TAG_POSTIN: b"echo post",
+                self.package._RPM_TAG_PREUN: b"echo preun",
+                self.package._RPM_TAG_PAYLOADFORMAT: b"cpio",
+                self.package._RPM_TAG_PAYLOADCOMPRESSOR: b"gzip",
+            }
+        )
+        payload = gzip.compress(
+            cpio_entry("./usr/lib/zapret-zen/zapret-zen-core", 0o100755, _elf_header(183))
+            + cpio_entry("TRAILER!!!", 0)
+        )
+        rpm = self.root / "sample.rpm"
+        rpm.write_bytes(lead + signature + main + payload)
+        tags, entries = self.package._read_rpm_payload(rpm)
+        self.assertEqual(tags[self.package._RPM_TAG_ARCH], b"aarch64")
+        self.assertIn("usr/lib/zapret-zen/zapret-zen-core", entries)
+        self.assertEqual(entries["usr/lib/zapret-zen/zapret-zen-core"][0] & 0o777, 0o755)
+        bad = self.root / "bad.rpm"
+        bad.write_bytes(b"\xed\xab\xee\xdb\x03" + b"\x00" * 200)
+        with self.assertRaises(SystemExit):
+            self.package._read_rpm_payload(bad)
+
+    def test_linux_arm64_build_and_release_workflows_are_native_and_verified(self) -> None:
+        ci = CI_WORKFLOW.read_text(encoding="utf-8")
+        release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        for text in (ci, release):
+            self.assertIn("ubuntu-24.04-arm", text)
+            self.assertIn("build-linux-arm64", text)
+            self.assertIn("zapret-zen-linux-arm64", text)
+            self.assertIn("ARCH: aarch64", text)
+            self.assertIn('APPIMAGE_GLIBC_BASELINE: "2.39"', text)
+            self.assertIn("Zapret-Zen-aarch64.AppImage", text)
+            self.assertIn("linux-aarch64.deb", text)
+            self.assertIn("linux-aarch64.rpm", text)
+            self.assertIn("linux-aarch64.tar.gz", text)
+            self.assertIn("--diagnose-window", text)
+        self.assertIn("packaged (is_packaged_runtime): yes", ci)
+        self.assertIn("Build Linux x86_64", release)
+        self.assertIn("ubuntu-22.04", release)
+        self.assertIn("zapret-zen-linux-x64", release)
+        # The release job must depend on both native Linux builds.
+        release_section = release[release.index("  release:"):]
+        self.assertIn("- build-linux-x64", release_section)
+        self.assertIn("- build-linux-arm64", release_section)
+        self.assertIn("zapret-zen-linux-arm64", release_section)
 
 
 if __name__ == "__main__":

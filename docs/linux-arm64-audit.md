@@ -22,7 +22,7 @@ release pipeline — one shared codebase, no separate fork, no emulation.
 | Installation and uninstallation | Prepared | `install_linux.sh` now accepts `aarch64|arm64` → `aarch64`; `package_linux.py` maps `.deb` to `arm64` and `.rpm` to `aarch64`; tar/asset names use `${ARCH}`. AUR prebuilt packages remain x86_64-only until per-arch checksums are published (installer avoids routing aarch64 hosts to them). |
 | Automatic startup | Architecture-neutral | XDG autostart `.desktop` resolves the installed wrapper or the current AppImage path at runtime; no hardcoded binary names. |
 | Update mechanism | Already ARM64-aware | Rust/Python asset selection, `SHA256SUMS.txt` parsing, AppImage staging and package-install commands are architecture-neutral; aarch64 asset names are covered by tests. |
-| Build and packaging infrastructure | Prepared for scripts | `build_linux_bundle.sh` normalizes `arm64`/`amd64`, applies x86-only `target-cpu=x86-64`, and pins the aarch64 `tg-ws-proxy-rs` checksum. `package_linux.py` validates ELF `e_machine`, gates the x86 ISA check to x86_64, and has verified aarch64 AppImage tool/runtime pins. CI/release workflows, labels and AUR publication still need the aarch64 jobs listed below. |
+| Build and packaging infrastructure | Implemented for x86_64 + aarch64 | `build_linux_bundle.sh` normalizes `arm64`/`amd64`, enforces native-host builds, applies x86-only `target-cpu=x86-64`, and pins the aarch64 `tg-ws-proxy-rs` checksum. `package_linux.py` validates ELF `e_machine`, gates the x86 ISA check to x86_64, validates `.deb`/`.rpm` payloads against the staged tree, verifies AppImage libraries/Rust self-tests/headless startup, and has verified aarch64 AppImage tool/runtime pins. CI/release `build-linux-arm64` jobs, labels, `SHA256SUMS.txt` coverage and README/docs are wired (AUR remains x86_64-only). |
 | Prebuilt engine/tool binaries in working tree | Host-only, gitignored | `runtime/zapret2-linux/bin/nfqws2`, `runtime/zapret2-linux/lib/*.so*`, `runtime/tg-ws-proxy-rs` are not tracked; every ARM64 bundle must be built on a native aarch64 host. |
 
 Windows ARM64 does **not** imply Linux ARM64 readiness: the Windows engine
@@ -235,19 +235,24 @@ native AArch64-compatible without changing x86_64 behaviour:
 - [ ] First hosted run of `core-linux-arm64` (added in this stage); add maturin
       wheel build and focused Python tests there if release packaging needs
       them.
-- [ ] Add `build-linux-arm64` release job (native arm64 runner, no emulation):
+- [x] Add `build-linux-arm64` release job (native arm64 runner, no emulation):
       build bundle with `PACKAGE_FORMATS=all` and
       `APPIMAGE_GLIBC_BASELINE=2.39`, verify ELF arch, upload
       `zapret-zen-linux-arm64` artifact with `aarch64` tar.gz/deb/rpm/AppImage.
-- [ ] Parameterize Linux artifact verification/publish/attestation lists in
+      Added to both `ci.yml` and `release.yml`.
+- [x] Parameterize Linux artifact verification/publish/attestation lists in
       `release.yml` and `ci.yml`; include aarch64 assets in `SHA256SUMS.txt`;
       update `label_release_assets.py` and `tests/test_release_metadata.py`;
       update README supported platforms and offsets/build docs.
-- [ ] Decide and implement AUR aarch64 support with per-arch checksums in
-      `publish-aur`/PKGBUILDs, or document AUR as x86_64-only.
+- [x] Decide and implement AUR aarch64 support with per-arch checksums in
+      `publish-aur`/PKGBUILDs, or document AUR as x86_64-only. Decision: AUR
+      prebuilt/source packages stay x86_64-only for now; the installer already
+      skips AUR on aarch64, and README/audit document this.
 - [ ] Validate the full native arm64 build and runtime checklist on real
       aarch64 hardware/VM, including install, autostart, update, nftables/
-      NFQUEUE traffic and x86_64 regression.
+      NFQUEUE traffic and x86_64 regression. The packaging pipeline was
+      exercised in a native aarch64 Ubuntu 24.04 userland under QEMU
+      user-mode emulation (not physical ARM64 hardware); see section 8.
 
 ## 7. Proposed implementation sequence
 
@@ -265,3 +270,61 @@ native AArch64-compatible without changing x86_64 behaviour:
    ELF arch of every bundled binary, helper/core self-tests, GUI launch smoke
    test, install/update/uninstall path on aarch64.
 7. **PR**: open only after all stages and local verification are complete.
+
+## 8. Linux build matrix (x86_64 and ARM64)
+
+| Target | Release assets | Build host / CI runner | Runtime baseline | Package format metadata |
+| --- | --- | --- | --- | --- |
+| Linux x86_64 | `zapret-zen-v<version>-linux-x86_64.tar.gz`, `.deb`, `.rpm`; `Zapret-Zen-x86_64.AppImage` | Ubuntu 22.04 x86_64 (native), job `build-linux-x64` | glibc 2.35; x86-64 baseline ISA (no v2/v3) | `.deb`: `Architecture: amd64`; `.rpm`: `BuildArch: x86_64`, legacy v3 lead + cpio+gzip payload |
+| Linux ARM64 (aarch64) | `zapret-zen-v<version>-linux-aarch64.tar.gz`, `.deb`, `.rpm`; `Zapret-Zen-aarch64.AppImage` | Ubuntu 24.04 ARM64 (native `ubuntu-24.04-arm`), job `build-linux-arm64` | glibc 2.39 (PySide6 6.12 aarch64 wheels are `manylinux_2_39`) | `.deb`: `Architecture: arm64`; `.rpm`: `BuildArch: aarch64`, legacy v3 lead + cpio+gzip payload |
+
+Both architectures run the same `scripts/build_linux_bundle.sh` and
+`scripts/package_linux.py` pipeline with native compilation on the matching
+host (no cross-compilation, no emulation in CI). `package_linux.py` refuses to
+label a package for an architecture different from the build host, validates
+every bundled ELF (`e_machine`), checks the x86-64 ISA baseline only on x86_64,
+and validates `.deb`/`.rpm` payloads against the staged tree (file set, content
+hashes, permissions, architecture metadata and maintainer scripts). ARM64
+packages built in an aarch64 Ubuntu 24.04 userland under QEMU user-mode
+emulation were used for local verification; physical ARM64 hardware/hosted
+runner validation remains as the final release gate.
+
+The AppImage checks cover the embedded runtime ELF architecture, extraction,
+all bundled ELF architectures, glibc symbol-version baseline (2.35 x86_64 /
+2.39 aarch64), runtime library resolution with `ldd`, Rust sidecar/helper
+self-tests, required resource paths, and a real headless startup smoke test
+(`--diagnose-window` with `QT_QPA_PLATFORM=offscreen` and
+`APPIMAGE_EXTRACT_AND_RUN=1`). CI repeats the extraction and startup check for
+both architectures. In a QEMU user-mode container whose host `binfmt_misc`
+magic does not match the AppImage `EI_PAD` bytes (`AI\x02`), the optional
+`APPIMAGE_RUNNER=/path/to/qemu-aarch64-static` environment variable lets the
+same verifier execute the AppImage runtime during local emulated validation;
+native CI runners leave it unset.
+
+AUR: `zapret-zen-bin`, `zapret-zen-beta-bin` and `zapret-zen-source` remain
+x86_64-only until per-architecture AUR checksums are published; `install.sh`
+does not route aarch64 hosts to AUR and installs the ARM64 `.deb`/`.rpm`/tar.gz
+instead.
+
+### Emulated ARM64 verification evidence (Prompt 4)
+
+- Built the ARM64 bundle and all four artefacts in an Ubuntu 24.04 aarch64
+  userland under QEMU user-mode emulation (no cross-compilation; the local
+  container used `--lto=no` only to finish Nuitka under emulation). The
+  committed build script and CI runners keep Nuitka's default LTO.
+- Validated with `scripts/package_linux.py`: `.deb` (`Architecture: arm64`),
+  `.rpm` (`ARCH: aarch64`, legacy v3 lead + cpio+gzip, all staged files/hashes/
+  modes/ELF architectures and `%post`/`%preun` present), and AppImage (embedded
+  runtime ELF `EM_AARCH64`, no foreign ELF, `ldd` resolution with AppDir
+  libraries, Rust core/helper self-tests, required resources, and headless
+  `--diagnose-window` startup via the AppImage runtime).
+- `dpkg -i` / `dpkg -r` and `rpm -i` / `rpm -e` were exercised in the ARM64
+  container: installed files, helper, polkit policy/rules, desktop entry and
+  icons were present and removed afterwards; `desktop-file-validate` accepts
+  the desktop entry.
+- The installed `.deb`/`.rpm` startup check exposed a missing `import sys` in
+  `src/zapret_zen/bootstrap.py` (NameError in `_is_system_install` on
+  non-AppImage Linux). Fixed with a regression test in
+  `tests/test_update_safety.py`; the fixed source starts headlessly on ARM64.
+  Native-host rebuild and real ARM64 hardware/hosted runner verification remain
+  the release gate.

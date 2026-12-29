@@ -277,6 +277,10 @@ class ReleaseAssetWorkflowTests(unittest.TestCase):
                 ("zapret-zen-v3.2b2-linux-x86_64.rpm", "Linux RPM"),
                 ("zapret-zen-v3.2b2-linux-x86_64.tar.gz", "Linux TAR GZ"),
                 ("Zapret-Zen-x86_64.AppImage", "Linux APPIMAGE"),
+                ("zapret-zen-v3.2b2-linux-aarch64.deb", "Linux DEB ARM64"),
+                ("zapret-zen-v3.2b2-linux-aarch64.rpm", "Linux RPM ARM64"),
+                ("zapret-zen-v3.2b2-linux-aarch64.tar.gz", "Linux TAR GZ ARM64"),
+                ("Zapret-Zen-aarch64.AppImage", "Linux APPIMAGE ARM64"),
             ],
         )
 
@@ -334,6 +338,10 @@ class ReleaseAssetWorkflowTests(unittest.TestCase):
             "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm",
             "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz",
             "dist/Zapret-Zen-x86_64.AppImage",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.deb",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.rpm",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.tar.gz",
+            "dist/Zapret-Zen-aarch64.AppImage",
             "dist/SHA256SUMS.txt",
             "dist/README_RELEASE.txt",
         ]

@@ -68,8 +68,13 @@
 | Платформа | Архитектуры | Статус | Движок |
 | --- | --- | --- | --- |
 | Windows 10/11 | x64, arm64 | поддерживается | `winws2` + WinDivert |
-| Linux | x86_64 | поддерживается | `nfqws2` + nftables (iptables fallback), NFQUEUE |
+| Linux | x86_64, aarch64 (ARM64) | поддерживается | `nfqws2` + nftables (iptables fallback), NFQUEUE |
 | macOS | — | не выпускается | движок не поддерживается; интерфейс и `tg-ws-proxy-rs` доступны |
+
+Linux-сборки x86_64 собраны на Ubuntu 22.04 (glibc 2.35), ARM64 — нативных
+aarch64-сборках на Ubuntu 24.04 (glibc 2.39, требование колёс PySide6 6.12).
+Для ARM64 нужны дистрибутивы с glibc ≥ 2.39 (Ubuntu 24.04+, Debian 13+,
+Fedora 40+); AUR-пакеты пока публикуются только для x86_64.
 
 Ограничения: менеджер DNS и профиль YouTube WS доступны только на Windows;
 macOS не входит в релизы. Подробности — в
@@ -129,7 +134,9 @@ brew trust --tap peshk0v/tap
 brew install peshk0v/tap/zapret-zen
 ```
 
-Готовые пакеты лежат в [Releases](https://github.com/peshk0v/Zapret-Zen/releases):
+Готовые пакеты лежат в [Releases](https://github.com/peshk0v/Zapret-Zen/releases).
+Для ARM64 замените `x86_64` на `aarch64` (файлы `Zapret-Zen-aarch64.AppImage`,
+`zapret-zen-v<version>-linux-aarch64.{deb,rpm,tar.gz}`):
 
 ```bash
 # Debian / Ubuntu
@@ -141,9 +148,14 @@ sudo dnf install ./zapret-zen-v<version>-linux-x86_64.rpm
 # Портативный архив
 tar -xzf zapret-zen-v<version>-linux-x86_64.tar.gz
 ./zapret-zen-<version>-linux-x86_64/zapret-zen
+
+# AppImage (x86_64 или aarch64)
+chmod +x Zapret-Zen-<arch>.AppImage
+./Zapret-Zen-<arch>.AppImage
 ```
 
-Arch Linux, AUR:
+Arch Linux, AUR (только x86_64; на ARM64 используйте `.deb`, `.rpm`, AppImage
+или tar.gz):
 
 ```bash
 yay -S zapret-zen-bin
@@ -240,6 +252,20 @@ Zapret-Zen — модификация проекта Zapret Hub (автор gosh
 оригинального интерфейса и менеджера.
 
 ## Для разработчиков
+
+Матрица Linux-сборок (подробности — в
+[`docs/linux-arm64-audit.md`](docs/linux-arm64-audit.md)):
+
+| Цель | Сборщик / runner | Базовая glibc | Артефакты | CI job |
+| --- | --- | --- | --- | --- |
+| Linux x86_64 | Ubuntu 22.04 x86_64 (native) | 2.35 | `zapret-zen-v<version>-linux-x86_64.{tar.gz,deb,rpm}`, `Zapret-Zen-x86_64.AppImage` | `build-linux-x64` |
+| Linux ARM64 / aarch64 | Ubuntu 24.04 ARM64 (`ubuntu-24.04-arm`, native) | 2.39 | `zapret-zen-v<version>-linux-aarch64.{tar.gz,deb,rpm}`, `Zapret-Zen-aarch64.AppImage` | `build-linux-arm64` |
+
+Каждая архитектура собирается только на нативном хосте: `build_linux_bundle.sh`
+и `package_linux.py` отказываются маркировать чужую архитектуру. Пакеты
+проверяются по содержимому (`e_machine` всех ELF, состав и права staged-файлов,
+`.deb` `arm64`/`amd64`, `.rpm` `aarch64`/`x86_64` + legacy cpio+gzip, self-test
+Rust-ядра/helper и headless-запуск AppImage).
 
 Сборка из исходников, упаковка, тесты и CI — в [Wiki: База для разработки](https://github.com/peshk0v/Zapret-Zen/wiki/База-для-разработки)
 и по связанным страницам:
