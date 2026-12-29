@@ -1092,7 +1092,7 @@ mod tests {
         );
         assert!(plan.argv.contains(&"--name=League of Legends".to_string()));
         #[cfg(target_os = "windows")]
-        let expected_ipset = "--ipset=..\\lists\\ipset-lol.txt".to_string();
+        let expected_ipset = "--ipset=..\\lists/ipset-lol.txt".to_string();
         #[cfg(not(target_os = "windows"))]
         let expected_ipset = {
             let lists_path = fixture.root.join("lists");
