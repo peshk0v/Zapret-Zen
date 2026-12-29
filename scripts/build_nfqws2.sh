@@ -53,12 +53,20 @@ if [[ ! -f "$src_dir/Makefile" ]]; then
 fi
 
 jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+host_arch="$(uname -m)"
 optimize="-Os"
-if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64" ]]; then
-    # The engine ships in release packages that must start on baseline x86-64
-    # CPUs (Ivy Bridge and older have no AVX2).
-    optimize="-Os -march=x86-64 -mtune=generic"
-fi
+case "$host_arch" in
+    x86_64|amd64)
+        # The engine ships in release packages that must start on baseline x86-64
+        # CPUs (Ivy Bridge and older have no AVX2).
+        optimize="-Os -march=x86-64 -mtune=generic"
+        ;;
+    aarch64|arm64)
+        # Generic AArch64 code; never use -march=native so the binary runs on
+        # every ARM64 CPU.
+        optimize="-Os"
+        ;;
+esac
 
 say "Building nfqws2 with $jobs job(s)"
 # The engine is built by nfq2/Makefile; the top-level Makefile has no `nfqws2`
@@ -115,7 +123,7 @@ fi
 say ""
 say "zapret2 version: $engine_version ($version)"
 say "nfqws2 path:     $pack_dir/bin/nfqws2"
-say "architecture:    $(uname -m)"
+say "architecture:    $host_arch"
 say ""
 say "nfqws2 --help (flags used by the Rust core):"
 "$pack_dir/bin/nfqws2" --help 2>&1 | grep -E -- \

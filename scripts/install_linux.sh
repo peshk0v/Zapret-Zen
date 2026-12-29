@@ -124,8 +124,11 @@ detect_arch() {
         x86_64|amd64)
             ARCH="x86_64"
             ;;
+        aarch64|arm64)
+            ARCH="aarch64"
+            ;;
         *)
-            die "unsupported architecture: $(uname -m). Linux releases are built for x86_64."
+            die "unsupported architecture: $(uname -m). Supported Linux architectures: x86_64, aarch64."
             ;;
     esac
 }
@@ -188,7 +191,9 @@ choose_method() {
 
     AUR_HELPER="$(command -v yay 2>/dev/null || command -v paru 2>/dev/null || true)"
 
-    if [ "$EXPLICIT_VERSION" -eq 0 ] && has pacman && [ -n "$AUR_HELPER" ] \
+    # The published AUR PKGBUILDs declare arch=('x86_64') and carry a single
+    # checksum, so do not route aarch64 hosts to them until AUR lists aarch64.
+    if [ "$ARCH" = "x86_64" ] && [ "$EXPLICIT_VERSION" -eq 0 ] && has pacman && [ -n "$AUR_HELPER" ] \
         && { [ "$(id -u)" -ne 0 ] || [ -n "${SUDO_USER:-}" ]; }; then
         PM="aur"
         ASSET=""

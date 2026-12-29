@@ -31,30 +31,96 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGING = ROOT / "packaging" / "linux"
 HELPER_BINARY = ROOT / "core-rs" / "target" / "release" / "zapret-zen-privileged"
 APP_NAME = "zapret-zen"
+ARCH_ALIASES = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+}
+SUPPORTED_ARCHES = ("x86_64", "aarch64")
+# ELF e_machine values from the ELF specification.
+ELF_MACHINES = {
+    "x86_64": (62, "EM_X86_64"),
+    "aarch64": (183, "EM_AARCH64"),
+}
 APPIMAGE_TOOL_VERSION = "1.9.1"
-APPIMAGE_TOOL_URL = (
-    "https://github.com/AppImage/appimagetool/releases/download/"
-    f"{APPIMAGE_TOOL_VERSION}/appimagetool-x86_64.AppImage"
-)
-APPIMAGE_TOOL_SHA256 = (
-    "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-)
 APPIMAGE_TOOL_CACHE = ROOT / ".build" / "appimage-tools"
 # Statically linked type2-runtime (musl). Unlike the runtime bundled in
 # appimagetool 1.9.1 it does not dlopen libfuse.so.2, so the AppImage mounts on
 # Fedora Atomic/Bazzite and other immutable systems without installing
 # fuse-libs or modifying /usr.
 APPIMAGE_RUNTIME_VERSION = "20251108"
-APPIMAGE_RUNTIME_URL = (
-    "https://github.com/AppImage/type2-runtime/releases/download/"
-    f"{APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
-)
-APPIMAGE_RUNTIME_SHA256 = (
-    "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
-)
-# Oldest still-supported Ubuntu LTS baseline (22.04, glibc 2.35). The AppImage
-# catalog runs on that system and rejects artifacts that need a newer glibc.
-APPIMAGE_GLIBC_BASELINE = os.environ.get("APPIMAGE_GLIBC_BASELINE", "2.35").strip() or "2.35"
+APPIMAGE_ARCH = {
+    "x86_64": {
+        "tool_url": (
+            "https://github.com/AppImage/appimagetool/releases/download/"
+            f"{APPIMAGE_TOOL_VERSION}/appimagetool-x86_64.AppImage"
+        ),
+        "tool_sha256": (
+            "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+        ),
+        "runtime_url": (
+            "https://github.com/AppImage/type2-runtime/releases/download/"
+            f"{APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
+        ),
+        "runtime_sha256": (
+            "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+        ),
+        # Oldest still-supported Ubuntu LTS baseline (22.04, glibc 2.35). The
+        # AppImage catalog runs on that system and rejects artifacts that need
+        # a newer glibc.
+        "glibc_baseline": "2.35",
+        "build_distro": "Ubuntu 22.04",
+    },
+    "aarch64": {
+        "tool_url": (
+            "https://github.com/AppImage/appimagetool/releases/download/"
+            f"{APPIMAGE_TOOL_VERSION}/appimagetool-aarch64.AppImage"
+        ),
+        "tool_sha256": (
+            "f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158"
+        ),
+        "runtime_url": (
+            "https://github.com/AppImage/type2-runtime/releases/download/"
+            f"{APPIMAGE_RUNTIME_VERSION}/runtime-aarch64"
+        ),
+        "runtime_sha256": (
+            "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
+        ),
+        # PySide6 6.12 publishes only manylinux_2_39 aarch64 wheels, so native
+        # ARM64 builds use an Ubuntu 24.04 (glibc 2.39) baseline.
+        "glibc_baseline": "2.39",
+        "build_distro": "Ubuntu 24.04",
+    },
+}
+# Kept for callers that read the x86_64 defaults directly.
+APPIMAGE_TOOL_URL = APPIMAGE_ARCH["x86_64"]["tool_url"]
+APPIMAGE_TOOL_SHA256 = APPIMAGE_ARCH["x86_64"]["tool_sha256"]
+APPIMAGE_RUNTIME_URL = APPIMAGE_ARCH["x86_64"]["runtime_url"]
+APPIMAGE_RUNTIME_SHA256 = APPIMAGE_ARCH["x86_64"]["runtime_sha256"]
+
+
+def normalize_arch(arch: str) -> str:
+    value = str(arch or "").strip().lower()
+    return ARCH_ALIASES.get(value, value)
+
+
+def _arch_config(arch: str) -> dict[str, str]:
+    canonical = normalize_arch(arch)
+    config = APPIMAGE_ARCH.get(canonical)
+    if config is None:
+        raise SystemExit(
+            f"unsupported architecture: {arch} "
+            f"(supported: {', '.join(SUPPORTED_ARCHES)})"
+        )
+    return config
+
+
+def appimage_glibc_baseline(arch: str) -> str:
+    override = os.environ.get("APPIMAGE_GLIBC_BASELINE", "").strip()
+    if override:
+        return override
+    return _arch_config(arch)["glibc_baseline"]
 # The AppImage helper is installed outside the FUSE mount because pkexec cannot
 # execute files from the read-only AppImage mount. /opt is writable on Fedora
 # Atomic (it points to /var/opt), unlike /usr/libexec on immutable systems.
@@ -189,7 +255,43 @@ def _is_elf(path: Path) -> bool:
         return False
 
 
-def _require_elf(path: Path, *, executable: bool = False, label: str = "") -> None:
+def _elf_machine(path: Path) -> int | None:
+    """ELF e_machine value from the file header, or None when unreadable."""
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(20)
+    except OSError:
+        return None
+    if len(header) < 20 or header[:4] != b"\x7fELF":
+        return None
+    byte_order = "little" if header[5] == 1 else "big"
+    return int.from_bytes(header[18:20], byte_order)
+
+
+def _arch_mismatch(path: Path, arch: str, label: str = "") -> str | None:
+    """Human-readable mismatch when ELF ``path`` is not built for ``arch``."""
+    canonical = normalize_arch(arch)
+    expected = ELF_MACHINES.get(canonical)
+    if expected is None:
+        return None
+    machine = _elf_machine(path)
+    if machine is None or machine == expected[0]:
+        return None
+    actual = next(
+        (name for value, name in ELF_MACHINES.values() if value == machine),
+        f"e_machine={machine}",
+    )
+    name = label or str(path)
+    return f"{name} targets {actual}, expected {expected[1]} ({canonical}): {path}"
+
+
+def _require_elf(
+    path: Path,
+    *,
+    executable: bool = False,
+    label: str = "",
+    arch: str | None = None,
+) -> None:
     name = label or str(path)
     if not path.is_file():
         raise SystemExit(f"missing {name}: {path}")
@@ -197,9 +299,35 @@ def _require_elf(path: Path, *, executable: bool = False, label: str = "") -> No
         raise SystemExit(f"{name} is not executable: {path}")
     if path.stat().st_size == 0 or not _is_elf(path):
         raise SystemExit(f"{name} is not a compiled ELF binary: {path}")
+    if arch:
+        mismatch = _arch_mismatch(path, arch, name)
+        if mismatch:
+            raise SystemExit(mismatch)
 
 
-def ensure_rust_core(bundle: Path) -> None:
+def _verify_elf_arch(root: Path, arch: str, label: str) -> None:
+    """Reject bundles containing ELF files for a different CPU architecture."""
+    canonical = normalize_arch(arch)
+    if canonical not in ELF_MACHINES:
+        raise SystemExit(
+            f"unsupported architecture: {arch} "
+            f"(supported: {', '.join(SUPPORTED_ARCHES)})"
+        )
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file() or not _is_elf(path):
+            continue
+        mismatch = _arch_mismatch(path, canonical, str(path.relative_to(root)))
+        if mismatch:
+            offenders.append(mismatch.split(": ", 1)[0])
+    if offenders:
+        raise SystemExit(
+            f"{label} contains ELF files for the wrong architecture: "
+            + "; ".join(offenders)
+        )
+
+
+def ensure_rust_core(bundle: Path, arch: str = "x86_64") -> None:
     """Fail fast unless the real compiled Rust core is inside the bundle.
 
     The UI cannot work without both the ``zapret-zen-core`` sidecar and the
@@ -211,6 +339,7 @@ def ensure_rust_core(bundle: Path) -> None:
         bundle / "zapret-zen-core",
         executable=True,
         label="Rust core sidecar (zapret-zen-core)",
+        arch=arch,
     )
     native_modules = [
         path
@@ -223,31 +352,38 @@ def ensure_rust_core(bundle: Path) -> None:
             f"bundle has no Rust PyO3 module (zapret_zen_core*.so): {bundle}"
         )
     for module in native_modules:
-        _require_elf(module, label="Rust PyO3 module")
+        _require_elf(module, label="Rust PyO3 module", arch=arch)
     _require_elf(
         bundle / "libexec" / f"{APP_NAME}-privileged",
         executable=True,
         label="Rust privileged helper (zapret-zen-privileged)",
+        arch=arch,
     )
     nfqws2 = bundle / "runtime" / "zapret2-linux" / "bin" / "nfqws2"
-    _require_elf(nfqws2, executable=True, label="nfqws2 engine")
+    _require_elf(nfqws2, executable=True, label="nfqws2 engine", arch=arch)
 
 
-def ensure_bundle(bundle: Path) -> None:
+def ensure_bundle(bundle: Path, arch: str = "x86_64") -> None:
     if not bundle.is_dir():
         raise SystemExit(f"bundle directory not found: {bundle}")
+    arch = normalize_arch(arch)
     executable = bundle / APP_NAME
     if not executable.is_file():
         raise SystemExit(f"bundle has no {APP_NAME} executable: {bundle}")
     if not _is_elf(executable):
         raise SystemExit(f"{APP_NAME} is not a compiled ELF executable: {executable}")
     executable.chmod(0o755)
-    ensure_rust_core(bundle)
+    mismatch = _arch_mismatch(executable, arch, APP_NAME)
+    if mismatch:
+        raise SystemExit(mismatch)
+    ensure_rust_core(bundle, arch)
     _require_elf(
         bundle / "runtime" / "tg-ws-proxy-rs",
         executable=True,
         label="tg-ws-proxy-rs",
+        arch=arch,
     )
+    _verify_elf_arch(bundle, arch, "Linux bundle")
     for required in (
         bundle / "runtime" / "zapret2-linux" / "lib" / "libnetfilter_queue.so.1",
         bundle / "runtime" / "zapret2-linux" / "bin" / "stun.bin",
@@ -263,7 +399,7 @@ def ensure_bundle(bundle: Path) -> None:
     ):
         if not required.exists():
             raise SystemExit(f"bundle is missing required runtime resource: {required}")
-    _verify_x86_isa_baseline(bundle, "Linux bundle")
+    _verify_x86_isa_baseline(bundle, "Linux bundle", arch)
 
 
 def copy_tree(source: Path, target: Path) -> None:
@@ -282,9 +418,15 @@ def _copy_license_texts(target: Path) -> None:
     shutil.copytree(licenses, destination)
 
 
-def stage_payload(bundle: Path, stage: Path, version: str, package_format: str = "") -> Path:
+def stage_payload(
+    bundle: Path,
+    stage: Path,
+    version: str,
+    package_format: str = "",
+    arch: str = "x86_64",
+) -> Path:
     """Собрать FHS-раскладку пакета в ``stage`` и вернуть корень."""
-    ensure_bundle(bundle)
+    ensure_bundle(bundle, arch)
     appdir = stage / "usr" / "lib" / APP_NAME
     copy_tree(bundle, appdir)
 
@@ -459,7 +601,8 @@ def _verify_deb_package(target: Path) -> None:
 
 
 def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
-    ensure_bundle(bundle)
+    arch = normalize_arch(arch)
+    ensure_bundle(bundle, arch)
     out.mkdir(parents=True, exist_ok=True)
     folder = f"{APP_NAME}-{version}-linux-{arch}"
     with tempfile.TemporaryDirectory(prefix="zapret-zen-tar-") as temp:
@@ -496,13 +639,14 @@ def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
 
 
 def build_deb(bundle: Path, version: str, arch: str, out: Path) -> Path:
+    arch = normalize_arch(arch)
     if shutil.which("dpkg-deb") is None:
         raise SystemExit("dpkg-deb is not installed; skipping .deb (install dpkg)")
     out.mkdir(parents=True, exist_ok=True)
-    deb_arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(arch, arch)
+    deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(arch, arch)
     with tempfile.TemporaryDirectory(prefix="zapret-zen-deb-") as temp:
         stage = Path(temp) / "stage"
-        stage_payload(bundle, stage, version, package_format="deb")
+        stage_payload(bundle, stage, version, package_format="deb", arch=arch)
         debian = stage / "DEBIAN"
         debian.mkdir(parents=True, exist_ok=True)
         installed_size = sum(
@@ -608,14 +752,15 @@ def _rpm_files(stage: Path) -> list[str]:
 
 
 def build_rpm(bundle: Path, version: str, arch: str, out: Path) -> Path:
+    arch = normalize_arch(arch)
     if shutil.which("rpmbuild") is None:
         raise SystemExit("rpmbuild is not installed; skipping .rpm (install rpm/rpm-build)")
     out.mkdir(parents=True, exist_ok=True)
-    rpm_arch = {"x86_64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(arch, arch)
+    rpm_arch = {"x86_64": "x86_64", "aarch64": "aarch64"}.get(arch, arch)
     with tempfile.TemporaryDirectory(prefix="zapret-zen-rpm-") as temp:
         temp_root = Path(temp)
         stage = temp_root / "stage"
-        stage_payload(bundle, stage, version, package_format="rpm")
+        stage_payload(bundle, stage, version, package_format="rpm", arch=arch)
         topdir = temp_root / "rpmbuild"
         for name in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
             (topdir / name).mkdir(parents=True, exist_ok=True)
@@ -714,7 +859,9 @@ def _is_appimage_binary(path: Path) -> bool:
     return len(head) >= 11 and head[:4] == b"\x7fELF" and head[8:10] == b"AI"
 
 
-def _appimage_tool() -> Path:
+def _appimage_tool(arch: str) -> Path:
+    config = _arch_config(arch)
+    canonical = normalize_arch(arch)
     override = os.environ.get("APPIMAGETOOL", "").strip()
     if override:
         candidate = Path(override).expanduser()
@@ -724,17 +871,19 @@ def _appimage_tool() -> Path:
     found = shutil.which("appimagetool")
     if found:
         return Path(found)
-    name = f"appimagetool-{APPIMAGE_TOOL_VERSION}-x86_64.AppImage"
+    name = f"appimagetool-{APPIMAGE_TOOL_VERSION}-{canonical}.AppImage"
     cache = APPIMAGE_TOOL_CACHE / name
+    expected_sha = config["tool_sha256"]
+    url = config["tool_url"]
     if cache.is_file():
-        if _sha256_file(cache) == APPIMAGE_TOOL_SHA256:
+        if _sha256_file(cache) == expected_sha:
             cache.chmod(0o755)
             return cache
         cache.unlink()
     APPIMAGE_TOOL_CACHE.mkdir(parents=True, exist_ok=True)
     part = cache.with_suffix(cache.suffix + ".part")
     request = urllib.request.Request(
-        APPIMAGE_TOOL_URL,
+        url,
         headers={"User-Agent": "Zapret-Zen-packager"},
     )
     try:
@@ -744,53 +893,57 @@ def _appimage_tool() -> Path:
         part.unlink(missing_ok=True)
         raise SystemExit(
             f"cannot download appimagetool {APPIMAGE_TOOL_VERSION} from "
-            f"{APPIMAGE_TOOL_URL}: {error}"
+            f"{url}: {error}"
         ) from error
     digest = _sha256_file(part)
-    if digest != APPIMAGE_TOOL_SHA256:
+    if digest != expected_sha:
         part.unlink(missing_ok=True)
         raise SystemExit(
-            f"appimagetool checksum mismatch: expected {APPIMAGE_TOOL_SHA256}, got {digest}"
+            f"appimagetool checksum mismatch: expected {expected_sha}, got {digest}"
         )
     part.replace(cache)
     cache.chmod(0o755)
     return cache
 
 
-def _appimage_runtime() -> Path:
+def _appimage_runtime(arch: str) -> Path:
+    config = _arch_config(arch)
+    canonical = normalize_arch(arch)
     override = os.environ.get("APPIMAGE_RUNTIME", "").strip()
     if override:
         candidate = Path(override).expanduser()
         if not candidate.is_file():
             raise SystemExit(f"APPIMAGE_RUNTIME does not exist: {candidate}")
         return candidate
-    name = f"runtime-x86_64-{APPIMAGE_RUNTIME_VERSION}"
+    name = f"runtime-{canonical}-{APPIMAGE_RUNTIME_VERSION}"
     cache = APPIMAGE_TOOL_CACHE / name
+    expected_sha = config["runtime_sha256"]
+    url = config["runtime_url"]
     if cache.is_file():
-        if _sha256_file(cache) == APPIMAGE_RUNTIME_SHA256:
+        if _sha256_file(cache) == expected_sha:
             cache.chmod(0o755)
             return cache
         cache.unlink()
     APPIMAGE_TOOL_CACHE.mkdir(parents=True, exist_ok=True)
     part = cache.with_suffix(cache.suffix + ".part")
     request = urllib.request.Request(
-        APPIMAGE_RUNTIME_URL,
+        url,
         headers={"User-Agent": "Zapret-Zen-packager"},
     )
     try:
         with urllib.request.urlopen(request, timeout=120) as response, part.open("wb") as stream:
             shutil.copyfileobj(response, stream)
-    except Exception as error:  # noqa: BLE001 - report the exact download failure
+    except Exception as error:  # noqa: BLE001
         part.unlink(missing_ok=True)
         raise SystemExit(
             f"cannot download type2-runtime {APPIMAGE_RUNTIME_VERSION} from "
-            f"{APPIMAGE_RUNTIME_URL}: {error}"
+            f"{url}: {error}"
         ) from error
     digest = _sha256_file(part)
-    if digest != APPIMAGE_RUNTIME_SHA256:
+    if digest != expected_sha:
         part.unlink(missing_ok=True)
         raise SystemExit(
-            f"type2-runtime checksum mismatch: expected {APPIMAGE_RUNTIME_SHA256}, got {digest}"
+            f"type2-runtime checksum mismatch: expected {expected_sha}, got {digest}"
         )
     part.replace(cache)
     cache.chmod(0o755)
@@ -1130,8 +1283,10 @@ def _elf_isa_needed(path: Path) -> set[str]:
     return _isa_needed_levels(result.stdout)
 
 
-def _verify_x86_isa_baseline(root: Path, label: str) -> None:
+def _verify_x86_isa_baseline(root: Path, label: str, arch: str = "x86_64") -> None:
     """Reject bundles whose ELF files need x86-64-v2/v3 (SSE4.2/AVX2)."""
+    if normalize_arch(arch) != "x86_64":
+        return
     offenders: list[str] = []
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file():
@@ -1155,9 +1310,12 @@ def _verify_x86_isa_baseline(root: Path, label: str) -> None:
         )
 
 
-def _verify_appimage_glibc(root: Path) -> tuple[int, int, int]:
-    """Fail when any bundled ELF requires glibc newer than the baseline."""
-    baseline = _parse_version_tuple(APPIMAGE_GLIBC_BASELINE)
+def _verify_appimage_glibc(root: Path, arch: str = "x86_64") -> tuple[int, int, int]:
+    """Fail when any bundled ELF requires glibc newer than the arch baseline."""
+    canonical = normalize_arch(arch)
+    config = _arch_config(canonical)
+    baseline_text = appimage_glibc_baseline(canonical)
+    baseline = _parse_version_tuple(baseline_text)
     maximum = (0, 0, 0)
     offenders: list[str] = []
     for path in sorted(root.rglob("*")):
@@ -1182,14 +1340,16 @@ def _verify_appimage_glibc(root: Path) -> tuple[int, int, int]:
             )
     if offenders:
         raise SystemExit(
-            f"AppImage requires GLIBC newer than baseline {APPIMAGE_GLIBC_BASELINE}: "
+            f"AppImage ({canonical}) requires GLIBC newer than baseline {baseline_text}: "
             + "; ".join(offenders)
-            + ". Build the bundle on Ubuntu 22.04 (glibc 2.35) or an older baseline."
+            + f". Build the bundle on {config['build_distro']} "
+            f"(glibc {config['glibc_baseline']}) or an older baseline."
         )
     return maximum
 
 
-def _verify_appimage(target: Path) -> None:
+def _verify_appimage(target: Path, arch: str = "x86_64") -> None:
+    arch = normalize_arch(arch)
     with tempfile.TemporaryDirectory(prefix="zapret-zen-appimage-check-") as temp:
         run([str(target), "--appimage-extract"], cwd=Path(temp))
         root = Path(temp) / "squashfs-root"
@@ -1236,27 +1396,26 @@ def _verify_appimage(target: Path) -> None:
             for path in (root / "usr" / "lib" / APP_NAME).rglob("zapret_zen_core*.so")
         ):
             raise SystemExit("AppImage has no Rust PyO3 module (zapret_zen_core*.so)")
-        _verify_x86_isa_baseline(root, "AppImage")
-        maximum_glibc = _verify_appimage_glibc(root)
+        _verify_elf_arch(root, arch, "AppImage")
+        _verify_x86_isa_baseline(root, "AppImage", arch)
+        maximum_glibc = _verify_appimage_glibc(root, arch)
         print(
-            f"AppImage GLIBC baseline: {APPIMAGE_GLIBC_BASELINE}; "
+            f"AppImage ({arch}) GLIBC baseline: {appimage_glibc_baseline(arch)}; "
             f"maximum symbol version in bundle: GLIBC_{_format_version_tuple(maximum_glibc)}"
         )
 
 
 def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
-    if arch not in {"x86_64", "amd64"}:
-        raise SystemExit(
-            f"AppImage build currently supports x86_64 only (requested {arch})"
-        )
+    arch = normalize_arch(arch)
+    _arch_config(arch)
     if shutil.which("mksquashfs") is None:
         raise SystemExit(
             "mksquashfs is not installed; install squashfs-tools to build AppImage"
         )
     out.mkdir(parents=True, exist_ok=True)
     target = out / artifact_name(version, arch, "appimage")
-    tool = _appimage_tool()
-    runtime = _appimage_runtime()
+    tool = _appimage_tool(arch)
+    runtime = _appimage_runtime(arch)
     with tempfile.TemporaryDirectory(prefix="zapret-zen-appimage-") as temp:
         temp_root = Path(temp)
         appdir = temp_root / "Zapret-Zen.AppDir"
@@ -1275,7 +1434,7 @@ def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
             ]
         )
         env = os.environ.copy()
-        env["ARCH"] = "x86_64"
+        env["ARCH"] = arch
         env.setdefault("NO_STRIP", "1")
         result = subprocess.run(
             command,
@@ -1291,7 +1450,7 @@ def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
                 f"{result.stdout}{result.stderr}"
             )
     target.chmod(0o755)
-    _verify_appimage(target)
+    _verify_appimage(target, arch)
     return target
 
 
@@ -1304,6 +1463,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=ROOT / "release")
     args = parser.parse_args(argv)
 
+    arch = normalize_arch(args.arch)
+    if arch not in SUPPORTED_ARCHES:
+        parser.error(
+            f"unsupported architecture: {args.arch} "
+            f"(supported: {', '.join(SUPPORTED_ARCHES)})"
+        )
     bundle = args.bundle.resolve()
     version = args.version or read_version()
     out = args.out.resolve()
@@ -1320,7 +1485,7 @@ def main(argv: list[str] | None = None) -> int:
     errors: list[str] = []
     for fmt in formats:
         try:
-            produced.append(builders[fmt](bundle, version, args.arch, out))
+            produced.append(builders[fmt](bundle, version, arch, out))
         except SystemExit as error:
             errors.append(f"{fmt}: {error}")
     for path in produced:

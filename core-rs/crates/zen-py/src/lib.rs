@@ -1277,6 +1277,14 @@ mod tests {
             expected_asset_name("linux_deb", "x86_64", "3.0"),
             "zapret-zen-v3.0-linux-x86_64.deb"
         );
+        assert_eq!(
+            expected_asset_name("linux_deb", "aarch64", "3.0"),
+            "zapret-zen-v3.0-linux-aarch64.deb"
+        );
+        assert_eq!(
+            expected_asset_name("linux_appimage", "aarch64", "3.0"),
+            "Zapret-Zen-aarch64.AppImage"
+        );
         let sums = format!("{}  zapret-zen-v3.0-linux-x86_64.deb\n", "a".repeat(64));
         assert_eq!(
             parse_sha256sums(&sums, "zapret-zen-v3.0-linux-x86_64.deb").unwrap(),

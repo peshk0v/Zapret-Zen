@@ -2,28 +2,28 @@
 
 Branch: `feature/linux-arm64-support` (from `origin/main` at `d9c5d95`).
 Scope: native Linux ARM64 support for the existing application, build and
-release pipeline — no separate fork, no duplicated code.
+release pipeline — one shared codebase, no separate fork, no emulation.
 
-## 1. Current ARM64 compatibility
+## 1. Compatibility matrix
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Rust core (`core-rs/*`) | Architecture-neutral | Pure-Rust deps (`serde`, `serde_json`, `sha2`, `idna`, `flate2`, `tar`, `thiserror`, `libc`), PyO3 `abi3-py311`. No x86-specific code or intrinsics. |
+| Rust core (`core-rs/*`) | Architecture-neutral | Pure-Rust deps (`serde`, `serde_json`, `sha2`, `idna`, `flate2`, `tar`, `thiserror`, `libc`), PyO3 `abi3-py311`. No x86 intrinsics or `cfg(target_arch)` application paths. |
 | Rust `TargetArch` (asset rules) | Already ARM64-aware | `zen_core::install::TargetArch::{X86_64, Aarch64}`, `parse()` accepts `aarch64`/`arm64`; `linux()` → `aarch64`; `windows()` → `arm64`; `expected_asset_name`/`asset_matches` are generic. `current_target_arch()` uses `std::env::consts::ARCH`. |
 | Rust privileged helper (`zen-privileged`) | Architecture-neutral | Linux-only `libc`, no arch-specific code; nftables/NFQUEUE logic is CPU-agnostic. |
-| Python UI (`src/zapret_zen`) | Mostly ready | `services/install_method.py` already maps `arm`/`aarch64` to `aarch64`; `expected_asset_name` builds names from the arch argument; `dev_components.py` only handles Windows arm64. |
-| Runtime Lua/lists/strategies | Portable | Tracked payloads (`zapret2-linux/lua`, `lists`, `strategies/*-linux`) are text; `.bin` blobs are arch-neutral. |
-| `runtime/zapret2-linux/bin/nfqws2` | **x86-64 only** | Not tracked (gitignored); built locally from zapret2 sources by `scripts/build_nfqws2.sh`; build script has no arch gate but is native-only. Prebuilt copy in this tree is x86-64 ELF. |
-| `runtime/zapret2-linux/lib/*.so*` | **x86-64 only** | Collected via `ldd` from the build host; requires an aarch64 build host to produce aarch64 `.so` files. |
-| `runtime/tg-ws-proxy-rs` | **x86-64 only** | Downloaded prebuilt binary (`tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz`); upstream publishes an `aarch64-unknown-linux-musl` asset, but `build_linux_bundle.sh` leaves `TG_RS_SHA256` empty for aarch64. |
-| `runtime/tg-ws-proxy` (Python) | Portable | Pure Python proxy sources. |
-| `scripts/build_linux_bundle.sh` | Partially ready | Forwards `ARCH` from `uname -m`; `x86_64` RUSTFLAGS baseline only for x86_64; aarch64 branch exists for tg-ws-proxy-rs asset but without checksum. |
-| `scripts/package_linux.py` | Partially ready | `.deb` arch map already has `aarch64 → arm64`; `.rpm` map has `aarch64 → aarch64`; tar.gz names use `${ARCH}`. AppImage path is **x86_64-only**. |
-| `scripts/install_linux.sh` | **x86_64 only** | `detect_arch()` aborts for anything except `x86_64`/`amd64`. |
-| CI (`.github/workflows/ci.yml`) | x86_64 only | `core-linux` runs on `ubuntu-latest`; `build-linux-x64` builds/tests only x86_64 artifacts. |
-| Release (`.github/workflows/release.yml`) | x86_64 Linux only | `build-linux-x64` on `ubuntu-22.04`; job/asset paths, verification steps, upload lists, `label_release_assets.py`, and `publish-aur` hardcode `linux-x86_64`. |
-| AUR PKGBUILDs | Mostly x86_64 | `zapret-zen-bin` and `zapret-zen-beta-bin` declare `arch=('x86_64')`; `zapret-zen-source` already declares `('x86_64' 'aarch64')` but is not published by the workflow. |
-| Windows ARM64 | Supported, reusable pattern | `build-windows-arm64` job on `windows-11-arm`, MSVC `arch: arm64`, Nuitka native build, separate artifact, `prepare_nuitka_release.py --arm64-source`, Inno Setup `ArchitecturesAllowed=x64compatible arm64` with per-arch payload selection, `label_release_assets.py` Windows ARM64 label. |
+| Python UI (`src/zapret_zen`) | Ready | `services/install_method.py` maps `arm`/`aarch64` to `aarch64`; asset names derive from the arch argument; `dev_components.py` picks the aarch64 Linux `tg-ws-proxy-rs` asset (Windows arm64 remains intentionally unsupported in that dev helper). |
+| Python dependencies | **Conditional on build baseline** | `PySide6 6.12.1`: x86_64 wheel is `manylinux_2_34`, **aarch64 wheel is `manylinux_2_39`** (verified on PyPI). Arm64 builds therefore need Ubuntu 24.04 (glibc 2.39) or another glibc ≥ 2.39 host; x86_64 keeps Ubuntu 22.04 (glibc 2.35). `certifi`, `pypresence` are pure Python; `Pillow` and `maturin` publish aarch64 wheels. |
+| PySide/Qt | Ready with baseline split | Native PySide6 aarch64 wheel + Nuitka `--enable-plugin=pyside6` on an aarch64 host; Qt plugins are collected natively. `package_linux.py` bundling uses native `ldd`; the system-library filter matches `ld-linux-aarch64.so.1`. |
+| Native libraries and shared objects | Portable, must be built natively | No ELF binaries are tracked in git (`git ls-files` check). `nfqws2` and its `lib/*.so*` are produced on the build host; aarch64 needs aarch64 `libnetfilter_queue.so.1`, `libnfnetlink`, `libmnl`, LuaJIT, `libcap`, `zlib`. |
+| Network-related components | Native | `nfqws2` uses kernel nftables/NFQUEUE, CPU-agnostic; Python `tg-ws-proxy` is pure Python; `tg-ws-proxy-rs` uses the official `aarch64-unknown-linux-musl` binary; Discord RPC/probes/HTTP clients use portable sockets. |
+| DNS functionality | Architecture-neutral | `runtime/dns_manager.py` is the Windows PowerShell helper; Linux DNS-related host writes and presets are path/command based with no arch assumptions. |
+| Routing and system integration | Architecture-neutral | Rust routing modules are pure logic; nftables/iptables argv generation is generic; no `/lib64`, x86 paths or ISA-specific syscalls; FHS paths chosen by the app are architecture-independent. |
+| Service management | Architecture-neutral | Engine lifecycle goes through the Rust privileged helper (`nft`, NFQUEUE, `nfqws2` staging); no arch-specific systemd units or binary names. |
+| Installation and uninstallation | Prepared | `install_linux.sh` now accepts `aarch64|arm64` → `aarch64`; `package_linux.py` maps `.deb` to `arm64` and `.rpm` to `aarch64`; tar/asset names use `${ARCH}`. AUR prebuilt packages remain x86_64-only until per-arch checksums are published (installer avoids routing aarch64 hosts to them). |
+| Automatic startup | Architecture-neutral | XDG autostart `.desktop` resolves the installed wrapper or the current AppImage path at runtime; no hardcoded binary names. |
+| Update mechanism | Already ARM64-aware | Rust/Python asset selection, `SHA256SUMS.txt` parsing, AppImage staging and package-install commands are architecture-neutral; aarch64 asset names are covered by tests. |
+| Build and packaging infrastructure | Prepared for scripts | `build_linux_bundle.sh` normalizes `arm64`/`amd64`, applies x86-only `target-cpu=x86-64`, and pins the aarch64 `tg-ws-proxy-rs` checksum. `package_linux.py` validates ELF `e_machine`, gates the x86 ISA check to x86_64, and has verified aarch64 AppImage tool/runtime pins. CI/release workflows, labels and AUR publication still need the aarch64 jobs listed below. |
+| Prebuilt engine/tool binaries in working tree | Host-only, gitignored | `runtime/zapret2-linux/bin/nfqws2`, `runtime/zapret2-linux/lib/*.so*`, `runtime/tg-ws-proxy-rs` are not tracked; every ARM64 bundle must be built on a native aarch64 host. |
 
 Windows ARM64 does **not** imply Linux ARM64 readiness: the Windows engine
 (`winws2` + WinDivert) and the Linux engine (`nfqws2` + nftables/NFQUEUE) are
@@ -31,105 +31,177 @@ separate binaries with separate packaging/tooling. Only the architectural
 pattern is reusable (native per-arch runner → arch-tagged artifact → shared
 packaging with arch-aware naming).
 
-## 2. Unsupported dependencies / blocker points
+## 2. Windows ARM64 reference
 
-1. **`scripts/package_linux.py` AppImage path**
-   - `build_appimage()` explicitly fails for any arch except `x86_64`/`amd64`.
-   - `APPIMAGE_TOOL_URL` / `APPIMAGE_TOOL_SHA256` are pinned to `appimagetool-x86_64.AppImage`; `APPIMAGE_RUNTIME_URL` / `APPIMAGE_RUNTIME_SHA256` to `runtime-x86_64`.
-   - `build_appimage()` sets `env["ARCH"] = "x86_64"` unconditionally.
-   - `_verify_x86_isa_baseline()` uses x86 `ISA needed:` notes (vacuous on aarch64) and its error text is x86-specific; should be gated to x86_64.
-   - `_verify_appimage()` executes the produced AppImage via `--appimage-extract` — works natively on an aarch64 build host, not on x86_64 without emulation.
-2. **`scripts/install_linux.sh`** — `detect_arch()` rejects `aarch64`/`arm64`.
-3. **`scripts/build_linux_bundle.sh`** — tg-ws-proxy-rs aarch64 asset has no pinned SHA-256 (empty string disables verification); `RUSTFLAGS` baseline is x86-only.
-4. **CI / release workflows** — no aarch64 Linux runner job; all Linux artifact paths, checks and labels are `x86_64` literals; `publish-aur` downloads `linux-x86_64.tar.gz`.
-5. **`packaging/aur/zapret-zen-bin` & `zapret-zen-beta-bin`** — `arch=('x86_64')` only; AUR workflow does not generate aarch64 checksums.
-6. **Prebuilt engine/tool binaries in the working tree** (`nfqws2`, `lib/*.so*`, `tg-ws-proxy-rs`) are x86-64 and gitignored; nothing x86-specific is committed, but every ARM64 bundle needs a native aarch64 build host to produce them.
-7. **Dependencies to verify on an aarch64 host**: PySide6 6.12.x manylinux aarch64 wheels; Nuitka standalone with PySide6 plugin on aarch64; `maturin`/PyO3 `abi3-py311` wheel build; zapret2 (`nfqws2`) compile and runtime on aarch64; Ubuntu 22.04 arm64 packages (`libluajit-5.1-dev`, `libnetfilter-queue-dev`, `libnfnetlink-dev`, `libmnl-dev`, `libcap-dev`, `zlib1g-dev`, `libpcap-dev`); `appimagetool` availability for aarch64 (upstream `type2-runtime` publishes `runtime-aarch64`; `appimagetool` aarch64 binary must be verified or built).
+Inspected in `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
+`scripts/build_nuitka.ps1`, `scripts/build_installer.ps1` /
+`scripts/build_inno_installer.ps1`, `scripts/prepare_nuitka_release.py` and
+`.github/scripts/label_release_assets.py`:
 
-## 3. Required source changes
+- dedicated native runner (`windows-11-arm`), not emulation;
+- native toolchain/config per arch (`MSVC arch: arm64`, Nuitka native build);
+- separate arch-tagged artifact (`nuitka-win-arm64`), combined only in the
+  shared packaging step;
+- arch-aware artifact names/labels and a universal installer that selects the
+  x64 or arm64 payload;
+- packaging helpers receive both arch sources explicitly (`--arm64-source`).
 
-- None required in Rust domain logic for asset selection/updater: `TargetArch`
-  and `current_target_arch()` already handle aarch64. Add tests/fixtures for
-  aarch64 asset names where missing (Rust `expected_asset_name` tests use
-  x86_64 only; Python already has an aarch64 tar.gz case).
-- No Python UI changes required for arch detection (`install_method.py`
-  already maps `aarch64`); verify `InstallContext.target_arch` fallbacks when
-  the native module is absent.
-- `scripts/install_linux.sh`: accept `aarch64|arm64` in `detect_arch()`
-  (`ARCH="aarch64"`), update the fatal message, keep asset naming through
-  `${ARCH}`.
-- `scripts/package_linux.py`:
-  - Gate `_verify_x86_isa_baseline()` to x86_64; add an ELF `e_machine` check
-    against the requested arch so wrong-arch binaries fail packaging.
-  - Parameterize AppImage tool/runtime URLs, checksums and `env["ARCH"]` by
-    `arch`; add aarch64 pins (or keep AppImage explicitly x86_64-only for the
-    first ARM64 milestone if no verified aarch64 appimagetool exists).
-  - `.deb`/`.rpm` arch mappings already handle aarch64; keep Debian `arm64`
-    naming (`zapret-zen-vX-linux-aarch64.deb`, `Architecture: arm64`).
-- `scripts/build_linux_bundle.sh`: pin the aarch64 `tg-ws-proxy-rs` SHA-256
-  for the chosen release; keep the nfqws2 build native (no cross-compile);
-  ensure the x86 baseline flag stays x86-only (aarch64 default generic target
-  is the baseline).
-- `scripts/build_nfqws2.sh`: only the x86 `-march=x86-64` optimization path
-  exists; aarch64 falls back to `-Os` (fine). Verify the helper produces and
-  bundles an aarch64 `nfqws2` and reports its architecture.
-- No source changes to `src/zapret_zen` platform integration (nftables, polkit,
-  paths, AppImage detection are arch-independent).
+Reusable for Linux: native arch runner, arch-tagged artifact, shared packaging
+scripts with explicit `--arch`, arch-specific labels. **Not** reusable on Linux:
+WinDivert/winws2 engine handling, Windows installer plumbing, and Windows
+service/autostart integration.
 
-## 4. Required build-system changes
+## 3. Dependencies requiring replacement or configuration
 
-- Add an aarch64 Linux CI job (e.g. `core-linux-arm64` on an arm64 Ubuntu
-  runner: `cargo fmt`/`clippy`/`test` + `nfqws2` build; plus Python tests).
-- Extend `scripts/build_linux_bundle.sh` usage in CI to a native arm64 runner
-  (e.g. `ubuntu-22.04-arm` for glibc 2.35 baseline parity if available) and
-  produce `zapret-zen-vX-linux-aarch64.{tar.gz,deb,rpm}` (+ `Zapret-Zen-aarch64.AppImage`
-  if AppImage tooling is verified).
-- Add `build-linux-arm64` job to `.github/workflows/release.yml` (mirroring
-  `build-windows-arm64`): native arch build, artifact upload
-  (`zapret-zen-linux-arm64`), verification step parameterized by arch.
-- Parameterize Linux artifact names/checks in `release.yml` and `ci.yml`
-  instead of hardcoding `x86_64`; include aarch64 assets in upload/verify
-  lists and `SHA256SUMS.txt`.
-- Update `.github/scripts/label_release_assets.py` with aarch64 Linux asset
-  labels (and its tests in `tests/test_release_metadata.py`).
-- `publish-aur`: resolve the asset per arch (`linux-x86_64`/`linux-aarch64`),
-  set `arch=('x86_64' 'aarch64')` and per-arch checksums in the prebuilt
-  PKGBUILDs (or keep AUR x86_64-only and gate explicitly).
-- Update README supported-platforms table and build/packaging docs.
+1. **PySide6 6.12.x**: x86_64 uses `manylinux_2_34` (Ubuntu 22.04 / glibc
+   2.35); aarch64 uses `manylinux_2_39` (Ubuntu 24.04 / glibc 2.39). Configure
+   the ARM64 build and AppImage `APPIMAGE_GLIBC_BASELINE` for glibc 2.39. Do
+   not try to install the aarch64 wheel on an older glibc host.
+2. **AppImage tooling**: verified upstream pins for both arches are now in
+   `scripts/package_linux.py`:
+   - `appimagetool` 1.9.1: x86_64 `ed4ce84f…`, aarch64 `f0837e74…`;
+   - `type2-runtime` 20251108: `runtime-x86_64` `2fca8b44…`,
+     `runtime-aarch64` `00cbdfcf…`.
+   Both are native binaries for the matching build host; no emulation.
+3. **`tg-ws-proxy-rs` v2.8.3**: aarch64 asset
+   `tg-ws-proxy-aarch64-unknown-linux-musl.tar.gz` is now pinned in
+   `build_linux_bundle.sh` by the extracted binary SHA-256
+   `83bb9995…` (upstream archive digest `12c0d365…`). Verify the checksum on
+   every release build; do not leave it empty.
+4. **Native build toolchain / system packages on the ARM64 host**: Rust stable
+   aarch64 host target, Python 3.11+, maturin, Nuitka, `gcc`/`make`/`git`,
+   `pkg-config`, `libnetfilter-queue-dev`, `libnfnetlink-dev`, `libmnl-dev`,
+   `libcap-dev`, `libluajit-5.1-dev`, `zlib1g-dev`, `libpcap-dev`,
+   `python3-dev`, `patchelf`, `dpkg-dev` (`dpkg-deb`), `rpm` (`rpmbuild`),
+   `squashfs-tools`, `desktop-file-utils`, `libarchive-tools`, plus the Qt/GTK/
+   CUPS/Wayland runtime libraries installed by CI. Confirm every package exists
+   for `arm64` on the chosen Ubuntu version.
+5. **Bundled shared libraries**: produce `libnetfilter_queue.so.1` and its
+   dependencies from the native aarch64 `ldd` run; never copy x86_64 `.so`
+   files into an ARM64 bundle (`package_linux.py` now fails on ELF arch
+   mismatch).
+6. **AUR**: `zapret-zen-bin` / `zapret-zen-beta-bin` declare
+   `arch=('x86_64')` and a single checksum. Either add `aarch64` with per-arch
+   sources/checksums in `publish-aur`, or keep AUR explicitly x86_64-only (the
+   installer currently avoids AUR for aarch64).
 
-## 5. Potential runtime limitations
+## 4. Components requiring architecture-specific handling
 
-- No aarch64 code paths in the app itself; the engine is generic Linux C
-  (`nfqws2`) and Rust (`zapret-zen-core`, privileged helper).
-- Performance/behavior of `nfqws2` on aarch64 must be validated on real
-  hardware/VM (kernel nftables + NFQUEUE), including the `--self-test` hook
-  and strategy payloads.
-- AppImage on aarch64 depends on verified `appimagetool`/`type2-runtime`
-  aarch64 binaries; if unavailable, ship `.deb`/`.rpm`/`.tar.gz` first and
-  keep AppImage x86_64-only with a clear failure message.
-- AUR on Arch Linux ARM is a separate ecosystem from Arch Linux x86_64;
-  prebuilt `-bin` packages need aarch64 assets and checksums before declaring
-  aarch64.
-- Builds remain native-only (Nuitka + `nfqws2` compile + core self-test);
-  cross-compilation from x86_64 is not a viable shortcut without emulation.
-- Windows-only features (DNS manager, YouTube WS profile) remain Windows-only
-  and are unaffected.
+- `scripts/install_linux.sh` — arch detection (`x86_64`/`aarch64`) and AUR gate.
+- `scripts/build_linux_bundle.sh` — arch normalization, x86-only RUSTFLAGS,
+  symlink-free arch asset/checksum selection.
+- `scripts/build_nfqws2.sh` — x86 baseline flags only on x86_64; generic `-Os`
+  on aarch64 (never `-march=native`).
+- `scripts/package_linux.py` — arch normalization, ELF `e_machine` validation,
+  x86 ISA baseline gated to x86_64, per-arch AppImage tool/runtime pins and
+  glibc baseline, `.deb` (`arm64`) / `.rpm` (`aarch64`) metadata, `ARCH` env
+  passed to `appimagetool`.
+- `.github/workflows/ci.yml` and `.github/workflows/release.yml` — add native
+  arm64 jobs, parameterize Linux artifact paths/checks/labels; keep x86_64 jobs
+  unchanged.
+- `.github/scripts/label_release_assets.py` and
+  `tests/test_release_metadata.py` — add aarch64 labels/order once assets are
+  published.
+- `packaging/aur/*/PKGBUILD` + release `publish-aur` — per-arch support or
+  explicit x86_64 gate.
+- `README.md` supported-platform/build tables — document Linux aarch64 and its
+  glibc ≥ 2.39 baseline after the first release artifacts exist.
+- No changes needed in `src/zapret_zen` or Rust domain logic for architecture
+  detection/asset selection (already arch-generic; tests extended).
 
-## 6. Proposed implementation sequence
+## 5. Build and runtime verification requirements
+
+Build verification (on a native aarch64 Linux host/VM, e.g. Ubuntu 24.04 arm64):
+
+- `rustc -vV` reports the `aarch64-unknown-linux-gnu` host target; run
+  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace` (with `PYO3_PYTHON=python3`).
+- `maturin build --release` produces an aarch64 `zapret_zen_core` wheel; the
+  PyO3 module imports under the arm64 Python.
+- `bash scripts/build_nfqws2.sh` builds `nfqws2` natively and reports
+  aarch64; `ldd` collects aarch64 shared libraries.
+- Run `bash scripts/build_linux_bundle.sh` with `PACKAGE_FORMATS=all`; verify
+  `readelf -h` (or `file`) reports AArch64 for `zapret-zen`,
+  `zapret-zen-core`, `zapret_zen_core*.so`, `zapret-zen-privileged`,
+  `nfqws2`, `tg-ws-proxy-rs`, Nuitka's bundled libraries and
+  `runtime/zapret2-linux/lib/*.so*`. `package_linux.py` also enforces this.
+- Verify produced assets: `zapret-zen-vX-linux-aarch64.tar.gz`,
+  `zapret-zen-vX-linux-aarch64.deb` (`Architecture: arm64`),
+  `zapret-zen-vX-linux-aarch64.rpm` (`BuildArch: aarch64`) and
+  `Zapret-Zen-aarch64.AppImage` (native `--appimage-extract` succeeds);
+  `.deb`/`.rpm` metadata and payload listings include the Rust core, helper and
+  nfqws2; no x86 binaries or development files leak in.
+- Check glibc symbol versions in the AppImage against the aarch64 baseline
+  (2.39) and confirm no ELF references an older-than-supported libc target.
+
+Runtime verification (arm64 hardware/VM):
+
+- `zapret-zen-core --self-test` and `zapret-zen-privileged self-test` pass.
+- `nfqws2 --version`/`--help` and a real nftables + NFQUEUE traffic smoke test
+  succeed; strategy payloads/lua lists load on aarch64.
+- Launch the GUI (`QT_QPA_PLATFORM=offscreen` for headless smoke), exercise
+  dashboard/services/routing pages, autostart entry creation, `/etc/hosts`
+  write, DNS-related actions, Telegram WS proxy startup and update check.
+- Updater selects the `-linux-aarch64.*` assets (or
+  `Zapret-Zen-aarch64.AppImage`) and verifies `SHA256SUMS.txt`; `install.sh
+  --dry-run` and `--version` resolve the aarch64 asset; uninstall path works.
+- Re-run the existing x86_64 build/tests to confirm compatibility is intact.
+
+## 6. Implementation checklist
+
+### Completed preparation changes (this branch)
+
+- [x] Audit all 12 areas and classify Windows ARM64 reusable patterns.
+- [x] `scripts/install_linux.sh`: detect `aarch64|arm64` → `aarch64`,
+      update unsupported-arch message, keep AUR x86_64-gated until AUR lists
+      aarch64.
+- [x] `scripts/build_linux_bundle.sh`: normalize `amd64`/`arm64`, validate
+      supported arches, keep x86-only `target-cpu=x86-64`, pin aarch64
+      `tg-ws-proxy-rs` binary SHA-256.
+- [x] `scripts/build_nfqws2.sh`: explicit arch detection; x86 flags only on
+      x86_64; generic AArch64 build flags.
+- [x] `scripts/package_linux.py`: normalize arch; validate ELF `e_machine` of
+      bundle binaries and shared objects against `--arch`; skip x86 ISA
+      verification on aarch64; per-arch AppImage tool/runtime URLs, SHA-256
+      pins, glibc baseline (2.35 x86_64, 2.39 aarch64) and `ARCH` env.
+- [x] Rust tests: aarch64 asset naming/matching/selection in
+      `zen-core/src/install.rs`, `updates.rs`, `zen-py/src/lib.rs`.
+- [x] Python tests: aarch64 asset selection in `test_install_method.py` and
+      packaging/architecture checks in
+      `test_linux_arm64_packaging.py`.
+
+### Remaining before announcing Linux ARM64 releases
+
+- [ ] Add native `core-linux-arm64` CI job on an arm64 runner (use Ubuntu 24.04
+      arm64 for PySide6 `manylinux_2_39`; cargo fmt/clippy/test, maturin,
+      `build_nfqws2.sh`, focused Python tests).
+- [ ] Add `build-linux-arm64` release job (native arm64 runner, no emulation):
+      build bundle with `PACKAGE_FORMATS=all` and
+      `APPIMAGE_GLIBC_BASELINE=2.39`, verify ELF arch, upload
+      `zapret-zen-linux-arm64` artifact with `aarch64` tar.gz/deb/rpm/AppImage.
+- [ ] Parameterize Linux artifact verification/publish/attestation lists in
+      `release.yml` and `ci.yml`; include aarch64 assets in `SHA256SUMS.txt`;
+      update `label_release_assets.py` and `tests/test_release_metadata.py`;
+      update README supported platforms and offsets/build docs.
+- [ ] Decide and implement AUR aarch64 support with per-arch checksums in
+      `publish-aur`/PKGBUILDs, or document AUR as x86_64-only.
+- [ ] Validate the full native arm64 build and runtime checklist on real
+      aarch64 hardware/VM, including install, autostart, update, nftables/
+      NFQUEUE traffic and x86_64 regression.
+
+## 7. Proposed implementation sequence
 
 1. **Baseline & tooling audit** (this document), committed on the feature
    branch.
-2. **Scripts**: add aarch64 to `install_linux.sh`; make `package_linux.py`
-   arch-aware (ELF machine check, gated x86 ISA baseline, aarch64 AppImage
-   params or explicit x86-only AppImage); pin aarch64 `tg-ws-proxy-rs` SHA-256
-   in `build_linux_bundle.sh`; verify `build_nfqws2.sh` aarch64 build.
-3. **Rust/Python asset-rule tests**: add aarch64 asset-name/update tests;
-   keep updater behavior arch-generic.
-4. **CI**: add aarch64 Linux test/build job (cargo + Python + nfqws2).
-5. **Release**: add `build-linux-arm64` job, parameterize artifact
-   verification/upload/labels, extend `SHA256SUMS.txt`, update AUR handling
-   (x86_64/aarch64 or explicit gate), update README/docs.
-6. **Verification**: build and package natively on an aarch64 Linux host/VM;
-   verify ELF arch of every bundled binary, core `--self-test`, bundle/GUI
-   launch smoke test, install/update path from `install.sh`.
+2. **Scripts and packaging preparation** (done on this branch): arch
+   detection, normalized bundle names, native aarch64 tool pins, ELF arch
+   checks, x86-only baseline gates.
+3. **Rust/Python asset-rule tests** (done): aarch64 names/selection and
+   packaging validation tests.
+4. **CI**: add native aarch64 Linux test/build job.
+5. **Release**: add native `build-linux-arm64` job, parameterize verification/
+   upload/labels/SHA256SUMS, update AUR handling, README/docs.
+6. **Verification**: build and package natively on an aarch64 host/VM; verify
+   ELF arch of every bundled binary, helper/core self-tests, GUI launch smoke
+   test, install/update/uninstall path on aarch64.
 7. **PR**: open only after all stages and local verification are complete.

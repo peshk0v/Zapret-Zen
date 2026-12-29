@@ -586,6 +586,10 @@ mod tests {
             "zapret-zen-v3.0-linux-x86_64.deb",
             "zapret-zen-v3.0-linux-x86_64.rpm",
             "Zapret-Zen-x86_64.AppImage",
+            "zapret-zen-v3.0-linux-aarch64.tar.gz",
+            "zapret-zen-v3.0-linux-aarch64.deb",
+            "zapret-zen-v3.0-linux-aarch64.rpm",
+            "Zapret-Zen-aarch64.AppImage",
             "SHA256SUMS.txt",
         ];
         let names: Vec<Value> = assets
@@ -612,7 +616,38 @@ mod tests {
             pick_asset(&names, InstallMethod::LinuxAppImage, TargetArch::X86_64).unwrap()["name"],
             "Zapret-Zen-x86_64.AppImage"
         );
+        assert_eq!(
+            pick_asset(&names, InstallMethod::LinuxDeb, TargetArch::Aarch64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-aarch64.deb"
+        );
+        assert_eq!(
+            pick_asset(&names, InstallMethod::LinuxRpm, TargetArch::Aarch64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-aarch64.rpm"
+        );
+        assert_eq!(
+            pick_asset(&names, InstallMethod::LinuxTarGz, TargetArch::Aarch64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-aarch64.tar.gz"
+        );
+        assert_eq!(
+            pick_asset(&names, InstallMethod::LinuxAppImage, TargetArch::Aarch64).unwrap()["name"],
+            "Zapret-Zen-aarch64.AppImage"
+        );
         assert!(pick_asset(&names, InstallMethod::LinuxAur, TargetArch::X86_64).is_none());
+        assert!(asset_matches(
+            "zapret-zen-v3.0-linux-aarch64.deb",
+            InstallMethod::LinuxDeb,
+            TargetArch::Aarch64
+        ));
+        assert!(!asset_matches(
+            "zapret-zen-v3.0-linux-aarch64.deb",
+            InstallMethod::LinuxDeb,
+            TargetArch::X86_64
+        ));
+        assert!(asset_matches(
+            "Zapret-Zen-aarch64.AppImage",
+            InstallMethod::LinuxAppImage,
+            TargetArch::Aarch64
+        ));
         assert!(asset_matches(
             "zapret-zen-x86_64.appimage",
             InstallMethod::LinuxAppImage,
@@ -652,6 +687,22 @@ mod tests {
         assert_eq!(
             expected_asset_name(InstallMethod::LinuxAppImage, TargetArch::X86_64, "3.0"),
             "Zapret-Zen-x86_64.AppImage"
+        );
+        assert_eq!(
+            expected_asset_name(InstallMethod::LinuxDeb, TargetArch::Aarch64, "3.0"),
+            "zapret-zen-v3.0-linux-aarch64.deb"
+        );
+        assert_eq!(
+            expected_asset_name(InstallMethod::LinuxRpm, TargetArch::Aarch64, "3.0"),
+            "zapret-zen-v3.0-linux-aarch64.rpm"
+        );
+        assert_eq!(
+            expected_asset_name(InstallMethod::LinuxTarGz, TargetArch::Aarch64, "3.0"),
+            "zapret-zen-v3.0-linux-aarch64.tar.gz"
+        );
+        assert_eq!(
+            expected_asset_name(InstallMethod::LinuxAppImage, TargetArch::Aarch64, "3.0"),
+            "Zapret-Zen-aarch64.AppImage"
         );
         assert_eq!(
             expected_asset_name(InstallMethod::LinuxAur, TargetArch::X86_64, "3.0"),

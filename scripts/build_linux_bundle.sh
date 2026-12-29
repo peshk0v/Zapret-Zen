@@ -14,7 +14,19 @@ PYTHON="${PYTHON:-python3}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist_linux}"
 RELEASE_DIR="${RELEASE_DIR:-$ROOT/release}"
 ARCH="${ARCH:-$(uname -m)}"
-if [[ "$ARCH" == "x86_64" || "$ARCH" == "amd64" ]]; then
+case "$ARCH" in
+  x86_64|amd64)
+    ARCH="x86_64"
+    ;;
+  aarch64|arm64)
+    ARCH="aarch64"
+    ;;
+  *)
+    echo "error: unsupported architecture: $ARCH (supported: x86_64, aarch64)" >&2
+    exit 1
+    ;;
+esac
+if [[ "$ARCH" == "x86_64" ]]; then
   # Release binaries must run on baseline x86-64 CPUs (no AVX2 required).
   export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
 fi
@@ -122,14 +134,15 @@ fi
 # --- tg-ws-proxy-rs ---------------------------------------------------------
 TG_WS_PROXY_RS_VERSION="${TG_WS_PROXY_RS_VERSION:-v2.8.3}"
 case "$ARCH" in
-  x86_64|amd64)
+  x86_64)
     TG_RS_ASSET="tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz"
     # SHA-256 of the extracted tg-ws-proxy binary from the official v2.8.3 release asset.
     TG_RS_SHA256="d50560c2f4b6d44752e577ebde37ef528071a17f9ac637bda80c8d7cd704b47d"
     ;;
-  aarch64|arm64)
+  aarch64)
     TG_RS_ASSET="tg-ws-proxy-aarch64-unknown-linux-musl.tar.gz"
-    TG_RS_SHA256=""
+    # SHA-256 of the extracted tg-ws-proxy binary from the official v2.8.3 release asset.
+    TG_RS_SHA256="83bb999558412a1437a89835a335573cd3f772d0f9ec9c1f1900d76dc4292ba7"
     ;;
   *)
     TG_RS_ASSET=""

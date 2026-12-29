@@ -1584,6 +1584,10 @@ mod tests {
             json!({"name": "zapret-zen-v3.0-linux-x86_64.deb"}),
             json!({"name": "zapret-zen-v3.0-linux-x86_64.rpm"}),
             json!({"name": "zapret-zen-v3.0-linux-x86_64.tar.gz"}),
+            json!({"name": "zapret-zen-v3.0-linux-aarch64.deb"}),
+            json!({"name": "zapret-zen-v3.0-linux-aarch64.rpm"}),
+            json!({"name": "zapret-zen-v3.0-linux-aarch64.tar.gz"}),
+            json!({"name": "Zapret-Zen-aarch64.AppImage"}),
         ];
         assert_eq!(
             pick_release_asset(&assets, InstallMethod::Windows, TargetArch::X86_64).unwrap()["name"],
@@ -1604,6 +1608,23 @@ mod tests {
         assert_eq!(
             pick_release_asset(&assets, InstallMethod::LinuxTarGz, TargetArch::X86_64).unwrap()["name"],
             "zapret-zen-v3.0-linux-x86_64.tar.gz"
+        );
+        assert_eq!(
+            pick_release_asset(&assets, InstallMethod::LinuxDeb, TargetArch::Aarch64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-aarch64.deb"
+        );
+        assert_eq!(
+            pick_release_asset(&assets, InstallMethod::LinuxRpm, TargetArch::Aarch64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-aarch64.rpm"
+        );
+        assert_eq!(
+            pick_release_asset(&assets, InstallMethod::LinuxTarGz, TargetArch::Aarch64).unwrap()["name"],
+            "zapret-zen-v3.0-linux-aarch64.tar.gz"
+        );
+        assert_eq!(
+            pick_release_asset(&assets, InstallMethod::LinuxAppImage, TargetArch::Aarch64).unwrap()
+                ["name"],
+            "Zapret-Zen-aarch64.AppImage"
         );
         assert!(pick_release_asset(&assets, InstallMethod::LinuxAur, TargetArch::X86_64).is_none());
         assert!(pick_release_asset(&[], InstallMethod::Windows, TargetArch::X86_64).is_none());
