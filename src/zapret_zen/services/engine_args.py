@@ -70,7 +70,11 @@ def strip_verbatim_prefix(path: str) -> str:
 
 
 def _plain_absolute_path(path: Path) -> Path:
-    text = strip_verbatim_prefix(str(path))
+    try:
+        resolved = Path(path).resolve()
+    except OSError:
+        resolved = Path(path)
+    text = strip_verbatim_prefix(str(resolved))
     candidate = Path(text)
     if not candidate.is_absolute():
         candidate = Path.cwd() / candidate
