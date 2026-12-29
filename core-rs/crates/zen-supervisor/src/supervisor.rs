@@ -2727,7 +2727,9 @@ impl Supervisor {
             self.log_lifecycle(format!(
                 "launch mode=config_file path={} size_bytes={}",
                 args_path.display(),
-                std::fs::metadata(args_path).map(|meta| meta.len()).unwrap_or(0)
+                std::fs::metadata(args_path)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0)
             ));
         } else {
             self.log_lifecycle(format!(
@@ -3056,10 +3058,7 @@ impl Supervisor {
     /// The leading bracket keeps readiness/log-error scanners from treating
     /// our diagnostics as engine output.
     fn log_lifecycle(&self, message: impl AsRef<str>) {
-        append_lifecycle_line(
-            &self.paths.logs_dir.join("zapret.log"),
-            message.as_ref(),
-        );
+        append_lifecycle_line(&self.paths.logs_dir.join("zapret.log"), message.as_ref());
     }
 
     fn fail_zapret_start(

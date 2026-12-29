@@ -17,7 +17,7 @@ if str(SRC) not in sys.path:
 
 QT_ERROR: Exception | None = None
 try:
-    from PySide6.QtCore import QObject
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject
     from PySide6.QtWidgets import QApplication
 except Exception as error:  # pragma: no cover - depends on environment
     QT_ERROR = error
@@ -47,6 +47,32 @@ class ModsRefreshSyncTests(unittest.TestCase):
             raise unittest.SkipTest("a QCoreApplication already owns this process")
         cls.app = app
 
+    def setUp(self) -> None:
+        self._harnesses: list[ModsRefreshSyncTests._Harness] = []
+
+    def tearDown(self) -> None:
+        # Timers are children of each local harness; stop and flush their
+        # deferred deletions while strong references still exist so later Qt
+        # tests in the same process never see a stale timer firing.
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        for harness in self._harnesses:
+            for timer in list(harness._page_refresh_timers.values()):
+                try:
+                    timer.stop()
+                    timer.deleteLater()
+                except Exception:
+                    pass
+            harness._page_refresh_timers.clear()
+            harness._page_refresh_queued.clear()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self._harnesses.clear()
+        self.app.processEvents()
+
+    def _new_harness(self) -> "ModsRefreshSyncTests._Harness":
+        harness = self._Harness()
+        self._harnesses.append(harness)
+        return harness
+
     class _Harness(QObject):
         refresh_mods = MainWindow.refresh_mods
         _request_page_refresh = MainWindow._request_page_refresh
@@ -55,7 +81,7 @@ class ModsRefreshSyncTests(unittest.TestCase):
         _clear_page_refresh_request = MainWindow._clear_page_refresh_request
         _finish_page_refresh_request = MainWindow._finish_page_refresh_request
         _on_page_refresh_timeout = MainWindow._on_page_refresh_timeout
-        PAGE_REFRESH_TIMEOUT_MS = 400
+        PAGE_REFRESH_TIMEOUT_MS = 60_000
 
         def __init__(self) -> None:
             super().__init__()
@@ -96,7 +122,7 @@ class ModsRefreshSyncTests(unittest.TestCase):
             pass
 
     def test_overlapping_mods_refresh_is_coalesced_and_completed(self) -> None:
-        harness = self._Harness()
+        harness = self._new_harness()
         harness._request_page_refresh("mods")
         self.assertEqual(len(harness.submitted), 1)
         self.assertEqual(harness.submitted[0][0], "load_mods_payload")
@@ -123,7 +149,7 @@ class ModsRefreshSyncTests(unittest.TestCase):
         self.assertNotIn("mods", harness._page_refresh_queued)
 
     def test_timeout_clears_pending_state_and_allows_a_new_request(self) -> None:
-        harness = self._Harness()
+        harness = self._new_harness()
         harness._request_page_refresh("mods")
         token = harness._page_refresh_tokens["mods"]
         self.assertIn("mods", harness._page_refresh_in_progress)
@@ -145,7 +171,7 @@ class ModsRefreshSyncTests(unittest.TestCase):
         self.assertGreater(harness._page_refresh_tokens["mods"], token)
 
     def test_stale_response_does_not_clear_a_newer_request(self) -> None:
-        harness = self._Harness()
+        harness = self._new_harness()
         harness._request_page_refresh("mods")
         first_token = harness._page_refresh_tokens["mods"]
         harness._on_page_refresh_timeout("mods", first_token)
@@ -161,7 +187,7 @@ class ModsRefreshSyncTests(unittest.TestCase):
         self.assertEqual(harness._page_refresh_tokens["mods"], second_token)
 
     def test_failed_request_releases_in_progress(self) -> None:
-        harness = self._Harness()
+        harness = self._new_harness()
         harness._request_page_refresh("mods")
         token = harness._page_refresh_tokens["mods"]
         harness._finish_page_refresh_request("mods", token, None, success=False)

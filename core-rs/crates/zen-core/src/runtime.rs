@@ -894,13 +894,7 @@ pub fn prepare_runtime_with_layout(
     runtime_pack: &str,
     runtime_layout_root: Option<&Path>,
 ) -> Result<RuntimePlan> {
-    prepare_runtime_with_layout_protected(
-        paths,
-        selection,
-        runtime_pack,
-        runtime_layout_root,
-        None,
-    )
+    prepare_runtime_with_layout_protected(paths, selection, runtime_pack, runtime_layout_root, None)
 }
 
 /// Like [`prepare_runtime_with_layout`], additionally protecting the active
@@ -919,12 +913,7 @@ pub fn prepare_runtime_with_layout_protected(
         cleanup_inactive_runtimes(&paths.merged_runtime_dir, protected_runtime);
     }
     let active_root = next_active_runtime_dir(layout_root)?;
-    let result = build_runtime_into(
-        paths,
-        selection,
-        runtime_pack,
-        &active_root,
-    );
+    let result = build_runtime_into(paths, selection, runtime_pack, &active_root);
     match result {
         Ok(plan) => Ok(plan),
         Err(error) => {
@@ -961,8 +950,7 @@ fn build_runtime_into(
     // then creates the final component, so materialize the parent (and the
     // expected writable directory) in the active runtime.
     let writable_dir = active_root.join("bin").join("user").join("winws2");
-    std::fs::create_dir_all(&writable_dir)
-        .map_err(|error| CoreError::io(&writable_dir, error))?;
+    std::fs::create_dir_all(&writable_dir).map_err(|error| CoreError::io(&writable_dir, error))?;
 
     let bundles = get_zapret_bundles_for_pack(paths, runtime_pack, true);
     for bundle in &bundles {
@@ -1037,8 +1025,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|value| value.as_nanos())
             .unwrap_or(0);
-        let root =
-            std::env::temp_dir().join(format!("zen-runtime-cleanup-{}-{stamp}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "zen-runtime-cleanup-{}-{stamp}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let active = root.join("_active_1");
         let stale = root.join("_active_2");

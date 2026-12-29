@@ -109,7 +109,8 @@ pub fn write_args_file(path: &Path, argv: &[String]) -> Result<PathBuf> {
         let mut file = File::create(&temp).map_err(|error| CoreError::io(&temp, error))?;
         file.write_all(text.as_bytes())
             .map_err(|error| CoreError::io(&temp, error))?;
-        file.sync_all().map_err(|error| CoreError::io(&temp, error))?;
+        file.sync_all()
+            .map_err(|error| CoreError::io(&temp, error))?;
         Ok(())
     })();
     if let Err(error) = write_result {
@@ -367,7 +368,9 @@ mod tests {
     #[test]
     fn verbatim_prefix_is_removed_from_launch_paths() {
         assert_eq!(
-            strip_verbatim_prefix(r"\\?\C:\Program Files\Zapret-Zen\merged_runtime\_active_0\command.args"),
+            strip_verbatim_prefix(
+                r"\\?\C:\Program Files\Zapret-Zen\merged_runtime\_active_0\command.args"
+            ),
             r"C:\Program Files\Zapret-Zen\merged_runtime\_active_0\command.args"
         );
         assert_eq!(
@@ -401,8 +404,7 @@ mod tests {
 
     #[test]
     fn oversized_args_file_is_rejected_before_writing() {
-        let root =
-            std::env::temp_dir().join(format!("zen-engine-args-big-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("zen-engine-args-big-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let argv = vec!["x".repeat(ENGINE_CONFIG_MAX_BYTES + 10)];
         let error = write_args_file(&root.join(CONFIG_FILENAME), &argv).unwrap_err();
@@ -418,8 +420,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let argv = vec!["--qnum=200".to_string(), "--new".to_string()];
         let path = write_args_file(&root.join(CONFIG_FILENAME), &argv).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), format_args_file(&argv));
-        assert_eq!(validate_args_file(&path).unwrap(), format_args_file(&argv).len() as u64);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format_args_file(&argv)
+        );
+        assert_eq!(
+            validate_args_file(&path).unwrap(),
+            format_args_file(&argv).len() as u64
+        );
         // A second write replaces the first atomically.
         let second = vec!["--name=second".to_string()];
         write_args_file(&root.join(CONFIG_FILENAME), &second).unwrap();
