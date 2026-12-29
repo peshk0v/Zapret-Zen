@@ -435,5 +435,55 @@ class FacadeDelegationTests(unittest.TestCase):
                     )
 
 
+class RuntimeLifecycleTests(unittest.TestCase):
+    def test_python_builder_materializes_writable_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = stage_fixture(root)
+            builder = ZapretRuntimeBuilder(StorageManager(paths), _Logger(), _Settings())
+            with (
+                mock.patch.object(core_bridge, "enabled", return_value=False),
+                mock.patch.object(builder, "_apply_system_hosts_from_mods", return_value=None),
+                mock.patch.object(zapret_runtime, "_strip_zone_identifier", return_value=None),
+            ):
+                active = builder.prepare_active_zapret_runtime(
+                    root / SELECTED_BUNDLE, "bundle-one", SELECTED_SCRIPT
+                )
+            self.assertTrue((active / "bin" / "user" / "winws2").is_dir())
+
+    def test_failed_python_build_removes_partial_active_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = stage_fixture(root)
+            builder = ZapretRuntimeBuilder(StorageManager(paths), _Logger(), _Settings())
+            with (
+                mock.patch.object(core_bridge, "enabled", return_value=False),
+                mock.patch.object(builder, "_apply_system_hosts_from_mods", return_value=None),
+                mock.patch.object(zapret_runtime, "_strip_zone_identifier", return_value=None),
+                mock.patch.object(
+                    builder, "_apply_selected_service_rules", side_effect=RuntimeError("boom")
+                ),
+            ):
+                with self.assertRaises(RuntimeError):
+                    builder.prepare_active_zapret_runtime(
+                        root / SELECTED_BUNDLE, "bundle-one", SELECTED_SCRIPT
+                    )
+            leftovers = list(paths.merged_runtime_dir.glob("_active_*"))
+            self.assertEqual(leftovers, [])
+
+    def test_cleanup_preserves_protected_active_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = stage_fixture(root)
+            active = paths.merged_runtime_dir / "_active_1"
+            stale = paths.merged_runtime_dir / "_active_2"
+            active.mkdir(parents=True)
+            stale.mkdir(parents=True)
+            builder = ZapretRuntimeBuilder(StorageManager(paths), _Logger(), _Settings())
+            builder._cleanup_inactive_zapret_runtimes(protected_root=active)
+            self.assertTrue(active.is_dir())
+            self.assertFalse(stale.exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

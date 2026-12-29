@@ -468,11 +468,13 @@ impl Supervisor {
             service_ids: self.settings.get().selected_service_ids.clone(),
         };
         let cache_root = self.platform.runtime_cache_root()?;
-        let plan = runtime::prepare_runtime_with_layout(
+        let protected_runtime = self.current_zapret_runtime.clone();
+        let plan = runtime::prepare_runtime_with_layout_protected(
             &self.paths,
             &selection,
             runtime_pack,
             cache_root.as_deref(),
+            protected_runtime.as_deref(),
         )
         .map_err(|error| ActionError::new(error.to_string()))?;
         let active_root = plan.active_root;
@@ -482,7 +484,20 @@ impl Supervisor {
         self.ensure_zapret_user_lists(&active_root.join("lists"))?;
         self.materialize_visible_runtime(&active_root)?;
         let _ = self.apply_system_hosts_entries(&hosts_entries);
-        self.current_zapret_runtime = Some(active_root);
+        // Rebuilding refreshes the visible runtime snapshot only. The active
+        // runtime directory remains owned by a running engine (if any);
+        // `current_zapret_runtime` must never point at a tree no process is
+        // using. A freshly generated, unowned tree is removed after the
+        // snapshot was materialized.
+        if protected_runtime.as_deref() != Some(active_root.as_path()) {
+            let _ = std::fs::remove_dir_all(&active_root);
+        }
+        self.log_lifecycle(format!(
+            "runtime rebuilt strategy={} bundle={} visible={}",
+            option.id,
+            option.bundle_id,
+            self.paths.merged_runtime_dir.join("zapret").display()
+        ));
         Ok(())
     }
 
@@ -2423,6 +2438,10 @@ impl Supervisor {
                 format!("Runtime pack is missing: {}", pack_root.display()),
             ));
         }
+        self.log_lifecycle(format!(
+            "start requested strategy={} bundle={}",
+            option.id, option.bundle_id
+        ));
 
         // On Linux a Windows `.bat` preset can still "start" after translation
         // while `nfqws2` silently drops `--wf-raw-part` (Discord media/STUN/
@@ -2475,11 +2494,13 @@ impl Supervisor {
                 return Ok(self.fail_zapret_start(component_id, None, error.to_string()));
             }
         };
-        let plan = match runtime::prepare_runtime_with_layout(
+        let protected_runtime = self.current_zapret_runtime.clone();
+        let plan = match runtime::prepare_runtime_with_layout_protected(
             &self.paths,
             &selection,
             runtime_pack,
             cache_root.as_deref(),
+            protected_runtime.as_deref(),
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -2489,6 +2510,12 @@ impl Supervisor {
         let active_root = plan.active_root;
         let hosts_entries = plan.hosts_entries;
         self.current_zapret_runtime = Some(active_root.clone());
+        self.log_lifecycle(format!(
+            "runtime generated active_root={} strategy={} files={}",
+            active_root.display(),
+            option.id,
+            plan.files.len()
+        ));
 
         if let Err(error) = self.platform.prepare_runtime_directory(&active_root) {
             return Ok(self.fail_zapret_start(component_id, Some(&active_root), error.to_string()));
@@ -2548,7 +2575,7 @@ impl Supervisor {
             (Vec::new(), Vec::new())
         };
         let options = CommandOptions {
-            script_path: Some(active_script),
+            script_path: Some(active_script.clone()),
             script_dir: Some(active_root.clone()),
             bin_dir: Some(bin_dir.clone()),
             lists_dir: Some(lists_dir),
@@ -2656,6 +2683,15 @@ impl Supervisor {
                 command_plan.executable.clone()
             }
         };
+        self.log_lifecycle(format!(
+            "preflight active_root={} script={} script_exists={} executable={} executable_exists={} argv_args={}",
+            active_root.display(),
+            active_script.display(),
+            active_script.is_file(),
+            program.display(),
+            program.is_file(),
+            command_plan.argv.len()
+        ));
         let engine_args = match zen_core::engine_args::maybe_launch_via_file(
             &active_root,
             &program,
@@ -2663,6 +2699,11 @@ impl Supervisor {
         ) {
             Ok(args) => args,
             Err(error) => {
+                self.log_lifecycle(format!(
+                    "configuration rejected before launch active_root={} reason={}",
+                    active_root.display(),
+                    error
+                ));
                 return Ok(self.fail_zapret_start(
                     component_id,
                     Some(&active_root),
@@ -2670,6 +2711,31 @@ impl Supervisor {
                 ));
             }
         };
+        if let Some((_, args_path)) = &engine_args {
+            if let Err(error) = zen_core::engine_args::validate_args_file(args_path) {
+                self.log_lifecycle(format!(
+                    "engine config validation failed path={} reason={}",
+                    args_path.display(),
+                    error
+                ));
+                return Ok(self.fail_zapret_start(
+                    component_id,
+                    Some(&active_root),
+                    error.to_string(),
+                ));
+            }
+            self.log_lifecycle(format!(
+                "launch mode=config_file path={} size_bytes={}",
+                args_path.display(),
+                std::fs::metadata(args_path).map(|meta| meta.len()).unwrap_or(0)
+            ));
+        } else {
+            self.log_lifecycle(format!(
+                "launch mode=direct argv_args={} command_length={}",
+                command_plan.argv.len(),
+                zen_core::engine_args::command_line_length(&program, &command_plan.argv)
+            ));
+        }
         let launch_argv = engine_args
             .as_ref()
             .map(|(launch, _)| {
@@ -2774,6 +2840,11 @@ impl Supervisor {
             self.children.insert(component_id.to_string(), spawned);
             handle = Some(spawned);
         }
+        self.log_lifecycle(format!(
+            "engine spawned pid={} active_root={} owner=supervisor",
+            engine_pid,
+            active_root.display()
+        ));
 
         let ready = if use_privileged {
             self.wait_privileged_ready(qnum)
@@ -2792,6 +2863,13 @@ impl Supervisor {
                 if self.platform.image_running(&image).unwrap_or(false) {
                     ready = true;
                     break;
+                }
+                // A launch rejected by configuration validation exits at once.
+                // Stop polling instead of waiting the full readiness timeout.
+                if let Some(child) = handle.as_ref() {
+                    if !self.platform.is_alive(child) {
+                        break;
+                    }
                 }
                 std::thread::sleep(READINESS_INTERVAL);
             }
@@ -2813,6 +2891,12 @@ impl Supervisor {
                 "winws2 did not start. Run app as Administrator and check antivirus exclusions for WinDivert."
                     .to_string()
             };
+            self.log_lifecycle(format!(
+                "engine readiness failed pid={} active_root={} reason={}",
+                engine_pid,
+                active_root.display(),
+                message
+            ));
             return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
         }
 
@@ -2824,6 +2908,11 @@ impl Supervisor {
             self.track_active_driver_services();
         }
 
+        self.log_lifecycle(format!(
+            "engine ready pid={} active_root={} owner=supervisor",
+            engine_pid,
+            active_root.display()
+        ));
         let state = ComponentState::running(component_id, engine_pid);
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
@@ -2963,12 +3052,30 @@ impl Supervisor {
         }
     }
 
+    /// Append a concise lifecycle line to `zapret.log` as `[zapret-zen] ...`.
+    /// The leading bracket keeps readiness/log-error scanners from treating
+    /// our diagnostics as engine output.
+    fn log_lifecycle(&self, message: impl AsRef<str>) {
+        append_lifecycle_line(
+            &self.paths.logs_dir.join("zapret.log"),
+            message.as_ref(),
+        );
+    }
+
     fn fail_zapret_start(
         &mut self,
         component_id: &str,
         active_root: Option<&Path>,
         message: impl Into<String>,
     ) -> ComponentState {
+        let message = message.into();
+        self.log_lifecycle(format!(
+            "start failed active_root={} reason={}",
+            active_root
+                .map(|root| root.display().to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            message
+        ));
         if let Some(child) = self.children.remove(component_id) {
             let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
         }
@@ -2995,6 +3102,14 @@ impl Supervisor {
 
     fn stop_zapret(&mut self) -> ComponentState {
         let active_root = self.current_zapret_runtime.take();
+        self.log_lifecycle(format!(
+            "stop requested active_root={} pid={:?}",
+            active_root
+                .as_ref()
+                .map(|root| root.display().to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            self.children.get(ZAPRET).map(|child| child.pid)
+        ));
         #[cfg(target_os = "linux")]
         if self.privileged_pid.take().is_some() {
             let _ = privileged::stop_engine();
@@ -3677,6 +3792,22 @@ fn append_launch_banner(path: &Path, backend: &str, qnum: u16, plan: &command::C
     for warning in &plan.warnings {
         let _ = writeln!(file, "[zapret-zen] warning {warning}");
     }
+}
+
+/// Append one lifecycle diagnostic line, sanitizing embedded newlines.
+fn append_lifecycle_line(path: &Path, message: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    let single_line = message.replace(['\r', '\n'], " ");
+    let _ = writeln!(file, "[zapret-zen] {single_line}");
 }
 
 /// Append the session marker and return the file length after it.
@@ -4517,7 +4648,7 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn long_routing_command_uses_the_args_file() {
+    fn unlaunchable_routing_command_fails_before_spawning_the_engine() {
         let (mut supervisor, fake) = routing_supervisor("long-args");
         let domains: Vec<String> = (0..3000).map(|index| format!("d{index}.example")).collect();
         supervisor
@@ -4532,14 +4663,17 @@ mod tests {
                 })];
             })
             .unwrap();
-        let _ = supervisor.start(ZAPRET).expect("start");
-        let spawned = fake.state.spawned.lock().unwrap();
-        assert_eq!(spawned[0].args.len(), 1);
-        assert!(spawned[0].args[0].starts_with('@'));
-        let path = spawned[0].args[0].trim_start_matches('@');
-        let text = std::fs::read_to_string(path).expect("@command.args");
-        assert!(text.contains("--hostlist-domains=d0.example"));
-        assert!(text.contains("--name=routing:big"));
+        let state = supervisor.start(ZAPRET).expect("start");
+        assert_eq!(state.status, zen_core::components::STATUS_ERROR);
+        assert!(
+            state.last_error.contains("too long"),
+            "unexpected error: {}",
+            state.last_error
+        );
+        assert!(
+            fake.state.spawned.lock().unwrap().is_empty(),
+            "engine must not be spawned for an impossible command line"
+        );
     }
 
     #[cfg(not(target_os = "windows"))]

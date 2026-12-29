@@ -12,13 +12,21 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from zapret_zen.services.engine_args import (  # noqa: E402
+    ENGINE_CONFIG_MAX_BYTES,
+    WINDOWS_COMMAND_LINE_LIMIT,
     build_launch_command,
+    command_line_length,
+    compact_runtime_paths,
     config_path,
     expand_config_command,
     format_args_file,
     launch_via_file,
     parse_args_file,
+    prepare_engine_launch,
     quote_arg,
+    strip_verbatim_prefix,
+    validate_args_file,
+    write_args_file,
 )
 
 ARGS = [
@@ -87,13 +95,79 @@ class LaunchShapeTests(unittest.TestCase):
         self.assertTrue(Path(command[1][1:]).is_absolute())
 
     def test_long_command_stays_short_on_the_process_side(self) -> None:
-        long_args = [f"--hostlist-domains=host-{index}.example" for index in range(500)]
+        long_args = [f"--hostlist-domains=host-{index}.example" for index in range(300)]
         with tempfile.TemporaryDirectory() as tmp:
             launch, args_path = launch_via_file(["/tmp/bin/nfqws2", *long_args], Path(tmp))
             self.assertEqual(len(launch), 2)
             self.assertLess(len(" ".join(launch)), 500)
             self.assertGreater(len(" ".join(long_args)), 8000)
+            self.assertLessEqual(args_path.stat().st_size, ENGINE_CONFIG_MAX_BYTES)
             self.assertEqual(parse_args_file(args_path.read_text("utf-8")), long_args)
+
+    def test_args_file_over_engine_limit_is_rejected(self) -> None:
+        args = [f"--hostlist-domains=host-{index}.example" for index in range(600)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ValueError):
+                write_args_file(root / "command.args", args)
+            self.assertFalse((root / "command.args").exists())
+            self.assertFalse(list(root.glob("*.tmp")))
+
+    def test_validate_args_file_rejects_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                validate_args_file(Path(tmp) / "missing.args")
+
+
+class LaunchPreparationTests(unittest.TestCase):
+    def test_direct_argv_is_used_when_command_fits_windows_limit(self) -> None:
+        args = [f"--hostlist-domains=host-{index}.example" for index in range(300)]
+        command = ["C:\\bin\\winws2.exe", *args]
+        self.assertLessEqual(command_line_length(command[0], args), WINDOWS_COMMAND_LINE_LIMIT)
+        with tempfile.TemporaryDirectory() as tmp:
+            launch, args_path = prepare_engine_launch(command, Path(tmp))
+            self.assertIsNone(args_path)
+            self.assertEqual(launch, command)
+            self.assertFalse((Path(tmp) / "command.args").exists())
+
+    def test_unlaunchable_command_is_rejected_before_launch(self) -> None:
+        args = [f"--hostlist-domains=host-{index}.example" for index in range(3000)]
+        command = ["C:\\bin\\winws2.exe", *args]
+        self.assertGreater(command_line_length(command[0], args), WINDOWS_COMMAND_LINE_LIMIT)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as context:
+                prepare_engine_launch(command, Path(tmp))
+            self.assertIn("too long", str(context.exception))
+            self.assertFalse((Path(tmp) / "command.args").exists())
+
+    def test_compact_runtime_paths_uses_bin_working_directory(self) -> None:
+        root = r"C:\Program Files\Zapret-Zen\merged_runtime\_active_0"
+        cwd = root + r"\bin"
+        argv = [
+            r'--lua-init=@"C:\Program Files\Zapret-Zen\merged_runtime\_active_0\lua\zapret-lib.lua"',
+            r'--blob=tls:@"c:\program files\zapret-zen\merged_runtime\_active_0\bin\tls.bin"',
+            "--hostlist=C:/Program Files/Zapret-Zen/merged_runtime/_active_0/lists/list.txt",
+            "--wf-raw-filter=(ifIdx != 3)",
+        ]
+        compacted = compact_runtime_paths(argv, Path(root), Path(cwd))
+        self.assertEqual(compacted[0], r'--lua-init=@"..\lua\zapret-lib.lua"')
+        self.assertEqual(compacted[1], '--blob=tls:@"tls.bin"')
+        self.assertEqual(compacted[2], "--hostlist=../lists/list.txt")
+        self.assertEqual(compacted[3], "--wf-raw-filter=(ifIdx != 3)")
+
+    def test_verbatim_prefix_is_removed_from_config_paths(self) -> None:
+        self.assertEqual(
+            strip_verbatim_prefix(r"\\?\C:\Program Files\Zapret-Zen\command.args"),
+            r"C:\Program Files\Zapret-Zen\command.args",
+        )
+        self.assertEqual(
+            strip_verbatim_prefix(r"\\?\UNC\server\share\command.args"),
+            r"\\server\share\command.args",
+        )
+        self.assertEqual(
+            strip_verbatim_prefix(r"C:\normal\command.args"),
+            r"C:\normal\command.args",
+        )
 
 
 class ConfigPathTests(unittest.TestCase):

@@ -702,6 +702,17 @@ pub fn compile(
         );
     }
 
+    // Shipped NetZapret presets repeat the full active-runtime path for every
+    // blob/lua/list reference. With the engine working directory fixed to
+    // `bin/`, rewriting those prefixes to relative paths keeps the longest
+    // preset (~31k characters) below the Windows CreateProcess limit instead
+    // of relying on `@command.args`, which winws2 limits to 16 KiB and a
+    // single file.
+    #[cfg(target_os = "windows")]
+    if dialect == Dialect::Windows {
+        crate::engine_args::compact_runtime_paths(&mut argv, &context.script_dir, &context.bin_dir);
+    }
+
     let capture = CapturePlan::from_argv(&argv);
     Ok(CommandPlan {
         executable,

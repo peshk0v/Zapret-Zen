@@ -778,6 +778,15 @@ class ProcessManager:
                 raise FileNotFoundError(f"Selected general was not materialized: {active_script}")
             if not (bin_dir / WINWS2_EXE).exists():
                 raise FileNotFoundError(f"{WINWS2_EXE} was not materialized: {bin_dir / WINWS2_EXE}")
+            self.logging.log(
+                "info",
+                "Zapret runtime activated",
+                strategy=str(selected_option.get("id", "")),
+                bundle=str(selected_option.get("bundle_id", "")),
+                active_root=str(active_root),
+                script_exists=active_script.is_file(),
+                engine_exists=(bin_dir / WINWS2_EXE).is_file(),
+            )
             zapret2_command = self._extract_zapret2_command(active_script, bin_dir=bin_dir, lists_dir=lists_dir)
             self._last_start_warnings = list(self._last_command_warnings)
             zapret2_command = self._apply_selected_service_command_extensions(zapret2_command, lists_dir=lists_dir)
@@ -803,8 +812,22 @@ class ProcessManager:
                 self._states[component_id] = state
                 self.logging.log("error", "Zapret command parse failed", script=str(active_script))
                 return state
+            self.logging.log(
+                "info",
+                "Zapret configuration ready",
+                strategy=str(selected_option.get("id", "")),
+                active_root=str(active_root),
+                argv_args=len(zapret2_command) - 1,
+            )
             process, engine_pid = self._spawn_zapret_engine(
                 zapret2_command, bin_dir, args_root=active_root
+            )
+            self.logging.log(
+                "info",
+                "Zapret engine spawned",
+                pid=engine_pid,
+                active_root=str(active_root),
+                owner="python",
             )
             if process is not None:
                 self._processes[component_id] = process
@@ -856,6 +879,14 @@ class ProcessManager:
                     last_error=error_message,
                 )
                 self.logging.log("error", "Zapret failed to start", script=str(active_script), error=error_message)
+        except ValueError as error:
+            state = ComponentState(component_id=component_id, status="error", last_error=str(error))
+            self.logging.log(
+                "error",
+                "Zapret configuration error",
+                error=str(error),
+                active_root=str(active_root) if active_root is not None else "",
+            )
         except OSError as error:
             needs_privileges = getattr(error, "winerror", 0) == 740 or isinstance(error, PermissionError)
             if needs_privileges:
@@ -986,6 +1017,8 @@ class ProcessManager:
                 log_hint = self._recent_source_log_error("zapret")
                 error_message = log_hint or "winws2 did not start."
                 state = ComponentState(component_id=component_id, status="error", last_error=error_message)
+        except ValueError as error:
+            state = ComponentState(component_id=component_id, status="error", last_error=str(error))
         except OSError as error:
             needs_privileges = getattr(error, "winerror", 0) == 740 or isinstance(error, PermissionError)
             if needs_privileges:
@@ -1025,23 +1058,46 @@ class ProcessManager:
     def _spawn_zapret_engine(self, command: list[str], bin_dir: Path, *, args_root: Path | None = None):
         """Запустить nfqws2 через единый воркер или напрямую (fallback).
 
-        ``args_root`` включает запуск через ``active_root/command.args``:
-        составная команда маршрутизации не помещается в лимит Windows, поэтому
-        движок получает ``[exe, "@<file>"]``. ``--qnum`` и порты при этом
-        остаются в файле, а на Linux порты всё равно передаются helper-у явно.
+        ``args_root`` задаёт активный runtime, относительно которого
+        аргументы с путями сокращаются до относительных (рабочий каталог
+        движка — ``bin``). Команда, не помещающаяся в лимит Windows
+        CreateProcess, проверяется до запуска: движок принимает один
+        ``@config`` не больше 16380 байт, поэтому слишком длинная команда
+        отклоняется с понятной ошибкой, а не запускает движок впустую.
         """
+        if not command:
+            raise ValueError("engine command is empty")
         command = self._ensure_engine_qnum(command)
         if platform.IS_LINUX:
             if not self._linux_capture_tcp and not self._linux_capture_udp:
                 self._capture_from_engine_args(command)
         if args_root is not None and platform.IS_WINDOWS:
-            launch, args_path = engine_args.launch_via_file(command, Path(args_root))
+            compacted = engine_args.compact_runtime_paths(
+                list(command[1:]), Path(args_root), Path(bin_dir)
+            )
+            command = [command[0], *compacted]
+            launch, args_path = engine_args.prepare_engine_launch(
+                command, Path(args_root)
+            )
             self.logging.log(
                 "info",
-                "Zapret engine command written to file",
-                path=str(args_path),
+                "Zapret engine launch prepared",
+                mode="config_file" if args_path is not None else "direct",
                 args=len(command) - 1,
+                command_length=engine_args.command_line_length(
+                    command[0], command[1:]
+                ),
+                path=str(args_path) if args_path is not None else "",
+                active_root=str(args_root),
             )
+            if args_path is not None:
+                self.logging.log(
+                    "info",
+                    "Zapret engine command written to file",
+                    path=str(args_path),
+                    args=len(command) - 1,
+                    size_bytes=engine_args.validate_args_file(args_path),
+                )
             command = launch
         if platform.IS_LINUX:
             try:
@@ -1187,6 +1243,23 @@ class ProcessManager:
                 result.append(arg)
         return result
 
+    def _compact_windows_command_paths(
+        self,
+        command: list[str],
+        *,
+        runtime_root: Path,
+        bin_dir: Path,
+    ) -> list[str]:
+        """Shorten absolute active-runtime paths relative to the engine cwd."""
+        if not platform.IS_WINDOWS or not command:
+            return command
+        compacted = engine_args.compact_runtime_paths(
+            [str(arg) for arg in command[1:]],
+            Path(runtime_root),
+            Path(bin_dir),
+        )
+        return [command[0], *compacted]
+
     def _extract_zapret2_command(self, script_path: Path, bin_dir: Path, lists_dir: Path) -> list[str]:
         self._last_command_warnings = []
         options = {
@@ -1216,7 +1289,12 @@ class ProcessManager:
             self._remember_linux_capture(plan.get("capture"))
             executable = Path(str(plan.get("executable", "")))
             if executable.exists():
-                return [str(executable), *[str(arg) for arg in plan["argv"]]]
+                command = [str(executable), *[str(arg) for arg in plan["argv"]]]
+                return self._compact_windows_command_paths(
+                    command,
+                    runtime_root=script_path.parent,
+                    bin_dir=bin_dir,
+                )
             return []
         variables = self._strategy_variables(script_path, bin_dir=bin_dir, lists_dir=lists_dir)
         strategy = parse_strategy_text(read_strategy_text(script_path), variables)
@@ -1232,7 +1310,12 @@ class ProcessManager:
             self._capture_from_engine_args(fallback_argv)
             if not any(arg.startswith("--qnum=") for arg in fallback_argv):
                 fallback_argv.insert(0, f"--qnum={self._allocate_linux_qnum()}")
-        return [str(executable), *fallback_argv]
+        command = [str(executable), *fallback_argv]
+        return self._compact_windows_command_paths(
+            command,
+            runtime_root=script_path.parent,
+            bin_dir=bin_dir,
+        )
 
     def _rust_command_plan(self, *, script_name: str, options: dict[str, Any]) -> dict[str, Any] | None:
         """Windows command plan from the native core, or ``None`` to fall back."""
@@ -1311,7 +1394,12 @@ class ProcessManager:
             remote_ips=sorted(set(remote_ips)),
             excluded_udp_ports=self.settings.get().zapret_udp_exclude_ports,
         )
-        return updated
+        runtime_root = lists_dir.parent
+        return self._compact_windows_command_paths(
+            updated,
+            runtime_root=runtime_root,
+            bin_dir=runtime_root / "bin",
+        )
 
     def _exclude_udp_ports_from_command(self, command: list[str], excluded_ranges: list[tuple[int, int]]) -> list[str]:
         updated: list[str] = []
@@ -2183,8 +2271,20 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             [str(warning) for warning in (plan.get("warnings") or [])]
         )
 
-    def _prepare_active_zapret_runtime(self, selected_bundle_root: Path, selected_bundle_id: str, selected_script_name: str) -> Path:
-        return self.runtime_builder.prepare_active_zapret_runtime(selected_bundle_root, selected_bundle_id, selected_script_name)
+    def _prepare_active_zapret_runtime(
+        self,
+        selected_bundle_root: Path,
+        selected_bundle_id: str,
+        selected_script_name: str,
+        *,
+        protected_root: Path | None = None,
+    ) -> Path:
+        return self.runtime_builder.prepare_active_zapret_runtime(
+            selected_bundle_root,
+            selected_bundle_id,
+            selected_script_name,
+            protected_root=protected_root,
+        )
 
     def _materialize_visible_merged_runtime(self, active_root: Path) -> None:
         target_root = self.storage.paths.merged_runtime_dir / "zapret"
@@ -2368,9 +2468,14 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             script_name="general.bat",
             options=options,
         )
+        runtime_root = lists_dir.parent
+        runtime_bin = runtime_root / "bin"
         if plan is not None:
             executable = str(plan.get("executable") or command[0])
-            return [executable, *[str(arg) for arg in plan.get("argv", [])]]
+            extended = [executable, *[str(arg) for arg in plan.get("argv", [])]]
+            return self._compact_windows_command_paths(
+                extended, runtime_root=runtime_root, bin_dir=runtime_bin
+            )
         selected_ids = list(self.settings.get().selected_service_ids or [])
         extra_args: list[str] = []
         seen_segments: set[tuple[str, ...]] = set()
@@ -2384,9 +2489,10 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             seen_segments.add(segment)
             for arg in segment:
                 extra_args.append(str(arg).replace("{lists}", str(lists_dir)))
-        if not extra_args:
-            return command
-        return [*command, *extra_args]
+        extended = [*command, *extra_args] if extra_args else command
+        return self._compact_windows_command_paths(
+            extended, runtime_root=runtime_root, bin_dir=runtime_bin
+        )
 
     def _read_list_lines(self, path: Path) -> list[str]:
         if not path.exists():
@@ -2538,7 +2644,12 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             rules=result.applied,
             argv=len(result.argv),
         )
-        return [command[0], *result.argv]
+        combined = [command[0], *result.argv]
+        return self._compact_windows_command_paths(
+            combined,
+            runtime_root=bin_dir.parent,
+            bin_dir=bin_dir,
+        )
 
     def describe_routing_rules(self) -> dict[str, object]:
         """Rules and validation issues for diagnostics and the UI."""
