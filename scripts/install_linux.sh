@@ -444,14 +444,30 @@ uninstall() {
         fi
     fi
 
-    if [ "$PURGE" -eq 1 ]; then
-        local user="${SUDO_USER:-${USER:-}}"
-        local home=""
-        if [ -n "$user" ] && has getent; then
-            home="$(getent passwd "$user" | cut -d: -f6)"
-        elif [ -n "${HOME:-}" ]; then
-            home="$HOME"
+    local user="${SUDO_USER:-${USER:-}}"
+    local home=""
+    if [ -n "$user" ] && has getent; then
+        home="$(getent passwd "$user" | cut -d: -f6)"
+    elif [ -n "${HOME:-}" ]; then
+        home="$HOME"
+    fi
+
+    # Remove the per-user XDG autostart entry so the next login does not try
+    # to launch a removed installation. The user profile under ~/.zapret-zen
+    # is kept unless --purge was requested.
+    if [ -n "$home" ]; then
+        local autostart_dir="${XDG_CONFIG_HOME:-$home/.config}/autostart"
+        local autostart_entry="$autostart_dir/zapret-zen.desktop"
+        if [ -f "$autostart_entry" ]; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                log "Would remove $autostart_entry"
+            else
+                rm -f "$autostart_entry"
+            fi
         fi
+    fi
+
+    if [ "$PURGE" -eq 1 ]; then
         if [ -n "$home" ] && [ -d "$home/.zapret-zen" ]; then
             if [ "$DRY_RUN" -eq 1 ]; then
                 log "Would remove $home/.zapret-zen"

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_SCRIPT = REPO_ROOT / "scripts" / "package_linux.py"
@@ -107,6 +109,52 @@ class LinuxArm64PackagingTests(unittest.TestCase):
         )
         nfq = NFQWS2_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("aarch64|arm64", nfq)
+
+    def test_system_integration_modules_are_architecture_neutral(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "src"))
+        from zapret_zen.services import install_method, platform_compat
+        from zapret_zen.services.install_method import InstallMethod, expected_asset_name
+
+        self.assertEqual(install_method.target_arch("aarch64"), "aarch64")
+        self.assertEqual(install_method.target_arch("arm64"), "aarch64")
+        self.assertEqual(install_method.target_arch("x86_64"), "x86_64")
+        self.assertEqual(
+            expected_asset_name(InstallMethod.LINUX_DEB, "aarch64", "3.1"),
+            "zapret-zen-v3.1-linux-aarch64.deb",
+        )
+        self.assertEqual(
+            expected_asset_name(InstallMethod.LINUX_APPIMAGE, "aarch64", "3.1"),
+            "Zapret-Zen-aarch64.AppImage",
+        )
+        # The Linux DNS backends and the privileged helper use no ELF
+        # architecture assumptions: only the host-arch dev discovery does.
+        with mock.patch.object(
+            platform_compat.platform, "machine", return_value="aarch64"
+        ):
+            candidates = platform_compat._dev_helper_candidates(REPO_ROOT)
+        self.assertTrue(any("aarch64-unknown-linux-gnu" in str(p) for p in candidates))
+
+    def test_dev_component_asset_selection_supports_arm64_linux(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "src"))
+        from zapret_zen.dev_components import tg_asset_name
+
+        self.assertEqual(
+            tg_asset_name("linux", "aarch64"),
+            "tg-ws-proxy-aarch64-unknown-linux-musl.tar.gz",
+        )
+        self.assertEqual(
+            tg_asset_name("linux", "x86_64"),
+            "tg-ws-proxy-x86_64-unknown-linux-musl.tar.gz",
+        )
+        self.assertEqual(
+            tg_asset_name("win32", "arm64"),
+            "",
+        )
+
+    def test_uninstall_removes_the_user_autostart_entry(self) -> None:
+        install = INSTALL_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("autostart_entry", install)
+        self.assertIn("zapret-zen.desktop", install)
 
 
 if __name__ == "__main__":

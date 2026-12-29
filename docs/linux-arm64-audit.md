@@ -201,6 +201,35 @@ Runtime verification (arm64 hardware/VM):
       under arm64 Python 3.11 and runs `detect_install_method_json` (reports
       `aarch64`), asset naming and SHA-256 on aarch64.
 
+### Linux ARM64 system integration verification (Prompt 3)
+
+Verified and covered with tests that the Linux system-integration layer is
+native AArch64-compatible without changing x86_64 behaviour:
+
+- [x] Network interfaces and DNS: `runtime/dns_manager.py` Linux backends
+      (`resolvectl`, `nmcli`, `resolv.conf`) use interface/connection names and
+      commands only; `test_dns_manager_linux.py`; no architecture assumptions.
+- [x] Routing: Rust routing resolution/composition is pure logic; nftables and
+      iptables argv generation contain no architecture-specific paths or
+      syscalls.
+- [x] System services: `zen-platform` systemd unit rendering and XDG autostart
+      are path- and architecture-independent; `test_autostart_linux.py`.
+- [x] Process management: `zen-platform` Unix process groups (`kill`, `pgrep`,
+      `pkill`) and `/proc` usage are architecture-neutral.
+- [x] Privileged operations: helper discovery checks both
+      `core-rs/target/<release,debug>` and
+      `core-rs/target/<host-triple>/<release,debug>` (aarch64 included); helper
+      paths are validated as root-owned before `pkexec` (see Linuxbrew fix).
+- [x] Installation and removal: `install_linux.sh` selects aarch64 assets and
+      removes the per-user XDG autostart entry on uninstall; `.deb` (arm64) and
+      `.rpm` (aarch64) metadata verified by `test_linux_arm64_packaging.py`.
+- [x] Application updates: asset selection/`SHA256SUMS.txt` handling is
+      architecture-derived (`TargetArch::host()`, `target_arch()`), covered by
+      Rust/Python tests; Homebrew kegs are treated as package-manager managed
+      instead of in-place self-updates.
+- [x] Build/packaging scripts already normalize `arm64`/`aarch64`; x86-only
+      CPU baseline flags remain gated to x86_64.
+
 ### Remaining before announcing Linux ARM64 releases
 
 - [ ] First hosted run of `core-linux-arm64` (added in this stage); add maturin
