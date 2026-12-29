@@ -8,7 +8,7 @@ release pipeline — one shared codebase, no separate fork, no emulation.
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Rust core (`core-rs/*`) | Architecture-neutral | Pure-Rust deps (`serde`, `serde_json`, `sha2`, `idna`, `flate2`, `tar`, `thiserror`, `libc`), PyO3 `abi3-py311`. No x86 intrinsics or `cfg(target_arch)` application paths. |
+| Rust core (`core-rs/*`) | Architecture-neutral, AArch64 verified (emulated runtime) | Pure-Rust deps (`serde`, `serde_json`, `sha2`, `idna`, `flate2`, `tar`, `thiserror`, `libc`), PyO3 `abi3-py311`. No x86 intrinsics or `cfg(target_arch)` application paths. `cargo test --workspace` passes on an aarch64 userland under QEMU user-mode emulation; native ARM64 hardware/native CI run still pending. |
 | Rust `TargetArch` (asset rules) | Already ARM64-aware | `zen_core::install::TargetArch::{X86_64, Aarch64}`, `parse()` accepts `aarch64`/`arm64`; `linux()` → `aarch64`; `windows()` → `arm64`; `expected_asset_name`/`asset_matches` are generic. `current_target_arch()` uses `std::env::consts::ARCH`. |
 | Rust privileged helper (`zen-privileged`) | Architecture-neutral | Linux-only `libc`, no arch-specific code; nftables/NFQUEUE logic is CPU-agnostic. |
 | Python UI (`src/zapret_zen`) | Ready | `services/install_method.py` maps `arm`/`aarch64` to `aarch64`; asset names derive from the arch argument; `dev_components.py` picks the aarch64 Linux `tg-ws-proxy-rs` asset (Windows arm64 remains intentionally unsupported in that dev helper). |
@@ -170,11 +170,42 @@ Runtime verification (arm64 hardware/VM):
       packaging/architecture checks in
       `test_linux_arm64_packaging.py`.
 
+### Rust Core AArch64 implementation and verification (this stage)
+
+- [x] Audited every locked Rust dependency (`Cargo.lock`, 70+ packages): all are
+      pure Rust or explicitly support aarch64 (`libc`, `pyo3` `abi3-py311`,
+      `rustix`/`linux-raw-sys`, `sha2`/`cpufeatures`; `flate2` uses the
+      pure-Rust `miniz_oxide` backend; `simd-adler32` falls back to its portable
+      implementation on non-x86). `windows-sys` is target-gated. No dependency
+      replacement or ARM-specific crate patch was required.
+- [x] Centralized host architecture detection in
+      `zen_core::install::TargetArch::host()`/`host_or_x86_64()` and routed
+      `zen-py` and `zen-supervisor` through it; added tests that verify
+      `std::env::consts::ARCH` resolves to `Aarch64` on aarch64 builds.
+- [x] Made dev helper discovery architecture-independent: Rust
+      `zen-platform::linux::privileged` and Python
+      `services/platform_compat.py` now search both `core-rs/target/{release,debug}`
+      and `core-rs/target/<host-triple>/{release,debug}` (covering `--target`
+      and cross-compiled layouts).
+- [x] Added a native `core-linux-arm64` CI job (`runs-on: ubuntu-24.04-arm`)
+      mirroring the Rust checks, building the PyO3 extension module and the
+      `nfqws2` runtime pack natively.
+- [x] Verified linking and runtime on aarch64 userland (Debian 12 / glibc 2.36
+      toolchain in an arm64 container under QEMU user-mode emulation — **not**
+      physical ARM64 hardware): release ELF `e_machine` AArch64 for
+      `zapret-zen-core`, `zapret-zen-privileged` and `libzapret_zen_core.so`;
+      `NEEDED` only `libc.so.6` and `libgcc_s.so.1` (no `libpython` for the
+      extension module); `--self-test` and `privileged self-test` pass;
+      sidecar JSON actions (`ping`, `core_version`, `load_startup_snapshot`,
+      `app_update_context`) return `target_arch: "aarch64"`; PyO3 module imports
+      under arm64 Python 3.11 and runs `detect_install_method_json` (reports
+      `aarch64`), asset naming and SHA-256 on aarch64.
+
 ### Remaining before announcing Linux ARM64 releases
 
-- [ ] Add native `core-linux-arm64` CI job on an arm64 runner (use Ubuntu 24.04
-      arm64 for PySide6 `manylinux_2_39`; cargo fmt/clippy/test, maturin,
-      `build_nfqws2.sh`, focused Python tests).
+- [ ] First hosted run of `core-linux-arm64` (added in this stage); add maturin
+      wheel build and focused Python tests there if release packaging needs
+      them.
 - [ ] Add `build-linux-arm64` release job (native arm64 runner, no emulation):
       build bundle with `PACKAGE_FORMATS=all` and
       `APPIMAGE_GLIBC_BASELINE=2.39`, verify ELF arch, upload
