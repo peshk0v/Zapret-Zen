@@ -143,6 +143,20 @@ impl TargetArch {
         }
     }
 
+    /// Architecture this binary was compiled for.
+    ///
+    /// `std::env::consts::ARCH` is the Rust target architecture (`x86_64`,
+    /// `aarch64`, ...), so a native build reports its own CPU without probing
+    /// the host at runtime.
+    pub fn host() -> Option<Self> {
+        Self::parse(std::env::consts::ARCH)
+    }
+
+    /// [`Self::host`] with the historical x86_64 fallback for unknown CPUs.
+    pub fn host_or_x86_64() -> Self {
+        Self::host().unwrap_or(Self::X86_64)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::X86_64 => "x86_64",
@@ -879,6 +893,32 @@ mod tests {
         input.reason = "polkit is missing";
         let context = app_update_context(&input);
         assert_eq!(context["block_reason"], "polkit is missing");
+    }
+
+    #[test]
+    fn host_arch_parses_every_supported_spelling() {
+        assert_eq!(TargetArch::parse("x86_64"), Some(TargetArch::X86_64));
+        assert_eq!(TargetArch::parse("X86-64"), Some(TargetArch::X86_64));
+        assert_eq!(TargetArch::parse("amd64"), Some(TargetArch::X86_64));
+        assert_eq!(TargetArch::parse("x64"), Some(TargetArch::X86_64));
+        assert_eq!(TargetArch::parse("aarch64"), Some(TargetArch::Aarch64));
+        assert_eq!(TargetArch::parse("ARM64"), Some(TargetArch::Aarch64));
+        assert_eq!(TargetArch::parse("riscv64"), None);
+    }
+
+    #[test]
+    fn host_arch_matches_the_compile_target() {
+        assert_eq!(
+            TargetArch::host(),
+            TargetArch::parse(std::env::consts::ARCH)
+        );
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(TargetArch::host(), Some(TargetArch::Aarch64));
+            assert_eq!(TargetArch::host_or_x86_64(), TargetArch::Aarch64);
+        } else if cfg!(target_arch = "x86_64") {
+            assert_eq!(TargetArch::host(), Some(TargetArch::X86_64));
+            assert_eq!(TargetArch::host_or_x86_64(), TargetArch::X86_64);
+        }
     }
 
     #[test]

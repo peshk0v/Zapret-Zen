@@ -479,7 +479,7 @@ fn check_updates_rows_json(current_version: &str, app_release_json: &str) -> PyR
 
 /// Current target architecture as used in release asset names.
 fn current_target_arch() -> TargetArch {
-    TargetArch::parse(std::env::consts::ARCH).unwrap_or(TargetArch::X86_64)
+    TargetArch::host_or_x86_64()
 }
 
 /// Linux classification when the native package-owner probes are unavailable
