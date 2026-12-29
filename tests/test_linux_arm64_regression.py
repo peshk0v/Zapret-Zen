@@ -155,10 +155,11 @@ class HomebrewPathRegressionTests(unittest.TestCase):
                 self.assertEqual(relative, "bin/zapret-zen")
                 self.assertTrue(is_homebrew_path(literal))
 
+    @LINUX_ONLY
     def test_linuxbrew_autostart_targets_the_stable_prefix_as_user(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            # Resolve so Windows short (RUNNER~1) temp paths compare equal to
-            # the resolved paths returned by homebrew_stable_path().
+            # Resolve so a symlinked temp prefix compares equal to the resolved
+            # path returned by homebrew_stable_path().
             prefix = Path(tmp).resolve() / ".linuxbrew"
             keg_bin = prefix / "Cellar" / "zapret-zen" / "3.1.0" / "bin"
             keg_bin.mkdir(parents=True)
@@ -171,15 +172,7 @@ class HomebrewPathRegressionTests(unittest.TestCase):
             stable_exe.symlink_to(real_exe)
 
             config = Path(tmp) / "config"
-            with (
-                mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config)}),
-                mock.patch(
-                    "zapret_zen.services.platform_compat.IS_LINUX", True
-                ),
-                mock.patch(
-                    "zapret_zen.services.platform_compat.IS_WINDOWS", False
-                ),
-            ):
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config)}):
                 from zapret_zen.services.autostart import AutostartManager
 
                 manager = AutostartManager(_StubLogging())  # type: ignore[arg-type]
