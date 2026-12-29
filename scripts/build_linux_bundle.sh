@@ -361,7 +361,7 @@ if (( ${#native_modules[@]} == 0 )); then
   echo "error: Rust PyO3 module zapret_zen_core*.so was not built" >&2
   exit 1
 fi
-if ! find "$DIST" -maxdepth 1 -name 'zapret_zen_core*.so' -type f | grep -q .; then
+if [[ -z "$(find "$DIST" -maxdepth 1 -name 'zapret_zen_core*.so' -type f -print -quit)" ]]; then
   echo "error: Rust PyO3 module missing from the bundle: $DIST" >&2
   exit 1
 fi

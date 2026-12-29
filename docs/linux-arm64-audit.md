@@ -232,9 +232,24 @@ native AArch64-compatible without changing x86_64 behaviour:
 
 ### Remaining before announcing Linux ARM64 releases
 
-- [ ] First hosted run of `core-linux-arm64` (added in this stage); add maturin
-      wheel build and focused Python tests there if release packaging needs
-      them.
+- [ ] First hosted run of `core-linux-arm64` (native `ubuntu-24.04-arm`, via the
+      shared `core-linux.yml` workflow) and `build-linux-arm64` (via the shared
+      `linux-build.yml` workflow). The hosted run executes the ARM64 checks and
+      the `NativeArm64RuntimeTests` currently marked `UNVERIFIED` on x86_64.
+- [x] Extract the duplicated Linux build/validation steps into the reusable
+      `.github/workflows/linux-build.yml` (called by both `ci.yml` and
+      `release.yml` for x86_64 and aarch64) and the Rust checks into
+      `.github/workflows/core-linux.yml` (called by `core-linux` and
+      `core-linux-arm64`).
+- [x] Run the full Python test suite natively on both Linux build jobs
+      (including `test_rust_core`, `test_privileged_helper` and
+      `test_linux_arm64_regression`), plus `shellcheck`, `compileall` and the
+      existing `cargo fmt`/`clippy`/`test` checks.
+- [x] Add regression tests for autostart enable/disable, Linuxbrew/Homebrew
+      installation paths, startup without unnecessary privilege escalation,
+      architecture detection and Rust core initialization in
+      `tests/test_linux_arm64_regression.py`; ARM64-runtime-only tests carry an
+      explicit `UNVERIFIED` skip reason off aarch64.
 - [x] Add `build-linux-arm64` release job (native arm64 runner, no emulation):
       build bundle with `PACKAGE_FORMATS=all` and
       `APPIMAGE_GLIBC_BASELINE=2.39`, verify ELF arch, upload
@@ -328,3 +343,76 @@ instead.
   `tests/test_update_safety.py`; the fixed source starts headlessly on ARM64.
   Native-host rebuild and real ARM64 hardware/hosted runner verification remain
   the release gate.
+
+## 9. CI/CD and automated ARM64 builds (Prompt 5)
+
+### Workflow layout
+
+| Workflow | Jobs | Runner | Purpose |
+| --- | --- | --- | --- |
+| `.github/workflows/core-linux.yml` (reusable) | `core` | input from caller | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, PyO3 extension module build, native `nfqws2` runtime pack |
+| `.github/workflows/linux-build.yml` (reusable) | `linux` | input from caller | Native bundle/packages build, shell/Python lint, full Python tests, package-content/architecture/ELF checks, AppImage extraction and headless startup smoke test, artifact upload (optionally CI pre-release) |
+| `.github/workflows/ci.yml` | `core-linux`, `core-linux-arm64`, `build-linux-x64`, `build-linux-arm64` | `ubuntu-latest`, `ubuntu-24.04-arm`, `ubuntu-22.04`, `ubuntu-24.04-arm` | Branch/PR CI; x86_64 jobs preserved and reused by ARM64 |
+| `.github/workflows/release.yml` | `build-linux-x64`, `build-linux-arm64` | `ubuntu-22.04`, `ubuntu-24.04-arm` | Tag/dispatch release builds feeding the `release` job and `SHA256SUMS.txt` |
+
+Callers only pass the architecture, native runner label, GLIBC baseline, artifact
+name and (for releases) version; build/verification steps live once in the
+reusable workflows. There is no cross-compilation: each job runs on the
+matching native runner, and `build_linux_bundle.sh`/`package_linux.py` reject a
+mismatched host architecture.
+
+Validation performed by `linux-build.yml` on every architecture:
+
+- package contents: `.deb`, `.rpm` and tar.gz listings include the launcher,
+  Rust sidecar, PyO3 module, privileged helper, `nfqws2`, `libnetfilter_queue`,
+  `stun.bin`, `tg-ws-proxy-rs` and required resources; development/foreign
+  platforms are rejected;
+- architecture metadata: `.deb` `Architecture` (`amd64`/`arm64`) and `.rpm`
+  `ARCH` (`x86_64`/`aarch64`), plus legacy cpio+gzip payload metadata;
+- ELF `e_machine` of every bundled binary and shared module matches the target
+  architecture (`x86-64` or `ARM aarch64`);
+- AppImage extraction on the native host and real headless startup smoke test
+  (`--diagnose-window`, offscreen, `APPIMAGE_EXTRACT_AND_RUN=1`);
+- full Python test discovery including the regression suite below, and
+  `shellcheck`/`compileall`; Rust formatting, clippy and tests run in
+  `core-linux.yml`.
+
+### Regression testing and ARM64 runtime status
+
+`tests/test_linux_arm64_regression.py` covers:
+
+- autostart enable/disable round-trip, stale-entry removal and no
+  `pkexec`/`sudo` in the generated XDG entry;
+- Linuxbrew/Homebrew Cellar parsing for `/home/linuxbrew/.linuxbrew`,
+  `/opt/homebrew` and custom prefixes, stable `opt/`/`bin/` launcher selection,
+  package-manager-managed install context on `aarch64` without elevation;
+- startup without unnecessary privilege escalation: startup modules do not
+  invoke `pkexec`/`sudo`, AppImage helper installation is lazy, an installed
+  helper needs no subprocess, and a missing helper returns `False` without
+  spawning a worker;
+- architecture detection: host alias normalization (`amd64`/`arm64`), asset
+  names and matching for all Linux package kinds, dev helper `aarch64` triple
+  discovery, and packaging script normalization;
+- Rust core initialization: PyO3 module import/bridge with host `target_arch`,
+  and sidecar `--self-test` output.
+
+Verification status:
+
+| Scope | Status |
+| --- | --- |
+| Regression tests above on x86_64 Linux | Verified locally and in the x86_64 CI job |
+| `NativeArm64RuntimeTests` (aarch64 sidecar/helper self-tests and built bundle ELF architecture) | **Unverified on non-ARM64 hosts**: skipped with `UNVERIFIED: requires native Linux ARM64 (aarch64) runtime...`; runs on the native `ubuntu-24.04-arm` CI runner |
+| Hosted `ubuntu-24.04-arm` execution of `core-linux-arm64` / `build-linux-arm64` | Pending first hosted run; final release gate |
+| Physical ARM64 hardware install/update/nftables/NFQUEUE traffic smoke test | Pending; see section 6 |
+
+Local developer checks:
+
+```bash
+cd core-rs && cargo fmt --all --check && \
+  cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+bash -n scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh
+shellcheck -S warning scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh
+python -m compileall -q -f src tests scripts
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -p "test_*.py" -v
+python -m unittest tests.test_linux_arm64_regression -v
+```

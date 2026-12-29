@@ -267,6 +267,47 @@ Zapret-Zen — модификация проекта Zapret Hub (автор gosh
 `.deb` `arm64`/`amd64`, `.rpm` `aarch64`/`x86_64` + legacy cpio+gzip, self-test
 Rust-ядра/helper и headless-запуск AppImage).
 
+### CI/CD
+
+Linux-сборки в `.github/workflows/ci.yml` и `.github/workflows/release.yml`
+вызывают общий переиспользуемый workflow `.github/workflows/linux-build.yml`
+для обеих архитектур (x86_64 и aarch64), а проверки Rust-ядра — общий
+`.github/workflows/core-linux.yml`. В вызывающих workflow задаются только
+архитектура, нативный runner, GLIBC-baseline и имя артефакта; шаги сборки и
+проверки не дублируются.
+
+- `core-linux` (`ubuntu-latest`) и `core-linux-arm64` (`ubuntu-24.04-arm`):
+  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`, сборка PyO3-модуля и `nfqws2` нативно.
+- `build-linux-x64` (`ubuntu-22.04`) и `build-linux-arm64` (`ubuntu-24.04-arm`):
+  сборка бандла и пакетов, `bash -n`/`shellcheck` и `compileall` для Python,
+  полный набор Python-тестов, проверка состава `.deb`/`.rpm`/tar.gz/AppImage,
+  метаданных архитектуры (`amd64`/`arm64`, `x86_64`/`aarch64`), ELF-архитектуры
+  всех бинарников и headless-запуск AppImage на нативном хосте.
+- Регрессионные проверки Linux ARM64 — в `tests/test_linux_arm64_regression.py`
+  (автозапуск, пути Linuxbrew/Homebrew, старт без лишнего повышения прав,
+  определение архитектуры, инициализация Rust Core). Тесты, которым нужен
+  реальный AArch64-рантайм, на не-ARM64 хостах пропускаются с явной пометкой
+  `UNVERIFIED` и выполняются на `ubuntu-24.04-arm`; статус описан в
+  `docs/linux-arm64-audit.md`.
+
+Локальные проверки (на нативном хосте):
+
+```bash
+# Rust Core
+cd core-rs && cargo fmt --all --check && \
+  cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+
+# Линтеры скриптов и синтаксис Python
+bash -n scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh
+shellcheck -S warning scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh
+python -m compileall -q -f src tests scripts
+
+# Python-тесты (после установки зависимостей и сборки бандла/модуля)
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -p "test_*.py" -v
+python -m unittest tests.test_linux_arm64_regression -v
+```
+
 Сборка из исходников, упаковка, тесты и CI — в [Wiki: База для разработки](https://github.com/peshk0v/Zapret-Zen/wiki/База-для-разработки)
 и по связанным страницам:
 

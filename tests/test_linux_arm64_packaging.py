@@ -19,6 +19,8 @@ BUNDLE_SCRIPT = REPO_ROOT / "scripts" / "build_linux_bundle.sh"
 NFQWS2_SCRIPT = REPO_ROOT / "scripts" / "build_nfqws2.sh"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
+LINUX_BUILD_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "linux-build.yml"
+CORE_LINUX_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "core-linux.yml"
 
 
 def _load_package_module():
@@ -271,28 +273,71 @@ class LinuxArm64PackagingTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.package._read_rpm_payload(bad)
 
-    def test_linux_arm64_build_and_release_workflows_are_native_and_verified(self) -> None:
+    def test_linux_build_workflow_is_shared_native_and_verified(self) -> None:
         ci = CI_WORKFLOW.read_text(encoding="utf-8")
         release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        linux = LINUX_BUILD_WORKFLOW.read_text(encoding="utf-8")
+        core = CORE_LINUX_WORKFLOW.read_text(encoding="utf-8")
+
+        # Both pipelines delegate to the shared Linux workflow so the build,
+        # test and verification steps cannot drift between architectures.
         for text in (ci, release):
-            self.assertIn("ubuntu-24.04-arm", text)
-            self.assertIn("build-linux-arm64", text)
-            self.assertIn("zapret-zen-linux-arm64", text)
-            self.assertIn("ARCH: aarch64", text)
-            self.assertIn('APPIMAGE_GLIBC_BASELINE: "2.39"', text)
-            self.assertIn("Zapret-Zen-aarch64.AppImage", text)
-            self.assertIn("linux-aarch64.deb", text)
-            self.assertIn("linux-aarch64.rpm", text)
-            self.assertIn("linux-aarch64.tar.gz", text)
-            self.assertIn("--diagnose-window", text)
-        self.assertIn("packaged (is_packaged_runtime): yes", ci)
+            self.assertIn("uses: ./.github/workflows/linux-build.yml", text)
+            self.assertIn("  build-linux-x64:", text)
+            self.assertIn("  build-linux-arm64:", text)
+            self.assertIn("arch: x86_64", text)
+            self.assertIn("runner: ubuntu-22.04", text)
+            self.assertIn('glibc_baseline: "2.35"', text)
+            self.assertIn("artifact_name: zapret-zen-linux-x64", text)
+            self.assertIn("arch: aarch64", text)
+            self.assertIn("runner: ubuntu-24.04-arm", text)
+            self.assertIn('glibc_baseline: "2.39"', text)
+            self.assertIn("artifact_name: zapret-zen-linux-arm64", text)
+            # No copy-pasted build implementation stays in the callers.
+            self.assertNotIn("run: bash scripts/build_linux_bundle.sh", text)
+
+        # Native runner is selected per arch; same steps build both targets.
+        self.assertIn("runs-on: ${{ inputs.runner }}", linux)
+        self.assertIn("ARCH: ${{ inputs.arch }}", linux)
+        self.assertIn("APPIMAGE_GLIBC_BASELINE: ${{ inputs.glibc_baseline }}", linux)
+        self.assertIn("Zapret-Zen-${ARCH}.AppImage", linux)
+        self.assertIn("linux-${ARCH}.deb", linux)
+        self.assertIn("linux-${ARCH}.rpm", linux)
+        self.assertIn("linux-${ARCH}.tar.gz", linux)
+        # Architecture metadata and required binary checks for both arches.
+        self.assertIn("dpkg-deb -f", linux)
+        self.assertIn("rpm -qp --qf '%{ARCH}'", linux)
+        self.assertIn("ELF 64-bit LSB .*, x86-64", linux)
+        self.assertIn("ELF 64-bit LSB .*, ARM aarch64", linux)
+        self.assertIn("/zapret-zen-core$", linux)
+        self.assertIn("/runtime/tg-ws-proxy-rs$", linux)
+        self.assertIn("libnetfilter_queue.so.1", linux)
+        # Tests, linting and formatting checks run on both native runners.
+        self.assertIn("python -m unittest discover", linux)
+        self.assertIn("shellcheck -S warning", linux)
+        self.assertIn("python -m compileall", linux)
+        self.assertIn("cargo fmt --all --check", core)
+        self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", core)
+        self.assertIn("cargo test --workspace", core)
+        self.assertIn("Build PyO3 extension module", core)
+        # Real runtime verification on the matching native host.
+        self.assertIn("--diagnose-window", linux)
+        self.assertIn("packaged (is_packaged_runtime): yes", linux)
+        self.assertIn("--appimage-extract", linux)
+        self.assertIn("--self-test", BUNDLE_SCRIPT.read_text(encoding="utf-8"))
+
+        # CI keeps both native Rust core jobs through the shared workflow.
+        self.assertIn("uses: ./.github/workflows/core-linux.yml", ci)
+        self.assertIn("runner: ubuntu-latest", ci)
+        self.assertIn("runner: ubuntu-24.04-arm", ci)
+
         self.assertIn("Build Linux x86_64", release)
-        self.assertIn("ubuntu-22.04", release)
-        self.assertIn("zapret-zen-linux-x64", release)
+        self.assertIn("Build Linux ARM64", release)
         # The release job must depend on both native Linux builds.
         release_section = release[release.index("  release:"):]
         self.assertIn("- build-linux-x64", release_section)
         self.assertIn("- build-linux-arm64", release_section)
+        self.assertIn("zapret-zen-linux-x64", release_section)
         self.assertIn("zapret-zen-linux-arm64", release_section)
 
 
