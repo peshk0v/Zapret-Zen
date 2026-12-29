@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -367,6 +368,23 @@ def install_appimage_helper() -> bool:
     return True
 
 
+def _dev_helper_candidates(repo_root: Path) -> list[Path]:
+    """Пути к helper в дереве исходников для текущей архитектуры.
+
+    Обычный ``cargo build`` кладёт бинарь в ``target/{release,debug}``;
+    сборка с ``--target <triple>`` — в ``target/<triple>/{release,debug}``.
+    """
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    target = repo_root / "core-rs" / "target"
+    bases = [target / f"{arch}-unknown-linux-gnu", target] if arch else [target]
+    candidates: list[Path] = []
+    for base in bases:
+        for profile in ("release", "debug"):
+            candidates.append(base / profile / HELPER_NAME)
+    return candidates
+
+
 def find_privileged_helper() -> Path | None:
     override = os.environ.get(HELPER_ENV, "").strip()
     if override:
@@ -392,11 +410,11 @@ def find_privileged_helper() -> Path | None:
     for candidate in HELPER_INSTALL_PATHS:
         if candidate.is_file():
             return candidate
-    # Запуск из исходников: Rust-helper лежит в core-rs/target/{release,debug}.
+    # Запуск из исходников: Rust-helper лежит в core-rs/target/{release,debug}
+    # или в core-rs/target/<triple>/{release,debug} при сборке с --target.
     try:
         root = Path(__file__).resolve().parents[3]
-        for profile in ("release", "debug"):
-            dev_helper = root / "core-rs" / "target" / profile / HELPER_NAME
+        for dev_helper in _dev_helper_candidates(root):
             if dev_helper.is_file():
                 return dev_helper
     except (IndexError, OSError):

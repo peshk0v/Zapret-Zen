@@ -63,6 +63,22 @@ pub fn socket_path() -> PathBuf {
     }
 }
 
+/// Helper binaries in a `core-rs/target` tree for the current target.
+///
+/// A plain `cargo build` writes to `target/{release,debug}`; a build with an
+/// explicit `--target` (including an aarch64 cross build) writes to
+/// `target/<triple>/{release,debug}`. Both layouts are architecture-independent
+/// lookups of the same helper name.
+fn dev_build_helper_candidates(target_dir: &Path) -> Vec<PathBuf> {
+    let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let mut candidates = Vec::with_capacity(4);
+    for profile in ["release", "debug"] {
+        candidates.push(target_dir.join(&triple).join(profile).join(HELPER_NAME));
+        candidates.push(target_dir.join(profile).join(HELPER_NAME));
+    }
+    candidates
+}
+
 /// Locate the helper: package paths, `PATH`, then the dev build tree.
 pub fn find_helper() -> Option<PathBuf> {
     for env_name in ["ZAPRET_ZEN_PRIVILEGED", "ZAPRET_ZEN_HELPER"] {
@@ -98,12 +114,8 @@ pub fn find_helper() -> Option<PathBuf> {
     }
     let mut directory = std::env::current_exe().ok()?.parent()?.to_path_buf();
     for _ in 0..6 {
-        for profile in ["release", "debug"] {
-            let candidate = directory
-                .join("core-rs")
-                .join("target")
-                .join(profile)
-                .join(HELPER_NAME);
+        let target_dir = directory.join("core-rs").join("target");
+        for candidate in dev_build_helper_candidates(&target_dir) {
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -706,6 +718,18 @@ mod tests {
         assert!(error.contains("cannot replace hosts"), "{error}");
         server.join().unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dev_build_helper_candidates_cover_native_and_target_triple_layouts() {
+        let target = Path::new("/repo/core-rs/target");
+        let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        let candidates = dev_build_helper_candidates(target);
+        assert!(candidates.contains(&target.join(&triple).join("release").join(HELPER_NAME)));
+        assert!(candidates.contains(&target.join(&triple).join("debug").join(HELPER_NAME)));
+        assert!(candidates.contains(&target.join("release").join(HELPER_NAME)));
+        assert!(candidates.contains(&target.join("debug").join(HELPER_NAME)));
+        assert!(candidates.iter().all(|path| path.ends_with(HELPER_NAME)));
     }
 
     #[test]

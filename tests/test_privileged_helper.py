@@ -151,6 +151,48 @@ class PackagingContractTests(unittest.TestCase):
         )
 
 
+class DevHelperDiscoveryTests(unittest.TestCase):
+    """The helper is found in both native and target-triple cargo layouts."""
+
+    def test_dev_candidates_follow_the_host_architecture(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "src"))
+        from zapret_zen.services import platform_compat
+
+        with mock.patch(
+            "zapret_zen.services.platform_compat.platform.machine",
+            return_value="aarch64",
+        ):
+            candidates = platform_compat._dev_helper_candidates(REPO_ROOT)
+        self.assertIn(
+            REPO_ROOT
+            / "core-rs"
+            / "target"
+            / "aarch64-unknown-linux-gnu"
+            / "release"
+            / "zapret-zen-privileged",
+            candidates,
+        )
+        self.assertIn(
+            REPO_ROOT / "core-rs" / "target" / "release" / "zapret-zen-privileged",
+            candidates,
+        )
+
+        with mock.patch(
+            "zapret_zen.services.platform_compat.platform.machine",
+            return_value="amd64",
+        ):
+            candidates = platform_compat._dev_helper_candidates(REPO_ROOT)
+        self.assertIn(
+            REPO_ROOT
+            / "core-rs"
+            / "target"
+            / "x86_64-unknown-linux-gnu"
+            / "release"
+            / "zapret-zen-privileged",
+            candidates,
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
