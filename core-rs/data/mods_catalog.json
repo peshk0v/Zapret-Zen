@@ -4,7 +4,7 @@
     "name": "peshk0v/Zapret-Mods",
     "url": "https://github.com/peshk0v/Zapret-Mods",
     "branch": "main",
-    "commit": "20fd073a100a55f93df9022a984bdfe0e36a072e",
+    "commit": "a3c88120e0f3e06a14065872ca6fea18ba030c91",
     "license": "",
     "retrieved_at": ""
   },
@@ -400,7 +400,7 @@
       "id": "minecraft-fix_hub-20260818124553",
       "folder": "Minecraft-Fix",
       "name": "Minecraft Fix",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "description": "Обход блокировок Minecraft-сервисов и серверов",
       "author": "peshk0v",
       "core": "zapret2",
@@ -418,53 +418,53 @@
       "files": [
         {
           "path": "Minecraft (ALT 2).bat",
-          "size": 3082,
-          "sha256": "0ff5515fb87fe17da60d9806a118fe39851b3ca4fb5e83fa8f0c5faef20bdca8"
+          "size": 3094,
+          "sha256": "334d73642bf0368d6364b1e1ddd38ceb7e43a1196a360469f768d84f50c68bb9"
         },
         {
           "path": "Minecraft (ALT 3).bat",
-          "size": 3984,
-          "sha256": "f46a4df154a35a9a6697c4f284704385a8ac9d04c9a55bb60e675c4bbbb514bb"
+          "size": 4076,
+          "sha256": "5041938e349ef2ed95146c98a649c4323dcbd963b283198d6fe5d402e332bb01"
         },
         {
           "path": "Minecraft (ALT 4).bat",
-          "size": 3407,
-          "sha256": "b5b6385589301c3b985acbe76f0cc0894c838407e05622f457a52bf4af432f70"
+          "size": 3411,
+          "sha256": "d5e6b354ec140d1f193c62f5657ed80842950017ee72640654652ac5a086b35d"
         },
         {
           "path": "Minecraft (ALT 5).bat",
-          "size": 4007,
-          "sha256": "7b6c85ef88c3fff12e03546b252d26cec2c1bc9b49383bf496fb948c4dfaf30f"
+          "size": 4134,
+          "sha256": "8c4719d6e370ceeef792d69795a7ec91902ff58e2a10274b2eb8c6f9721b54b9"
         },
         {
           "path": "Minecraft (ALT 6).bat",
-          "size": 3070,
-          "sha256": "18bce31d3df355214a12b38faad318767f4b612c92bb9b09a792ef3ba0d1820e"
+          "size": 3082,
+          "sha256": "671e620f57103dc3e93d4362a292e215f0a7c4bf15a47766f14aea77aa9df753"
         },
         {
           "path": "Minecraft (ALT 7).bat",
-          "size": 1124,
-          "sha256": "4565c50c465dba2dba9cfcec6ce5b01dd8a3173302e8ca03ab50151f76f24d91"
+          "size": 1136,
+          "sha256": "20543e4555ffc022d294a0f5a89bcdac852a3d76fbc29f9232424ba90381287a"
         },
         {
           "path": "Minecraft (ALT 8).bat",
-          "size": 1574,
-          "sha256": "07986accf6e8a2e2464a73ee857d94076d7e816d7715e506629e9d79eac30141"
+          "size": 1751,
+          "sha256": "f512f4b3283ac1907e22b113abfb92d8126876df52317097c9a59fcc4ce32fc5"
         },
         {
           "path": "Minecraft (ALT).bat",
-          "size": 3210,
-          "sha256": "5c74c644048feaafe4061cb045e76391cc79e38cf4eb4534b0fd428eb4f07ecd"
+          "size": 3222,
+          "sha256": "dec3fc8e2d9cfc221dade6baa5eac813024aefcec0aaa3b5eb65742960882915"
         },
         {
           "path": "Minecraft.bat",
-          "size": 2915,
-          "sha256": "7b7aba9ae51cf45f80229992a04055f9050ce207b7ac3d4eaf3612850c1c2871"
+          "size": 2949,
+          "sha256": "c06f47bfa6cdbbf2dcf1dad137bf03e9aee550f6b1eab4bf11c04b254bd7a3b2"
         },
         {
           "path": "README.md",
-          "size": 4505,
-          "sha256": "07d9780492d522cf1dd77042579eb259bc1ae3b3fa0b3b1e1eb0c764bb88aa5d"
+          "size": 4884,
+          "sha256": "4071e553118010a9d89e34c6eec17f86c1f8e9341c28e2f49524fcf911ae8839"
         },
         {
           "path": "lists/ipset-all.txt",
@@ -493,8 +493,8 @@
         },
         {
           "path": "mod.json",
-          "size": 961,
-          "sha256": "18da43eb9a87866828b2c61da5331653464091e43fddc9d8c59c232893833b3e"
+          "size": 992,
+          "sha256": "6cb14a1cbf66d8d8cd9628f1c9e2073fb844d4a086a5c14cf0a3424eef6c5f02"
         },
         {
           "path": "utils/game_filter.enabled",
@@ -504,7 +504,7 @@
         {
           "path": "zapret-hub-mod.json",
           "size": 108,
-          "sha256": "123b185d3356f68b8b068b71e295c9853a3c168291e7f087f7982978073524b0"
+          "sha256": "74913dfad6ba0e5ef7b40cac2395d1d44ea9d3a0ae6778ac089c4f28782071d9"
         }
       ]
     },

@@ -29,7 +29,7 @@ class ModsCatalogTests(unittest.TestCase):
         self.assertEqual(self.data.get("schema_version"), 1)
         source = self.data.get("source") or {}
         self.assertEqual(source.get("branch"), "main")
-        self.assertEqual(source.get("commit"), "20fd073a100a55f93df9022a984bdfe0e36a072e")
+        self.assertEqual(source.get("commit"), "a3c88120e0f3e06a14065872ca6fea18ba030c91")
         self.assertEqual(source.get("url"), "https://github.com/peshk0v/Zapret-Mods")
         self.assertIn("Shizapret-Mod", self.data.get("excluded") or [])
         mods = self.data.get("mods") or []

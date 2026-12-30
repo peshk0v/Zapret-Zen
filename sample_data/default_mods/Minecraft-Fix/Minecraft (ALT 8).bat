@@ -33,6 +33,13 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,25565 --wf-udp-o
 --import=i ^
 --new ^
 
+--name="Minecraft" ^
+--filter-tcp=25565 ^
+--import=i ^
+--out-range=-n4 ^
+--payload=all ^
+--lua-desync=multisplit:pos=1:seqovl=582:seqovl_pattern=tls_4pda:payload=all ^
+--new ^
 %YoutubeWSProfile% ^
 --name="Domain Quic" ^
 --filter-udp=443 ^
@@ -49,7 +56,7 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,25565 --wf-udp-o
 --lua-desync=fake:blob=ACTIVE_GAME:repeats=1:payload=all ^
 --new ^
 --name="Domain TLS" ^
---filter-tcp=80,443,25565 ^
+--filter-tcp=80,443 ^
 --hostlist="%LISTS%list-general.txt" ^
 --import=h ^
 --payload=all ^
