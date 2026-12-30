@@ -153,6 +153,7 @@ class LegacySettingsTests(unittest.TestCase):
             data = json.loads(raw)
             self.assertEqual(data["theme"], "dark")
             self.assertEqual(data["language"], "ru")
+            self.assertTrue(data["check_updates_on_start"])
             # New keys get defaults; the removed component-update key survives.
             self.assertIn("accent_color", data)
             self.assertEqual(data["dismissed_component_updates"], {"zapret": "2.9"})

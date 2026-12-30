@@ -7512,6 +7512,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             QTimer.singleShot(0, lambda: _bring_widget_to_front(self))
         self._sidebar_small = self.width() < self._SIDEBAR_AUTO_COLLAPSE_WIDTH
         self._sync_sidebar_state(animated=False)
+        # The start-up update check must also run for hidden autostart/tray
+        # launches: silent staging downloads in the background without UI.
+        QTimer.singleShot(4800, self._check_updates_on_start)
         _startup_trace("MainWindow: __init__ complete")
 
     def _t(self, first: str, second: str | None = None) -> str:
@@ -8191,7 +8194,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._startup_deferred_refresh_scheduled or self._launch_hidden:
             return
         self._startup_deferred_refresh_scheduled = True
-        _startup_trace("MainWindow: startup refresh scheduled (900/1800/3600/4800ms)")
+        _startup_trace("MainWindow: startup refresh scheduled (900/1800/3600ms)")
 
         def _refresh_current() -> None:
             _startup_trace("MainWindow: startup refresh current")
@@ -8214,7 +8217,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         QTimer.singleShot(1800, _refresh_rest)
         if not self._onboarding_active:
             QTimer.singleShot(3600, self._maybe_run_first_general_autotest)
-        QTimer.singleShot(4800, self._check_updates_on_start)
         # tg-ws-proxy включён, Telegram не найден -> окно с копируемой ссылкой (однократно).
         QTimer.singleShot(6500, self._maybe_show_tg_proxy_connect_dialog)
 
@@ -21477,18 +21479,24 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _check_updates_on_start(self) -> None:
         _startup_trace("MainWindow: _check_updates_on_start")
-        if self._launch_hidden:
+        settings = self.context.settings.get()
+        supports_silent_staging = bool(
+            getattr(self.context.updates, "supports_silent_staging", False)
+        )
+        if self._launch_hidden and not (
+            settings.auto_update_enabled and supports_silent_staging
+        ):
             _startup_trace("MainWindow: _check_updates_on_start skipped (hidden)")
             return
         install_context = getattr(self.context.updates, "install_context", None)
         if getattr(install_context, "manual_update_only", False):
             _startup_trace("MainWindow: _check_updates_on_start skipped (manual updates only)")
             return
-        if not self.context.settings.get().check_updates_on_start:
+        if not settings.check_updates_on_start:
             _startup_trace("MainWindow: _check_updates_on_start skipped (check_updates_on_start=False)")
             return
         if (
-            not self.context.settings.get().auto_update_enabled
+            not settings.auto_update_enabled
             and not self.context.updates.managed_by_package_manager
         ):
             _startup_trace("MainWindow: _check_updates_on_start skipped (auto_update_enabled=False)")
@@ -21644,7 +21652,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         if status == "error":
             message = str(release.get("error", self._t("Failed to check for updates.")))
-            self._toast_notification("error", self._t("Updates"), message)
+            if not self._launch_hidden or manual:
+                self._toast_notification("error", self._t("Updates"), message)
             if manual:
                 self._show_error(self._t("Updates"), message)
             return
