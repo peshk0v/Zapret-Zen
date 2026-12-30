@@ -132,6 +132,17 @@ pub struct Supervisor {
     last_strategy_warning: Option<String>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     privileged_pid: Option<u32>,
+    /// Error from restoring host networking state at startup, exposed through
+    /// the `network_status` action instead of being hidden.
+    network_restore_error: Option<String>,
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        // Clean app shutdown restores DNS/routes/PF changes left by this run.
+        // Platforms without host networking configuration return Ok(()) here.
+        let _ = self.platform.cleanup_network_state();
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -196,6 +207,10 @@ impl Supervisor {
     ) -> Result<Self, ActionError> {
         paths.ensure_layout()?;
         let settings = SettingsStore::open(paths.settings_path())?;
+        let network_restore_error = platform
+            .restore_pending_network_state()
+            .err()
+            .map(|error| error.to_string());
         Ok(Self {
             paths,
             settings,
@@ -218,7 +233,13 @@ impl Supervisor {
             last_engine_warnings: Vec::new(),
             last_strategy_warning: None,
             privileged_pid: None,
+            network_restore_error,
         })
+    }
+
+    /// Startup networking restore failure, if any (surfaced by `network_status`).
+    pub fn startup_network_error(&self) -> Option<&str> {
+        self.network_restore_error.as_deref()
     }
 
     /// Re-read `settings.json` so changes made by another writer (the Python

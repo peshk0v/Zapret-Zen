@@ -1597,6 +1597,17 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         if not blocked and not marker.exists():
             # Таблицы нет: не дёргаем helper и не показываем polkit ради no-op.
             return True
+        if platform.IS_MACOS:
+            self.logging.log(
+                "warning",
+                "QUIC firewall rule change failed",
+                enabled=blocked,
+                output=(
+                    "macOS pf anchor updates require the privileged helper and "
+                    "the Rust core networking backend; no packet capture engine is available."
+                ),
+            )
+            return False
         from zapret_zen.services import privileged_daemon
 
         try:
@@ -2008,7 +2019,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False
 
     def _start_dns_manager(self, component_id: str) -> ComponentState:
-        if not platform.IS_WINDOWS and not platform.IS_LINUX:
+        if not platform.IS_WINDOWS and not platform.IS_LINUX and not platform.IS_MACOS:
             state = ComponentState(
                 component_id=component_id,
                 status="error",
@@ -2120,7 +2131,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
     def _stop_dns_manager(self, component_id: str) -> ComponentState:
         state = ComponentState(component_id=component_id, status="stopped")
-        if not platform.IS_WINDOWS and not platform.IS_LINUX:
+        if not platform.IS_WINDOWS and not platform.IS_LINUX and not platform.IS_MACOS:
             self._states[component_id] = state
             return state
         try:

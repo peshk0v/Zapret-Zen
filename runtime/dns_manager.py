@@ -839,27 +839,115 @@ def reset_linux_dns() -> None:
             pass
 
 
-def snapshot_system_dns() -> list[dict[str, Any]]:
+# ─── macOS DNS backend (Rust core) ──────────────────────────────────────────
+
+def _macos_core_module():
+    """Return the Rust extension module with the macOS networking backend."""
+    try:
+        import zapret_zen_core  # type: ignore
+    except Exception as error:  # ImportError or native loader failure
+        raise RuntimeError(
+            "macOS DNS backend requires the Rust core module 'zapret_zen_core': "
+            f"{error}"
+        ) from error
+    if not hasattr(zapret_zen_core, "macos_dns_snapshot_json"):
+        raise RuntimeError(
+            "The installed zapret_zen_core module has no macOS networking backend. "
+            "Rebuild the Rust core with macOS support."
+        )
+    return zapret_zen_core
+
+
+def _macos_call(description: str, function, *args):
+    try:
+        return function(*args)
+    except Exception as error:
+        detail = str(error).strip()
+        raise RuntimeError(detail or description) from error
+
+
+def snapshot_macos_dns() -> Any:
+    core = _macos_core_module()
+    payload = _macos_call("Failed to snapshot macOS DNS", core.macos_dns_snapshot_json)
+    try:
+        data = json.loads(payload)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Invalid macOS DNS snapshot payload: {error}") from error
+    if not data:
+        raise RuntimeError("No enabled macOS network services found for DNS snapshot")
+    return data
+
+
+def apply_macos_dns(adapters: Any, ipv4: list[str], ipv6: list[str], doh: str = "") -> None:
+    # DoH templates are not applied to system DNS on macOS (netsetup only stores
+    # resolver addresses); keep the parameter for API compatibility.
+    del doh
+    core = _macos_core_module()
+    _macos_call(
+        "Failed to apply macOS DNS",
+        core.macos_dns_apply_json,
+        json.dumps(adapters, ensure_ascii=False),
+        json.dumps([str(item) for item in ipv4]),
+        json.dumps([str(item) for item in ipv6]),
+    )
+
+
+def restore_macos_dns(adapters: Any) -> None:
+    core = _macos_core_module()
+    _macos_call(
+        "Failed to restore macOS DNS",
+        core.macos_dns_restore_json,
+        json.dumps(adapters, ensure_ascii=False),
+    )
+
+
+def reset_macos_dns() -> None:
+    core = _macos_core_module()
+    _macos_call("Failed to reset macOS DNS", core.macos_dns_reset)
+
+
+def flush_macos_dns_cache() -> None:
+    core = _macos_core_module()
+    _macos_call("Failed to flush macOS DNS cache", core.macos_dns_flush_cache)
+
+
+def is_macos_platform() -> bool:
+    return sys.platform == "darwin"
+
+
+def snapshot_system_dns() -> Any:
+    if is_macos_platform():
+        return snapshot_macos_dns()
     if sys.platform.startswith("win"):
         return snapshot_windows_dns()
     return snapshot_linux_dns()
 
 
-def apply_system_dns(adapters: list[dict[str, Any]], ipv4: list[str], ipv6: list[str], doh: str = "") -> None:
+def apply_system_dns(adapters: Any, ipv4: list[str], ipv6: list[str], doh: str = "") -> None:
+    if is_macos_platform():
+        return apply_macos_dns(adapters, ipv4, ipv6, doh=doh)
     if sys.platform.startswith("win"):
         return apply_windows_dns(adapters, ipv4, ipv6, doh=doh)
     return apply_linux_dns(adapters, ipv4, ipv6, doh=doh)
 
 
-def restore_system_dns(adapters: list[dict[str, Any]]) -> None:
+def restore_system_dns(adapters: Any) -> None:
+    if is_macos_platform():
+        return restore_macos_dns(adapters)
     if sys.platform.startswith("win"):
         return restore_windows_dns(adapters)
-    if adapters and str(adapters[0].get("backend") or "") in {"resolvectl", "nmcli", "resolv.conf"}:
+    if (
+        isinstance(adapters, list)
+        and adapters
+        and str(adapters[0].get("backend") or "") in {"resolvectl", "nmcli", "resolv.conf"}
+    ):
         return restore_linux_dns(adapters)
     return restore_windows_dns(adapters)
 
 
 def reset_system_dns() -> None:
+    if is_macos_platform():
+        return reset_macos_dns()
     if sys.platform.startswith("win"):
         return reset_windows_dns()
     return reset_linux_dns()
@@ -889,10 +977,10 @@ def cmd_fetch() -> dict[str, Any]:
     return servers
 
 
-def cmd_snapshot(state_path: Path) -> list[dict[str, Any]]:
-    adapters = snapshot_windows_dns()
+def cmd_snapshot(state_path: Path) -> Any:
+    adapters = snapshot_system_dns()
     if not adapters:
-        eprint("ERROR: no active network adapters found")
+        eprint("ERROR: no active network adapters/links found")
         sys.exit(1)
     state = read_state(state_path)
     state["previous_adapters"] = adapters
@@ -913,18 +1001,18 @@ def cmd_apply(state_path: Path, ipv4: list[str], ipv6: list[str], source: str = 
     adapters = state.get("previous_adapters")
     if not adapters:
         eprint("No snapshot found, taking one now...")
-        adapters = snapshot_windows_dns()
+        adapters = snapshot_system_dns()
         if not adapters:
-            eprint("ERROR: no active network adapters found")
+            eprint("ERROR: no active network adapters/links found")
             sys.exit(1)
         state["previous_adapters"] = adapters
     try:
-        apply_windows_dns(adapters, ipv4, ipv6, doh=doh)
+        apply_system_dns(adapters, ipv4, ipv6, doh=doh)
     except RuntimeError as exc:
         eprint(f"ERROR applying DNS: {exc}")
         if not state.get("active", False):
             try:
-                restore_windows_dns(adapters)
+                restore_system_dns(adapters)
             except RuntimeError:
                 pass
         state["last_error"] = str(exc)
@@ -951,7 +1039,7 @@ def cmd_restore(state_path: Path) -> None:
         eprint("ERROR: no saved DNS snapshot to restore")
         sys.exit(1)
     try:
-        restore_windows_dns(adapters)
+        restore_system_dns(adapters)
     except RuntimeError as exc:
         eprint(f"ERROR restoring DNS: {exc}")
         state["last_error"] = str(exc)
@@ -974,7 +1062,7 @@ def cmd_fetch_and_apply(state_path: Path) -> None:
 
 def cmd_reset(state_path: Path) -> None:
     try:
-        reset_windows_dns()
+        reset_system_dns()
     except RuntimeError as exc:
         eprint(f"ERROR resetting DNS: {exc}")
         sys.exit(1)
@@ -999,7 +1087,12 @@ def cmd_status(state_path: Path) -> None:
         if doh:
             print(f"  DoH: {doh}")
     adapters = state.get("previous_adapters")
-    if adapters:
+    if isinstance(adapters, dict):
+        services = adapters.get("services") or []
+        print(f"Snapshot services: {len(services)}")
+        for a in services:
+            print(f"  [{a.get('service', '?')}]  IPv4={a.get('ipv4', [])} IPv6={a.get('ipv6', [])}")
+    elif adapters:
         print(f"Snapshot adapters: {len(adapters)}")
         for a in adapters:
             print(f"  [{a['interface_index']}] {a['interface_alias']}  IPv4={a['ipv4']} IPv6={a['ipv6']}")

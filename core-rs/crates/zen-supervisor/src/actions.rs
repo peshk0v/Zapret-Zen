@@ -1499,6 +1499,95 @@ impl Registry {
                 &backup_id,
             )))
         });
+        handlers.insert("network_status", |supervisor, _, _| {
+            let mut payload = match supervisor.platform.network_status() {
+                Ok(payload) => payload,
+                Err(error) => json!({
+                    "platform": supervisor.platform.name(),
+                    "supported": false,
+                    "error": error.to_string(),
+                }),
+            };
+            if let Some(error) = supervisor.startup_network_error() {
+                if let Some(object) = payload.as_object_mut() {
+                    object.insert("startup_restore_error".to_string(), json!(error));
+                }
+            }
+            Ok(payload)
+        });
+        handlers.insert("dns_snapshot", |supervisor, _, _| {
+            supervisor
+                .platform
+                .dns_snapshot()
+                .map_err(|error| ActionError::new(error.to_string()))
+        });
+        handlers.insert("dns_apply", |supervisor, payload, _| {
+            let snapshot = network_snapshot_payload(&payload)?;
+            let ipv4 = string_list_payload(&payload, "ipv4");
+            let ipv6 = string_list_payload(&payload, "ipv6");
+            supervisor
+                .platform
+                .dns_apply(&snapshot, &ipv4, &ipv6)
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            Ok(json!({"ok": true}))
+        });
+        handlers.insert("dns_restore", |supervisor, payload, _| {
+            let snapshot = network_snapshot_payload(&payload)?;
+            supervisor
+                .platform
+                .dns_restore(&snapshot)
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            Ok(json!({"ok": true}))
+        });
+        handlers.insert("dns_reset", |supervisor, _, _| {
+            supervisor
+                .platform
+                .dns_reset()
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            Ok(json!({"ok": true}))
+        });
+        handlers.insert("dns_flush_cache", |supervisor, _, _| {
+            supervisor
+                .platform
+                .dns_flush_cache()
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            Ok(json!({"ok": true}))
+        });
+        handlers.insert("restore_pending_network_state", |supervisor, _, _| {
+            let restored = supervisor
+                .platform
+                .restore_pending_network_state()
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            Ok(json!({"restored": restored}))
+        });
+        handlers.insert("cleanup_network_state", |supervisor, _, _| {
+            supervisor
+                .platform
+                .cleanup_network_state()
+                .map_err(|error| ActionError::new(error.to_string()))?;
+            Ok(json!({"ok": true}))
+        });
+        handlers.insert("network_component_health", |supervisor, payload, _| {
+            let name = component_name(&payload)?;
+            supervisor
+                .platform
+                .network_component_health(&name)
+                .map_err(|error| ActionError::new(error.to_string()))
+        });
+        handlers.insert("start_network_component", |supervisor, payload, _| {
+            let name = component_name(&payload)?;
+            supervisor
+                .platform
+                .start_network_component(&name)
+                .map_err(|error| ActionError::new(error.to_string()))
+        });
+        handlers.insert("stop_network_component", |supervisor, payload, _| {
+            let name = component_name(&payload)?;
+            supervisor
+                .platform
+                .stop_network_component(&name)
+                .map_err(|error| ActionError::new(error.to_string()))
+        });
         handlers.insert("list_components", |supervisor, _, _| {
             Ok(json!({
                 "components": supervisor.components(),
@@ -1568,6 +1657,44 @@ fn component_id(payload: &Value) -> Result<String, ActionError> {
         return Err(ActionError::new("component_id is required"));
     }
     Ok(id.to_string())
+}
+
+fn network_snapshot_payload(payload: &Value) -> Result<Value, ActionError> {
+    payload
+        .get("snapshot")
+        .or_else(|| payload.get("adapters"))
+        .cloned()
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| ActionError::new("snapshot/adapters is required"))
+}
+
+fn string_list_payload(payload: &Value, key: &str) -> Vec<String> {
+    payload
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn component_name(payload: &Value) -> Result<String, ActionError> {
+    let name = payload
+        .get("name")
+        .or_else(|| payload.get("label"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if name.is_empty() {
+        return Err(ActionError::new("network component name is required"));
+    }
+    Ok(name.to_string())
 }
 
 #[cfg(test)]
@@ -2106,6 +2233,63 @@ mod tests {
         assert!(registry.handles("ensure_quic_firewall_state"));
         assert!(registry.handles("rebuild_merge_runtime"));
         assert!(registry.handles("update_mod_config"));
+        assert!(registry.handles("network_status"));
+        assert!(registry.handles("dns_snapshot"));
+        assert!(registry.handles("dns_apply"));
+        assert!(registry.handles("dns_restore"));
+        assert!(registry.handles("dns_reset"));
+        assert!(registry.handles("dns_flush_cache"));
+        assert!(registry.handles("restore_pending_network_state"));
+        assert!(registry.handles("cleanup_network_state"));
+        assert!(registry.handles("network_component_health"));
+        assert!(registry.handles("start_network_component"));
+        assert!(registry.handles("stop_network_component"));
+    }
+
+    #[test]
+    fn network_actions_report_unsupported_platforms_without_pretending() {
+        let registry = Registry::new();
+        let mut supervisor = supervisor("network-actions");
+        let mut progress = noop;
+        let reply = registry.dispatch(
+            &mut supervisor,
+            &ActionRequest::new("network_status"),
+            &mut progress,
+        );
+        assert!(reply.ok);
+        let payload = reply.payload.unwrap();
+        assert_eq!(payload["supported"], false);
+        assert_eq!(payload["platform"], "windows");
+
+        let reply = registry.dispatch(
+            &mut supervisor,
+            &ActionRequest::new("dns_snapshot"),
+            &mut progress,
+        );
+        assert!(!reply.ok);
+        let reply = registry.dispatch(
+            &mut supervisor,
+            &ActionRequest::new("dns_apply"),
+            &mut progress,
+        );
+        assert!(!reply.ok);
+        assert!(reply.error.unwrap().contains("snapshot/adapters"));
+
+        let reply = registry.dispatch(
+            &mut supervisor,
+            &ActionRequest::new("restore_pending_network_state"),
+            &mut progress,
+        );
+        assert!(reply.ok);
+        assert_eq!(reply.payload.unwrap()["restored"], false);
+
+        let reply = registry.dispatch(
+            &mut supervisor,
+            &ActionRequest::new("network_component_health"),
+            &mut progress,
+        );
+        assert!(!reply.ok);
+        assert!(reply.error.unwrap().contains("component name"));
     }
 
     #[test]
