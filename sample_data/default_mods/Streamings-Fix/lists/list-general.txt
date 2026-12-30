@@ -6,6 +6,9 @@ api-auth.soundcloud.com
 api-v2.soundcloud.com
 api.soundcloud.com
 apis.spotify.com
+api-partner.spotify.com
+sp-bootstrap.spotify.com
+gabo-receiver-service.spotify.com
 assets.web.soundcloud.cloud
 audio-ak-spotify-com.akamaized.net
 audio4-ak-spotify-com.akamaized.net

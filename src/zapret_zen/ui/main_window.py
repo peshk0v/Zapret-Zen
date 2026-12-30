@@ -5532,6 +5532,19 @@ class _RoutingSettingsMixin:
                 normalized_services = [str(item) for item in selected_services if str(item)]
                 if normalized_services != list(getattr(settings.get(), "selected_service_ids", []) or []):
                     changes["selected_service_ids"] = normalized_services
+            # Keep the mirrored revision equal to the authoritative API config.
+            # Without this, a routing_rules mirror update bumps the Python
+            # routing_revision on its own and the next API mutation fails with
+            # `routing configuration revision changed` even though nobody else
+            # changed the route.
+            api_revision = config.get("revision")
+            if isinstance(api_revision, int):
+                try:
+                    current_revision = int(getattr(settings.get(), "routing_revision", 0) or 0)
+                except (TypeError, ValueError):
+                    current_revision = 0
+                if current_revision != api_revision:
+                    changes["routing_revision"] = api_revision
             if changes:
                 settings.update(**changes)
         refresh_favorites = getattr(self, "_refresh_dashboard_favorites", None)
@@ -11204,6 +11217,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._update_service_selection_summary()
 
     def _service_mode_for(self, service_id: str) -> str:
+        service_id = str(service_id or "")
+        mod_id = self._mod_id_from_service(service_id) if service_id.startswith("mod:") else ""
+        # A mod without its own strategies cannot use `own`; falling back to
+        # the global option list used to display/save an unrelated strategy
+        # (for example Dota for an empty Linux Fix mod).
+        if mod_id and not self._mod_strategy_options(mod_id):
+            return "general"
         config = getattr(self, "_routing_api_config", None)
         if isinstance(config, dict):
             modes = config.get("service_modes")
@@ -11213,7 +11233,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             for rule in rules:
                 if isinstance(rule, dict) and str(rule.get("service_id") or "") == service_id:
                     return "own"
-        if str(service_id or "").startswith("mod:"):
+        if mod_id:
             return "own"
         return "auto"
 
@@ -11784,7 +11804,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         mod_id = str(mod_id or "").strip()
         if not mod_id:
             return []
-        entry = self._mods_installed_cache.get(mod_id)
+        installed_cache = getattr(self, "_mods_installed_cache", None)
+        entry = installed_cache.get(mod_id) if isinstance(installed_cache, dict) else None
         mod_path: Path | None = None
         raw_path = self._obj_field(entry, "path", "") if entry is not None else ""
         if raw_path:
@@ -11810,8 +11831,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     return True
                 except Exception:
                     pass
-            bundle = str(option.get("bundle", "") or "").strip()
-            return bool(mod_name and bundle == mod_name)
+            return False
 
         merged: dict[str, dict[str, object]] = {}
         for source in ("_general_options_cache", "_routing_strategy_options"):
@@ -12187,18 +12207,44 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
             self._pump_mod_strategy_selection()
 
-        try:
-            client.set_service_mode(
-                service_id,
-                "own",
-                strategy_id=chosen_id,
-                sections=[],
-                expected_revision=getattr(self, "_routing_api_revision", None),
-                on_done=_done,
-                on_error=_error,
-            )
-        except Exception as error:
-            _error(error)
+        def _save(attempt: int = 0) -> None:
+            def _retry_or_fail(error: object) -> None:
+                code = str(getattr(error, "code", "") or "").strip().lower()
+                details = getattr(error, "details", None)
+                current_revision = (
+                    details.get("current_revision") if isinstance(details, dict) else None
+                )
+                if (
+                    attempt == 0
+                    and code == "revision_conflict"
+                    and isinstance(current_revision, int)
+                ):
+                    self._routing_api_revision = current_revision
+                    self.context.logging.log(
+                        "info",
+                        "Mod strategy route save retrying after revision conflict",
+                        mod_id=mod_id,
+                        strategy=chosen_id,
+                        revision=current_revision,
+                    )
+                    _save(attempt + 1)
+                    return
+                _error(error)
+
+            try:
+                client.set_service_mode(
+                    service_id,
+                    "own",
+                    strategy_id=chosen_id,
+                    sections=[],
+                    expected_revision=getattr(self, "_routing_api_revision", None),
+                    on_done=_done,
+                    on_error=_retry_or_fail,
+                )
+            except Exception as error:
+                _retry_or_fail(error)
+
+        _save()
 
     def _show_mod_details(self, mod_id: str) -> None:
         mod_id = str(mod_id or "").strip()
@@ -12506,7 +12552,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not current_strategy and isinstance(current_rule, dict):
             strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
             current_strategy = str(strategy_obj.get("strategy_id") or "")
-        if not current_strategy:
+        if not mod_strategy_options:
+            current_mode = "general"
+            current_strategy = ""
+        elif not current_strategy:
             try:
                 current_strategy = str(self._service_effective_strategy(service_id) or "")
             except Exception:
@@ -12556,11 +12605,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         mode_row.setSpacing(8)
         mode_group = QButtonGroup(dialog)
         mode_buttons: dict[str, QPushButton] = {}
-        for label, value in (
+        mode_choices = [
             (self._t("Авто", "Auto"), "auto"),
             (self._t("Общий маршрут", "General Route"), "general"),
-            (self._t("Свой маршрут", "Own Route"), "own"),
-        ):
+        ]
+        if mod_strategy_options:
+            mode_choices.append((self._t("Свой маршрут", "Own Route"), "own"))
+        for label, value in mode_choices:
             btn = QPushButton(label, routing_section)
             btn.setProperty("class", "routingModeButton")
             btn.setCheckable(True)
@@ -12580,10 +12631,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         routing_layout.addWidget(strategy_label)
         strategy_combo = QComboBox(routing_section)
         options = list(mod_strategy_options)
-        if not options:
-            options = list(getattr(self, "_routing_strategy_options", None) or [])
-        if not options:
-            options = list(getattr(self, "_general_options_cache", None) or [])
         for option in options:
             if isinstance(option, dict):
                 sid = str(option.get("id") or "")
@@ -12665,24 +12712,32 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         def _update_mode_hint() -> None:
             mode = _current_mode()
-            hints = {
-                "auto": self._t(
-                    "Автоматический маршрут: приложение само выбирает правило для мода.",
-                    "Automatic route: the app chooses the route for this mod itself.",
-                ),
-                "general": self._t(
-                    "Общий маршрут: мод использует общую стратегию приложения.",
-                    "General route: the mod uses the shared application strategy.",
-                ),
-                "own": self._t(
-                    "Свой маршрут: для мода используется отдельная стратегия.",
-                    "Own route: this mod uses its own independent strategy.",
-                ),
-            }
-            mode_hint.setText(hints.get(mode, ""))
-            strategy_combo.setEnabled(controls_enabled and mode == "own")
-            strategy_label.setVisible(mode == "own")
-            strategy_combo.setVisible(mode == "own")
+            if not mod_strategy_options:
+                mode_hint.setText(
+                    self._t(
+                        "У этого мода нет собственных стратегий — используется общий маршрут приложения.",
+                        "This mod has no own strategies — the shared application route is used.",
+                    )
+                )
+            else:
+                hints = {
+                    "auto": self._t(
+                        "Автоматический маршрут: приложение само выбирает правило для мода.",
+                        "Automatic route: the app chooses the route for this mod itself.",
+                    ),
+                    "general": self._t(
+                        "Общий маршрут: мод использует общую стратегию приложения.",
+                        "General route: the mod uses the shared application strategy.",
+                    ),
+                    "own": self._t(
+                        "Свой маршрут: для мода используется отдельная стратегия.",
+                        "Own route: this mod uses its own independent strategy.",
+                    ),
+                }
+                mode_hint.setText(hints.get(mode, ""))
+            strategy_combo.setEnabled(controls_enabled and mode == "own" and bool(mod_strategy_options))
+            strategy_label.setVisible(mode == "own" and bool(mod_strategy_options))
+            strategy_combo.setVisible(mode == "own" and bool(mod_strategy_options))
             _refresh_sections()
 
         mode_group.buttonClicked.connect(lambda _button=None: _update_mode_hint())

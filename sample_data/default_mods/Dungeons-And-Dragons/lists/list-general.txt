@@ -23,6 +23,8 @@ app.roll20.net
 marketplace.roll20.net
 forum.roll20.net
 help.roll20.net
+cdn.roll20.net
+media.roll20.net
 d20.io
 owlbear.rodeo
 www.owlbear.rodeo

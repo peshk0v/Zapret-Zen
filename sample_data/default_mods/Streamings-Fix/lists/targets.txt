@@ -1,2 +1,4 @@
 soundcloud.com
+www.soundcloud.com
 a-v2.sndcdn.com
+open.spotify.com

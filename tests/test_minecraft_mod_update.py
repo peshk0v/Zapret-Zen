@@ -67,15 +67,15 @@ class MinecraftModUpdateTests(unittest.TestCase):
         hub_manifest = json.loads(
             (MOD_DIR / "zapret-hub-mod.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(manifest["version"], "2.2.0")
-        self.assertEqual(hub_manifest["version"], "2.2.0")
+        self.assertEqual(manifest["version"], "2.2.1")
+        self.assertEqual(hub_manifest["version"], "2.2.1")
         catalog = json.loads(MOD_CATALOG.read_text(encoding="utf-8"))
         entry = next(
             item
             for item in catalog["mods"]
             if item["id"] == "minecraft-fix_hub-20260818124553"
         )
-        self.assertEqual(entry["version"], "2.2.0")
+        self.assertEqual(entry["version"], "2.2.1")
         for item in entry["files"]:
             path = MOD_DIR / item["path"]
             self.assertTrue(path.is_file(), item["path"])

@@ -1,4 +1,7 @@
 ea.com
+www.ea.com
+eastore.com
+api.ea.com
 eaassets-a.akamaihd.net
 eahelp.com
 eads.ea.com

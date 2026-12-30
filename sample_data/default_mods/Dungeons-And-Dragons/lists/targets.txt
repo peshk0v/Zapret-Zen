@@ -1,3 +1,5 @@
 dndbeyond.com
 roll20.net
+app.roll20.net
 foundryvtt.com
+app.owlbear.rodeo

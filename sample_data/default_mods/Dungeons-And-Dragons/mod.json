@@ -6,11 +6,12 @@
   "name": "Dungeons & Dragons",
   "description": "Обход блокировок ресурсов D&D",
   "author": "peshk0v",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "gaming",
   "source_url": "https://github.com/peshk0v/Zapret-Mods",
   "source_type": "zapret_bundle",
   "emoji": "🐉",
+  "changelog": "1.1.0: расширены домены и цели проверки Roll20/Owlbear Rodeo, документация обновлена под zapret2.",
   "settings": {
     "ipset_mode": "none",
     "game_mode": "disabled"

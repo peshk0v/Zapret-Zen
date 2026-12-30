@@ -17,7 +17,7 @@ set "LISTS=%~dp0lists\"
 set "LUA=%~dp0lua\"
 cd /d %BIN%
 
-start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2096,8095,8443,9000,10010,13000,14000,14008,14020,14021,14022,14023,14024,15018,15091,%GameFilter% --wf-udp-out=443,3074,3478-3480,3659,1000-20000,19294-19344,21011,21014,21018,21020,21021,21023,21025,21027,21031,21036,21081,21086,21476,50000-50100,65535,%GameFilter% %YoutubeWSOptions% ^
+start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2096,8095,8443,9000,10010,13000,14000,14008,14020,14021,14022,14023,14024,15018,15091,%GameFilter% --wf-udp-out=443,3074,3478-3480,3659,1000-20000,27000-27150,19294-19344,21011,21014,21018,21020,21021,21023,21025,21027,21031,21036,21081,21086,21476,50000-50100,65535,%GameFilter% %YoutubeWSOptions% ^
 
 --lua-init=@"%LUA%blobs.lua" ^
 --lua-init=@"%LUA%zapret-lib.lua" ^
@@ -121,14 +121,14 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --out-range=-n2 ^
 --new ^
 --name="Game UDP ports" ^
---filter-udp=21011,21014,21018,21020,21021,21023,21025,21027,21031,21036,21081,21086,21476,65535 ^
+--filter-udp=27000-27150,21011,21014,21018,21020,21021,21023,21025,21027,21031,21036,21081,21086,21476,65535 ^
 --import=i ^
 --payload=all ^
 --lua-desync=fake:blob=quic_google:repeats=8:ip_autottl=2,3-20:payload=all ^
 --out-range=-n3 ^
 --new ^
 --name="GameFilter UDP" ^
---filter-udp=1000-20000,%GameFilter% ^
+--filter-udp=1000-20000,27000-27150,%GameFilter% ^
 --ipset="%LISTS%ipset-all.txt" ^
 --import=i ^
 --payload=all ^

@@ -29,11 +29,12 @@ class ModsCatalogTests(unittest.TestCase):
         self.assertEqual(self.data.get("schema_version"), 1)
         source = self.data.get("source") or {}
         self.assertEqual(source.get("branch"), "main")
-        self.assertEqual(source.get("commit"), "a3c88120e0f3e06a14065872ca6fea18ba030c91")
+        self.assertEqual(source.get("commit"), "52d172bbb9b29925f6c02f7191bb37e9464ea060")
         self.assertEqual(source.get("url"), "https://github.com/peshk0v/Zapret-Mods")
         self.assertIn("Shizapret-Mod", self.data.get("excluded") or [])
         mods = self.data.get("mods") or []
-        self.assertEqual(len(mods), 8)
+        self.assertEqual(len(mods), 9)
+        self.assertIn("faceit", {mod.get("id") for mod in mods})
         for mod in mods:
             text = f"{mod.get('id', '')} {mod.get('name', '')} {mod.get('folder', '')}".lower()
             self.assertNotIn("shizapret", text)

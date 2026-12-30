@@ -30,3 +30,7 @@ fastly-download.epicgames.com
 store.epicgames.com
 launcher.store.epicgames.com
 js.hcaptcha.com
+awsglobalaccelerator.com
+fortnite-storage-live.s3.amazonaws.com
+www.fortnite.com
+fortnite.com
