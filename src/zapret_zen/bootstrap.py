@@ -244,6 +244,8 @@ def bootstrap_application() -> ApplicationContext:
         ui_assets_dir=ui_assets_dir,
         sample_data_dir=sample_data_dir,
         themes_dir=themes_dir,
+        configs_dir=config_root / "configs",
+        default_packs_dir=writable_root / "default_packs",
     )
 
     if platform.IS_MACOS:
@@ -355,11 +357,15 @@ def _hydrate_bundled_assets(
     ui_assets_dir: Path,
     sample_data_dir: Path,
     themes_dir: Path,
+    configs_dir: Path | None = None,
+    default_packs_dir: Path | None = None,
 ) -> None:
     bundled_runtime = resource_root / "runtime"
     bundled_ui_assets = resource_root / "ui_assets"
     bundled_sample_data = resource_root / "sample_data"
     bundled_themes = resource_root / "themes"
+    bundled_configs = resource_root / "configs"
+    bundled_default_packs = resource_root / "default_packs"
 
     def _merge_missing(source: Path, target: Path) -> None:
         target.mkdir(parents=True, exist_ok=True)
@@ -370,12 +376,17 @@ def _hydrate_bundled_assets(
             elif not destination.exists():
                 shutil.copy2(entry, destination)
 
-    for source, target in (
+    pairs = [
         (bundled_runtime, runtime_dir),
         (bundled_ui_assets, ui_assets_dir),
         (bundled_sample_data, sample_data_dir),
         (bundled_themes, themes_dir),
-    ):
+    ]
+    if configs_dir is not None:
+        pairs.append((bundled_configs, configs_dir))
+    if default_packs_dir is not None:
+        pairs.append((bundled_default_packs, default_packs_dir))
+    for source, target in pairs:
         if not source.exists():
             continue
         try:

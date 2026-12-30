@@ -74,6 +74,7 @@ def main() -> int:
     png_path = icons_dir / "app.png"
     large_path = icons_dir / "app_large.png"
     ico_path = icons_dir / "app.ico"
+    icns_path = icons_dir / "app.icns"
     shell_png_path = icons_dir / "installer_runtime_icon.png"
     shell_ico_path = icons_dir / "app_shell.ico"
     svg_path = icons_dir / "app.svg"
@@ -97,6 +98,11 @@ def main() -> int:
     if website_icon_path.parent.is_dir():
         base.save(website_icon_path, format="PNG")
     base.save(ico_path, format="ICO", sizes=ICO_SIZES)
+    # macOS needs a multi-resolution .icns for the .app bundle and Dock icon.
+    # Pillow writes PNG-backed ICNS entries (16..1024 px), which macOS 12+
+    # accepts and which avoids requiring iconutil during local builds.
+    base_1024 = (high_res or base).resize((1024, 1024), Image.Resampling.LANCZOS)
+    base_1024.save(icns_path, format="ICNS")
 
     shell_source = shell_png_path if shell_png_path.exists() else png_path
     shell_base = _normalize_artwork(_load_rgba(shell_source)) if shell_source != png_path else base
@@ -115,7 +121,9 @@ def main() -> int:
         scalable.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(svg_path, scalable)
 
-    print(f"Synchronized app icons: runtime={ico_path} shell={shell_ico_path}")
+    print(
+        f"Synchronized app icons: runtime={ico_path} shell={shell_ico_path} macos={icns_path}"
+    )
     return 0
 
 

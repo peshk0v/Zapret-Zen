@@ -277,3 +277,30 @@ jobs:
       glibc_baseline: "2.39"
       artifact_name: zapret-zen-linux-arm64
       publish_prerelease: ${{ github.event_name == 'workflow_dispatch' }}
+
+  build-macos-x64:
+    # Native Intel macOS runner. Branch/CI builds are ad-hoc signed (never
+    # notarized); release.yml passes Developer ID/notarization secrets.
+    uses: ./.github/workflows/macos-build.yml
+    permissions:
+      contents: write
+    with:
+      arch: x86_64
+      runner: macos-15-intel
+      artifact_name: zapret-zen-macos-x64
+      sign_mode: adhoc
+      notarize: off
+      publish_prerelease: ${{ github.event_name == 'workflow_dispatch' }}
+
+  build-macos-arm64:
+    # Native Apple Silicon macOS runner.
+    uses: ./.github/workflows/macos-build.yml
+    permissions:
+      contents: write
+    with:
+      arch: arm64
+      runner: macos-15
+      artifact_name: zapret-zen-macos-arm64
+      sign_mode: adhoc
+      notarize: off
+      publish_prerelease: ${{ github.event_name == 'workflow_dispatch' }}

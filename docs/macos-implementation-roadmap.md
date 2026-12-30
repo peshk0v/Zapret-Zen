@@ -1,7 +1,8 @@
 # macOS Support Implementation Roadmap
 
 Companion to `docs/macos-audit.md`. Branch: `feat/macos-support`.
-This is a planning document; none of the steps below are implemented yet.
+This is the roadmap; see each step's status note and the companion documents
+for implemented work (Steps 1–5 have landed on this branch).
 
 Each step must keep Linux x86_64/ARM64 and Windows x86_64 green, stay on the
 single `feat/macos-support` branch, and commit completed units separately.
@@ -145,6 +146,17 @@ Exit criteria: documented spike results with real measurements and an explicit
 3.3 scope decision; no unsupported feature claims.
 
 ## Step 5 — Packaging and distribution foundation
+
+Status update (STEP 5 packaging): implemented in `scripts/build_macos_app.sh`,
+`scripts/package_macos.py`, `scripts/sign_macos_app.py`,
+`scripts/validate_macos_bundle.py`, `packaging/macos/`, and the reusable
+`.github/workflows/macos-build.yml` called from `ci.yml` and `release.yml`.
+Separate native arm64/x86_64 builds, `.icns`, `Info.plist`, entitlements,
+pinned `tg-ws-proxy-rs` assets, ad-hoc/Developer ID signing, conditional
+notarization, ZIP/DMG artifacts and validation are wired. No physical Mac build
+or real Developer ID/notary verification has been performed in this
+environment; see `docs/macos-packaging.md` for the honest status and remaining
+limitations.
 
 Goal: produce a runnable, signed macOS app bundle per architecture.
 

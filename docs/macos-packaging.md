@@ -1,0 +1,356 @@
+# macOS Packaging and Distribution (STEP 5)
+
+Branch: `feat/macos-support`. Companion to `docs/macos-audit.md`,
+`docs/macos-implementation-roadmap.md` and `docs/macos-networking-backend.md`.
+
+This document describes the macOS `.app` packaging pipeline for Zapret-Zen 3.3,
+the separate native ARM64 and Intel x86_64 builds, code signing/notarization
+handling, distribution artifacts and the user-facing installation/removal
+procedure.
+
+## Status and honesty note
+
+- The packaging implementation, entitlement/metadata templates, signing and
+  notarization script, validation script and GitHub Actions jobs are in this
+  repository and are covered by automated static/unit tests.
+- No macOS artifact has been produced or launched on physical Apple Silicon or
+  Intel hardware in the development environment used for this step (Linux, no
+  macOS toolchain). Do not treat the bundle as verified on macOS hardware until
+  the CI/release workflow or a local Mac run has actually completed.
+- Signing and notarization are conditional on Apple Developer credentials.
+  Without them the pipeline produces an explicitly marked **ad-hoc signed**
+  bundle (not Developer ID signed, not notarized). The pipeline never claims a
+  bundle is signed with a Developer ID or notarized unless `codesign`,
+  `xcrun notarytool`, `stapler` and `spctl` actually verified it.
+
+## 1. Packaging approach
+
+The approach mirrors the Linux bundle pipeline and uses only the tools already
+required by the project:
+
+- **Nuitka** (`--standalone --macos-create-app-bundle --enable-plugin=pyside6`)
+  builds `Zapret-Zen.app` with the Python runtime and PySide6/Qt frameworks
+  inside the bundle. No global user Python/PySide6 installation is required.
+- **maturin** builds the PyO3 extension `zapret_zen_core` for the native host
+  architecture and it is embedded in `Contents/MacOS`.
+- **Cargo** builds the `zapret-zen-core` Rust sidecar for the native host
+  architecture and it is placed in `Contents/MacOS` next to the launcher.
+- **tg-ws-proxy-rs v2.8.3** is downloaded per architecture from the upstream
+  release, verified against pinned archive and extracted-binary SHA-256 values
+  and shipped as `Contents/Resources/runtime/tg-ws-proxy-rs`.
+- There is **no separate privileged helper or Network Extension** in 3.3. The
+  macOS privileged flow re-invokes the signed application binary in
+  `--macos-privileged-action` mode through one-shot `osascript` authorization
+  (implemented in earlier steps). `zen-privileged` remains Linux-only and is not
+  packaged on macOS. No `zfqws2`/`winws2` engine is shipped or advertised.
+- `scripts/package_macos.py stage` copies all resources into
+  `Contents/Resources`: `ui_assets` (icons incl. `app.icns`, fonts, service
+  icons, licenses), `themes`, `sample_data`, `configs` templates,
+  `default_packs`, translations, `strategies/zapret` and `strategies/netzapret`,
+  platform-neutral `runtime/zapret2-macos` text resources (lists/Lua/targets),
+  `runtime/dns_manager.py`, `runtime/tg-ws-proxy`, `runtime/tg-ws-proxy-rs`,
+  `LICENSE`, `THIRD_PARTY_NOTICES.md`, `third-party-licenses` and
+  `INSTALL.txt`. It writes `Info.plist` from
+  `packaging/macos/Info.plist.template` and `PkgInfo`.
+- Existing code resolves the layout: `runtime_env.packaged_install_root()`
+  returns `Contents/MacOS` (sidecar/launcher), `packaged_resource_root()`
+  returns `Contents/Resources` (runtime assets/UI assets/translations), and
+  `bootstrap` hydrates writable user-profile copies under
+  `~/Library/Application Support/Zapret-Zen`.
+
+### Architecture policy: separate native builds, no implicit universal2
+
+Separate native artifacts are produced:
+
+- `arm64` — built on an Apple Silicon host/runner (`macos-15` runner in this
+  workflow).
+- `x86_64` — built on an Intel host/runner (`macos-15-intel` runner).
+
+`scripts/build_macos_app.sh` refuses to cross-build: `ARCH` must equal the
+native `uname -m`. It also refuses sidecars, PyO3 modules or `tg-ws-proxy-rs`
+that do not contain the target Mach-O slice. Validation scans **every** Mach-O
+file in the bundle (launcher, sidecar, PyO3 `.so`, Qt/Python frameworks and
+dylibs) and fails if any file lacks the target architecture. A universal2
+library is accepted only when it contains the target slice; it is documented in
+the validation report and cross-checked with `lipo -archs` on macOS. A
+wrong-architecture or foreign-only library is never silently packaged.
+
+`LSMinimumSystemVersion` and `MACOSX_DEPLOYMENT_TARGET` are set to `12.0`
+(matching the minimum currently enforced by `macos_permissions.py` and the
+PySide6/Qt macOS wheels).
+
+## 2. Build commands
+
+Requirements for building on a Mac:
+
+- macOS 12+ matching the target architecture.
+- Xcode Command Line Tools (clang, `codesign`, `otool`, `lipo`, `ditto`,
+  `hdiutil`, `plutil`, `xcrun`).
+- Python 3.11+ with project dependencies and dev extras:
+  `python3 -m pip install -e ".[dev,macos-touchbar]" maturin`
+  (`macos-touchbar` installs PyObjC only on x86_64; on ARM64 the optional Touch
+  Bar integration stays disabled).
+- Rust stable toolchain (`cargo`, `rustc`).
+- `curl` (for the pinned `tg-ws-proxy-rs` download).
+
+Build both architectures on their native hosts:
+
+```bash
+# On Apple Silicon (arm64)
+PYTHON=python3 ARCH=arm64 VERSION=3.3 PACKAGE_FORMATS=all \
+  SIGN_MODE=adhoc NOTARIZE=off bash scripts/build_macos_app.sh
+
+# On an Intel Mac (x86_64)
+PYTHON=python3 ARCH=x86_64 VERSION=3.3 PACKAGE_FORMATS=all \
+  SIGN_MODE=adhoc NOTARIZE=off bash scripts/build_macos_app.sh
+```
+
+Key environment variables:
+
+- `ARCH`: `arm64` or `x86_64` (must match the host).
+- `VERSION`: release version injected into the project/Info.plist. If omitted,
+  the value from `src/zapret_zen/__init__.py` is used.
+- `SIGN_MODE`: `adhoc` (default local CI), `developer-id` (require a Developer
+  ID identity/certificate; fails clearly if absent), or `auto` (use Developer ID
+  when credentials/identity are available, otherwise ad-hoc with a warning).
+- `NOTARIZE`: `off`, `auto` (notarize when credentials exist, otherwise record
+  `notarized=false` and warn), or `required` (fail if notarization is not
+  possible/accepted).
+- `PACKAGE_FORMATS`: `all`, `zip`, `dmg` or `none`.
+- `OUTPUT_DIR` (default `dist_macos`) and `RELEASE_DIR` (default `release`).
+
+Outputs:
+
+- `dist_macos/Zapret-Zen.app` — staged, signed app bundle.
+- `dist_macos/signing-status.json` — actual signed/notarized/stapled status.
+- `dist_macos/validation-report.json` — validation result and Mach-O map.
+- `release/zapret-zen-v<version>-macos-<arch>.zip` — app bundle zip (`ditto`).
+- `release/zapret-zen-v<version>-macos-<arch>.dmg` — compressed DMG with
+  `Applications` symlink and `INSTALL.txt`.
+
+Reproducibility details: the tg-ws-proxy-rs version/asset/SHA-256 values are
+pinned in `scripts/package_macos.py` and `scripts/build_macos_app.sh`; the
+Nuitka/PySide6/maturin/Rust versions come from the pinned Python environment and
+`Cargo.lock`; `Info.plist`/entitlements are version-controlled templates.
+
+## 3. Signing and notarization
+
+### Entitlements and metadata
+
+- `packaging/macos/entitlements.plist` enables only
+  `com.apple.security.automation.apple-events` (needed for `osascript`
+  administrator authorization under Hardened Runtime). It does **not** include
+  `com.apple.security.get-task-allow`, JIT or disabled library validation.
+- Every nested Mach-O (launcher, sidecar, PyO3 extension, Qt/Python
+  frameworks/dylibs/plugins), framework bundles, and finally the `.app` are
+  signed inner-to-outer with `--force`, `--options runtime` and `--timestamp`
+  for Developer ID builds. The main app receives the entitlements plist.
+  `codesign --verify --deep --strict` is run immediately after signing.
+- `Info.plist` metadata: `CFBundleIdentifier=com.peshkov.zapret-zen`,
+  `CFBundleExecutable=zapret-zen`, `CFBundleIconFile=app.icns`,
+  `CFBundleShortVersionString`, numeric `CFBundleVersion`,
+  `LSMinimumSystemVersion=12.0`, `NSHighResolutionCapable=true`,
+  `NSPrincipalClass=NSApplication`, `LSApplicationCategoryType` and
+  `NSAppleEventsUsageDescription`.
+
+### Credentials (GitHub Actions secrets, never committed)
+
+Repository secrets used by `release.yml` / reusable `macos-build.yml`:
+
+| Secret | Purpose |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12_BASE64` | Base64-encoded Developer ID Application `.p12` |
+| `MACOS_CERTIFICATE_PASSWORD` | Password for the `.p12` |
+| `MACOS_SIGN_IDENTITY` | Optional exact signing identity name |
+| `MACOS_KEYCHAIN_PASSWORD` | Optional temporary keychain password |
+| `MACOS_NOTARY_KEY_ID` | App Store Connect API key ID |
+| `MACOS_NOTARY_ISSUER_ID` | App Store Connect issuer ID |
+| `MACOS_NOTARY_KEY_P8_BASE64` | Base64-encoded App Store Connect `.p8` key |
+| `MACOS_NOTARY_APPLE_ID` | Alternative Apple ID notarization login |
+| `MACOS_NOTARY_PASSWORD` | Alternative app-specific password |
+| `MACOS_NOTARY_TEAM_ID` | Alternative notarization team ID |
+
+The signing script creates a temporary keychain, imports the `.p12` with
+`security import`, restores the keychain search list and deletes the temporary
+keychain in `finally`. It never writes certificates, private keys or passwords
+into the repository and redacts secret arguments from failure messages.
+
+### Missing credentials handling
+
+- `SIGN_MODE=adhoc` always ad-hoc signs and records `signing_mode=adhoc`,
+  `notarized=false`.
+- `SIGN_MODE=auto` (used by release CI) uses Developer ID when a certificate or
+  installed identity is available; otherwise signs ad-hoc and records a clear
+  warning and `signing_mode=adhoc`. It never claims Developer ID signing.
+- `SIGN_MODE=developer-id` fails with a descriptive error when no certificate
+  or identity is available.
+- `NOTARIZE=auto` skips notarization with a recorded reason when notary
+  credentials are missing; `NOTARIZE=required` fails instead. Notarization is
+  never attempted for an ad-hoc signed bundle.
+- When notarization credentials are present, `xcrun notarytool submit ... --wait`
+  must return `Accepted`; the app is stapled with `xcrun stapler staple` and
+  validated with `stapler validate` and `spctl --assess`.
+
+**Current verified status:** signing/notarization code paths and missing-secret
+handling are implemented and unit-tested with mocked tool runners. No real
+Apple Developer ID signature, notarization submission or Gatekeeper launch has
+been performed in this environment; therefore no artifact is claimed as
+signed/notarized until the release workflow actually records it in
+`signing-status.json` and validation reports.
+
+## 4. Distribution artifacts for testing
+
+- **Apple Silicon:** `zapret-zen-v<version>-macos-arm64.dmg` and
+  `zapret-zen-v<version>-macos-arm64.zip`.
+- **Intel:** `zapret-zen-v<version>-macos-x86_64.dmg` and
+  `zapret-zen-v<version>-macos-x86_64.zip`.
+
+The Intel artifact can be installed and tested independently on an Intel Mac:
+download `zapret-zen-v<version>-macos-x86_64.dmg`, open it, drag
+`Zapret-Zen.app` to `Applications`, eject and launch. Do not mix architectures;
+the Intel build contains only x86_64 (or universal2-with-x86_64) binaries and
+is rejected by validation if any arm64-only dependency is present.
+
+Manual CI builds (`workflow_dispatch` on `ci.yml`) also publish a pre-release
+tag `ci-macos-x64-<branch>` / `ci-macos-arm64-<branch>` containing the ZIP and
+DMG for external beta testers.
+
+## 5. Installation, first launch, permissions
+
+- **Install:** open `.dmg` (or unzip `.zip`) and move `Zapret-Zen.app` to
+  `/Applications`.
+- **First launch:** signed/notarized builds open normally. Ad-hoc/unsigned CI
+  builds are not notarized; macOS Gatekeeper may block them. Use Finder
+  Control-click → Open, or once:
+  `xattr -dr com.apple.quarantine /Applications/Zapret-Zen.app`.
+  Do not disable Gatekeeper globally.
+- **Permissions:**
+  - Normal UI/strategies/diagnostics/Telegram proxy use needs no admin rights.
+  - DNS/hosts/routing/PF actions request one-shot macOS administrator
+    authorization via `osascript`; Admin group membership is required.
+  - Packet capture is unavailable on macOS 3.3 (no `nfqws2`/`winws2`, no signed
+    Network Extension); the UI reports this explicitly.
+  - Autostart creates `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist`.
+  - No Accessibility, Screen Recording, Full Disk Access or local network
+    entitlement is required.
+- **State locations:**
+  - `~/Library/Application Support/Zapret-Zen` (settings, runtime profile,
+    networking state journal)
+  - `~/Library/Caches/Zapret-Zen`
+  - `~/Library/Logs/Zapret-Zen`
+  - `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist`
+- **Start/stop:** launch from Applications/Dock; quit from the menu/tray. DNS
+  and routing/PF changes are restored on clean shutdown and at startup from the
+  journal; use DNS Manager reset before quitting manually if you want to clear
+  DNS sooner. Autostart launch passes `--autostart-launch` and can start hidden
+  to tray depending on settings.
+
+## 6. Updating
+
+- 3.3 macOS builds are distributed as full `.app` bundles. Replace
+  `/Applications/Zapret-Zen.app` with the new signed/notarized bundle (Finder
+  drag/merge or `rm -rf` old app then copy). Do not patch files inside the app
+  bundle: any change invalidates the code signature.
+- User data under `~/Library` is preserved across app replacement.
+- In-app self-update/install-method classification for macOS/Homebrew is Step 6
+  in the roadmap; until then update manually from GitHub Releases or the
+  Homebrew tap/cask (when published). Homebrew/App Store ownership must not be
+  overwritten in-place.
+- App Translocation: if launched directly from a quarantined DMG without
+  copying to `/Applications`, macOS may run it from a read-only random path.
+  Move the app to `/Applications` before enabling autostart or changing
+  settings.
+
+## 7. Uninstalling / clean removal
+
+1. Quit Zapret-Zen.
+2. Disable Autostart in the app, or manually unload/remove the LaunchAgent:
+   ```bash
+   launchctl bootout "gui/$(id -u)/com.peshkov.zapret-zen" 2>/dev/null || true
+   rm -f "$HOME/Library/LaunchAgents/com.peshkov.zapret-zen.plist"
+   ```
+3. If DNS/routing/PF changes are active, restore/reset them in the app (or run
+   the backend cleanup) so `/etc/hosts`, DNS and `/etc/pf.conf` are back to
+   their original state.
+4. Move `/Applications/Zapret-Zen.app` to the Trash.
+5. Remove per-user state (optional purge; this also deletes the networking
+   journal, so do it only after restoring network settings):
+   ```bash
+   rm -rf "$HOME/Library/Application Support/Zapret-Zen"
+   rm -rf "$HOME/Library/Caches/Zapret-Zen"
+   rm -rf "$HOME/Library/Logs/Zapret-Zen"
+   ```
+6. System PF files are cleaned by the backend when PF is restored/stopped; if
+   left behind after a crash they are:
+   `/etc/pf.anchors/zapret-zen.rules` and
+   `/etc/pf.anchors/zapret-zen.state.json`. Remove them only if the backend
+   state journal has already been restored and no PF reference remains in
+   `/etc/pf.conf` (check with `pfctl -sr`).
+7. There is no root LaunchDaemon/helper or Network Extension to uninstall in
+   3.3. If a future signed helper/daemon is added, its installer/uninstaller
+   must remove it explicitly.
+
+## 8. Troubleshooting
+
+- **"App is damaged" / "cannot be opened":** confirm architecture matches the
+  Mac (`uname -m`: `arm64` vs `x86_64`), verify `SHA256SUMS.txt`, and use the
+  Control-click → Open flow for ad-hoc builds. Do not disable Gatekeeper.
+- **Bundle fails to launch after copying files into it:** the signature is
+  invalid; replace the whole app bundle instead of editing inside it.
+- **Permission errors on DNS/hosts/routing:** the user must be an administrator
+  and approve the macOS authorization prompt; running the app as root is not
+  required or recommended.
+- **"Packet capture engine is not supported":** expected on macOS 3.3; there is
+  no capture engine/Network Extension in this release.
+- **Autostart does not run:** check
+  `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist` points to the current
+  app path and `~/Library/Logs/Zapret-Zen/autostart.log`; use the app's
+  Autostart toggle to repair it. App Translocation or moving the app requires
+  re-enabling autostart.
+- **Logs/diagnostics:** `~/Library/Logs/Zapret-Zen` and the Diagnostics window
+  show platform/backend/permission state. `--diagnose-window` with an isolated
+  `HOME` writes a startup diagnosis report used by CI smoke tests.
+
+## 9. Automated validation
+
+`scripts/validate_macos_bundle.py` checks:
+
+- bundle structure (`Contents/MacOS`, `Contents/Resources`, required files);
+- `Info.plist`/`PkgInfo` metadata against expected version/bundle id/min OS;
+- executable permissions on launcher, sidecar and `tg-ws-proxy-rs`;
+- required resource inclusion (icons, fonts, themes, mods, configs, templates,
+  translations, runtime, strategies, licenses);
+- absence of Linux/Windows payloads (`nfqws2`, `winws2.exe`, WinDivert, Linux
+  runtime, `.desktop`, `.deb`, `.rpm`, AppImage, ELF/PE binaries);
+- Mach-O architecture of **every** Mach-O file in the bundle (pure-Python
+  header parser plus `lipo -archs` cross-check on macOS);
+- external library dependencies with `otool -L` and external `LC_RPATH` paths
+  (must be system or bundle-relative; missing `@loader_path` reference warns);
+- code signature with `codesign --verify --deep --strict` and Developer ID /
+  Gatekeeper / stapler checks when required;
+- ZIP structure and (on macOS) extraction + full re-validation; DMG
+  `hdiutil verify` + mount/extraction validation on macOS.
+
+The reusable workflow runs validation on every build, validates both ZIP and
+DMG, and performs a headless `--diagnose-window` smoke test from the packaged
+app with an isolated `HOME`/`TMPDIR` and `QT_QPA_PLATFORM=offscreen`.
+
+## 10. Remaining limitations
+
+- No macOS artifact has been built on a physical Mac in this environment; the
+  first real Apple Silicon/Intel CI or local build is still required to prove
+  Nuitka/PySide6/runtime layout and the smoke launch.
+- Developer ID signing and Apple notarization are not verified yet; they need
+  the repository secrets/certificate and a real notary submission.
+- `MACOSX_DEPLOYMENT_TARGET=12.0`/`LSMinimumSystemVersion=12.0` should be
+  confirmed against the exact PySide6 6.12 wheel minimum once built.
+- `runtime/tg-ws-proxy-rs` is pinned to upstream v2.8.3 macOS assets; upstream
+  has no separate arm64/x86_64 issue, both are verified thin Mach-O slices, but
+  runtime behaviour of the proxy on macOS remains to be tested on hardware.
+- No capture engine/Network Extension and no persistent privileged helper are
+  part of 3.3; DNS/routing/PF rely on one-shot administrator authorization.
+- Intel hosted `macos-15-intel` runners can be slow/flaky to allocate; the CI
+  jobs are blocking and should be watched, and release secrets/runner capacity
+  must be confirmed by maintainers before a production release.
+- Homebrew/install-method/update alignment and in-app macOS self-update are
+  Step 6, not covered here.

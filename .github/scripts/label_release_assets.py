@@ -35,6 +35,10 @@ def release_asset_labels(version: str) -> dict[str, str]:
         f"zapret-zen-v{version}-linux-aarch64.rpm": "Linux RPM ARM64",
         f"zapret-zen-v{version}-linux-aarch64.tar.gz": "Linux TAR GZ ARM64",
         "Zapret-Zen-aarch64.AppImage": "Linux APPIMAGE ARM64",
+        f"zapret-zen-v{version}-macos-x86_64.dmg": "macOS Intel DMG",
+        f"zapret-zen-v{version}-macos-x86_64.zip": "macOS Intel ZIP",
+        f"zapret-zen-v{version}-macos-arm64.dmg": "macOS ARM64 DMG",
+        f"zapret-zen-v{version}-macos-arm64.zip": "macOS ARM64 ZIP",
     }
 
 

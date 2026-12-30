@@ -281,6 +281,10 @@ class ReleaseAssetWorkflowTests(unittest.TestCase):
                 ("zapret-zen-v3.2b2-linux-aarch64.rpm", "Linux RPM ARM64"),
                 ("zapret-zen-v3.2b2-linux-aarch64.tar.gz", "Linux TAR GZ ARM64"),
                 ("Zapret-Zen-aarch64.AppImage", "Linux APPIMAGE ARM64"),
+                ("zapret-zen-v3.2b2-macos-x86_64.dmg", "macOS Intel DMG"),
+                ("zapret-zen-v3.2b2-macos-x86_64.zip", "macOS Intel ZIP"),
+                ("zapret-zen-v3.2b2-macos-arm64.dmg", "macOS ARM64 DMG"),
+                ("zapret-zen-v3.2b2-macos-arm64.zip", "macOS ARM64 ZIP"),
             ],
         )
 
@@ -323,6 +327,13 @@ class ReleaseAssetWorkflowTests(unittest.TestCase):
         text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("preserve_order: true", text)
         self.assertIn("python3 .github/scripts/label_release_assets.py", text)
+        self.assertIn("build-macos-x64", text)
+        self.assertIn("build-macos-arm64", text)
+        self.assertIn("uses: ./.github/workflows/macos-build.yml", text)
+        self.assertIn("-macos-x86_64.zip", text)
+        self.assertIn("-macos-x86_64.dmg", text)
+        self.assertIn("-macos-arm64.zip", text)
+        self.assertIn("-macos-arm64.dmg", text)
         section = text[text.index("Publish release with all assets"):]
         order = [
             line.strip()
@@ -342,6 +353,10 @@ class ReleaseAssetWorkflowTests(unittest.TestCase):
             "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.rpm",
             "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.tar.gz",
             "dist/Zapret-Zen-aarch64.AppImage",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.zip",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.dmg",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.zip",
+            "dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.dmg",
             "dist/SHA256SUMS.txt",
             "dist/README_RELEASE.txt",
         ]

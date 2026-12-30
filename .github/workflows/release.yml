@@ -245,6 +245,35 @@ jobs:
       artifact_name: zapret-zen-linux-arm64
       version: ${{ needs.prepare.outputs.version }}
 
+  build-macos-x64:
+    name: Build macOS x86_64
+    needs: prepare
+    # Native Intel runner; signed/notarized when the macOS release secrets are
+    # configured, otherwise an explicitly marked ad-hoc build is produced.
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      arch: x86_64
+      runner: macos-15-intel
+      artifact_name: zapret-zen-macos-x64
+      version: ${{ needs.prepare.outputs.version }}
+      sign_mode: auto
+      notarize: auto
+    secrets: inherit
+
+  build-macos-arm64:
+    name: Build macOS ARM64
+    needs: prepare
+    # Native Apple Silicon runner.
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      arch: arm64
+      runner: macos-15
+      artifact_name: zapret-zen-macos-arm64
+      version: ${{ needs.prepare.outputs.version }}
+      sign_mode: auto
+      notarize: auto
+    secrets: inherit
+
   package-windows:
     name: Package Windows release
     needs:
@@ -363,6 +392,8 @@ jobs:
       - package-windows
       - build-linux-x64
       - build-linux-arm64
+      - build-macos-x64
+      - build-macos-arm64
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -394,6 +425,53 @@ jobs:
         with:
           name: zapret-zen-linux-arm64
           path: dist
+
+      - name: Download macOS x86_64 packages
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-macos-x64
+          path: dist
+
+      - name: Download macOS ARM64 packages
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-macos-arm64
+          path: dist
+
+      - name: Download macOS validation reports
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-macos-x64-reports
+          path: macos-reports/x64
+
+      - name: Download macOS ARM64 validation reports
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-macos-arm64-reports
+          path: macos-reports/arm64
+
+      - name: Report macOS signing status
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for arch in ("x64", "arm64"):
+              matches = sorted((Path("macos-reports") / arch).rglob("signing-status.json"))
+              if not matches:
+                  print(f"::warning::missing macOS {arch} signing-status.json")
+                  continue
+              status = json.loads(matches[0].read_text(encoding="utf-8"))
+              line = (
+                  f"macOS {arch}: signing_mode={status.get('signing_mode')} "
+                  f"verified={status.get('codesign_verified')} "
+                  f"notarized={status.get('notarized')} stapled={status.get('stapled')} "
+                  f"gatekeeper_accepted={status.get('gatekeeper_accepted')}"
+              )
+              print(line)
+              if not status.get("notarized"):
+                  print(f"::warning::{line} (artifact is not notarized)")
+          PY
 
       - name: Stage the Linux installer
         run: |
@@ -439,6 +517,13 @@ jobs:
           test -f "dist/zapret_zen_${VERSION}_portable_win_arm64.zip"
           test -f "dist/install_zapretzen_${VERSION}_universal.exe"
           test -x "dist/install.sh"
+          for arch in x86_64 arm64; do
+            test -s "dist/zapret-zen-v${VERSION}-macos-${arch}.zip"
+            test -s "dist/zapret-zen-v${VERSION}-macos-${arch}.dmg"
+            python3 scripts/validate_macos_bundle.py \
+              --zip "dist/zapret-zen-v${VERSION}-macos-${arch}.zip" \
+              --arch "$arch" --version "$VERSION"
+          done
 
       - name: Generate SHA256SUMS.txt
         run: |
@@ -458,9 +543,11 @@ jobs:
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm
             dist/Zapret-Zen-x86_64.AppImage
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.tar.gz
-            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.deb
-            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.rpm
             dist/Zapret-Zen-aarch64.AppImage
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.zip
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.dmg
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.zip
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.dmg
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip
             dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
@@ -527,6 +614,10 @@ jobs:
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.rpm
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.tar.gz
             dist/Zapret-Zen-aarch64.AppImage
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.zip
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.dmg
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.zip
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.dmg
             dist/SHA256SUMS.txt
             dist/README_RELEASE.txt
 
