@@ -77,6 +77,46 @@ jobs:
           PYO3_PYTHON: python3
         run: cargo test --workspace
 
+      - name: Python macOS DNS backend tests
+        run: python3 -m unittest tests.test_dns_manager_macos -v
+
+  core-macos-arm64:
+    # Apple Silicon (arm64) checks for the same Rust core and macOS networking
+    # backend. Kept non-blocking until the hosted runner label is verified,
+    # mirroring the Intel core-macos job above.
+    continue-on-error: true
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Verify runner architecture
+        run: |
+          uname -m
+          rustc -vV | grep '^host:'
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        env:
+          PYO3_PYTHON: python3
+        run: cargo test --workspace
+
+      - name: Python macOS DNS backend tests
+        run: python3 -m unittest tests.test_dns_manager_macos -v
+
   core-windows:
     runs-on: windows-latest
     steps:
