@@ -653,6 +653,17 @@ class ProcessManager:
         for component in self.list_components():
             if not (component.enabled and component.autostart):
                 continue
+            if (
+                platform.IS_LINUX
+                and component.id == "zapret"
+                and not platform.helper_allows_passwordless_start()
+            ):
+                self.logging.log(
+                    "info",
+                    "Autostart skipped privileged component: authentication required",
+                    component_id=component.id,
+                )
+                continue
             try:
                 started.append(self.start_component(component.id))
             except Exception as error:

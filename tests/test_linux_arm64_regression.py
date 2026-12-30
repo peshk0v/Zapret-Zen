@@ -210,6 +210,108 @@ class HomebrewPathRegressionTests(unittest.TestCase):
                 self.assertFalse(context.requires_elevation)
                 self.assertEqual(context.target_arch, "aarch64")
 
+    def test_linuxbrew_beta_uses_beta_launcher_not_stable_bin(self) -> None:
+        from zapret_zen.runtime_env import homebrew_stable_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp).resolve() / "linuxbrew"
+            (prefix / "bin").mkdir(parents=True)
+            (prefix / "opt").mkdir(parents=True)
+            for formula, version in (("zapret-zen", "3.2"), ("zapret-zen-beta", "3.2b2")):
+                keg = prefix / "Cellar" / formula / version
+                (keg / "bin").mkdir(parents=True)
+                (keg / "libexec").mkdir(parents=True)
+                wrapper = keg / "bin" / formula
+                wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
+                wrapper.chmod(0o755)
+                exe = keg / "libexec" / "zapret-zen"
+                exe.write_bytes(b"#!/bin/sh\n")
+                exe.chmod(0o755)
+                (prefix / "bin" / formula).symlink_to(wrapper)
+                (prefix / "opt" / formula).symlink_to(keg)
+            beta_exe = (
+                prefix / "Cellar" / "zapret-zen-beta" / "3.2b2" / "libexec" / "zapret-zen"
+            )
+            self.assertEqual(
+                homebrew_stable_path(beta_exe),
+                prefix / "bin" / "zapret-zen-beta",
+            )
+            # Stable wrapper remains the target of the stable keg executable.
+            stable_exe = prefix / "Cellar" / "zapret-zen" / "3.2" / "libexec" / "zapret-zen"
+            self.assertEqual(
+                homebrew_stable_path(stable_exe),
+                prefix / "bin" / "zapret-zen",
+            )
+
+    @LINUX_ONLY
+    def test_linuxbrew_desktop_entry_for_beta_syncs_wrapper_icons_and_cleans_stale(self) -> None:
+        from zapret_zen.services.desktop_integration import (
+            preferred_desktop_id,
+            sync_homebrew_desktop_entry,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            prefix = root / "linuxbrew"
+            data_home = root / "data"
+            apps_dir = data_home / "applications"
+            apps_dir.mkdir(parents=True)
+            keg = prefix / "Cellar" / "zapret-zen-beta" / "3.2b2"
+            libexec = keg / "libexec"
+            libexec.mkdir(parents=True)
+            exe = libexec / "zapret-zen"
+            exe.write_bytes(b"#!/bin/sh\n")
+            exe.chmod(0o755)
+            wrapper = prefix / "bin" / "zapret-zen-beta"
+            wrapper.parent.mkdir(parents=True)
+            wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
+            wrapper.chmod(0o755)
+            (prefix / "opt").mkdir(parents=True)
+            (prefix / "opt" / "zapret-zen-beta").symlink_to(keg)
+            (libexec / "zapret-zen.desktop").write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Zapret-Zen\n"
+                "Exec=zapret-zen\n"
+                "TryExec=zapret-zen\n"
+                "Icon=zapret-zen\n"
+                "Terminal=false\n",
+                encoding="utf-8",
+            )
+            icon_source = libexec / "ui_assets" / "icons" / "hicolor" / "256x256" / "apps"
+            icon_source.mkdir(parents=True)
+            (icon_source / "zapret-zen.png").write_bytes(b"png-icon")
+            stale = apps_dir / "zapret-zen.desktop"
+            # An old stable shortcut pointing at a removed launcher inside
+            # this prefix is stale and must disappear.
+            stale.write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                f"Exec={prefix}/bin/zapret-zen\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(preferred_desktop_id(exe), "zapret-zen-beta")
+            self.assertTrue(
+                sync_homebrew_desktop_entry(
+                    env={"HOME": str(root), "XDG_DATA_HOME": str(data_home)},
+                    executable=exe,
+                    install_root=libexec,
+                )
+            )
+            beta_entry = apps_dir / "zapret-zen-beta.desktop"
+            self.assertTrue(beta_entry.is_file())
+            body = beta_entry.read_text(encoding="utf-8")
+            self.assertIn("Name=Zapret-Zen Beta", body)
+            self.assertIn(f"Exec=\"{wrapper}\"", body)
+            self.assertIn(f"TryExec={wrapper}", body)
+            self.assertIn("Icon=zapret-zen", body)
+            self.assertFalse(stale.exists())
+            self.assertEqual(
+                (data_home / "icons" / "hicolor" / "256x256" / "apps" / "zapret-zen.png").read_bytes(),
+                b"png-icon",
+            )
+
 
 @LINUX_ONLY
 class StartupPrivilegeRegressionTests(unittest.TestCase):
@@ -275,6 +377,83 @@ class StartupPrivilegeRegressionTests(unittest.TestCase):
             mock.patch.object(platform_compat, "is_privileged", return_value=True),
         ):
             self.assertEqual(platform_compat.elevation_prefix(), [])
+
+    def test_autostart_does_not_spawn_pkexec_without_passwordless_helper(self) -> None:
+        from zapret_zen.services import platform_compat, privileged_daemon
+
+        helper = Path("/usr/libexec/zapret-zen/zapret-zen-privileged")
+        with (
+            mock.patch.object(privileged_daemon, "ping", return_value=False),
+            mock.patch.object(
+                platform_compat, "find_privileged_helper", return_value=helper
+            ),
+            mock.patch.object(
+                platform_compat,
+                "is_appimage_runtime",
+                return_value=False,
+            ),
+            mock.patch.object(
+                platform_compat,
+                "helper_allows_passwordless_start",
+                return_value=False,
+            ),
+            mock.patch.object(privileged_daemon.subprocess, "Popen") as popen,
+        ):
+            self.assertFalse(privileged_daemon.ensure_started(allow_prompt=False))
+        popen.assert_not_called()
+
+    def test_polkit_rule_rewrite_points_at_packaged_helper_and_canonical_opt(self) -> None:
+        from zapret_zen.services import platform_compat
+
+        policy = platform_compat._replace_polkit_helper_path(
+            '<annotate key="org.freedesktop.policykit.exec.path">'
+            "/usr/libexec/zapret-zen/zapret-zen-privileged</annotate>",
+            str(platform_compat.PACKAGED_HELPER_PATH),
+        )
+        self.assertIn(
+            "/opt/zapret-zen-package/libexec/zapret-zen-privileged", policy
+        )
+        rules = platform_compat._replace_polkit_helper_path(
+            'if (action.lookup("program") !== '
+            '"/usr/libexec/zapret-zen/zapret-zen-privileged") {\n'
+            "  return polkit.Result.YES;\n"
+            "}",
+            str(platform_compat.PACKAGED_HELPER_PATH),
+        )
+        self.assertIn("/opt/zapret-zen-package/libexec/zapret-zen-privileged", rules)
+        self.assertIn("/var/opt/zapret-zen-package/libexec/zapret-zen-privileged", rules)
+        self.assertIn("polkit.Result.YES", rules)
+
+    def test_packaged_helper_install_refuses_outside_packaged_bundle(self) -> None:
+        from zapret_zen.services import platform_compat
+
+        with (
+            mock.patch.object(platform_compat, "IS_WINDOWS", False),
+            mock.patch.object(platform_compat, "IS_LINUX", True),
+            mock.patch.object(
+                platform_compat, "is_appimage_runtime", return_value=True
+            ),
+            mock.patch.object(platform_compat.subprocess, "run") as run,
+        ):
+            self.assertFalse(platform_compat.install_packaged_helper())
+        run.assert_not_called()
+
+    def test_installed_packaged_helper_requires_no_pkexec(self) -> None:
+        from zapret_zen.services import platform_compat
+
+        with (
+            mock.patch.object(platform_compat, "IS_WINDOWS", False),
+            mock.patch.object(platform_compat, "IS_LINUX", True),
+            mock.patch.object(
+                platform_compat, "is_appimage_runtime", return_value=False
+            ),
+            mock.patch.object(
+                platform_compat, "packaged_helper_installed", return_value=True
+            ),
+            mock.patch.object(platform_compat.subprocess, "run") as run,
+        ):
+            self.assertTrue(platform_compat.install_packaged_helper())
+        run.assert_not_called()
 
 
 class ArchitectureDetectionRegressionTests(unittest.TestCase):

@@ -146,15 +146,17 @@ def homebrew_stable_path(
         if relative_path.parts
         else prefix / "opt" / formula
     )
-    bin_candidate = (
-        prefix / "bin" / relative_path.name if relative_path.name else None
-    )
-    candidates = [opt_candidate]
-    if prefer_bin and bin_candidate is not None:
-        candidates.insert(0, bin_candidate)
+    bin_candidates: list[Path] = []
+    if prefer_bin:
+        # Homebrew links the formula's own executable names into prefix/bin.
+        # Prefer the entry named after the formula (zapret-zen or
+        # zapret-zen-beta); a keg binary called ``zapret-zen`` must never map a
+        # beta install to the stable formula's launcher.
+        bin_candidates.append(prefix / "bin" / formula)
+        if relative_path.name and relative_path.name != formula:
+            bin_candidates.append(prefix / "bin" / relative_path.name)
+    candidates = [*bin_candidates, opt_candidate]
     for candidate in candidates:
-        if candidate is None:
-            continue
         try:
             if not candidate.is_file():
                 continue
@@ -168,8 +170,8 @@ def homebrew_stable_path(
         if candidate == opt_candidate:
             return candidate
         if (
-            candidate == bin_candidate
-            and candidate.exists()
+            candidate.parent == prefix / "bin"
+            and candidate.name == formula
             and not candidate.is_symlink()
         ):
             # A Homebrew wrapper script generated in prefix/bin (not a

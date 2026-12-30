@@ -109,11 +109,21 @@ def _desktop_file_name(env: dict[str, str] | None = None) -> str:
         data_dirs = "/usr/local/share:/usr/share"
     search_roots = [Path(data_home)]
     search_roots.extend(Path(item) for item in data_dirs.split(os.pathsep) if item)
-    for candidate in ("zapret-zen", "zapretzen"):
+    preferred: list[str] = []
+    try:
+        from zapret_zen.services.desktop_integration import preferred_desktop_id
+
+        selected = preferred_desktop_id()
+        if selected:
+            preferred.append(selected)
+    except Exception:
+        pass
+    candidates = tuple(dict.fromkeys([*preferred, "zapret-zen", "zapretzen"]))
+    for candidate in candidates:
         for root in search_roots:
             if (root / "applications" / f"{candidate}.desktop").is_file():
                 return candidate
-    return "zapret-zen"
+    return preferred[0] if preferred else "zapret-zen"
 
 
 def _configure_frozen_window_environment() -> None:
@@ -554,6 +564,14 @@ def _run_inner(argv: list[str] | None = None) -> int:
     parser.add_argument("--silent", action="store_true")
     parser.add_argument("--diagnose-window", action="store_true")
     known, _ = parser.parse_known_args(runtime_argv)
+
+    if not sys.platform.startswith("win"):
+        try:
+            from zapret_zen.services.desktop_integration import ensure_desktop_integration
+
+            ensure_desktop_integration()
+        except Exception:
+            pass
 
     if known.uninstall:
         return _run_uninstall(known.install_dir, known.silent)

@@ -158,15 +158,24 @@ def _launch_command(helper: Path, uid: int, parent_pid: int) -> list[str]:
     return [pkexec, *command]
 
 
-def ensure_started(*, force: bool = False) -> bool:
-    """Поднять воркер один раз; повторные вызовы не показывают пароль."""
+def ensure_started(*, force: bool = False, allow_prompt: bool = True) -> bool:
+    """Поднять воркер один раз; повторные вызовы не показывают пароль.
+
+    ``allow_prompt=False`` is used for login autostart: it only reuses an
+    already running worker or a helper that polkit can launch without asking
+    for a password. A missing helper is installed lazily on the first manual
+    privileged action instead of prompting during boot.
+    """
     if not platform.IS_LINUX:
         return False
     if not force and ping():
         return True
     helper = platform.find_privileged_helper()
-    if helper is None and platform.is_appimage_runtime() and platform.install_appimage_helper():
-        helper = platform.find_privileged_helper()
+    if helper is None and allow_prompt:
+        if platform.is_appimage_runtime() and platform.install_appimage_helper():
+            helper = platform.find_privileged_helper()
+        elif platform.install_packaged_helper():
+            helper = platform.find_privileged_helper()
     if helper is None:
         if not platform.last_helper_error():
             platform.set_helper_error(
@@ -174,6 +183,12 @@ def ensure_started(*, force: bool = False) -> bool:
                 "Установите Zapret-Zen пакетом (.deb/.rpm/AUR) или перезапустите "
                 "AppImage, чтобы он установил помощник через polkit."
             )
+        return False
+    if not allow_prompt and not platform.helper_allows_passwordless_start(helper):
+        platform.set_helper_error(
+            "Автозапуск отложен: для запуска привилегированного помощника "
+            "требуется аутентификация. Запустите Zapret-Zen вручную."
+        )
         return False
     uid = os.getuid()
     path = socket_path(uid)

@@ -540,7 +540,21 @@ impl Registry {
                 if supervisor.state(&component.id).is_running() {
                     continue;
                 }
-                supervisor.start(&component.id)?;
+                #[cfg(target_os = "linux")]
+                if autostart_only
+                    && component.id == zen_core::components::ZAPRET
+                    && !crate::privileged::can_start_passwordless()
+                {
+                    // Never trigger a polkit password prompt during login.
+                    // The engine can be started manually (which installs the
+                    // helper once); later logins start it passwordlessly.
+                    continue;
+                }
+                if let Err(error) = supervisor.start(&component.id) {
+                    if !autostart_only {
+                        return Err(error);
+                    }
+                }
             }
             Ok(supervisor.snapshot())
         });
