@@ -33,10 +33,11 @@ jobs:
       - name: Verify service catalog
         run: python3 scripts/check_service_catalog.py
 
-      - name: Test catalog importer and CI workflow contracts
+      - name: Test catalog importer, Homebrew metadata and CI workflow contracts
         run: >-
           python3 -m unittest
           tests.test_service_catalog_import
+          tests.test_homebrew_tap
           tests.test_ci_workflows -v
 
       - name: Lint the Linux and beta-helper scripts

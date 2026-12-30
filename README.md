@@ -127,12 +127,27 @@ curl -fsSL https://github.com/peshk0v/Zapret-Zen/releases/latest/download/instal
 tar.gz, проверяет `SHA256SUMS.txt`, ставит helper, polkit-политику и desktop-
 файл. Удаление: та же команда с `bash -s -- --uninstall`.
 
-Homebrew (Linux и macOS):
+Homebrew (Linux и macOS) — официальный tap
+[`peshk0v/homebrew-zapret-zen`](https://github.com/peshk0v/homebrew-zapret-zen):
 
 ```bash
-brew trust --tap peshk0v/tap
-brew install peshk0v/tap/zapret-zen
+brew tap peshk0v/zapret-zen
+brew trust --tap peshk0v/zapret-zen
+
+# Linux: формула (x86_64 или ARM64 — архив выбирается автоматически)
+brew install zapret-zen
+
+# macOS: Cask для .app (ARM64 или Intel — архив выбирается автоматически)
+brew install --cask zapret-zen
 ```
+
+На macOS `brew install zapret-zen` без `--cask` относится к Linux-формуле:
+графическое приложение ставится только через
+`brew install --cask zapret-zen`. Обновление — `brew upgrade zapret-zen` или
+`brew upgrade --cask zapret-zen`, удаление — `brew uninstall zapret-zen` или
+`brew uninstall --cask zapret-zen` (флаг `--zap` дополнительно удаляет
+пользовательские данные macOS). Поддерживаемые платформы, диагностика и
+известные ограничения — в [`docs/homebrew.md`](docs/homebrew.md).
 
 Готовые пакеты лежат в [Releases](https://github.com/peshk0v/Zapret-Zen/releases).
 Для ARM64 замените `x86_64` на `aarch64` (файлы `Zapret-Zen-aarch64.AppImage`,

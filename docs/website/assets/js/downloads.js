@@ -412,9 +412,9 @@
     },
     brew: {
       title: 'Homebrew',
-      description: 'Установка Zapret Zen из Homebrew tap peshk0v/tap. Выполните команды по порядку в терминале.',
-      command: 'brew trust --tap peshk0v/tap\nbrew install peshk0v/tap/zapret-zen',
-      alt: 'Работает с Homebrew на Linux и macOS.',
+      description: 'Установка Zapret Zen из официального Homebrew tap peshk0v/zapret-zen: формула для Linux и Cask для macOS. Архитектура выбирается автоматически.',
+      command: 'brew tap peshk0v/zapret-zen\nbrew trust --tap peshk0v/zapret-zen\nbrew install zapret-zen        # Linux\nbrew install --cask zapret-zen # macOS',
+      alt: 'На macOS нужен <code>--cask</code> для установки <code>.app</code>; на Linux используется формула.',
       aurUrl: ''
     }
   };

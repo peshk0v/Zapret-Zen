@@ -801,3 +801,116 @@ jobs:
           fi
           git commit -m "Update to ${RELEASE_VERSION}"
           git push origin master
+
+  publish-homebrew:
+    name: Publish Homebrew tap
+    needs:
+      - prepare
+      - release
+    # Homebrew is a stable-only distribution channel: never publish beta or
+    # draft assets as the default formula/cask version.
+    if: needs.prepare.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      TAP_REPOSITORY: peshk0v/homebrew-zapret-zen
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Skip when Homebrew tap token is not configured
+        if: env.HOMEBREW_TAP_TOKEN == ''
+        run: |
+          echo "::warning::HOMEBREW_TAP_TOKEN is not configured; Homebrew tap was not updated."
+          {
+            echo "### Homebrew tap"
+            echo ""
+            echo "Skipped: \`HOMEBREW_TAP_TOKEN\` is not configured in repository secrets."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch release metadata and checksums
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/homebrew-input"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+            > "$RUNNER_TEMP/homebrew-input/release.json"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/homebrew-input" --clobber
+
+      - name: Generate Homebrew formula and cask
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          set -euo pipefail
+          python3 scripts/update_homebrew_tap.py \
+            --version "$RELEASE_VERSION" \
+            --tag "$RELEASE_TAG" \
+            --repository "$GITHUB_REPOSITORY" \
+            --release-json "$RUNNER_TEMP/homebrew-input/release.json" \
+            --sums-file "$RUNNER_TEMP/homebrew-input/SHA256SUMS.txt" \
+            --output "$RUNNER_TEMP/homebrew-output"
+
+      - name: Validate generated Homebrew files
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          set -euo pipefail
+          FORMULA="$RUNNER_TEMP/homebrew-output/Formula/zapret-zen.rb"
+          CASK="$RUNNER_TEMP/homebrew-output/Casks/zapret-zen.rb"
+          test -s "$FORMULA"
+          test -s "$CASK"
+          VALIDATED=0
+          if command -v ruby >/dev/null 2>&1; then
+            ruby -c "$FORMULA"
+            ruby -c "$CASK"
+            VALIDATED=1
+          fi
+          BREW_BIN="$(command -v brew || true)"
+          if [ -z "$BREW_BIN" ] && [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
+            BREW_BIN=/home/linuxbrew/.linuxbrew/bin/brew
+          fi
+          if [ -n "$BREW_BIN" ]; then
+            "$BREW_BIN" style "$FORMULA" "$CASK"
+            VALIDATED=1
+          fi
+          if [ "$VALIDATED" -ne 1 ]; then
+            echo "::error::neither ruby nor Homebrew is available to validate generated files"
+            exit 1
+          fi
+
+      - name: Update Homebrew tap repository
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          set -euo pipefail
+          TAP_DIR="$RUNNER_TEMP/homebrew-zapret-zen"
+          rm -rf "$TAP_DIR"
+          git clone --depth 1 \
+            "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPOSITORY}.git" \
+            "$TAP_DIR"
+          install -d "$TAP_DIR/Formula" "$TAP_DIR/Casks"
+          cp "$RUNNER_TEMP/homebrew-output/Formula/zapret-zen.rb" \
+            "$TAP_DIR/Formula/zapret-zen.rb"
+          cp "$RUNNER_TEMP/homebrew-output/Casks/zapret-zen.rb" \
+            "$TAP_DIR/Casks/zapret-zen.rb"
+          cd "$TAP_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/zapret-zen.rb Casks/zapret-zen.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew tap is already up to date"
+            exit 0
+          fi
+          git commit -m "Update zapret-zen to ${RELEASE_VERSION}"
+          git push origin HEAD:main
+          {
+            echo "### Homebrew tap"
+            echo ""
+            echo "Updated \`${TAP_REPOSITORY}\` to Zapret-Zen ${RELEASE_VERSION}."
+          } >> "$GITHUB_STEP_SUMMARY"
