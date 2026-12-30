@@ -2,7 +2,9 @@
 
 Companion to `docs/macos-audit.md`. Branch: `feat/macos-support`.
 This is the roadmap; see each step's status note and the companion documents
-for implemented work (Steps 1–5 have landed on this branch).
+for implemented work (Steps 1–5 have landed on this branch; the multi-platform
+CI/CD/testing infrastructure is documented in `docs/ci-testing-matrix.md` and
+`docs/macos-beta-testing.md`).
 
 Each step must keep Linux x86_64/ARM64 and Windows x86_64 green, stay on the
 single `feat/macos-support` branch, and commit completed units separately.
@@ -31,6 +33,14 @@ non-blocking Intel job.
 Exit criteria: both macOS jobs pass Rust + PyO3 + Python suites natively and
 are blocking; `docs/macos-audit.md` assumptions about current macOS compilation
 are either confirmed or corrected.
+
+Status update (CI/CD infrastructure): the shared blocking
+`.github/workflows/core-macos.yml` runs Rust + PyO3 + full Python suites and
+mocked Touch Bar tests on native `macos-15` (arm64) and `macos-15-intel`
+(x86_64) runners; `ci-status` reports automated/hardware/beta boundaries
+explicitly. The dedicated Intel beta pre-release workflow and manual test guide
+are in `docs/macos-beta-testing.md`. Physical hardware/Touch Bar validation
+remains pending external beta feedback.
 
 ## Step 1 — Platform abstraction and capability model
 

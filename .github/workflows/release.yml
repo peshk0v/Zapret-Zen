@@ -123,6 +123,8 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Install dependencies
         shell: pwsh
@@ -134,6 +136,11 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
 
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -180,9 +187,16 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
 
       - name: Install dependencies
         shell: pwsh
@@ -256,6 +270,7 @@ jobs:
       runner: macos-15-intel
       artifact_name: zapret-zen-macos-x64
       version: ${{ needs.prepare.outputs.version }}
+      build_channel: ${{ needs.prepare.outputs.channel }}
       sign_mode: auto
       notarize: auto
     secrets: inherit
@@ -270,6 +285,7 @@ jobs:
       runner: macos-15
       artifact_name: zapret-zen-macos-arm64
       version: ${{ needs.prepare.outputs.version }}
+      build_channel: ${{ needs.prepare.outputs.channel }}
       sign_mode: auto
       notarize: auto
     secrets: inherit

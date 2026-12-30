@@ -1,0 +1,69 @@
+name: macOS Intel beta (Touch Bar)
+
+# Dedicated workflow for preliminary Intel macOS builds distributed to an
+# external tester with an Intel MacBook Pro (Touch Bar). It builds only the
+# native x86_64 app on macos-15-intel, labels it with the intel-beta channel
+# (in-app updates disabled; never stable/development channels) and publishes a
+# clearly marked GitHub pre-release. No stable release/tag is ever created.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Beta version like 3.3b3 (with bN; stable versions are rejected). Empty derives the next beta from git tags."
+        required: false
+        type: string
+        default: ""
+      beta_id:
+        description: "Short identifier for this beta round (e.g. intel-1)"
+        required: false
+        type: string
+        default: "intel-1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-intel-beta-${{ github.ref_name }}-${{ inputs.beta_id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate Intel beta version and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      title: ${{ steps.meta.outputs.title }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Resolve clearly marked beta version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          BETA_ID: ${{ inputs.beta_id }}
+          REF_NAME: ${{ github.ref_name }}
+        run: python3 .github/scripts/resolve_macos_beta.py
+
+  build:
+    name: Build Intel macOS beta (x86_64, Touch Bar)
+    needs: prepare
+    uses: ./.github/workflows/macos-build.yml
+    permissions:
+      contents: write
+    with:
+      arch: x86_64
+      runner: macos-15-intel
+      artifact_name: zapret-zen-macos-x64-intel-beta
+      version: ${{ needs.prepare.outputs.version }}
+      build_channel: intel-beta
+      sign_mode: auto
+      notarize: auto
+      publish_prerelease: true
+      prerelease_tag: ${{ needs.prepare.outputs.tag }}
+      prerelease_title: ${{ needs.prepare.outputs.title }}
+    secrets: inherit

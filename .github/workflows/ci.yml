@@ -11,13 +11,18 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   licenses:
+    name: Repository checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -28,13 +33,16 @@ jobs:
       - name: Verify service catalog
         run: python3 scripts/check_service_catalog.py
 
-      - name: Test catalog importer
-        run: python3 -m unittest tests.test_service_catalog_import -v
+      - name: Test catalog importer and CI workflow contracts
+        run: >-
+          python3 -m unittest
+          tests.test_service_catalog_import
+          tests.test_ci_workflows -v
 
-      - name: Lint the Linux scripts
+      - name: Lint the Linux and beta-helper scripts
         run: |
-          bash -n scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh
-          shellcheck -S warning scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh
+          bash -n scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh scripts/collect_macos_beta_logs.sh
+          shellcheck -S warning scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh scripts/collect_macos_beta_logs.sh
 
   core-linux:
     uses: ./.github/workflows/core-linux.yml
@@ -48,85 +56,39 @@ jobs:
     with:
       runner: ubuntu-24.04-arm
 
-  core-macos:
-    # macOS is a secondary target: hosted Intel runners can occasionally
-    # fail to be acquired and cancel the job. Keep the checks visible but
-    # non-blocking so Linux/Windows CI stays authoritative.
-    continue-on-error: true
-    runs-on: macos-15-intel
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: cargo fmt
-        working-directory: core-rs
-        run: cargo fmt --all --check
-
-      - name: cargo clippy
-        working-directory: core-rs
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: cargo test
-        working-directory: core-rs
-        env:
-          PYO3_PYTHON: python3
-        run: cargo test --workspace
-
-      - name: Python macOS DNS backend tests
-        run: python3 -m unittest tests.test_dns_manager_macos -v
-
   core-macos-arm64:
-    # Apple Silicon (arm64) checks for the same Rust core and macOS networking
-    # backend. Kept non-blocking until the hosted runner label is verified,
-    # mirroring the Intel core-macos job above.
-    continue-on-error: true
-    runs-on: macos-15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+    # Native Apple Silicon runner: blocking checks (no continue-on-error).
+    uses: ./.github/workflows/core-macos.yml
+    with:
+      runner: macos-15
+      arch: arm64
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Verify runner architecture
-        run: |
-          uname -m
-          rustc -vV | grep '^host:'
-
-      - name: cargo fmt
-        working-directory: core-rs
-        run: cargo fmt --all --check
-
-      - name: cargo clippy
-        working-directory: core-rs
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: cargo test
-        working-directory: core-rs
-        env:
-          PYO3_PYTHON: python3
-        run: cargo test --workspace
-
-      - name: Python macOS DNS backend tests
-        run: python3 -m unittest tests.test_dns_manager_macos -v
+  core-macos-x64:
+    # Native Intel runner: blocking checks (no continue-on-error).
+    uses: ./.github/workflows/core-macos.yml
+    with:
+      runner: macos-15-intel
+      arch: x86_64
 
   core-windows:
+    name: Windows x86_64 Rust and Python tests
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Verify native Windows runner architecture
+        shell: pwsh
+        run: |
+          python -c "import platform; arch = platform.machine().lower(); assert arch in ('amd64', 'x86_64'), arch; print('Windows runner architecture:', arch)"
 
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Install Python dependencies
         shell: pwsh
@@ -138,6 +100,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
 
       - name: Verify runtime fixtures are tracked
         shell: pwsh
@@ -166,6 +133,8 @@ jobs:
           python -m pip install --force-reinstall $wheel.FullName
 
       - name: Python tests
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
       # Widget tests need a real QApplication; the aggregate run gets a
@@ -178,7 +147,9 @@ jobs:
           tests.test_smart_autoselect_ui tests.test_general_test_progress_ui -v
 
   build-windows-x64:
+    name: Build Windows x86_64 artifact
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -187,6 +158,8 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Install dependencies
         shell: pwsh
@@ -198,6 +171,11 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
 
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -248,59 +226,224 @@ jobs:
           path: |
             dist_nuitka/main.dist/**
           if-no-files-found: error
+          retention-days: 14
 
   build-linux-x64:
     # Build on the oldest supported Ubuntu LTS (22.04, glibc 2.35), matching
     # the AppImage catalog test environment. ubuntu-latest currently resolves
-    # to Ubuntu 26.04 (glibc 2.43) and produces an AppImage that cannot start on
-    # older distributions.
+    # to a newer glibc and produces an AppImage that cannot start on older
+    # distributions.
     uses: ./.github/workflows/linux-build.yml
-    permissions:
-      contents: write
     with:
       arch: x86_64
       runner: ubuntu-22.04
       glibc_baseline: "2.35"
       artifact_name: zapret-zen-linux-x64
-      publish_prerelease: ${{ github.event_name == 'workflow_dispatch' }}
 
   build-linux-arm64:
     # Native AArch64 runner. PySide6 6.12 publishes aarch64 wheels built
     # against manylinux_2_39, so the ARM64 baseline is Ubuntu 24.04 (glibc
     # 2.39), unlike the x86_64 Ubuntu 22.04 baseline.
     uses: ./.github/workflows/linux-build.yml
-    permissions:
-      contents: write
     with:
       arch: aarch64
       runner: ubuntu-24.04-arm
       glibc_baseline: "2.39"
       artifact_name: zapret-zen-linux-arm64
-      publish_prerelease: ${{ github.event_name == 'workflow_dispatch' }}
 
   build-macos-x64:
-    # Native Intel macOS runner. Branch/CI builds are ad-hoc signed (never
+    # Native Intel macOS runner. CI builds are ad-hoc signed (never
     # notarized); release.yml passes Developer ID/notarization secrets.
     uses: ./.github/workflows/macos-build.yml
-    permissions:
-      contents: write
     with:
       arch: x86_64
       runner: macos-15-intel
       artifact_name: zapret-zen-macos-x64
+      build_channel: ci
       sign_mode: adhoc
       notarize: off
-      publish_prerelease: ${{ github.event_name == 'workflow_dispatch' }}
 
   build-macos-arm64:
     # Native Apple Silicon macOS runner.
     uses: ./.github/workflows/macos-build.yml
-    permissions:
-      contents: write
     with:
       arch: arm64
       runner: macos-15
       artifact_name: zapret-zen-macos-arm64
+      build_channel: ci
       sign_mode: adhoc
       notarize: off
-      publish_prerelease: ${{ github.event_name == 'workflow_dispatch' }}
+
+  ci-status:
+    name: CI platform test report
+    if: always()
+    needs:
+      - licenses
+      - core-linux
+      - core-linux-arm64
+      - core-macos-arm64
+      - core-macos-x64
+      - core-windows
+      - build-windows-x64
+      - build-linux-x64
+      - build-linux-arm64
+      - build-macos-x64
+      - build-macos-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Generate explicit platform status report
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          successful_states = {"success"}
+          failed_states = {
+              "failure",
+              "cancelled",
+              "timed_out",
+              "action_required",
+              "startup_failure",
+          }
+
+          def job_result(name: str) -> str:
+              entry = needs.get(name)
+              if not isinstance(entry, dict):
+                  return "missing"
+              return str(entry.get("result", "missing")).lower()
+
+          groups = [
+              ("Windows", "x86_64", ["core-windows", "build-windows-x64"],
+               "Hosted VM runner only; physical Windows hardware not tested"),
+              ("Linux", "x86_64", ["core-linux", "build-linux-x64"],
+               "Hosted VM runner only; physical Linux hardware not tested"),
+              ("Linux", "ARM64", ["core-linux-arm64", "build-linux-arm64"],
+               "Native hosted ARM64 VM; physical ARM64 hardware not tested"),
+              ("macOS", "ARM64", ["core-macos-arm64", "build-macos-arm64"],
+               "**PENDING** — requires physical Apple Silicon hardware"),
+              ("macOS", "x86_64", ["core-macos-x64", "build-macos-x64"],
+               "**PENDING** — requires physical Intel MacBook Pro; Touch Bar **NOT TESTED**"),
+          ]
+
+          rows = []
+          all_jobs = []
+          failed_any = False
+          for platform, arch, jobs, hardware in groups:
+              results = [job_result(job) for job in jobs]
+              all_jobs.extend(jobs)
+              if any(result in failed_states or result == "missing" for result in results):
+                  status = "FAILED"
+                  failed_any = True
+              elif any(result == "skipped" for result in results):
+                  status = "SKIPPED (not validated)"
+                  failed_any = True
+              elif all(result in successful_states for result in results):
+                  status = "PASSED"
+              else:
+                  status = "NOT RUN / INCOMPLETE"
+                  failed_any = True
+              rows.append((platform, arch, status, hardware, results))
+
+          # A skipped or failed job anywhere in the matrix also fails the gate.
+          for name in all_jobs:
+              if job_result(name) not in successful_states:
+                  failed_any = True
+
+          touchbar_automated = (
+              "PASSED (mocked)"
+              if job_result("core-macos-x64") in successful_states
+              and job_result("core-macos-arm64") in successful_states
+              else "FAILED / NOT RUN"
+          )
+          beta_status = "AWAITING EXTERNAL BETA FEEDBACK"
+          physical_macos = "NOT RUN — physical Apple Silicon and Intel MacBook Pro required"
+          touchbar_physical = (
+              "NOT RUN — requires an Intel MacBook Pro with physical Touch Bar hardware"
+          )
+
+          lines = [
+              "## CI platform test report",
+              "",
+              f"Commit `{os.environ.get('COMMIT_SHA', '')}` · ref `{os.environ.get('REF_NAME', '')}` · event `{os.environ.get('EVENT_NAME', '')}`",
+              "",
+              "| Platform | Arch | Automated CI | Physical hardware |",
+              "| --- | --- | --- | --- |",
+          ]
+          for platform, arch, status, hardware, _results in rows:
+              lines.append(f"| {platform} | {arch} | {status} | {hardware} |")
+          lines.extend(
+              [
+                  "",
+                  "### Validation boundaries",
+                  "",
+                  f"- Automated Touch Bar behavior (capability detection, mocked interactions, state sync, fallback): **{touchbar_automated}**.",
+                  f"- Physical Touch Bar validation: **{touchbar_physical}**.",
+                  f"- Physical macOS validation: **{physical_macos}**.",
+                  f"- External Intel macOS beta feedback: **{beta_status}**.",
+                  "- A green automated matrix does **not** mean full platform validation; physical hardware and external beta tests are tracked separately.",
+                  "- Skipped jobs caused by runner availability are reported as **SKIPPED (not validated)** and fail this gate.",
+              ]
+          )
+          if failed_any:
+              lines.extend(["", "**Result: AUTOMATED CI FAILED / INCOMPLETE.**"])
+          else:
+              lines.extend(
+                  [
+                      "",
+                      "**Result: AUTOMATED CI PASSED for code/tests/builds only.**",
+                  ]
+              )
+
+          report = {
+              "commit": os.environ.get("COMMIT_SHA", ""),
+              "ref": os.environ.get("REF_NAME", ""),
+              "event": os.environ.get("EVENT_NAME", ""),
+              "run_url": os.environ.get("RUN_URL", ""),
+              "overall": "failed" if failed_any else "automated_passed",
+              "platforms": [
+                  {
+                      "platform": platform,
+                      "arch": arch,
+                      "automated_ci": status,
+                      "jobs": dict(zip(jobs, results)),
+                      "physical_hardware": hardware,
+                  }
+                  for platform, arch, status, hardware, results in rows
+              ],
+              "touchbar_automated": touchbar_automated,
+              "touchbar_physical": touchbar_physical,
+              "physical_macos": physical_macos,
+              "external_beta": beta_status,
+              "all_jobs": {name: job_result(name) for name in all_jobs},
+          }
+          output = "\n".join(lines) + "\n"
+          print(output)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write(output)
+          Path("ci-status-report.json").write_text(
+              json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+          )
+          sys.exit(1 if failed_any else 0)
+          PY
+
+      - name: Upload CI status report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-status-report
+          path: ci-status-report.json
+          if-no-files-found: ignore
+          retention-days: 14

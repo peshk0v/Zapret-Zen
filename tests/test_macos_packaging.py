@@ -98,7 +98,7 @@ class MachOParsingTests(unittest.TestCase):
 
 class MetadataAndTemplateTests(unittest.TestCase):
     def test_render_info_plist_contains_expected_metadata(self) -> None:
-        raw = package.render_info_plist("3.3b2")
+        raw = package.render_info_plist("3.3b2", build_channel="beta")
         payload = plistlib.loads(raw)
         self.assertEqual(payload["CFBundleIdentifier"], "com.peshkov.zapret-zen")
         self.assertEqual(payload["CFBundleExecutable"], "zapret-zen")
@@ -106,9 +106,16 @@ class MetadataAndTemplateTests(unittest.TestCase):
         self.assertEqual(payload["CFBundleVersion"], "3.3.2")
         self.assertEqual(payload["LSMinimumSystemVersion"], "12.0")
         self.assertEqual(payload["CFBundleIconFile"], "app.icns")
+        self.assertEqual(payload["ZapretZenBuildChannel"], "beta")
         self.assertTrue(payload["NSHighResolutionCapable"])
         self.assertTrue(payload["NSAppleEventsUsageDescription"])
         self.assertEqual(package.macos_build_version("3.3"), "3.3.0")
+        intel_beta = plistlib.loads(
+            package.render_info_plist("3.3b3", build_channel="intel-beta")
+        )
+        self.assertEqual(intel_beta["ZapretZenBuildChannel"], "intel-beta")
+        with self.assertRaises(SystemExit):
+            package.render_info_plist("3.3", build_channel="bad channel")
 
     def test_entitlements_are_hardened_runtime_minimal(self) -> None:
         payload = sign.verify_entitlements(REPO_ROOT / "packaging" / "macos" / "entitlements.plist")
@@ -159,7 +166,13 @@ def _make_resource_tree(resources: Path) -> None:
                 target.write_text("placeholder\n", encoding="utf-8")
 
 
-def _make_app(root: Path, *, arch: str = "arm64", version: str = "3.3b2") -> Path:
+def _make_app(
+    root: Path,
+    *,
+    arch: str = "arm64",
+    version: str = "3.3b2",
+    channel: str = "beta",
+) -> Path:
     app = root / "Zapret-Zen.app"
     macos = app / "Contents" / "MacOS"
     resources = app / "Contents" / "Resources"
@@ -174,7 +187,7 @@ def _make_app(root: Path, *, arch: str = "arm64", version: str = "3.3b2") -> Pat
     proxy.parent.mkdir(parents=True, exist_ok=True)
     proxy.write_bytes(_thin_macho(arch))
     proxy.chmod(0o755)
-    package.write_info_plist(app, version)
+    package.write_info_plist(app, version, build_channel=channel)
     return app
 
 
@@ -190,12 +203,60 @@ class BundleValidationTests(unittest.TestCase):
             app,
             arch="arm64",
             version="3.3b2",
+            expected_channel="beta",
             strict_native_tools=False,
         )
         self.assertTrue(result["ok"], result["errors"])
         self.assertIn("metadata", result["checks"])
         self.assertIn("architecture", result["checks"])
         self.assertEqual(len(result["macho"]), 4)
+
+    def test_beta_version_with_stable_channel_is_rejected(self) -> None:
+        app = _make_app(self.root, channel="stable")
+        result = validate.validate_app_bundle(
+            app, arch="arm64", version="3.3b2", strict_native_tools=False
+        )
+        self.assertFalse(result["ok"])
+        self.assertTrue(
+            any("stable build channel" in error for error in result["errors"]),
+            result["errors"],
+        )
+
+    def test_expected_channel_mismatch_is_rejected(self) -> None:
+        app = _make_app(self.root, channel="beta")
+        result = validate.validate_app_bundle(
+            app,
+            arch="arm64",
+            version="3.3b2",
+            expected_channel="intel-beta",
+            strict_native_tools=False,
+        )
+        self.assertFalse(result["ok"])
+        self.assertTrue(
+            any("ZapretZenBuildChannel" in error for error in result["errors"]),
+            result["errors"],
+        )
+
+    def test_structural_validation_skips_native_tools(self) -> None:
+        app = _make_app(self.root, channel="beta")
+        with mock.patch.object(
+            validate.shutil,
+            "which",
+            side_effect=lambda name: f"/usr/bin/{name}",
+        ), mock.patch.object(validate.sys, "platform", "darwin"):
+            result = validate.validate_app_bundle(
+                app,
+                arch="arm64",
+                version="3.3b2",
+                strict_native_tools=False,
+            )
+        self.assertTrue(result["ok"], result["errors"])
+        self.assertTrue(
+            any("native otool checks skipped" in warning for warning in result["warnings"])
+        )
+        self.assertTrue(
+            any("native codesign checks skipped" in warning for warning in result["warnings"])
+        )
 
     def test_wrong_arch_is_rejected(self) -> None:
         app = _make_app(self.root, arch="x86_64")
@@ -397,8 +458,10 @@ class StagingTests(unittest.TestCase):
             native_module=module,
             tg_ws_proxy_rs=proxy,
             repo_root=repo,
+            build_channel="beta",
         )
         self.assertEqual(result["arch"], "arm64")
+        self.assertEqual(result["build_channel"], "beta")
         self.assertTrue((app / "Contents" / "Resources" / "app.icns").is_file())
         self.assertTrue((app / "Contents" / "Resources" / "runtime" / "tg-ws-proxy-rs").is_file())
         self.assertEqual(
@@ -408,8 +471,13 @@ class StagingTests(unittest.TestCase):
         self.assertTrue((app / "Contents" / "MacOS" / "zapret-zen-core").is_file())
         payload = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
         self.assertEqual(payload["CFBundleShortVersionString"], "3.3b2")
+        self.assertEqual(payload["ZapretZenBuildChannel"], "beta")
         validation = validate.validate_app_bundle(
-            app, arch="arm64", version="3.3b2", strict_native_tools=False
+            app,
+            arch="arm64",
+            version="3.3b2",
+            expected_channel="beta",
+            strict_native_tools=False,
         )
         self.assertTrue(validation["ok"], validation["errors"])
 
@@ -434,6 +502,7 @@ class StagingTests(unittest.TestCase):
                 native_module=module,
                 tg_ws_proxy_rs=proxy,
                 repo_root=repo,
+                build_channel="stable",
             )
 
 
@@ -664,6 +733,7 @@ class ScriptAndWorkflowTests(unittest.TestCase):
             "--macos-create-app-bundle",
             "--macos-app-icon=ui_assets/icons/app.icns",
             "scripts/package_macos.py stage",
+            "--channel \"$BUILD_CHANNEL\"",
             "scripts/sign_macos_app.py",
             "scripts/validate_macos_bundle.py",
             "--strict-native-tools",

@@ -38,11 +38,24 @@ jobs:
   linux:
     name: Build and validate Linux ${{ inputs.arch }}
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
           fetch-depth: 1
+
+      - name: Verify native Linux runner architecture
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          HOST="$(uname -m)"
+          echo "Linux builder: host=$HOST target=$ARCH"
+          if [ "$HOST" != "$ARCH" ]; then
+            echo "::error::Linux $ARCH build requires a native $ARCH runner (got $HOST)"
+            exit 1
+          fi
 
       - name: Sync project version
         if: inputs.version != ''
@@ -106,6 +119,8 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Install Python dependencies
         env:
@@ -116,6 +131,11 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
 
       - name: Lint shell scripts and Python syntax
         run: |
@@ -289,6 +309,7 @@ jobs:
             release/zapret-zen-v*-linux-${{ inputs.arch }}.rpm
             release/Zapret-Zen-${{ inputs.arch }}.AppImage
           if-no-files-found: error
+          retention-days: 14
 
       # Artifact storage can be very slow to download; the same files on a
       # release go through the fast asset CDN. Manual CI runs only, to avoid

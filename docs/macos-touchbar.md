@@ -90,32 +90,42 @@ networking state itself.
 
 ## 5. Tests
 
-`tests/test_macos_touchbar.py` (37 tests) covers:
+`tests/test_macos_touchbar.py` (44 tests) covers:
 
 - capability detection: non-macOS, Apple Silicon, Rosetta, Intel without Touch
   Bar, unknown model, old macOS, missing PyObjC, missing AppKit classes,
-  environment opt-out, `hw.model` reading;
+  environment opt-out variants and explicit enable still requiring hardware,
+  `hw.model` reading;
 - state mapping: startup, stopped, running, starting/stopping, partial,
   component/backend errors, offline backend, Russian/English localization;
-- controller: initialization skipped for unsupported hardware, state updates,
-  action dispatch, duplicate-tap guard, callback/backend failure degradation,
+- controller: initialization skipped for unsupported hardware, state updated
+  before start applied on start, state updates, action dispatch, duplicate-tap
+  guard, disabled toggle ignored, callback/backend failure degradation,
   idempotent shutdown;
 - PyObjC backend using a mocked AppKit/ObjC module: Touch Bar attachment,
-  item creation/caching, button titles/enabled state, action selectors,
-  status colour updates, fallback to `NSApplication.keyWindow()`, close
-  cleanup;
+  item creation/caching using the latest state, button titles/enabled state,
+  action selectors, status colour updates, toggle ignored while disabled,
+  fallback to `NSApplication.keyWindow()` when the provider is absent/raises or
+  the ObjC bridge returns nothing, close cleanup;
 - MainWindow integration helpers: state mapping, sync, setup skipped on
   unsupported hardware and controller creation on supported hardware.
 
-These tests do **not** prove real Touch Bar rendering or hardware behaviour;
-GitHub Actions has no physical Touch Bar hardware. Real validation is an
-explicit external beta-tester gate on an Intel MacBook Pro.
+These automated tests run on both native macOS runners
+(`core-macos-arm64` on `macos-15` and `core-macos-x64` on `macos-15-intel`)
+through `.github/workflows/core-macos.yml`. They are mocked AppKit tests and
+do **not** prove real Touch Bar rendering or hardware behaviour; GitHub
+Actions has no physical Touch Bar hardware. Physical Touch Bar validation is
+reported as `NOT RUN` and remains an explicit external beta-tester gate on an
+Intel MacBook Pro (`docs/macos-beta-testing.md`).
 
 ## 6. Compatibility limitations / physical validation required
 
 - Physical Touch Bar rendering, safe-area layout, tap responsiveness and
   window focus behaviour must be validated on an Intel MacBook Pro with Touch
-  Bar (e.g. MacBookPro14,3 or MacBookPro16,1).
+  Bar (e.g. MacBookPro14,3 or MacBookPro16,1) using the Intel beta
+  (`docs/macos-beta-testing.md`). Do not mark this as passed until it has
+  actually been tested; CI status is `NOT RUN` for physical Touch Bar
+  validation.
 - PyObjC must be installed in the macOS bundle (Step 5 packaging); without it
   the feature silently stays disabled.
 - Only the documented Intel Touch Bar model whitelist enables the feature; an

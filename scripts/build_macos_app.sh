@@ -16,6 +16,7 @@ VERSION="${VERSION:-}"
 SIGN_MODE="${SIGN_MODE:-auto}"
 NOTARIZE="${NOTARIZE:-auto}"
 PACKAGE_FORMATS="${PACKAGE_FORMATS:-all}"
+BUILD_CHANNEL="${BUILD_CHANNEL:-stable}"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -87,7 +88,7 @@ parts = (re.findall(r"[0-9]+", sys.argv[1]) + ["0", "0", "0", "0"])[:4]
 print(".".join(parts))
 PY
 )"
-log "Zapret-Zen $VERSION (Nuitka file version $NUITKA_VERSION), macOS $ARCH"
+log "Zapret-Zen $VERSION (Nuitka file version $NUITKA_VERSION), macOS $ARCH, channel $BUILD_CHANNEL"
 
 # --- dependencies -----------------------------------------------------------
 for tool in cargo rustc maturin curl ditto hdiutil; do
@@ -219,6 +220,7 @@ log "staging resources, Info.plist and native binaries"
   --sidecar "$SIDECAR" \
   --native-module "$NATIVE_MODULE" \
   --tg-ws-proxy-rs "$TG_RS_BINARY" \
+  --channel "$BUILD_CHANNEL" \
   --executable zapret-zen
 
 # --- sign / notarize --------------------------------------------------------
@@ -248,6 +250,7 @@ VALIDATE_ARGS=(
   --app "$APP"
   --arch "$ARCH"
   --version "$VERSION"
+  --channel "$BUILD_CHANNEL"
   --report "$OUTPUT_DIR/validation-report.json"
   --strict-native-tools
 )

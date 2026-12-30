@@ -189,6 +189,25 @@ class UpdatesManager:
         force: bool = False,
     ) -> dict[str, object]:
         """Ask the Rust core for the newest release for this install method."""
+        if self.install_context.manual_update_only:
+            # macOS builds are replaced manually: never query or select an
+            # update asset from another channel/platform.
+            context = self.install_context
+            return {
+                "status": "error",
+                "current_version": __version__,
+                "latest_version": __version__,
+                "error": context.block_reason,
+                "html_url": f"{self.REPO_URL}/releases",
+                "releases": [],
+                "install_method": context.method.value,
+                "managed_by_package_manager": False,
+                "self_update_allowed": False,
+                "requires_elevation": False,
+                "package_manager_hint": context.package_manager_hint,
+                "target_arch": context.target_arch,
+                "build_channel": context.build_channel,
+            }
         if progress is not None:
             progress(None, 0, 0, "check", "")
         payload = core_bridge.check_app_update_json(

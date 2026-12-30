@@ -683,7 +683,15 @@ class PyObjCTouchBarBackend:
         provider = self._window_provider
         raw = None
         if provider is not None:
-            raw = provider()
+            try:
+                raw = provider()
+            except Exception as error:  # noqa: BLE001 - fall back to NSApplication
+                self._log(
+                    "warning",
+                    "Touch Bar window provider failed; falling back to NSApplication",
+                    error=str(error),
+                )
+                raw = None
         if raw is not None:
             if isinstance(raw, int):
                 try:

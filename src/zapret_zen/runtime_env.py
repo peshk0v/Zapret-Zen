@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import functools
 import os
+import plistlib
+import re
 import sys
 from pathlib import Path
+from typing import Mapping
 
 
 _PYTHON_EXECUTABLE_NAMES = {
@@ -241,4 +244,75 @@ def packaged_resource_root() -> Path:
             if resources.is_dir():
                 return resources
     return install_root
+
+
+def macos_info_plist_path(path: str | Path | None = None) -> Path | None:
+    """Locate the Info.plist of the running (or supplied) macOS app bundle."""
+    if path is None:
+        bundle = macos_bundle_path()
+        if bundle is None:
+            return None
+        candidate = bundle / "Contents" / "Info.plist"
+        return candidate if candidate.is_file() else None
+    raw = Path(path)
+    try:
+        resolved = raw.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = raw
+    if resolved.name == "Info.plist":
+        return resolved if resolved.is_file() else None
+    if resolved.suffix == ".app":
+        candidate = resolved / "Contents" / "Info.plist"
+        return candidate if candidate.is_file() else None
+    for parent in (resolved, *resolved.parents):
+        if parent.suffix == ".app":
+            candidate = parent / "Contents" / "Info.plist"
+            return candidate if candidate.is_file() else None
+    candidate = resolved / "Contents" / "Info.plist"
+    return candidate if candidate.is_file() else None
+
+
+def read_macos_info_plist(path: str | Path | None = None) -> dict[str, object]:
+    """Read the app bundle's Info.plist; returns ``{}`` outside a bundle."""
+    plist_path = macos_info_plist_path(path)
+    if plist_path is None:
+        return {}
+    try:
+        payload = plistlib.loads(plist_path.read_bytes())
+    except Exception:  # noqa: BLE001 - metadata is best-effort
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def build_channel(
+    path: str | Path | None = None,
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> str:
+    """Build channel recorded by packaging or the environment.
+
+    Precedence: ``ZAPRET_ZEN_BUILD_CHANNEL`` override, the macOS bundle's
+    ``ZapretZenBuildChannel`` Info.plist key, then a beta-looking source
+    version (``3.3b3``). Unknown/unmarked trees fall back to ``stable``.
+    """
+    env = os.environ if environment is None else environment
+    raw = str(env.get("ZAPRET_ZEN_BUILD_CHANNEL", "") or "").strip().lower()
+    if raw:
+        return raw
+    payload = read_macos_info_plist(path)
+    value = str(payload.get("ZapretZenBuildChannel", "") or "").strip().lower()
+    if value:
+        return value
+    try:
+        from zapret_zen import __version__ as version
+    except Exception:  # noqa: BLE001 - partial imports during early startup
+        version = ""
+    if re.search(r"\d+(?:\.\d+)*b\d+", str(version or ""), re.IGNORECASE):
+        return "beta"
+    return "stable"
+
+
+def is_beta_build(channel: str | None = None) -> bool:
+    value = str(build_channel() if channel is None else channel).strip().lower()
+    return "beta" in value or "prerelease" in value or value in {"beta", "pre"}
 

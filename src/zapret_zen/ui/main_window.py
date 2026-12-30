@@ -14714,6 +14714,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # --- Updates section: авто-обновление, ветка, слайдер бэкапов ---
         updates_section = _section(self._t("Обновления", "Updates"))
         install_context = self.context.updates.install_context
+        manual_only = bool(getattr(install_context, "manual_update_only", False))
+        updates_disabled = bool(install_context.managed_by_package_manager or manual_only)
         if install_context.managed_by_package_manager:
             package = install_context.aur_package
             aur_label = QLabel(
@@ -14733,14 +14735,39 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             aur_label.setWordWrap(True)
             aur_label.setProperty("class", "infoBanner")
             updates_section.addWidget(aur_label)
+        elif manual_only:
+            channel = str(getattr(install_context, "build_channel", "") or "stable").strip().lower()
+            if "beta" in channel or "prerelease" in channel:
+                manual_text = self._t(
+                    f"Это предварительная сборка для macOS (канал {channel}). "
+                    "Встроенное обновление отключено: сборка не переключается на "
+                    "стабильный или тестовый канал. Обновляйтесь вручную через "
+                    "GitHub Releases.",
+                    f"This is a macOS preview build (channel {channel}). The in-app "
+                    "updater is disabled: this build never switches to the stable or "
+                    "development update channel. Update manually from GitHub Releases.",
+                )
+            else:
+                manual_text = self._t(
+                    "Сборка для macOS обновляется вручную: встроенное обновление "
+                    "отключено. Скачайте новый DMG/ZIP из GitHub Releases.",
+                    "macOS builds use manual updates: the in-app updater is "
+                    "disabled. Download the new DMG/ZIP from GitHub Releases.",
+                )
+            manual_label = QLabel(manual_text)
+            manual_label.setWordWrap(True)
+            manual_label.setProperty("class", "infoBanner")
+            updates_section.addWidget(manual_label)
         check_upd_cb = QCheckBox(self._t("Auto-update"))
-        check_upd_cb.setChecked(bool(settings.auto_update_enabled) and not install_context.managed_by_package_manager)
-        check_upd_cb.setEnabled(not install_context.managed_by_package_manager)
+        check_upd_cb.setChecked(bool(settings.auto_update_enabled) and not updates_disabled)
+        check_upd_cb.setEnabled(not updates_disabled)
         ctrl["check_updates"] = check_upd_cb
         updates_section.addWidget(check_upd_cb)
 
         check_startup_cb = QCheckBox(self._t("Check for updates"))
         check_startup_cb.setChecked(settings.check_updates_on_start)
+        if manual_only:
+            check_startup_cb.setEnabled(False)
         ctrl["check_updates_on_start"] = check_startup_cb
         updates_section.addWidget(check_startup_cb)
 
@@ -14748,8 +14775,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             (self._t("Stable"), "release"),
             (self._t("Beta"), "prerelease"),
         ]
-        branch_value = "prerelease" if str(settings.update_branch).lower() in {"prerelease", "beta", "pre-release"} else "release"
+        branch_is_beta = str(settings.update_branch).lower() in {"prerelease", "beta", "pre-release"}
+        if manual_only and "beta" in str(getattr(install_context, "build_channel", "")).lower():
+            branch_is_beta = True
+        branch_value = "prerelease" if branch_is_beta else "release"
         branch_w, _ = _segment(branch_items, branch_value, "update_branch")
+        if manual_only:
+            branch_w.setEnabled(False)
         updates_section.addWidget(QLabel(self._t("Update branch")))
         updates_section.addWidget(branch_w)
 
@@ -21323,7 +21355,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _update_from_file(self) -> None:
         context = self.context.updates.install_context
-        if context.managed_by_package_manager:
+        if context.managed_by_package_manager or getattr(context, "manual_update_only", False):
             self._show_info(
                 self._t("Обновление", "Update"),
                 context.block_reason,
@@ -21380,6 +21412,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         _startup_trace("MainWindow: _check_updates_on_start")
         if self._launch_hidden:
             _startup_trace("MainWindow: _check_updates_on_start skipped (hidden)")
+            return
+        install_context = getattr(self.context.updates, "install_context", None)
+        if getattr(install_context, "manual_update_only", False):
+            _startup_trace("MainWindow: _check_updates_on_start skipped (manual updates only)")
             return
         if not self.context.settings.get().check_updates_on_start:
             _startup_trace("MainWindow: _check_updates_on_start skipped (check_updates_on_start=False)")
@@ -21438,6 +21474,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
 
     def _start_update_check(self, manual: bool) -> None:
+        install_context = getattr(self.context.updates, "install_context", None)
+        if getattr(install_context, "manual_update_only", False):
+            if manual:
+                self._show_info(
+                    self._t("Обновление", "Update"),
+                    install_context.block_reason,
+                )
+            return
         if self._update_check_in_progress:
             return
         self._update_check_in_progress = True

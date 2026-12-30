@@ -117,6 +117,9 @@ Key environment variables:
   `notarized=false` and warn), or `required` (fail if notarization is not
   possible/accepted).
 - `PACKAGE_FORMATS`: `all`, `zip`, `dmg` or `none`.
+- `BUILD_CHANNEL` (default `stable`): written to `Info.plist`
+  `ZapretZenBuildChannel` so the app knows its build/update channel. Beta
+  builds must use a beta channel (`beta` or `intel-beta`) and never `stable`.
 - `OUTPUT_DIR` (default `dist_macos`) and `RELEASE_DIR` (default `release`).
 
 Outputs:
@@ -150,8 +153,11 @@ Nuitka/PySide6/maturin/Rust versions come from the pinned Python environment and
   `CFBundleExecutable=zapret-zen`, `CFBundleIconFile=app.icns`,
   `CFBundleShortVersionString`, numeric `CFBundleVersion`,
   `LSMinimumSystemVersion=12.0`, `NSHighResolutionCapable=true`,
-  `NSPrincipalClass=NSApplication`, `LSApplicationCategoryType` and
-  `NSAppleEventsUsageDescription`.
+  `NSPrincipalClass=NSApplication`, `LSApplicationCategoryType`,
+  `NSAppleEventsUsageDescription` and `ZapretZenBuildChannel`
+  (`stable`/`beta`/`ci`/`intel-beta`). Validation rejects a beta version
+  (`3.3bN`) labelled as `stable` and verifies the expected channel when one is
+  supplied.
 
 ### Credentials (GitHub Actions secrets, never committed)
 
@@ -211,9 +217,16 @@ download `zapret-zen-v<version>-macos-x86_64.dmg`, open it, drag
 the Intel build contains only x86_64 (or universal2-with-x86_64) binaries and
 is rejected by validation if any arm64-only dependency is present.
 
-Manual CI builds (`workflow_dispatch` on `ci.yml`) also publish a pre-release
-tag `ci-macos-x64-<branch>` / `ci-macos-arm64-<branch>` containing the ZIP and
-DMG for external beta testers.
+Preliminary builds for the external Intel Touch Bar tester use the dedicated
+`macOS Intel beta (Touch Bar)` workflow (`.github/workflows/macos-beta.yml`),
+which calls the same reusable `macos-build.yml` on `macos-15-intel` with
+`build_channel: intel-beta` and publishes a clearly marked GitHub
+**pre-release** (`macos-beta-<version>-<beta-id>`) containing the ZIP, DMG,
+`SHA256SUMS-macos-x86_64.txt` and `MACOS-BETA-TESTING.md`. It never creates a
+stable release or marks a build latest. GitHub Actions artifacts remain
+short-lived CI inspection outputs (`retention-days: 14`), while GitHub
+Releases pre-releases are the distribution channel for external testers;
+see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
 
 ## 5. Installation, first launch, permissions
 
@@ -252,10 +265,17 @@ DMG for external beta testers.
   drag/merge or `rm -rf` old app then copy). Do not patch files inside the app
   bundle: any change invalidates the code signature.
 - User data under `~/Library` is preserved across app replacement.
-- In-app self-update/install-method classification for macOS/Homebrew is Step 6
-  in the roadmap; until then update manually from GitHub Releases or the
-  Homebrew tap/cask (when published). Homebrew/App Store ownership must not be
-  overwritten in-place.
+- In-app updates are intentionally disabled for macOS builds. The app
+  detects the macOS bundle, reports manual updates only, disables/refuses
+  update checks and self-update paths, and never selects Windows/Linux assets
+  or a stable/development channel. Beta builds carry
+  `ZapretZenBuildChannel=intel-beta` and lock the settings channel display to
+  beta/manual-only. Full Homebrew/App Store update alignment remains a future
+  roadmap step; update manually from GitHub Releases pre-releases/releases (or
+  the Homebrew tap/cask when published). Homebrew/App Store ownership must not
+  be overwritten in-place.
+- See `docs/macos-beta-testing.md` for the Intel beta update policy and
+  tester instructions.
 - App Translocation: if launched directly from a quarantined DMG without
   copying to `/Applications`, macOS may run it from a read-only random path.
   Move the app to `/Applications` before enabling autostart or changing
@@ -316,7 +336,9 @@ DMG for external beta testers.
 `scripts/validate_macos_bundle.py` checks:
 
 - bundle structure (`Contents/MacOS`, `Contents/Resources`, required files);
-- `Info.plist`/`PkgInfo` metadata against expected version/bundle id/min OS;
+- `Info.plist`/`PkgInfo` metadata against expected version/bundle id/min OS/
+  build channel (beta versions cannot be labelled `stable`, expected channel
+  mismatch is rejected);
 - executable permissions on launcher, sidecar and `tg-ws-proxy-rs`;
 - required resource inclusion (icons, fonts, themes, mods, configs, templates,
   translations, runtime, strategies, licenses);
@@ -349,8 +371,14 @@ app with an isolated `HOME`/`TMPDIR` and `QT_QPA_PLATFORM=offscreen`.
   runtime behaviour of the proxy on macOS remains to be tested on hardware.
 - No capture engine/Network Extension and no persistent privileged helper are
   part of 3.3; DNS/routing/PF rely on one-shot administrator authorization.
-- Intel hosted `macos-15-intel` runners can be slow/flaky to allocate; the CI
-  jobs are blocking and should be watched, and release secrets/runner capacity
-  must be confirmed by maintainers before a production release.
-- Homebrew/install-method/update alignment and in-app macOS self-update are
-  Step 6, not covered here.
+- Intel hosted `macos-15-intel` runners can be slower to allocate than ARM64;
+  both `core-macos-x64` and `core-macos-arm64` (via `.github/workflows/core-macos.yml`)
+  and both macOS build jobs are blocking, and the `ci-status` report fails if a
+  job is skipped/cancelled. Release secrets/runner capacity must be confirmed
+  by maintainers before a production release; see `docs/ci-testing-matrix.md`.
+- Homebrew/install-method alignment and a full in-app macOS self-update remain
+  future roadmap work. macOS 3.3 ships manual-update policy only (in-app
+  updates disabled, beta channel isolated; see `docs/macos-beta-testing.md`).
+- Physical Apple Silicon/Intel hardware validation and the Intel Touch Bar
+  external beta are **not complete** until reported as passed in
+  `docs/macos-beta-testing.md`; automated CI does not substitute for them.

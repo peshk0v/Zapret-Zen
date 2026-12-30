@@ -20,6 +20,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable, Mapping
 
+from zapret_zen.runtime_env import build_channel as detect_build_channel
 from zapret_zen.runtime_env import is_appimage, is_homebrew_path
 from zapret_zen.services import core_bridge
 
@@ -36,6 +37,7 @@ _TRUTHY = {"1", "true", "yes", "on"}
 
 class InstallMethod(str, Enum):
     WINDOWS = "windows"
+    MACOS = "macos"
     LINUX_DEB = "linux_deb"
     LINUX_RPM = "linux_rpm"
     LINUX_TAR_GZ = "linux_tar_gz"
@@ -49,6 +51,11 @@ class InstallMethod(str, Enum):
             "windows": cls.WINDOWS,
             "win": cls.WINDOWS,
             "win32": cls.WINDOWS,
+            "macos": cls.MACOS,
+            "macos_bundle": cls.MACOS,
+            "macos-app": cls.MACOS,
+            "darwin": cls.MACOS,
+            "osx": cls.MACOS,
             "linux_deb": cls.LINUX_DEB,
             "deb": cls.LINUX_DEB,
             "debian": cls.LINUX_DEB,
@@ -72,7 +79,13 @@ class InstallMethod(str, Enum):
 
     @property
     def is_linux(self) -> bool:
-        return self is not InstallMethod.WINDOWS
+        return self in {
+            InstallMethod.LINUX_DEB,
+            InstallMethod.LINUX_RPM,
+            InstallMethod.LINUX_TAR_GZ,
+            InstallMethod.LINUX_APPIMAGE,
+            InstallMethod.LINUX_AUR,
+        }
 
     @property
     def managed_by_package_manager(self) -> bool:
@@ -82,6 +95,7 @@ class InstallMethod(str, Enum):
     def asset_extension(self) -> str:
         return {
             InstallMethod.WINDOWS: "zip",
+            InstallMethod.MACOS: "zip",
             InstallMethod.LINUX_DEB: "deb",
             InstallMethod.LINUX_RPM: "rpm",
             InstallMethod.LINUX_TAR_GZ: "tar.gz",
@@ -93,6 +107,7 @@ class InstallMethod(str, Enum):
     def asset_kind(self) -> str:
         return {
             InstallMethod.WINDOWS: "windows_zip",
+            InstallMethod.MACOS: "macos_zip",
             InstallMethod.LINUX_DEB: "deb",
             InstallMethod.LINUX_RPM: "rpm",
             InstallMethod.LINUX_TAR_GZ: "tar_gz",
@@ -110,6 +125,17 @@ class InstallContext:
     aur_package: str = ""
     elevation_tool: str = ""
     reason: str = ""
+    build_channel: str = ""
+
+    @property
+    def manual_update_only(self) -> bool:
+        """macOS app bundles are replaced manually and never self-update."""
+        return self.method is InstallMethod.MACOS
+
+    @property
+    def beta_build(self) -> bool:
+        channel = str(self.build_channel or "").strip().lower()
+        return "beta" in channel or "prerelease" in channel
 
     @property
     def homebrew_managed(self) -> bool:
@@ -148,7 +174,7 @@ class InstallContext:
 
     @property
     def self_update_allowed(self) -> bool:
-        if self.managed_by_package_manager:
+        if self.manual_update_only or self.managed_by_package_manager:
             return False
         native = core_bridge.update_action_allowed(self.method.value)
         if native is False:
@@ -159,6 +185,11 @@ class InstallContext:
 
     @property
     def package_manager_hint(self) -> str:
+        if self.manual_update_only:
+            return (
+                "download the matching macOS DMG/ZIP from GitHub Releases and "
+                "replace Zapret-Zen.app"
+            )
         if self.homebrew_managed:
             return "brew upgrade zapret-zen"
         if self.managed_by_package_manager:
@@ -175,6 +206,11 @@ class InstallContext:
     def block_reason(self) -> str:
         if self.reason:
             return self.reason
+        if self.manual_update_only:
+            return (
+                "Zapret-Zen for macOS does not use the in-app updater. Download the "
+                "matching macOS build from GitHub Releases and replace Zapret-Zen.app."
+            )
         if self.homebrew_managed:
             return (
                 "Zapret-Zen is installed with Homebrew/Linuxbrew and is upgraded by "
@@ -233,6 +269,9 @@ def asset_matches(name: str, method: InstallMethod, arch: str) -> bool:
     if method is InstallMethod.WINDOWS:
         suffix = "win_arm64.zip" if arch == "aarch64" else "win_x64.zip"
         return "portable" in lower and lower.endswith(suffix)
+    if method is InstallMethod.MACOS:
+        # Manual replacement only: never let the in-app updater select an asset.
+        return False
     if method is InstallMethod.LINUX_DEB:
         return _linux_asset_matches(lower, "deb", arch)
     if method is InstallMethod.LINUX_RPM:
@@ -278,6 +317,8 @@ def expected_asset_name(method: InstallMethod, arch: str, version: str) -> str:
     if method is InstallMethod.WINDOWS:
         suffix = "arm64" if arch == "aarch64" else "x64"
         return f"zapret_zen_{version}_portable_win_{suffix}.zip"
+    if method is InstallMethod.MACOS:
+        return ""
     if method is InstallMethod.LINUX_DEB:
         return f"zapret-zen-v{version}-linux-{arch}.deb"
     if method is InstallMethod.LINUX_RPM:
@@ -440,10 +481,39 @@ def detect_install_context(
 ) -> InstallContext:
     """Classify the current installation once per process."""
     environment = os.environ if env is None else env
-    platform_name = (os_name or ("linux" if sys.platform.startswith("linux") else "windows")).lower()
+    if os_name is not None:
+        platform_name = str(os_name).strip().lower()
+    elif sys.platform.startswith("linux"):
+        platform_name = "linux"
+    elif sys.platform == "darwin":
+        platform_name = "macos"
+    else:
+        platform_name = "windows"
     root = Path(install_root) if install_root is not None else Path(sys.executable).resolve().parent
     exe = Path(executable) if executable is not None else Path(sys.executable)
     arch = target_arch(machine)
+    channel = detect_build_channel(exe, environment=environment)
+
+    if platform_name in {"macos", "darwin", "osx"}:
+        reason = (
+            "Zapret-Zen for macOS uses manual updates: the in-app updater is "
+            "disabled so the signed/notarized app bundle is never replaced by "
+            "an incompatible channel or asset. Download the matching macOS "
+            "DMG/ZIP from GitHub Releases and replace Zapret-Zen.app."
+        )
+        if "beta" in channel or "prerelease" in channel:
+            reason += (
+                f" This is a macOS preview/beta build ({channel}); stable and "
+                "development update channels are intentionally not used."
+            )
+        return InstallContext(
+            method=InstallMethod.MACOS,
+            install_root=root,
+            executable=exe,
+            target_arch=arch,
+            reason=reason,
+            build_channel=channel,
+        )
 
     if platform_name != "linux":
         return InstallContext(
@@ -452,6 +522,7 @@ def detect_install_context(
             executable=exe,
             target_arch=arch,
             reason="",
+            build_channel=channel,
         )
 
     env_format = str(environment.get("ZAPRET_ZEN_PACKAGE_FORMAT", "")).strip()
@@ -466,7 +537,7 @@ def detect_install_context(
     native_package = ""
     if use_native:
         native = core_bridge.detect_install_method_json(
-            str(root), str(exe), "linux", env_format
+            str(root), str(exe), platform_name, env_format
         )
         if native:
             try:
@@ -508,6 +579,7 @@ def detect_install_context(
         aur_package=aur_package,
         elevation_tool=elevation_tool,
         reason=reason,
+        build_channel=channel,
     )
 
 

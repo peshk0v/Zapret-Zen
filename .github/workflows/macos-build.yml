@@ -35,10 +35,25 @@ on:
         type: string
         default: "off"
       publish_prerelease:
-        description: "Publish the CI build as a pre-release (manual workflow_dispatch runs)"
+        description: "Publish the CI/beta build as a pre-release"
         required: false
         type: boolean
         default: false
+      build_channel:
+        description: "Info.plist ZapretZenBuildChannel value (stable, beta, ci, intel-beta)"
+        required: false
+        type: string
+        default: "stable"
+      prerelease_tag:
+        description: "Explicit pre-release tag (empty derives the legacy ci-macos-* tag)"
+        required: false
+        type: string
+        default: ""
+      prerelease_title:
+        description: "Explicit pre-release title (empty derives a default title)"
+        required: false
+        type: string
+        default: ""
     secrets:
       MACOS_CERTIFICATE_P12_BASE64:
         required: false
@@ -65,6 +80,7 @@ jobs:
   macos:
     name: Build and validate macOS ${{ inputs.arch }}
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -116,6 +132,8 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Install Python dependencies
         env:
@@ -128,10 +146,15 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
+
       - name: Lint scripts and Python syntax
         run: |
           set -euo pipefail
-          bash -n scripts/build_macos_app.sh scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh
+          bash -n scripts/build_macos_app.sh scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh scripts/collect_macos_beta_logs.sh
           python -m compileall -q -f src tests scripts
 
       - name: Build, sign and package macOS app
@@ -141,6 +164,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           SIGN_MODE: ${{ inputs.sign_mode }}
           NOTARIZE: ${{ inputs.notarize }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
           PACKAGE_FORMATS: all
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -153,6 +177,40 @@ jobs:
           MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
         run: bash scripts/build_macos_app.sh
+
+      - name: Verify native Mach-O architectures, dependencies and build channel
+        env:
+          ARCH: ${{ inputs.arch }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
+        run: |
+          set -euo pipefail
+          APP="$(cat dist_macos/app-path.txt)"
+          MODULE="$(find "$APP/Contents/MacOS" -maxdepth 1 -name 'zapret_zen_core*.so' -print -quit)"
+          test -n "$MODULE"
+          for binary in \
+            "$APP/Contents/MacOS/zapret-zen" \
+            "$APP/Contents/MacOS/zapret-zen-core" \
+            "$APP/Contents/Resources/runtime/tg-ws-proxy-rs" \
+            "$MODULE"; do
+            test -f "$binary"
+            echo "== ${binary}"
+            file "$binary"
+            lipo -archs "$binary" | tee "$RUNNER_TEMP/lipo-archs.txt"
+            grep -qw "$ARCH" "$RUNNER_TEMP/lipo-archs.txt"
+            if otool -L "$binary" | grep -E '(/opt/homebrew/|/usr/local/(opt|Cellar)/)'; then
+              echo "::error::binary links a Homebrew library: ${binary}"
+              exit 1
+            fi
+          done
+          PLIST_CHANNEL="$(python - "$APP" <<'PY'
+          import plistlib, sys
+          from pathlib import Path
+          payload = plistlib.loads((Path(sys.argv[1]) / "Contents" / "Info.plist").read_bytes())
+          print(payload.get("ZapretZenBuildChannel", ""))
+          PY
+          )"
+          echo "Info.plist ZapretZenBuildChannel=${PLIST_CHANNEL}"
+          test "$PLIST_CHANNEL" = "$BUILD_CHANNEL"
 
       - name: Write CI version for artifact validation
         id: meta
@@ -169,6 +227,10 @@ jobs:
           echo "version=$VERSION_VALUE" >> "$GITHUB_OUTPUT"
           {
             echo "### macOS build metadata"
+            echo ""
+            echo "- Architecture: \`${{ inputs.arch }}\`"
+            echo "- Build channel: \`${{ inputs.build_channel }}\`"
+            echo ""
             echo '```json'
             cat dist_macos/signing-status.json
             echo '```'
@@ -178,6 +240,7 @@ jobs:
         env:
           ARCH: ${{ inputs.arch }}
           VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
         run: |
           set -euo pipefail
           ZIP="$(ls release/zapret-zen-v*-macos-${ARCH}.zip)"
@@ -193,10 +256,10 @@ jobs:
             echo "::warning::macOS ${ARCH} artifact is not notarized (signing mode: ${SIGNING_MODE})"
           fi
           python scripts/validate_macos_bundle.py \
-            --zip "$ZIP" --arch "$ARCH" --version "$VERSION" \
+            --zip "$ZIP" --arch "$ARCH" --version "$VERSION" --channel "$BUILD_CHANNEL" \
             --strict-native-tools --report "dist_macos/zip-validation-report.json" "${EXTRA[@]}"
           python scripts/validate_macos_bundle.py \
-            --dmg "$DMG" --arch "$ARCH" --version "$VERSION" \
+            --dmg "$DMG" --arch "$ARCH" --version "$VERSION" --channel "$BUILD_CHANNEL" \
             --strict-native-tools --report "dist_macos/dmg-validation-report.json" "${EXTRA[@]}"
 
       - name: Smoke test packaged app (isolated HOME, offscreen Qt)
@@ -233,6 +296,22 @@ jobs:
             exit 1
           fi
 
+      - name: Record macOS platform validation status
+        if: always()
+        run: |
+          {
+            echo "### macOS ${{ inputs.arch }} automated validation"
+            echo ""
+            echo "| Check | Status |"
+            echo "| --- | --- |"
+            echo "| Native ${{ inputs.arch }} app build, signing status, ZIP/DMG validation and smoke test | ${{ job.status }} |"
+            echo "| Physical ${{ inputs.arch }} hardware validation | **NOT RUN** (requires physical macOS hardware) |"
+            echo "| Physical Touch Bar validation (Intel) | **NOT RUN** — requires Intel MacBook Pro with Touch Bar |"
+            echo "| External Intel beta feedback | **AWAITING EXTERNAL BETA FEEDBACK** |"
+            echo ""
+            echo "Automated build success is not physical-hardware or Touch Bar validation."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -241,6 +320,7 @@ jobs:
             release/zapret-zen-v*-macos-${{ inputs.arch }}.zip
             release/zapret-zen-v*-macos-${{ inputs.arch }}.dmg
           if-no-files-found: error
+          retention-days: 14
 
       - name: Upload macOS validation reports
         uses: actions/upload-artifact@v6
@@ -252,13 +332,18 @@ jobs:
             dist_macos/zip-validation-report.json
             dist_macos/dmg-validation-report.json
           if-no-files-found: error
+          retention-days: 14
 
-      - name: Publish macOS CI build as a pre-release
+      - name: Publish macOS build as a pre-release
         if: inputs.publish_prerelease
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           ARCH: ${{ inputs.arch }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
+          PRERELEASE_TAG: ${{ inputs.prerelease_tag }}
+          PRERELEASE_TITLE: ${{ inputs.prerelease_title }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if [ "$ARCH" = "arm64" ]; then
@@ -266,12 +351,38 @@ jobs:
           else
             PREFIX="ci-macos-x64"
           fi
-          TAG="${PREFIX}-${GITHUB_REF_NAME//\//-}"
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+          TAG="${PRERELEASE_TAG:-${PREFIX}-${REF_NAME//\//-}}"
+          if [ -n "$PRERELEASE_TITLE" ]; then
+            TITLE="$PRERELEASE_TITLE"
+          else
+            TITLE="CI macOS ${ARCH} build (${REF_NAME})"
+          fi
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "**PRE-RELEASE / BETA — NOT A STABLE RELEASE**"
+            echo ""
+            echo "Automated ${ARCH} macOS build of \`$GITHUB_SHA\` (\`${REF_NAME}\`), build channel: \`${BUILD_CHANNEL}\`."
+            echo ""
+            echo "- This pre-release is never marked latest and is not a stable release."
+            echo "- Signing/notarization status: see \`signing-status.json\` artifact and the build log."
+            echo "- Automated validation covers build, Mach-O architecture/dependency checks, ZIP/DMG validation and the packaged-app smoke test."
+            echo "- Physical macOS hardware, Touch Bar functionality and external beta validation are **NOT complete**."
+            echo "- In-app updates are disabled for macOS builds; replace \`Zapret-Zen.app\` manually with the downloaded build."
+            echo "- Installation and testing checklist: see \`MACOS-BETA-TESTING.md\` attached to this release."
+            echo ""
+            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } > "$NOTES_FILE"
+          (cd release && shasum -a 256 zapret-zen-v*-macos-${ARCH}.zip zapret-zen-v*-macos-${ARCH}.dmg > "SHA256SUMS-macos-${ARCH}.txt")
+          cp docs/macos-beta-testing.md MACOS-BETA-TESTING.md
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" --notes-file "$NOTES_FILE" --prerelease
+          else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-              --target "$GITHUB_SHA" \
-              --title "CI macOS ${ARCH} build ($GITHUB_REF_NAME)" \
-              --notes "Automated ${ARCH} macOS build of $GITHUB_SHA ($GITHUB_REF_NAME). Signing/notarization status is in the build log and signing-status.json artifact. CI builds use ad-hoc signing unless release secrets are configured."
+              --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$NOTES_FILE"
+          fi
           gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
             release/zapret-zen-v*-macos-${ARCH}.zip \
-            release/zapret-zen-v*-macos-${ARCH}.dmg
+            release/zapret-zen-v*-macos-${ARCH}.dmg \
+            "release/SHA256SUMS-macos-${ARCH}.txt" \
+            MACOS-BETA-TESTING.md

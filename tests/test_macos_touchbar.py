@@ -301,13 +301,26 @@ class CapabilityDetectionTests(unittest.TestCase):
         self.assertIn("NSTouchBar", capability.reason)
 
     def test_environment_can_disable_touchbar(self) -> None:
+        for value in ("0", "false", "off", "no", "disable", "disabled", " FALSE "):
+            with self.subTest(value=value):
+                capability = macos_touchbar.detect_touchbar_capability(
+                    platform_info=_intel_info(),
+                    hardware_model="MacBookPro14,3",
+                    env={"ZAPRET_ZEN_TOUCHBAR": value},
+                )
+                self.assertFalse(capability.available)
+                self.assertEqual(capability.code, "disabled_by_environment")
+
+    def test_explicit_enable_environment_still_requires_real_hardware(self) -> None:
         capability = macos_touchbar.detect_touchbar_capability(
             platform_info=_intel_info(),
             hardware_model="MacBookPro14,3",
-            env={"ZAPRET_ZEN_TOUCHBAR": "0"},
+            objc_module=_fake_objc(_FakeNativeView(_FakeWindow())),
+            appkit_module=_fake_appkit(),
+            env={"ZAPRET_ZEN_TOUCHBAR": "1"},
         )
-        self.assertFalse(capability.available)
-        self.assertEqual(capability.code, "disabled_by_environment")
+        self.assertTrue(capability.available)
+        self.assertEqual(capability.code, "available")
 
     def test_old_macos_version_is_unavailable(self) -> None:
         capability = macos_touchbar.detect_touchbar_capability(
@@ -665,6 +678,50 @@ class TouchBarControllerTests(unittest.TestCase):
         self.assertEqual(created[0].closed, 1)
         self.assertFalse(controller.started)
 
+    def test_state_updated_before_start_is_applied_on_start(self) -> None:
+        created: list[_FakeBackend] = []
+
+        def factory(*, controller, window_provider=None, logger=None):
+            backend = _FakeBackend(controller=controller)
+            created.append(backend)
+            return backend
+
+        controller = macos_touchbar.TouchBarController(
+            self._available(),
+            backend_factory=factory,
+        )
+        state = macos_touchbar.build_touchbar_state(
+            ready=True, active_ids=["zapret"], running_ids=["zapret"]
+        )
+        controller.update(state)
+        self.assertEqual(created, [])
+        self.assertTrue(controller.start(window_provider=lambda: 1))
+        self.assertEqual(len(created[0].states), 1)
+        self.assertIs(created[0].states[0], state)
+        self.assertIs(controller.state, state)
+
+    def test_toggle_request_is_ignored_while_disabled(self) -> None:
+        calls: list[str] = []
+        controller = macos_touchbar.TouchBarController(
+            self._available(),
+            backend_factory=lambda **kwargs: _FakeBackend(**kwargs),
+            on_toggle=lambda: calls.append("toggle"),
+        )
+        controller.start(window_provider=lambda: 1)
+        controller.update(
+            macos_touchbar.build_touchbar_state(
+                ready=True,
+                active_ids=["zapret"],
+                running_ids=[],
+                toggle_in_progress=True,
+                loading_action="connect",
+            )
+        )
+        self.assertFalse(controller.state.toggle_enabled)
+        controller.handle_toggle_request()
+        self.assertEqual(calls, [])
+        self.assertFalse(controller._action_pending)
+
 
 class PyObjCBackendTests(unittest.TestCase):
     def _build(self):
@@ -801,6 +858,85 @@ class PyObjCBackendTests(unittest.TestCase):
         )
         self.assertIsNotNone(backend)
         self.assertIsNotNone(window.touch_bar)
+
+    def test_backend_falls_back_when_window_provider_raises(self) -> None:
+        window = _FakeWindow()
+        appkit = _fake_appkit(window)
+        objc = _fake_objc(_FakeNativeView(window))
+        log = _Log()
+        controller = macos_touchbar.TouchBarController(
+            macos_touchbar.TouchBarCapability(True, "available"),
+        )
+
+        def failing_provider():
+            raise RuntimeError("window already deleted")
+
+        backend = macos_touchbar.PyObjCTouchBarBackend(
+            controller=controller,
+            window_provider=failing_provider,
+            logger=log,
+            objc_module=objc,
+            appkit_module=appkit,
+        )
+        self.assertIsNotNone(backend)
+        self.assertIsNotNone(window.touch_bar)
+        self.assertTrue(any("window provider failed" in entry[1] for entry in log.entries))
+
+    def test_backend_falls_back_when_objc_bridge_returns_none(self) -> None:
+        window = _FakeWindow()
+        appkit = _fake_appkit(window)
+        objc = SimpleNamespace(objc_object=lambda *, c_void_p=None: None)
+        controller = macos_touchbar.TouchBarController(
+            macos_touchbar.TouchBarCapability(True, "available"),
+        )
+        backend = macos_touchbar.PyObjCTouchBarBackend(
+            controller=controller,
+            window_provider=lambda: 4321,
+            objc_module=objc,
+            appkit_module=appkit,
+        )
+        self.assertIsNotNone(backend)
+        self.assertIsNotNone(window.touch_bar)
+
+    def test_items_created_after_state_update_use_current_state(self) -> None:
+        controller, backend, window, _calls = self._build()
+        state = macos_touchbar.build_touchbar_state(
+            ready=True,
+            active_ids=["zapret", "tg-ws-proxy"],
+            running_ids=["zapret"],
+            language="ru",
+        )
+        controller.update(state)
+        delegate = window.touch_bar.delegate
+        delegate.touchBar_makeItemForIdentifier_(window.touch_bar, macos_touchbar.ITEM_STATUS)
+        delegate.touchBar_makeItemForIdentifier_(window.touch_bar, macos_touchbar.ITEM_TOGGLE)
+        delegate.touchBar_makeItemForIdentifier_(window.touch_bar, macos_touchbar.ITEM_CONNECTION)
+        delegate.touchBar_makeItemForIdentifier_(window.touch_bar, macos_touchbar.ITEM_SERVICES)
+        delegate.touchBar_makeItemForIdentifier_(window.touch_bar, macos_touchbar.ITEM_OPEN)
+        self.assertEqual(backend._status_label.text, "Частично")
+        self.assertEqual(backend._status_label.color, "orange")
+        self.assertEqual(backend._toggle_button.title, "Остановить")
+        self.assertTrue(backend._toggle_button.enabled)
+        self.assertEqual(backend._connection_label.text, "Подключено")
+        self.assertEqual(backend._services_label.text, "Службы: 1/2")
+        self.assertEqual(backend._open_button.title, "Открыть")
+
+    def test_toggle_click_is_ignored_while_button_disabled(self) -> None:
+        controller, backend, window, calls = self._build()
+        delegate = window.touch_bar.delegate
+        delegate.touchBar_makeItemForIdentifier_(window.touch_bar, macos_touchbar.ITEM_TOGGLE)
+        controller.update(
+            macos_touchbar.build_touchbar_state(
+                ready=False,
+                active_ids=["zapret"],
+                running_ids=[],
+                toggle_in_progress=True,
+                loading_action="connect",
+            )
+        )
+        self.assertFalse(backend._toggle_button.enabled)
+        delegate.touchBarTogglePressed_(None)
+        self.assertEqual(calls, [])
 
     def test_backend_missing_window_raises_and_controller_handles_it(self) -> None:
         appkit = _fake_appkit(_FakeWindow())

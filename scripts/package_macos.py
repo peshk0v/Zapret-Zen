@@ -171,21 +171,34 @@ def macos_build_version(version: str) -> str:
     return ".".join(parts)
 
 
+def normalize_build_channel(value: object) -> str:
+    channel = str(value or "").strip().lower()
+    if not channel or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", channel):
+        raise SystemExit(
+            f"invalid macOS build channel: {value!r} "
+            "(use lowercase letters, digits, '.', '_' or '-')"
+        )
+    return channel
+
+
 def render_info_plist(
     version: str,
     *,
     executable: str = EXECUTABLE_NAME,
     bundle_id: str = BUNDLE_ID,
     min_macos_version: str = MIN_MACOS_VERSION,
+    build_channel: str = "stable",
     template_path: Path = TEMPLATE_PATH,
 ) -> bytes:
     template = Path(template_path).read_text(encoding="utf-8")
+    channel = normalize_build_channel(build_channel)
     values = {
         "@EXECUTABLE@": executable,
         "@BUNDLE_ID@": bundle_id,
         "@VERSION@": str(version),
         "@BUILD_VERSION@": macos_build_version(version),
         "@MIN_MACOS@": min_macos_version,
+        "@BUILD_CHANNEL@": channel,
     }
     for key, value in values.items():
         template = template.replace(key, value)
@@ -201,6 +214,7 @@ def write_info_plist(
     *,
     executable: str = EXECUTABLE_NAME,
     min_macos_version: str = MIN_MACOS_VERSION,
+    build_channel: str = "stable",
 ) -> Path:
     target = Path(app_dir) / "Contents" / "Info.plist"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -209,6 +223,7 @@ def write_info_plist(
             version,
             executable=executable,
             min_macos_version=min_macos_version,
+            build_channel=build_channel,
         )
     )
     pkg_info = target.parent / "PkgInfo"
@@ -387,10 +402,12 @@ def stage_app(
     repo_root: str | Path = ROOT,
     executable_name: str = EXECUTABLE_NAME,
     min_macos_version: str = MIN_MACOS_VERSION,
+    build_channel: str = "stable",
 ) -> dict[str, object]:
     app = Path(app_dir)
     repo = Path(repo_root)
     target_arch = normalize_arch(arch)
+    channel = normalize_build_channel(build_channel)
     if app.suffix != ".app":
         raise SystemExit(f"not an .app bundle: {app}")
     macos_dir = app / "Contents" / "MacOS"
@@ -466,6 +483,7 @@ def stage_app(
         version,
         executable=executable_name,
         min_macos_version=min_macos_version,
+        build_channel=channel,
     )
     _clean_tree(resources)
     executable.chmod(0o755)
@@ -473,6 +491,7 @@ def stage_app(
         "app": str(app),
         "arch": target_arch,
         "version": str(version),
+        "build_channel": channel,
         "executable": str(executable),
         "resources": str(resources),
     }
@@ -658,6 +677,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     stage.add_argument("--tg-ws-proxy-rs", required=True)
     stage.add_argument("--executable", default=EXECUTABLE_NAME)
     stage.add_argument("--min-macos-version", default=MIN_MACOS_VERSION)
+    stage.add_argument("--channel", default="stable")
     stage.add_argument("--repo-root", default=str(ROOT))
 
     package = sub.add_parser("package", help="create ZIP/DMG distribution artifacts")
@@ -686,6 +706,7 @@ def main(argv: list[str] | None = None) -> int:
             repo_root=args.repo_root,
             executable_name=args.executable,
             min_macos_version=args.min_macos_version,
+            build_channel=args.channel,
         )
         import json
 

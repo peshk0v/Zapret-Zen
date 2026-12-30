@@ -40,6 +40,7 @@ from package_macos import (  # noqa: E402
     macos_build_version,
     macho_architectures,
     normalize_arch,
+    normalize_build_channel,
     sha256_file,
 )
 
@@ -91,7 +92,13 @@ def _walk_files(root: Path) -> list[Path]:
     return sorted(path for path in root.rglob("*") if path.is_file() and not path.is_symlink())
 
 
-def validate_metadata(app: Path, version: str, report: Report) -> dict[str, Any]:
+def validate_metadata(
+    app: Path,
+    version: str,
+    report: Report,
+    *,
+    expected_channel: str | None = None,
+) -> dict[str, Any]:
     info_path = app / "Contents" / "Info.plist"
     if not info_path.is_file():
         report.error("metadata", f"Info.plist is missing: {info_path}")
@@ -147,14 +154,48 @@ def validate_metadata(app: Path, version: str, report: Report) -> dict[str, Any]
         )
     if not str(payload.get("NSAppleEventsUsageDescription", "")).strip():
         report.error("metadata", "NSAppleEventsUsageDescription is missing")
+    channel_value = payload.get("ZapretZenBuildChannel")
+    channel = ""
+    if not isinstance(channel_value, str) or not channel_value.strip():
+        report.error("metadata", "Info.plist ZapretZenBuildChannel is missing or empty")
+    else:
+        try:
+            channel = normalize_build_channel(channel_value)
+        except SystemExit as error:
+            report.error("metadata", str(error))
+        if channel == "stable" and re.search(r"\d+(?:\.\d+)*b\d+", str(version), re.IGNORECASE):
+            report.error(
+                "metadata",
+                f"beta version {version} must not be labelled with the stable build channel",
+            )
+        if expected_channel is not None:
+            try:
+                expected = normalize_build_channel(expected_channel)
+            except SystemExit as error:
+                report.error("metadata", str(error))
+            else:
+                if channel and channel != expected:
+                    report.error(
+                        "metadata",
+                        f"Info.plist ZapretZenBuildChannel={channel!r}, expected {expected!r}",
+                    )
     pkg_info = app / "Contents" / "PkgInfo"
     if not pkg_info.is_file() or pkg_info.read_text(encoding="ascii", errors="ignore").strip() != "APPL????":
         report.error("metadata", "Contents/PkgInfo is missing or invalid")
-    report.ok("metadata", f"bundle id {BUNDLE_ID}, version {version}")
+    report.ok(
+        "metadata",
+        f"bundle id {BUNDLE_ID}, version {version}, channel {channel or 'unknown'}",
+    )
     return payload
 
 
-def validate_structure(app: Path, version: str, report: Report) -> dict[str, Any]:
+def validate_structure(
+    app: Path,
+    version: str,
+    report: Report,
+    *,
+    expected_channel: str | None = None,
+) -> dict[str, Any]:
     if not app.is_dir() or app.suffix != ".app":
         report.error("structure", f"not an .app bundle: {app}")
         return {}
@@ -164,7 +205,12 @@ def validate_structure(app: Path, version: str, report: Report) -> dict[str, Any
         report.error("structure", "Contents/MacOS is missing")
     if not resources.is_dir():
         report.error("structure", "Contents/Resources is missing")
-    metadata = validate_metadata(app, version, report)
+    metadata = validate_metadata(
+        app,
+        version,
+        report,
+        expected_channel=expected_channel,
+    )
 
     executable = macos_dir / EXECUTABLE_NAME
     if not executable.is_file():
@@ -292,7 +338,7 @@ def validate_architectures(
             )
 
     lipo = shutil.which("lipo")
-    if lipo and (strict_native_tools or sys.platform == "darwin"):
+    if lipo and strict_native_tools:
         for path, archs in macho_files:
             try:
                 proc = runner(
@@ -361,6 +407,12 @@ def validate_dependencies(
     runner: Callable[..., Any] = subprocess.run,
     strict_native_tools: bool = False,
 ) -> None:
+    if not strict_native_tools and runner is subprocess.run:
+        # Structural-only mode (used by Linux unit tests and synthetic bundle
+        # checks): local macOS tools may exist, but running otool on synthetic
+        # Mach-O fixtures is meaningless. Real macOS builds pass strict mode.
+        report.warning("dependencies", "native otool checks skipped (strict_native_tools=False)")
+        return
     otool = shutil.which("otool")
     if not otool:
         default_otool = Path("/usr/bin/otool")
@@ -447,6 +499,9 @@ def validate_signature(
     strict_native_tools: bool = False,
     require_notarized: bool = False,
 ) -> None:
+    if not strict_native_tools and runner is subprocess.run:
+        report.warning("signature", "native codesign checks skipped (strict_native_tools=False)")
+        return
     codesign = shutil.which("codesign") or ("/usr/bin/codesign" if Path("/usr/bin/codesign").is_file() else None)
     if not codesign:
         if strict_native_tools or require_notarized:
@@ -543,6 +598,7 @@ def validate_app_bundle(
     *,
     arch: str,
     version: str,
+    expected_channel: str | None = None,
     strict_native_tools: bool | None = None,
     require_notarized: bool = False,
     runner: Callable[..., Any] = subprocess.run,
@@ -551,7 +607,12 @@ def validate_app_bundle(
     report = Report()
     if strict_native_tools is None:
         strict_native_tools = sys.platform == "darwin"
-    validate_structure(app, version, report)
+    validate_structure(
+        app,
+        version,
+        report,
+        expected_channel=expected_channel,
+    )
     validate_architectures(
         app,
         arch,
@@ -589,6 +650,7 @@ def validate_zip_archive(
     *,
     arch: str,
     version: str,
+    expected_channel: str | None = None,
     strict_native_tools: bool | None = None,
     require_notarized: bool = False,
     runner: Callable[..., Any] = subprocess.run,
@@ -623,7 +685,7 @@ def validate_zip_archive(
         return {"ok": False, "errors": [f"invalid zip archive: {error}"], "warnings": []}
 
     ditto = shutil.which("ditto")
-    if ditto and sys.platform == "darwin":
+    if ditto and sys.platform == "darwin" and strict_native_tools is not False:
         with tempfile.TemporaryDirectory(prefix="zapret-zen-zipcheck-") as temp:
             proc = runner(
                 [ditto, "-x", "-k", str(archive), temp],
@@ -648,6 +710,7 @@ def validate_zip_archive(
                 app,
                 arch=arch,
                 version=version,
+                expected_channel=expected_channel,
                 strict_native_tools=strict_native_tools,
                 require_notarized=require_notarized,
                 runner=runner,
@@ -671,6 +734,7 @@ def validate_dmg_archive(
     *,
     arch: str,
     version: str,
+    expected_channel: str | None = None,
     strict_native_tools: bool | None = None,
     require_notarized: bool = False,
     runner: Callable[..., Any] = subprocess.run,
@@ -705,7 +769,7 @@ def validate_dmg_archive(
             "warnings": [],
             "archive": str(archive),
         }
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and strict_native_tools is not False:
         with tempfile.TemporaryDirectory(prefix="zapret-zen-dmgcheck-") as temp:
             mount = Path(temp) / "mnt"
             mount.mkdir()
@@ -743,6 +807,7 @@ def validate_dmg_archive(
                     app,
                     arch=arch,
                     version=version,
+                    expected_channel=expected_channel,
                     strict_native_tools=strict_native_tools,
                     require_notarized=require_notarized,
                     runner=runner,
@@ -775,6 +840,11 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     target.add_argument("--dmg", help="path to macOS dmg artifact")
     parser.add_argument("--arch", required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument(
+        "--channel",
+        default=None,
+        help="expected ZapretZenBuildChannel value (stable, beta, ci, intel-beta)",
+    )
     parser.add_argument("--report", help="write the JSON validation report")
     parser.add_argument(
         "--strict-native-tools",
@@ -797,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
             args.app,
             arch=args.arch,
             version=args.version,
+            expected_channel=args.channel,
             strict_native_tools=strict,
             require_notarized=args.require_notarized,
         )
@@ -806,6 +877,7 @@ def main(argv: list[str] | None = None) -> int:
             args.zip,
             arch=args.arch,
             version=args.version,
+            expected_channel=args.channel,
             strict_native_tools=strict,
             require_notarized=args.require_notarized,
         )
@@ -814,6 +886,7 @@ def main(argv: list[str] | None = None) -> int:
             args.dmg,
             arch=args.arch,
             version=args.version,
+            expected_channel=args.channel,
             strict_native_tools=strict,
             require_notarized=args.require_notarized,
         )

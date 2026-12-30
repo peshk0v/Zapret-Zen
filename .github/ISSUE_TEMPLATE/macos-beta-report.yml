@@ -1,0 +1,91 @@
+name: macOS beta test report
+description: Report results or problems from an Intel macOS / Touch Bar beta build.
+title: "[macOS beta] "
+labels:
+  - macos-beta
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing the macOS beta. Please attach the log bundle produced by
+        `bash scripts/collect_macos_beta_logs.sh` (or upload `~/Desktop/zapret-zen-beta-logs-*.tar.gz`).
+        Remove passwords/tokens and unrelated personal files before attaching it.
+  - type: dropdown
+    id: architecture
+    attributes:
+      label: Mac architecture
+      description: Keep Intel and Apple Silicon results separate.
+      options:
+        - Intel (x86_64)
+        - Apple Silicon (ARM64)
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware model
+      description: Output of `sysctl -n hw.model` (e.g. MacBookPro14,3).
+    validations:
+      required: true
+  - type: dropdown
+    id: touchbar
+    attributes:
+      label: Touch Bar hardware
+      options:
+        - Present (Intel MacBook Pro with Touch Bar)
+        - Not present
+        - Unknown
+    validations:
+      required: true
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS version
+      description: Output of `sw_vers -productVersion`.
+    validations:
+      required: true
+  - type: input
+    id: beta-version
+    attributes:
+      label: Beta version
+      description: Version shown in the release tag / About / Info.plist (e.g. 3.3b3).
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Overall result
+      options:
+        - Passed all checklist items
+        - Passed with issues
+        - Failed / blocked
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary and steps to reproduce
+      description: What did you test, what happened, and what did you expect?
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Manual checklist status
+      options:
+        - label: Installation and first launch
+        - label: Touch Bar rendering and Start/Stop/Open controls
+        - label: Touch Bar fallback (ZAPRET_ZEN_TOUCHBAR=0 or unsupported host)
+        - label: DNS snapshot / apply / restore / reset
+        - label: Hosts file update and restore
+        - label: Routing / PF rules and cleanup
+        - label: Autostart LaunchAgent create/remove
+        - label: Telegram WS proxy
+        - label: App quit/relaunch and logging
+  - type: textarea
+    id: logs
+    attributes:
+      label: Attach the log bundle
+      description: Drag the .tar.gz produced by collect_macos_beta_logs.sh here (do not paste secrets).
+    validations:
+      required: true

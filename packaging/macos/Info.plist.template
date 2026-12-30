@@ -34,5 +34,7 @@
 	<string>Copyright (c) peshk0v. Licensed under the MIT License.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>ZapretZenBuildChannel</key>
+	<string>@BUILD_CHANNEL@</string>
 </dict>
 </plist>
