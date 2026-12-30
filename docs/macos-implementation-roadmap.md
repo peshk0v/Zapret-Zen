@@ -83,6 +83,13 @@ macOS autostart round-trips, no XDG files created, Linux/Windows tests pass.
 
 ## Step 3 — Privileges, hosts, DNS and PF/QUIC (no capture engine)
 
+Status update (STEP 2 networking backend): the Rust host networking backend is
+implemented and documented in `docs/macos-networking-backend.md` (DNS via
+`networksetup`/`scutil`, explicit routes via `route`, PF anchor/managed
+`/etc/pf.conf` lifecycle, launchd health/start/stop, state journal and Network
+Extension assessment). The persistent privileged helper and real-hardware
+verification remain open blockers; no capture engine is claimed.
+
 Goal: real macOS system integration for the non-engine features.
 
 - Choose and implement macOS privileged mechanism:
