@@ -9,13 +9,15 @@
 //!
 //! What is implemented (and tested with a fake command runner):
 //! * [`pfctl`] — deterministic `pfctl -a zapret-zen` anchor rules for the
-//!   [`Firewall`] trait (`rule_exists`, `add_rule`, `delete_rule`);
-//! * [`launchd`] — LaunchAgent/LaunchDaemon install/delete/stop/state and user
-//!   autostart via `launchctl bootstrap/bootout/kickstart` with a `load/unload`
-//!   fallback, writing to `~/Library/LaunchAgents` (user) or
-//!   `/Library/LaunchDaemons` (root);
+//!   [`Firewall`] trait (`rule_exists`, `add_rule`, `delete_rule`), including a
+//!   managed `/etc/pf.conf` reference, validation, PF enablement and rollback;
+//! * [`launchd`] — LaunchAgent/LaunchDaemon install/delete/stop/state/start and
+//!   health monitoring via `launchctl`;
+//! * [`networking`] — macOS DNS (`networksetup`/`scutil`), routing (`route`),
+//!   service availability, Network Extension assessment and a persistent state
+//!   journal with restore-on-startup/cleanup;
 //! * [`cache`] — `~/Library/Caches/Zapret-Zen`;
-//! * [`privileges`] — elevation detection from `id -u`.
+//! * [`privileges`] — elevation and admin-group detection from `id`.
 //!
 //! Shared POSIX process/hosts code comes from [`crate::unix`].
 
@@ -23,6 +25,7 @@ pub mod cache;
 pub mod commands;
 pub mod engine;
 pub mod launchd;
+pub mod networking;
 pub mod pfctl;
 pub mod privileges;
 
@@ -40,12 +43,15 @@ use crate::traits::{
 use crate::unix::ProcessManager;
 
 pub use commands::{CommandOutput, CommandRunner, SystemCommandRunner};
+use networking::dns::DnsSnapshot;
+use networking::{MacosNetworking, service_health_json};
 
 pub struct MacosSystem {
     processes: ProcessManager,
-    firewall: pfctl::PfctlFirewall,
+    firewall: Arc<pfctl::PfctlFirewall>,
     service: launchd::LaunchdService,
     autostart: launchd::LaunchdService,
+    networking: MacosNetworking,
 }
 
 impl MacosSystem {
@@ -54,31 +60,65 @@ impl MacosSystem {
     }
 
     /// Inject a command runner. Production uses [`Self::new`]; tests use a
-    /// recording fake so the generated `pfctl`/`launchctl` commands can be
-    /// checked without touching the host. The plist directories still follow the
-    /// current HOME.
+    /// recording fake so the generated `pfctl`/`launchctl`/`networksetup`
+    /// commands can be checked without touching the host.
     pub fn with_runner(runner: Arc<dyn CommandRunner>) -> Self {
+        let firewall = Arc::new(pfctl::PfctlFirewall::with_runner(runner.clone()));
+        let service = if privileges::is_elevated_with(runner.as_ref()) {
+            launchd::LaunchdService::with_runner_system(runner.clone())
+        } else {
+            launchd::LaunchdService::with_runner_user(runner.clone())
+        };
+        let autostart = launchd::LaunchdService::with_runner_user(runner.clone());
+        let networking = MacosNetworking::with_parts(
+            runner.clone(),
+            MacosNetworking::default_state_file(),
+            firewall.clone(),
+            service.clone(),
+        );
         Self {
             processes: ProcessManager::new(),
-            firewall: pfctl::PfctlFirewall::with_runner(runner.clone()),
-            service: launchd::LaunchdService::new(),
-            autostart: launchd::LaunchdService::new_user(),
+            firewall,
+            service,
+            autostart,
+            networking,
         }
     }
 
-    /// Test constructor with fully isolated plist directories. The autostart
-    /// agent is a user agent under `agents_dir`.
+    /// Test constructor with fully isolated plist directories and networking
+    /// state. The autostart agent is a user agent under `agents_dir`.
     #[cfg(test)]
     fn test_instance(
         runner: Arc<dyn CommandRunner>,
         agents_dir: &Path,
         daemons_dir: &Path,
     ) -> Self {
+        let root = agents_dir.parent().unwrap_or(agents_dir);
+        let anchors = daemons_dir.join("anchors");
+        let pf_conf = daemons_dir.join("pf.conf");
+        if !pf_conf.exists() {
+            let _ = std::fs::write(&pf_conf, "anchor \"com.apple/*\"\n");
+        }
+        let firewall = Arc::new(pfctl::PfctlFirewall::with_paths(
+            runner.clone(),
+            &anchors,
+            &pf_conf,
+            Some(daemons_dir.join("zapret-zen.state.json")),
+        ));
+        let service = launchd::LaunchdService::with_base(runner.clone(), daemons_dir, "system");
+        let autostart = launchd::LaunchdService::with_base(runner.clone(), agents_dir, "gui/501");
+        let networking = MacosNetworking::with_parts(
+            runner.clone(),
+            root.join("networking-state.json"),
+            firewall.clone(),
+            service.clone(),
+        );
         Self {
             processes: ProcessManager::new(),
-            firewall: pfctl::PfctlFirewall::with_base_dir(runner.clone(), daemons_dir),
-            service: launchd::LaunchdService::with_base(runner.clone(), daemons_dir, "system"),
-            autostart: launchd::LaunchdService::with_base(runner, agents_dir, "gui/501"),
+            firewall,
+            service,
+            autostart,
+            networking,
         }
     }
 }
@@ -192,8 +232,20 @@ impl HostsFile for MacosSystem {
     }
 
     fn write_hosts(&self, content: &str) -> Result<()> {
-        std::fs::write(self.hosts_path(), content)?;
-        Ok(())
+        let path = self.hosts_path();
+        match std::fs::write(&path, content) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                Err(PlatformError::PermissionDenied {
+                    operation: "write /etc/hosts".to_string(),
+                    detail: format!(
+                        "{}: administrator privileges and the macOS privileged helper are required",
+                        path.display()
+                    ),
+                })
+            }
+            Err(error) => Err(PlatformError::Io(error)),
+        }
     }
 }
 
@@ -254,10 +306,72 @@ impl PlatformSystem for MacosSystem {
     fn prepare_runtime_directory(&self, root: &Path) -> Result<()> {
         cache::prepare_runtime_directory(root)
     }
+
+    fn network_status(&self) -> Result<serde_json::Value> {
+        Ok(self.networking.status())
+    }
+
+    fn dns_snapshot(&self) -> Result<serde_json::Value> {
+        let snapshot = self.networking.snapshot_dns()?;
+        serde_json::to_value(snapshot)
+            .map_err(|error| PlatformError::Other(format!("serialize macOS DNS snapshot: {error}")))
+    }
+
+    fn dns_apply(
+        &self,
+        snapshot: &serde_json::Value,
+        ipv4: &[String],
+        ipv6: &[String],
+    ) -> Result<()> {
+        let parsed: DnsSnapshot = serde_json::from_value(snapshot.clone()).map_err(|error| {
+            PlatformError::Other(format!("invalid macOS DNS snapshot: {error}"))
+        })?;
+        self.networking.apply_dns_with_snapshot(&parsed, ipv4, ipv6)
+    }
+
+    fn dns_restore(&self, snapshot: &serde_json::Value) -> Result<()> {
+        let parsed: DnsSnapshot = serde_json::from_value(snapshot.clone()).map_err(|error| {
+            PlatformError::Other(format!("invalid macOS DNS snapshot: {error}"))
+        })?;
+        self.networking.restore_dns_snapshot(&parsed)
+    }
+
+    fn dns_reset(&self) -> Result<()> {
+        self.networking.reset_dns()
+    }
+
+    fn dns_flush_cache(&self) -> Result<()> {
+        self.networking.flush_dns_cache()
+    }
+
+    fn restore_pending_network_state(&self) -> Result<bool> {
+        self.networking.restore_pending()
+    }
+
+    fn cleanup_network_state(&self) -> Result<()> {
+        self.networking.cleanup()
+    }
+
+    fn network_component_health(&self, name: &str) -> Result<serde_json::Value> {
+        let health = self.networking.component_health(name)?;
+        Ok(service_health_json(&health))
+    }
+
+    fn start_network_component(&self, name: &str) -> Result<serde_json::Value> {
+        let health = self.networking.start_component(name)?;
+        Ok(service_health_json(&health))
+    }
+
+    fn stop_network_component(&self, name: &str) -> Result<serde_json::Value> {
+        let health = self.networking.stop_component(name)?;
+        Ok(service_health_json(&health))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
@@ -276,14 +390,31 @@ mod tests {
     #[derive(Default)]
     struct FakeRunner {
         calls: std::sync::Mutex<Vec<Vec<String>>>,
+        responses: Mutex<HashMap<String, CommandOutput>>,
+    }
+
+    impl FakeRunner {
+        fn respond(&self, key: &str, output: CommandOutput) {
+            self.responses
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), output);
+        }
     }
 
     impl CommandRunner for FakeRunner {
         fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput> {
-            if program == "pfctl" || program == "launchctl" {
+            if program == "pfctl" || program == "launchctl" || program == "networksetup" {
                 self.calls.lock().unwrap().push(args.to_vec());
             }
-            Ok(CommandOutput::ok(""))
+            let key = format!("{program} {}", args.join(" "));
+            Ok(self
+                .responses
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| CommandOutput::ok("")))
         }
     }
 
@@ -318,6 +449,12 @@ mod tests {
         let daemons = root.join("daemons");
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::create_dir_all(&daemons).unwrap();
+        runner.respond("pfctl -s info", CommandOutput::ok("Status: Enabled\n"));
+        runner.respond("pfctl -sr", CommandOutput::ok("anchor \"zapret-zen\"\n"));
+        runner.respond(
+            "pfctl -a zapret-zen -sr",
+            CommandOutput::ok("label \"zapret-zen:block-quic\"\n"),
+        );
         let system = MacosSystem::test_instance(runner.clone(), &agents, &daemons);
         system
             .add_rule(&FirewallRule {
@@ -377,5 +514,88 @@ mod tests {
     fn hosts_file_is_the_system_one() {
         let system = MacosSystem::new();
         assert_eq!(system.hosts_path(), PathBuf::from("/etc/hosts"));
+    }
+
+    #[test]
+    fn network_status_and_dns_trait_methods_are_wired_through_the_fake_runner() {
+        let runner = Arc::new(FakeRunner::default());
+        let root = temp_root("netstatus");
+        let agents = root.join("agents");
+        let daemons = root.join("daemons");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::create_dir_all(&daemons).unwrap();
+        runner.respond("id -u", CommandOutput::ok("501\n"));
+        runner.respond("id -Gn", CommandOutput::ok("staff admin\n"));
+        runner.respond("sw_vers -productVersion", CommandOutput::ok("15.1\n"));
+        runner.respond(
+            "systemextensionsctl list",
+            CommandOutput::ok("0 extension(s)\n"),
+        );
+        runner.respond(
+            "networksetup -listallnetworkservices",
+            CommandOutput::ok(
+                "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*Thunderbolt Bridge\n",
+            ),
+        );
+        runner.respond(
+            "networksetup -listnetworkserviceorder",
+            CommandOutput::ok("(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n"),
+        );
+        runner.respond(
+            "networksetup -getdnsservers Wi-Fi",
+            CommandOutput::ok("There aren't any DNS Servers set on Wi-Fi.\n"),
+        );
+        runner.respond(
+            "scutil --dns",
+            CommandOutput::ok("resolver #1\n  nameserver[0] : 192.168.1.1\n"),
+        );
+        runner.respond(
+            "route -n get default",
+            CommandOutput::ok(
+                "route to: default\ndestination: default\ngateway: 192.168.1.1\ninterface: en0\n",
+            ),
+        );
+        runner.respond(
+            "route -n get -inet6 default",
+            CommandOutput::failed("not in table"),
+        );
+        runner.respond(
+            "ifconfig en0",
+            CommandOutput::ok(
+                "flags=8863<UP,BROADCAST> status: active\ninet 192.168.1.10 netmask 0xffffff00\n",
+            ),
+        );
+        runner.respond("pfctl -s info", CommandOutput::ok("Status: Enabled\n"));
+        runner.respond("pfctl -sr", CommandOutput::ok("anchor \"zapret-zen\"\n"));
+        let system = MacosSystem::test_instance(runner, &agents, &daemons);
+
+        let status = system.network_status().unwrap();
+        assert_eq!(status["platform"], "macos");
+        assert_eq!(status["supported"], true);
+        assert_eq!(status["capabilities"]["packet_capture"], "none");
+        assert_eq!(
+            status["capabilities"]["transparent_proxy"],
+            "network-extension-required"
+        );
+        assert_eq!(
+            status["detection"]["arch"],
+            networking::MacosArch::parse(std::env::consts::ARCH).as_str()
+        );
+        assert_eq!(status["admin_group"], true);
+        assert_eq!(
+            status["network_extension"]["requirements"]["paid_developer_program_membership"],
+            true
+        );
+        assert_eq!(status["service_availability"][0]["available"], true);
+
+        let snapshot = system.dns_snapshot().unwrap();
+        assert_eq!(snapshot["backend"], "networksetup");
+        assert_eq!(snapshot["services"][0]["service"], "Wi-Fi");
+        assert_eq!(snapshot["services"][0]["ipv4"], serde_json::json!([]));
+
+        // No journal exists: restore is a clean no-op for the cleanup hook.
+        assert!(!system.restore_pending_network_state().unwrap_or(false));
+        system.cleanup_network_state().unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 }

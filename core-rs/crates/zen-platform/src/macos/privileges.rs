@@ -29,6 +29,26 @@ pub fn is_elevated() -> bool {
     is_elevated_with(&SystemCommandRunner)
 }
 
+/// Parse `id -Gn` output: macOS administrators are members of `admin`
+/// (`wheel` is also accepted on some systems). Group membership is **not**
+/// root and never grants Network Extension capabilities by itself.
+pub fn parse_admin_groups(output: &CommandOutput) -> bool {
+    output.success
+        && output
+            .stdout
+            .split_whitespace()
+            .any(|group| group == "admin" || group == "wheel")
+}
+
+/// Whether the current user is in the `admin` group (used only for honest
+/// diagnostics, never as a substitute for root or entitlements).
+pub fn is_admin_with(runner: &dyn CommandRunner) -> bool {
+    runner
+        .run("id", &["-Gn".to_string()])
+        .map(|output| parse_admin_groups(&output))
+        .unwrap_or(false)
+}
+
 /// Capture requires a packet engine, and macOS has none. Fail with a message the
 /// UI can show verbatim instead of a mysterious `pfctl` permission error.
 pub fn require_capture_privileges() -> Result<()> {
@@ -72,5 +92,15 @@ mod tests {
         let error = require_capture_privileges().unwrap_err();
         assert!(matches!(error, PlatformError::Unsupported { .. }));
         assert!(error.to_string().contains("macOS"));
+    }
+
+    #[test]
+    fn admin_group_detection_is_separate_from_root() {
+        assert!(parse_admin_groups(&CommandOutput::ok(
+            "staff admin wheel\n"
+        )));
+        assert!(parse_admin_groups(&CommandOutput::ok("admin\n")));
+        assert!(!parse_admin_groups(&CommandOutput::ok("staff everyone\n")));
+        assert!(!parse_admin_groups(&CommandOutput::failed("id failed")));
     }
 }

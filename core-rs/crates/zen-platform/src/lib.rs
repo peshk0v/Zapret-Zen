@@ -30,7 +30,11 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
-#[cfg(target_os = "macos")]
+// Compiled on macOS for production and on Unix test builds so the pure
+// command-runner logic (DNS, routing, PF, launchd, state journal) is exercised
+// by `cargo test` on Linux hosts as well. Production on other OSes never sees
+// this module.
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub mod macos;
 
 pub use traits::{

@@ -24,6 +24,8 @@ pub enum PlatformError {
         code: i32,
         stderr: String,
     },
+    #[error("permission denied for {operation}: {detail}")]
+    PermissionDenied { operation: String, detail: String },
     #[error("not found: {0}")]
     NotFound(String),
     #[error("{0}")]
@@ -215,5 +217,78 @@ pub trait PlatformSystem:
     /// Platforms without the check return empty lists.
     fn vpn_priority_context(&self) -> Result<(Vec<i64>, Vec<String>)> {
         Ok((Vec::new(), Vec::new()))
+    }
+
+    /// Host networking status as JSON (services, privilege state, capabilities).
+    /// Platforms without a native backend report `"supported": false`.
+    fn network_status(&self) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "platform": self.name(),
+            "supported": false,
+            "capture_engine": self.capabilities().capture,
+        }))
+    }
+
+    /// Snapshot the system DNS configuration before changing it.
+    fn dns_snapshot(&self) -> Result<serde_json::Value> {
+        Err(PlatformError::unsupported("system DNS configuration"))
+    }
+
+    /// Apply DNS servers using a snapshot produced by [`Self::dns_snapshot`].
+    fn dns_apply(
+        &self,
+        snapshot: &serde_json::Value,
+        ipv4: &[String],
+        ipv6: &[String],
+    ) -> Result<()> {
+        let _ = (snapshot, ipv4, ipv6);
+        Err(PlatformError::unsupported("system DNS configuration"))
+    }
+
+    /// Restore DNS servers from a snapshot.
+    fn dns_restore(&self, snapshot: &serde_json::Value) -> Result<()> {
+        let _ = snapshot;
+        Err(PlatformError::unsupported("system DNS configuration"))
+    }
+
+    /// Return the system DNS settings to DHCP/default.
+    fn dns_reset(&self) -> Result<()> {
+        Err(PlatformError::unsupported("system DNS configuration"))
+    }
+
+    /// Flush the system DNS resolver cache.
+    fn dns_flush_cache(&self) -> Result<()> {
+        Err(PlatformError::unsupported("system DNS cache flush"))
+    }
+
+    /// Restore any host networking state left behind by a previous run.
+    /// Returns `true` when something was restored.
+    fn restore_pending_network_state(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Best-effort cleanup of host networking configuration on shutdown.
+    fn cleanup_network_state(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Health of a managed networking component/service as JSON.
+    fn network_component_health(&self, name: &str) -> Result<serde_json::Value> {
+        let _ = name;
+        Err(PlatformError::unsupported(
+            "networking component monitoring",
+        ))
+    }
+
+    /// Start a managed networking component/service as JSON.
+    fn start_network_component(&self, name: &str) -> Result<serde_json::Value> {
+        let _ = name;
+        Err(PlatformError::unsupported("networking component control"))
+    }
+
+    /// Stop a managed networking component/service as JSON.
+    fn stop_network_component(&self, name: &str) -> Result<serde_json::Value> {
+        let _ = name;
+        Err(PlatformError::unsupported("networking component control"))
     }
 }
