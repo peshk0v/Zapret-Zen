@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -122,6 +123,20 @@ class AppIconAssetTests(unittest.TestCase):
             )
             (applications / "zapret-zen.desktop").unlink()
             self.assertEqual(_desktop_file_name(env), "zapret-zen")
+
+            # A beta Homebrew install prefers its own desktop entry even when
+            # a stale stable entry also exists.
+            (applications / "zapret-zen.desktop").write_text(
+                "[Desktop Entry]\nType=Application\n", encoding="utf-8"
+            )
+            (applications / "zapret-zen-beta.desktop").write_text(
+                "[Desktop Entry]\nType=Application\n", encoding="utf-8"
+            )
+            with mock.patch(
+                "zapret_zen.services.desktop_integration.preferred_desktop_id",
+                return_value="zapret-zen-beta",
+            ):
+                self.assertEqual(_desktop_file_name(env), "zapret-zen-beta")
 
     def test_tray_icon_svg_is_bundled_and_solar_duotone(self) -> None:
         ui_tray = ROOT / "ui_assets" / "icons" / "tray.svg"

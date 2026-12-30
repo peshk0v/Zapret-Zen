@@ -27,6 +27,12 @@ const APPIMAGE_HELPER_PATH: &str = "/opt/zapret-zen-appimage/libexec/zapret-zen-
 const APPIMAGE_MANIFEST_PATH: &str = "/opt/zapret-zen-appimage/manifest.sha256";
 const APPIMAGE_POLICY_PATH: &str = "/etc/polkit-1/actions/org.zapretzen.policy";
 const APPIMAGE_RULES_PATH: &str = "/etc/polkit-1/rules.d/49-zapret-zen.rules";
+const PACKAGED_HELPER_DIR: &str = "/opt/zapret-zen-package/libexec";
+const PACKAGED_HELPER_PATH: &str = "/opt/zapret-zen-package/libexec/zapret-zen-privileged";
+const PACKAGED_MANIFEST_PATH: &str = "/opt/zapret-zen-package/manifest.sha256";
+const PACKAGED_POLICY_PATH: &str = "/etc/polkit-1/actions/org.zapretzen.policy";
+const PACKAGED_RULES_PATH: &str = "/etc/polkit-1/rules.d/49-zapret-zen.rules";
+const SYSTEM_HELPER_PATH: &str = "/usr/libexec/zapret-zen/zapret-zen-privileged";
 /// Same cap as the helper's socket handler.
 pub const MAX_HOSTS_BYTES: usize = 2 * 1024 * 1024;
 
@@ -143,6 +149,8 @@ pub fn find_helper() -> Option<PathBuf> {
         // Installed by the AppImage's one-time polkit integration outside
         // the read-only FUSE mount.
         PathBuf::from(APPIMAGE_HELPER_PATH),
+        // Installed lazily from a packaged/Homebrew bundle with a matching rule.
+        PathBuf::from(PACKAGED_HELPER_PATH),
     ] {
         if candidate.is_file() && helper_is_trusted(&candidate) {
             return Some(candidate);
@@ -286,6 +294,101 @@ fn appimage_bundled_files() -> Option<(PathBuf, PathBuf, PathBuf)> {
         return Some((helper, policy, rules));
     }
     None
+}
+
+/// Bundled helper, polkit policy and rules inside a packaged (non-AppImage) bundle.
+fn packaged_bundled_files() -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let install_root = std::env::var("ZAPRET_ZEN_APP_ROOT")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()?
+                .parent()
+                .map(Path::to_path_buf)
+        })?;
+    let helper = install_root.join("libexec").join(HELPER_NAME);
+    let policy = install_root.join("org.zapretzen.policy");
+    let rules = install_root.join("49-zapret-zen.rules");
+    if helper.is_file() && policy.is_file() && rules.is_file() {
+        Some((helper, policy, rules))
+    } else {
+        None
+    }
+}
+
+fn replace_polkit_helper_path(text: &str, helper_path: &str) -> String {
+    let mut replaced = text.replace(SYSTEM_HELPER_PATH, helper_path);
+    if let Some(rest) = helper_path.strip_prefix("/opt/") {
+        let canonical_helper = format!("/var/opt/{rest}");
+        let needle = format!("action.lookup(\"program\") !== \"{helper_path}\"");
+        let replacement = format!(
+            "(action.lookup(\"program\") !== \"{helper_path}\" && \
+             action.lookup(\"program\") !== \"{canonical_helper}\")"
+        );
+        replaced = replaced.replace(&needle, &replacement);
+    }
+    replaced
+}
+
+fn bundled_parts_sha256(parts: &[&[u8]]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    let digest = hasher.finalize();
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+struct PackagedHelperPayload {
+    helper_bytes: Vec<u8>,
+    policy_text: String,
+    rules_text: String,
+    expected_hash: String,
+}
+
+fn packaged_helper_payload() -> Option<PackagedHelperPayload> {
+    let (helper, policy, rules) = packaged_bundled_files()?;
+    let helper_bytes = std::fs::read(helper).ok()?;
+    let policy_raw = std::fs::read_to_string(policy).ok()?;
+    let rules_raw = std::fs::read_to_string(rules).ok()?;
+    let policy_text = replace_polkit_helper_path(&policy_raw, PACKAGED_HELPER_PATH);
+    let rules_text = replace_polkit_helper_path(&rules_raw, PACKAGED_HELPER_PATH);
+    let expected_hash =
+        bundled_parts_sha256(&[&helper_bytes, policy_text.as_bytes(), rules_text.as_bytes()]);
+    Some(PackagedHelperPayload {
+        helper_bytes,
+        policy_text,
+        rules_text,
+        expected_hash,
+    })
+}
+
+fn packaged_helper_installed() -> bool {
+    let helper = Path::new(PACKAGED_HELPER_PATH);
+    let Ok(metadata) = std::fs::metadata(helper) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return false;
+    }
+    if !helper_is_trusted(helper) {
+        return false;
+    }
+    let Ok(manifest) = std::fs::read_to_string(PACKAGED_MANIFEST_PATH) else {
+        return false;
+    };
+    let Some(expected) = manifest.split_whitespace().next() else {
+        return false;
+    };
+    packaged_helper_payload()
+        .is_none_or(|payload| payload.expected_hash.eq_ignore_ascii_case(expected))
 }
 
 fn bundled_files_sha256(helper: &Path, policy: &Path, rules: &Path) -> std::io::Result<String> {
@@ -502,6 +605,236 @@ fn install_appimage_helper() -> Result<(), String> {
     Ok(())
 }
 
+/// Install the packaged bundle's helper and polkit files through `pkexec`.
+fn install_packaged_helper() -> Result<(), String> {
+    if packaged_helper_installed() {
+        return Ok(());
+    }
+    let payload = packaged_helper_payload().ok_or_else(|| {
+        "в пакете не найден встроенный привилегированный помощник \
+         zapret-zen-privileged или файлы polkit"
+            .to_string()
+    })?;
+    let pkexec = if current_euid() == 0 {
+        None
+    } else {
+        let pkexec = find_pkexec().ok_or_else(|| {
+            "pkexec не найден. Установите polkit (пакет polkit или policykit-1), \
+             чтобы выполнять привилегированные действия."
+                .to_string()
+        })?;
+        Some(pkexec)
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let stage =
+        std::env::temp_dir().join(format!("zapret-zen-package-{}-{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    let stage_result = (|| -> Result<(PathBuf, PathBuf, PathBuf), String> {
+        std::fs::create_dir_all(&stage)
+            .map_err(|error| format!("не удалось подготовить файлы помощника: {error}"))?;
+        let _ = std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o755));
+        let helper = stage.join(HELPER_NAME);
+        let policy = stage.join("org.zapretzen.policy");
+        let rules = stage.join("49-zapret-zen.rules");
+        std::fs::write(&helper, &payload.helper_bytes)
+            .map_err(|error| format!("не удалось подготовить файлы помощника: {error}"))?;
+        std::fs::write(&policy, payload.policy_text.as_bytes())
+            .map_err(|error| format!("не удалось подготовить файлы помощника: {error}"))?;
+        std::fs::write(&rules, payload.rules_text.as_bytes())
+            .map_err(|error| format!("не удалось подготовить файлы помощника: {error}"))?;
+        let _ = std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o644));
+        Ok((helper, policy, rules))
+    })();
+    let (helper, policy, rules) = match stage_result {
+        Ok(paths) => paths,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(error);
+        }
+    };
+    let script = format!(
+        "set -eu\n\
+         install -d -m 0755 {PACKAGED_HELPER_DIR}\n\
+         install -m 0755 \"$1\" {PACKAGED_HELPER_PATH}\n\
+         install -D -m 0644 \"$2\" {PACKAGED_POLICY_PATH}\n\
+         install -D -m 0644 \"$3\" {PACKAGED_RULES_PATH}\n\
+         cat \"$1\" \"$2\" \"$3\" | sha256sum > {PACKAGED_MANIFEST_PATH}\n\
+         chmod 0644 {PACKAGED_MANIFEST_PATH}\n\
+         chown -R root:root /opt/zapret-zen-package\n\
+         if command -v restorecon >/dev/null 2>&1; then\n\
+           restorecon -RF /opt/zapret-zen-package \\\n\
+             {PACKAGED_POLICY_PATH} \\\n\
+             {PACKAGED_RULES_PATH} >/dev/null 2>&1 || true\n\
+         fi\n"
+    );
+    let mut command = if let Some(pkexec) = pkexec {
+        let mut command = Command::new(pkexec);
+        command.arg("/bin/sh");
+        command
+    } else {
+        Command::new("/bin/sh")
+    };
+    command
+        .arg("-c")
+        .arg(&script)
+        .arg("--")
+        .arg(&helper)
+        .arg(&policy)
+        .arg(&rules);
+    let result = run_with_timeout(command, INSTALL_TIMEOUT);
+    let _ = std::fs::remove_dir_all(&stage);
+    let output = match result {
+        Ok(output) => output,
+        Err(error) if error == "timeout" => {
+            return Err(
+                "установка привилегированного помощника Zapret-Zen прервана по таймауту: \
+                 аутентификация polkit не завершена"
+                    .to_string(),
+            );
+        }
+        Err(error) => return Err(format!("не удалось запустить pkexec: {error}")),
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let mut detail = if stderr.is_empty() { stdout } else { stderr };
+        if detail.to_ascii_lowercase().contains("setuid") {
+            detail = format!("pkexec установлен без setuid-бита ({detail})");
+        }
+        if detail.is_empty() {
+            detail = format!("pkexec завершился с кодом {:?}", output.status.code());
+        }
+        return Err(format!(
+            "не удалось установить привилегированный помощник Zapret-Zen через polkit: {detail}. \
+             Проверьте, что установлен polkit и доступен агент аутентификации"
+        ));
+    }
+    if !packaged_helper_installed() {
+        return Err(format!(
+            "после установки привилегированный помощник Zapret-Zen не найден по пути {PACKAGED_HELPER_PATH}"
+        ));
+    }
+    Ok(())
+}
+
+fn current_user_in_admin_group() -> bool {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    let mut gids = std::collections::HashSet::new();
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Groups:") {
+            for token in rest.split_whitespace() {
+                if let Ok(gid) = token.parse::<u32>() {
+                    gids.insert(gid);
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("Gid:") {
+            if let Some(gid) = rest
+                .split_whitespace()
+                .nth(1)
+                .and_then(|value| value.parse::<u32>().ok())
+            {
+                gids.insert(gid);
+            }
+        }
+    }
+    let Ok(groups) = std::fs::read_to_string("/etc/group") else {
+        return false;
+    };
+    for line in groups.lines() {
+        let mut fields = line.split(':');
+        let Some(name) = fields.next() else {
+            continue;
+        };
+        if name != "wheel" && name != "sudo" {
+            continue;
+        }
+        let _password = fields.next();
+        let Some(gid_field) = fields.next() else {
+            continue;
+        };
+        if gid_field
+            .parse::<u32>()
+            .ok()
+            .is_some_and(|gid| gids.contains(&gid))
+        {
+            return true;
+        }
+        let members = fields.next().unwrap_or("");
+        if std::env::var("USER").ok().is_some_and(|user| {
+            !user.is_empty() && members.split(',').any(|member| member.trim() == user)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn helper_path_variants(helper: &Path) -> Vec<String> {
+    let mut variants = vec![helper.to_string_lossy().into_owned()];
+    if let Ok(resolved) = std::fs::canonicalize(helper) {
+        let value = resolved.to_string_lossy().into_owned();
+        if !variants.contains(&value) {
+            variants.push(value);
+        }
+    }
+    let existing = variants.clone();
+    for value in existing {
+        if let Some(rest) = value.strip_prefix("/opt/") {
+            let canonical = format!("/var/opt/{rest}");
+            if !variants.contains(&canonical) {
+                variants.push(canonical);
+            }
+        }
+    }
+    variants
+}
+
+fn polkit_rule_allows_passwordless(helper: &Path) -> bool {
+    if !current_user_in_admin_group() {
+        return false;
+    }
+    let variants = helper_path_variants(helper);
+    for directory in ["/etc/polkit-1/rules.d", "/usr/share/polkit-1/rules.d"] {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("rules") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if !text.contains("polkit.Result.YES") {
+                continue;
+            }
+            if variants.iter().any(|variant| text.contains(variant)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether starting the engine now requires no authentication prompt.
+pub fn can_start_passwordless() -> bool {
+    if current_euid() == 0 || ping() {
+        return true;
+    }
+    let Some(helper) = find_helper() else {
+        return false;
+    };
+    helper_is_trusted(&helper) && polkit_rule_allows_passwordless(&helper)
+}
+
 /// `ensure_started`: launch the helper through `pkexec` once and wait for the
 /// socket. Repeated calls do not trigger extra polkit prompts.
 pub fn ensure_started() -> Result<(), String> {
@@ -511,6 +844,15 @@ pub fn ensure_started() -> Result<(), String> {
     let mut helper = find_helper();
     if helper.is_none() && is_appimage_runtime() {
         match install_appimage_helper() {
+            Ok(()) => helper = find_helper(),
+            Err(error) => {
+                return Err(format!(
+                    "привилегированный helper zapret-zen-privileged не найден: {error}"
+                ));
+            }
+        }
+    } else if helper.is_none() && packaged_bundled_files().is_some() {
+        match install_packaged_helper() {
             Ok(()) => helper = find_helper(),
             Err(error) => {
                 return Err(format!(

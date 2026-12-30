@@ -53,6 +53,8 @@ HELPER_INSTALL_PATHS = (
     Path("/usr/lib/zapret-zen") / HELPER_NAME,
     # Installed by the AppImage's one-time polkit integration (outside FUSE).
     Path("/opt/zapret-zen-appimage/libexec") / HELPER_NAME,
+    # Installed lazily from a packaged/Homebrew bundle with a matching rule.
+    Path("/opt/zapret-zen-package/libexec") / HELPER_NAME,
 )
 
 
@@ -170,6 +172,12 @@ APPIMAGE_HELPER_PATH = Path("/opt/zapret-zen-appimage/libexec") / HELPER_NAME
 APPIMAGE_MANIFEST_PATH = Path("/opt/zapret-zen-appimage/manifest.sha256")
 APPIMAGE_POLICY_PATH = Path("/etc/polkit-1/actions/org.zapretzen.policy")
 APPIMAGE_RULES_PATH = Path("/etc/polkit-1/rules.d/49-zapret-zen.rules")
+PACKAGED_HELPER_DIR = Path("/opt/zapret-zen-package/libexec")
+PACKAGED_HELPER_PATH = PACKAGED_HELPER_DIR / HELPER_NAME
+PACKAGED_MANIFEST_PATH = Path("/opt/zapret-zen-package/manifest.sha256")
+PACKAGED_POLICY_PATH = Path("/etc/polkit-1/actions/org.zapretzen.policy")
+PACKAGED_RULES_PATH = Path("/etc/polkit-1/rules.d/49-zapret-zen.rules")
+SYSTEM_HELPER_PATH = "/usr/libexec/zapret-zen/zapret-zen-privileged"
 
 _last_helper_error = ""
 
@@ -229,6 +237,206 @@ def _appimage_bundled_helper_files() -> tuple[Path, Path, Path] | None:
     except (OSError, RuntimeError, ValueError):
         return None
     return None
+
+
+def _packaged_bundled_helper_files() -> tuple[Path, Path, Path] | None:
+    """Bundled helper, polkit policy and rules inside a packaged bundle."""
+    try:
+        from zapret_zen.runtime_env import (
+            is_appimage,
+            is_packaged_runtime,
+            packaged_install_root,
+        )
+
+        if is_appimage() or not is_packaged_runtime():
+            return None
+        root = packaged_install_root()
+        helper = root / "libexec" / HELPER_NAME
+        policy = root / "org.zapretzen.policy"
+        rules = root / "49-zapret-zen.rules"
+        if helper.is_file() and policy.is_file() and rules.is_file():
+            return helper, policy, rules
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def _replace_polkit_helper_path(text: str, helper_path: str) -> str:
+    replaced = text.replace(SYSTEM_HELPER_PATH, helper_path)
+    canonical_helper = (
+        "/var/opt/" + helper_path[len("/opt/") :]
+        if helper_path.startswith("/opt/")
+        else helper_path
+    )
+    if canonical_helper != helper_path:
+        replaced = replaced.replace(
+            f'action.lookup("program") !== "{helper_path}"',
+            f'(action.lookup("program") !== "{helper_path}" && '
+            f'action.lookup("program") !== "{canonical_helper}")',
+        )
+    return replaced
+
+
+def _packaged_helper_payload() -> tuple[bytes, bytes, bytes] | None:
+    bundled = _packaged_bundled_helper_files()
+    if bundled is None:
+        return None
+    helper, policy, rules = bundled
+    try:
+        helper_bytes = helper.read_bytes()
+        policy_text = _replace_polkit_helper_path(
+            policy.read_text(encoding="utf-8"), str(PACKAGED_HELPER_PATH)
+        )
+        rules_text = _replace_polkit_helper_path(
+            rules.read_text(encoding="utf-8"), str(PACKAGED_HELPER_PATH)
+        )
+    except (OSError, UnicodeError):
+        return None
+    return helper_bytes, policy_text.encode("utf-8"), rules_text.encode("utf-8")
+
+
+def _packaged_helper_hash() -> str | None:
+    payload = _packaged_helper_payload()
+    if payload is None:
+        return None
+    return hashlib.sha256(b"".join(payload)).hexdigest()
+
+
+def packaged_helper_installed() -> bool:
+    helper = PACKAGED_HELPER_PATH
+    try:
+        if not helper.is_file() or not os.access(helper, os.X_OK):
+            return False
+    except OSError:
+        return False
+    if not is_trusted_privileged_helper(helper):
+        return False
+    try:
+        manifest_parts = PACKAGED_MANIFEST_PATH.read_text(
+            encoding="utf-8", errors="replace"
+        ).split()
+    except OSError:
+        return False
+    if not manifest_parts:
+        return False
+    expected = _packaged_helper_hash()
+    if expected is None:
+        return True
+    return manifest_parts[0].strip().lower() == expected.lower()
+
+
+def install_packaged_helper() -> bool:
+    """Install bundled helper/polkit files for Homebrew/tarball installs.
+
+    Homebrew cannot install a root-owned helper or polkit rule itself: its
+    Cellar helper is user-writable and pkexec must not elevate it. On the
+    first interactive privileged action the bundled helper is installed to
+    the root-owned /opt/zapret-zen-package tree (one pkexec prompt) together
+    with a polkit rule that makes later launches and autostart passwordless
+    for members of wheel/sudo.
+    """
+    if IS_WINDOWS or not IS_LINUX:
+        return False
+    if is_appimage_runtime():
+        return False
+    if packaged_helper_installed():
+        set_helper_error("")
+        return True
+    payload = _packaged_helper_payload()
+    if payload is None:
+        return False
+    helper_bytes, policy_bytes, rules_bytes = payload
+    pkexec = shutil.which("pkexec")
+    if pkexec is None and not is_privileged():
+        set_helper_error(
+            "pkexec не найден. Установите polkit (пакет polkit или policykit-1), "
+            "чтобы выполнять привилегированные действия."
+        )
+        return False
+    script = (
+        "set -eu\n"
+        "install -d -m 0755 /opt/zapret-zen-package/libexec\n"
+        'install -m 0755 "$1" /opt/zapret-zen-package/libexec/zapret-zen-privileged\n'
+        'install -D -m 0644 "$2" /etc/polkit-1/actions/org.zapretzen.policy\n'
+        'install -D -m 0644 "$3" /etc/polkit-1/rules.d/49-zapret-zen.rules\n'
+        'cat "$1" "$2" "$3" | sha256sum > /opt/zapret-zen-package/manifest.sha256\n'
+        "chmod 0644 /opt/zapret-zen-package/manifest.sha256\n"
+        "chown -R root:root /opt/zapret-zen-package\n"
+        "if command -v restorecon >/dev/null 2>&1; then\n"
+        "  restorecon -RF /opt/zapret-zen-package \\\n"
+        "    /etc/polkit-1/actions/org.zapretzen.policy \\\n"
+        "    /etc/polkit-1/rules.d/49-zapret-zen.rules >/dev/null 2>&1 || true\n"
+        "fi\n"
+    )
+    try:
+        with tempfile.TemporaryDirectory(prefix="zapret-zen-package-") as temp:
+            stage = Path(temp)
+            try:
+                stage.chmod(0o755)
+            except OSError:
+                pass
+            staged_helper = stage / HELPER_NAME
+            staged_policy = stage / "org.zapretzen.policy"
+            staged_rules = stage / "49-zapret-zen.rules"
+            staged_helper.write_bytes(helper_bytes)
+            staged_policy.write_bytes(policy_bytes)
+            staged_rules.write_bytes(rules_bytes)
+            staged_helper.chmod(0o755)
+            staged_policy.chmod(0o644)
+            staged_rules.chmod(0o644)
+            prefix = [] if is_privileged() else [pkexec]
+            command = [
+                *prefix,
+                "/bin/sh",
+                "-c",
+                script,
+                "--",
+                str(staged_helper),
+                str(staged_policy),
+                str(staged_rules),
+            ]
+            try:
+                proc = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=300,
+                )
+            except subprocess.TimeoutExpired:
+                set_helper_error(
+                    "Установка привилегированного помощника Zapret-Zen прервана по "
+                    "таймауту: аутентификация polkit не завершена."
+                )
+                return False
+            except OSError as error:
+                set_helper_error(f"Не удалось запустить pkexec: {error}")
+                return False
+    except OSError as error:
+        set_helper_error(
+            f"Не удалось подготовить файлы привилегированного помощника: {error}"
+        )
+        return False
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        if "setuid" in detail.lower():
+            detail = f"pkexec установлен без setuid-бита ({detail})"
+        if not detail:
+            detail = f"pkexec завершился с кодом {proc.returncode}"
+        set_helper_error(
+            "Не удалось установить привилегированный помощник Zapret-Zen через "
+            f"polkit: {detail}. Проверьте, что установлен polkit и доступен агент "
+            "аутентификации."
+        )
+        return False
+    if not packaged_helper_installed():
+        set_helper_error(
+            "После установки привилегированный помощник Zapret-Zen не найден по "
+            "пути /opt/zapret-zen-package/libexec/zapret-zen-privileged."
+        )
+        return False
+    set_helper_error("")
+    return True
 
 
 def appimage_helper_installed() -> bool:
@@ -474,6 +682,83 @@ def find_privileged_helper() -> Path | None:
         if is_trusted_privileged_helper(candidate):
             return candidate
     return None
+
+
+def user_in_admin_group() -> bool:
+    """Whether the current user can use the passwordless polkit rule."""
+    if IS_WINDOWS:
+        return True
+    try:
+        import grp
+        import pwd
+
+        entry = pwd.getpwuid(os.geteuid())
+        gids = set(os.getgroups())
+        gids.add(os.getegid())
+        gids.add(entry.pw_gid)
+        for name in ("wheel", "sudo"):
+            try:
+                group = grp.getgrnam(name)
+            except KeyError:
+                continue
+            if group.gr_gid in gids or entry.pw_name in group.gr_mem:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _helper_path_variants(helper: Path) -> list[str]:
+    variants = [str(helper)]
+    try:
+        resolved = str(helper.resolve(strict=False))
+        if resolved not in variants:
+            variants.append(resolved)
+    except OSError:
+        pass
+    for value in list(variants):
+        if value.startswith("/opt/"):
+            canonical = "/var/opt/" + value[len("/opt/") :]
+            if canonical not in variants:
+                variants.append(canonical)
+    return variants
+
+
+def polkit_rule_allows_passwordless(helper: Path) -> bool:
+    """True when an installed polkit rule grants passwordless helper start."""
+    if not user_in_admin_group():
+        return False
+    variants = _helper_path_variants(helper)
+    for directory in (
+        Path("/etc/polkit-1/rules.d"),
+        Path("/usr/share/polkit-1/rules.d"),
+    ):
+        try:
+            entries = list(directory.glob("*.rules"))
+        except OSError:
+            continue
+        for rule_file in entries:
+            try:
+                text = rule_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "polkit.Result.YES" not in text:
+                continue
+            if any(variant in text for variant in variants):
+                return True
+    return False
+
+
+def helper_allows_passwordless_start(helper: Path | None = None) -> bool:
+    """Whether starting the privileged helper needs no authentication prompt."""
+    if IS_WINDOWS:
+        return True
+    if is_privileged():
+        return True
+    candidate = helper if helper is not None else find_privileged_helper()
+    if candidate is None or not is_trusted_privileged_helper(candidate):
+        return False
+    return polkit_rule_allows_passwordless(candidate)
 
 
 def elevation_prefix() -> list[str] | None:
