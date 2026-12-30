@@ -7043,6 +7043,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._macos_permission_requirement_id = ""
         self._macos_permission_pending_action: tuple[str, str] | None = None
         self._macos_menu_bar: QMenuBar | None = None
+        self._macos_touchbar: object | None = None
+        self._macos_touchbar_attempted = False
+        self._macos_touchbar_last_error = ""
+        self._macos_touchbar_last_error_action = ""
         self._updating_general_combo = False
         self._pending_info_message: tuple[str, str] | None = None
         self._components_cards_root: QWidget | None = None
@@ -7542,6 +7546,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not self._startup_snapshot_ready:
             QTimer.singleShot(0, lambda: self._submit_backend_task("load_startup_snapshot", action_id="__startup_snapshot__"))
         self._load_routing_api_snapshot()
+        if platform_compat.IS_MACOS:
+            QTimer.singleShot(0, self._setup_macos_touchbar)
 
     def _themed_icon_color(self, filename: str) -> QColor | None:
         if filename not in {"power.svg", "share.svg", "trash.svg", "search.svg"}:
@@ -8017,6 +8023,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         super().showEvent(event)
         _startup_trace("MainWindow: showEvent")
         self._sync_window_icon()
+        if platform_compat.IS_MACOS and not self._macos_touchbar_attempted:
+            QTimer.singleShot(0, self._setup_macos_touchbar)
         if sys.platform.startswith("win"):
             # Windows may drop the DWM corner-preference attribute (and, in
             # some cases, re-add WS_EX_LAYERED) once the window is hidden.
@@ -16902,6 +16910,107 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             except Exception:
                 pass
 
+    def _setup_macos_touchbar(self) -> None:
+        if not platform_compat.IS_MACOS:
+            return
+        if self._macos_touchbar_attempted:
+            return
+        self._macos_touchbar_attempted = True
+        try:
+            from zapret_zen.services import macos_touchbar
+
+            capability = macos_touchbar.detect_touchbar_capability()
+            if not capability.available:
+                self.context.logging.log(
+                    "info",
+                    "Touch Bar integration unavailable",
+                    code=capability.code,
+                    reason=capability.reason,
+                    hardware_model=capability.hardware_model,
+                )
+                return
+            controller = macos_touchbar.TouchBarController(
+                capability,
+                on_toggle=self._tray_toggle_master_runtime,
+                on_show=self._restore_from_tray,
+                logger=self.context.logging,
+            )
+            started = controller.start(window_provider=lambda: int(self.winId()))
+            self._macos_touchbar = controller
+            if started:
+                self.context.logging.log(
+                    "info",
+                    "Touch Bar initialized",
+                    hardware_model=capability.hardware_model,
+                )
+            self._sync_macos_touchbar_state()
+        except Exception as error:  # noqa: BLE001 - optional UI feature
+            self._macos_touchbar = None
+            try:
+                self.context.logging.log(
+                    "info", "Touch Bar setup skipped", error=str(error)
+                )
+            except Exception:
+                pass
+
+    def _build_macos_touchbar_state(self):
+        from zapret_zen.services import macos_touchbar
+
+        settings = self.context.settings.get()
+        states = self._component_states()
+        active_ids = self._master_active_components() if self._startup_snapshot_ready else []
+        running_ids = [
+            cid
+            for cid in active_ids
+            if states.get(cid) and states.get(cid).status == "running"
+        ]
+        error_ids = [
+            cid
+            for cid in active_ids
+            if states.get(cid)
+            and (
+                str(states.get(cid).status or "").lower() == "error"
+                or str(states.get(cid).last_error or "").strip()
+            )
+        ]
+        error_names = [self._component_display_name(cid) for cid in error_ids]
+        return macos_touchbar.build_touchbar_state(
+            ready=bool(self._startup_snapshot_ready),
+            toggle_in_progress=bool(
+                self._toggle_in_progress or self._autostart_in_progress
+            ),
+            loading_action=str(getattr(self, "_loading_action", "") or ""),
+            running_ids=running_ids,
+            active_ids=active_ids,
+            error_names=error_names,
+            last_error=str(self._macos_touchbar_last_error or ""),
+            backend_attached=self.context.backend is not None,
+            language=str(getattr(settings, "language", "en") or "en"),
+        )
+
+    def _sync_macos_touchbar_state(self) -> None:
+        controller = self._macos_touchbar
+        if controller is None:
+            return
+        try:
+            controller.update(self._build_macos_touchbar_state())
+        except Exception as error:  # noqa: BLE001 - never break the main UI
+            try:
+                self.context.logging.log(
+                    "info", "Touch Bar state sync skipped", error=str(error)
+                )
+            except Exception:
+                pass
+
+    def _shutdown_macos_touchbar(self) -> None:
+        controller = self._macos_touchbar
+        self._macos_touchbar = None
+        if controller is not None:
+            try:
+                controller.shutdown()
+            except Exception:
+                pass
+
     def _macos_permission_tracker(self):
         from zapret_zen.services.macos_permissions import PermissionPromptTracker
 
@@ -17809,6 +17918,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 QTimer.singleShot(1000, lambda a=autostart_only, n=_attempt + 1: self.start_enabled_components_async(autostart_only=a, _attempt=n))
             return
         self.context.logging.log("info", "start_enabled_components_requested", autostart_only=autostart_only, attempt=_attempt)
+        self._macos_touchbar_last_error = ""
+        self._macos_touchbar_last_error_action = ""
         self._loading_action = "connect"
         self._toggle_in_progress = True
         if autostart_only:
@@ -17818,6 +17929,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._advance_loading_caption()
         self._state_generation += 1
         self._submit_backend_task("start_enabled_components", {"autostart_only": autostart_only})
+        self._sync_macos_touchbar_state()
 
     def _tray_select_general(self, general_id: str) -> None:
         if not general_id:
@@ -17876,6 +17988,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._shutdown_started:
             return
         self._shutdown_started = True
+        self._shutdown_macos_touchbar()
         self._loading_timer.stop()
         self._component_loading_timer.stop()
         self._general_test_eta_timer.stop()
@@ -18540,6 +18653,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         action_id = self._backend_tasks.pop(task_id, action)
         self._set_zapret_restart_active(False, task_id=task_id)
         task_gen = self._task_generation.pop(task_id, 0)
+        if action in {"toggle_master_runtime", "start_enabled_components"}:
+            self._macos_touchbar_last_error = ""
+            self._macos_touchbar_last_error_action = ""
+        elif action in {"start_component", "stop_component"} and self._macos_touchbar_last_error_action == action:
+            self._macos_touchbar_last_error = ""
+            self._macos_touchbar_last_error_action = ""
         payload = message.get("payload", {})
         backend_call = self._backend_callbacks.pop(action_id, None)
         if backend_call is not None:
@@ -18879,6 +18998,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         source = self._backend_error_source(action, str(message.get("source", "") or ""))
         raw_error = str(message.get("error", self._t("Unknown error.")))
         error = self._friendly_backend_error(raw_error, source=source, action=action)
+        if action in {
+            "toggle_master_runtime",
+            "start_enabled_components",
+            "start_component",
+            "stop_component",
+        }:
+            self._macos_touchbar_last_error = error
+            self._macos_touchbar_last_error_action = action
+            if action in {"start_component", "stop_component"}:
+                self._sync_macos_touchbar_state()
         if platform_compat.IS_MACOS:
             try:
                 from zapret_zen.services import macos_permissions
@@ -20527,6 +20656,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _toggle_master_runtime(self) -> None:
         if self._toggle_in_progress or not self._startup_snapshot_ready:
             return
+        self._macos_touchbar_last_error = ""
+        self._macos_touchbar_last_error_action = ""
         self._sync_power_aura_geometry()
         states = self._component_states()
         active_ids = self._master_active_components()
@@ -20546,6 +20677,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._advance_loading_caption()
         self._state_generation += 1
         self._submit_backend_task("toggle_master_runtime")
+        self._sync_macos_touchbar_state()
 
     def _auto_restart_partial(self) -> None:
         if self._toggle_in_progress or not self._startup_snapshot_ready:
@@ -20574,6 +20706,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._toggle_status_card.setVisible(False)
         self._toggle_status_label.setText("")
         self._stop_toggle_pulse()
+        self._sync_macos_touchbar_state()
         if self._pending_info_message is not None:
             title, text = self._pending_info_message
             self._pending_info_message = None
@@ -20604,11 +20737,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.power_button.set_spinner_active(False)
         self._component_states_cache = {}
         self._ensure_local_runtime_snapshot()
+        self._macos_touchbar_last_error = self._t(
+            "Ожидание запуска истекло", "Startup timed out"
+        )
+        self._macos_touchbar_last_error_action = "autostart_watchdog"
         self._mark_dirty("dashboard", "components", "tray")
         self.refresh_all()
         self._toggle_status_card.setVisible(False)
         self._toggle_status_label.setText("")
         self._stop_toggle_pulse()
+        self._sync_macos_touchbar_state()
 
     def _advance_loading_caption(self) -> None:
         if not self._toggle_in_progress:
@@ -23157,6 +23295,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if self.power_aura is not None:
                 self.power_aura.set_idle_pulse_enabled(False)
                 self.power_aura.set_status_glow_enabled(True)
+            self._sync_macos_touchbar_state()
             return
         if self._autostart_in_progress:
             self.power_button.setEnabled(False)
@@ -23171,6 +23310,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if self.power_aura is not None:
                 self.power_aura.set_idle_pulse_enabled(False)
                 self.power_aura.set_status_glow_enabled(True)
+            self._sync_macos_touchbar_state()
             return
         if self.general_combo.isVisible():
             self._refresh_general_combo(settings.selected_zapret_general)
@@ -23243,6 +23383,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._refresh_dashboard_status_list()
         self._refresh_dashboard_favorites()
         self._refresh_tray_icon()
+        self._sync_macos_touchbar_state()
 
     def _power_status_palette(self, state: str) -> tuple[str, str, int]:
         settings = self.context.settings.get()

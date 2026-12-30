@@ -261,6 +261,24 @@ def is_rosetta() -> bool:
     return platform_info().is_rosetta
 
 
+def macos_hardware_model(
+    *, sysctl_reader: Callable[[str], str] | None = None
+) -> str:
+    """Return the Mac hardware model identifier (``hw.model``) or ``""``.
+
+    ``sysctl`` is a public system interface; reading ``hw.model`` is used to
+    distinguish Touch Bar MacBook Pro models from other Intel Macs without
+    probing private Touch Bar frameworks. The reader is injectable for tests.
+    """
+    if not IS_MACOS:
+        return ""
+    reader = sysctl_reader or _default_sysctl_reader
+    try:
+        return str(reader("hw.model") or "").strip()
+    except Exception:
+        return ""
+
+
 PLATFORM_INFO: PlatformInfo = platform_info()
 ARCH = PLATFORM_INFO.arch
 PROCESS_ARCH = PLATFORM_INFO.process_arch
