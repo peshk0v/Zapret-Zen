@@ -21,14 +21,18 @@ separately and are not implied by Intel beta feedback.
 
 ## Update channel policy
 
-- Beta builds use a beta version (`3.3bN`) and are packaged with
-  `ZapretZenBuildChannel=intel-beta` in `Info.plist`.
+- Beta builds use a beta version (`3.3bN`) and embed
+  `ZapretZenBuildChannel=beta` in `Info.plist` (the channel is also embedded
+  in the application binary metadata). Their exact application name is
+  `Zapret-Zen Beta by peshk0v`; the app bundle is `Zapret-Zen Beta.app` with
+  bundle identifier `com.peshkov.zapret-zen.beta`.
 - The in-app updater is **disabled** on macOS builds, including this beta.
   The beta app never checks or selects a stable, development or Windows asset,
   and its settings screen shows the beta channel as locked/manual-only.
-- Do not change update channels or install a stable build over the beta while
-  testing. To update the beta, replace the whole `.app` with the next
-  Intel beta pre-release build by hand.
+- Do not install a stable build over the beta while testing: stable and beta
+  use separate identifiers and profiles and can coexist, but the beta build
+  must keep its embedded beta channel. To update the beta, replace
+  `Zapret-Zen Beta.app` with the next Intel beta pre-release build by hand.
 - Beta builds are published only as GitHub **pre-releases** with a distinct
   tag (`macos-beta-<version>-<beta-id>`). They are never stable releases and
   are never marked latest. Do not use `GitHub Actions artifacts` as the long
@@ -65,23 +69,25 @@ separately and are not implied by Intel beta feedback.
    ```bash
    shasum -a 256 -c SHA256SUMS-macos-x86_64.txt
    ```
-3. Open the `.dmg`, drag **Zapret-Zen.app** to **Applications**, eject the disk
-   image, and launch it from Applications. Do not run from the DMG
+3. Open the `.dmg`, drag **Zapret-Zen Beta.app** to **Applications**, eject
+   the disk image, and launch it from Applications. Do not run from the DMG
    (App Translocation breaks settings/autostart paths).
 4. Gatekeeper for ad-hoc builds: if macOS says the developer cannot be
    verified, use Finder → Control-click → **Open** once. If it still refuses,
    run once and try again:
    ```bash
-   xattr -dr com.apple.quarantine /Applications/Zapret-Zen.app
+   xattr -dr com.apple.quarantine /Applications/Zapret-Zen\ Beta.app
    ```
    Never disable Gatekeeper globally. If the app is signed and notarized this
    step is not needed.
 5. Confirm the app version/channel:
    ```bash
-   /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Zapret-Zen.app/Contents/Info.plist
-   /usr/libexec/PlistBuddy -c 'Print :ZapretZenBuildChannel' /Applications/Zapret-Zen.app/Contents/Info.plist
+   /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Zapret-Zen\ Beta.app/Contents/Info.plist
+   /usr/libexec/PlistBuddy -c 'Print :ZapretZenBuildChannel' /Applications/Zapret-Zen\ Beta.app/Contents/Info.plist
+   /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' /Applications/Zapret-Zen\ Beta.app/Contents/Info.plist
    ```
-   Expect a beta version (`3.3bN`) and `intel-beta`.
+   Expect a beta version (`3.3bN`), channel `beta` and bundle id
+   `com.peshkov.zapret-zen.beta`.
 6. Permissions: normal UI/strategies/diagnostics/Telegram proxy need no admin
    rights. DNS/hosts/routing/PF actions show a one-shot macOS administrator
    prompt via `osascript`; the user must be an administrator. Packet capture is
@@ -97,7 +103,8 @@ expected result and observed result. Keep **Intel (x86_64)** and
 ### Installation and application lifecycle
 
 - [ ] SHA-256 checksum matches; app launches from `/Applications`.
-- [ ] Info.plist shows beta version and `intel-beta` channel.
+- [ ] Info.plist shows beta version, `beta` channel, exact name
+      `Zapret-Zen Beta by peshk0v` and bundle id `com.peshkov.zapret-zen.beta`.
 - [ ] No quarantine/signature error after the documented ad-hoc workaround.
 - [ ] Main window, menus, tray/Dock behavior, settings, diagnostics window open.
 - [ ] Quit and relaunch work; single-instance behavior is sane.
@@ -116,7 +123,7 @@ expected result and observed result. Keep **Intel (x86_64)** and
 - [ ] Open button restores/focuses the main window.
 - [ ] Touch Bar stays correct after language changes and error states.
 - [ ] Fallback: launch with Touch Bar disabled:
-      `ZAPRET_ZEN_TOUCHBAR=0 /Applications/Zapret-Zen.app/Contents/MacOS/zapret-zen`
+      `ZAPRET_ZEN_TOUCHBAR=0 /Applications/Zapret-Zen\ Beta.app/Contents/MacOS/zapret-zen`
       (or from a terminal); app works normally, no Touch Bar objects/crash,
       unsupported host stays disabled.
 - [ ] Sleep/wake and window minimize/restore behavior (note any reattach bug;
@@ -137,9 +144,9 @@ expected result and observed result. Keep **Intel (x86_64)** and
       original state after stop/quit; `pfctl -sr` shows no leftover anchor
       after cleanup.
 - [ ] Crash/relaunch recovery restores pending DNS/route/PF state from
-      `~/Library/Application Support/Zapret-Zen/networking-state.json`.
+      `~/Library/Application Support/Zapret-Zen Beta/networking-state.json`.
 - [ ] Autostart creates the LaunchAgent at
-      `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist`, launch works,
+      `~/Library/LaunchAgents/com.peshkov.zapret-zen.beta.plist`, launch works,
       disable removes it cleanly.
 - [ ] Telegram WS proxy starts/stops and traffic flows through it.
 - [ ] Capture engine is clearly unavailable; no fake engine starts.
@@ -151,7 +158,9 @@ expected result and observed result. Keep **Intel (x86_64)** and
 - [ ] Manual "Check updates" does not fetch a Windows/Linux asset and does not
       offer a stable/development channel update.
 - [ ] Replacing the app manually with a new beta preserves
-      `~/Library/Application Support/Zapret-Zen` user data.
+      `~/Library/Application Support/Zapret-Zen Beta` user data.
+- [ ] Beta app shows the `BETA` badge, exact name `Zapret-Zen Beta by peshk0v`,
+      and does not share profile, cache, logs or autostart with stable.
 
 ## Hardware and results tracking
 
@@ -171,7 +180,7 @@ expected result and observed result. Keep **Intel (x86_64)** and
   Control-click → Open or `xattr -dr com.apple.quarantine` flow for ad-hoc
   builds. Do not disable Gatekeeper.
 - **App runs from a read-only random path:** you launched from the DMG;
-  quit, move `Zapret-Zen.app` to `/Applications`, and relaunch.
+  quit, move `Zapret-Zen Beta.app` to `/Applications`, and relaunch.
 - **Signature errors after editing files:** never edit inside the app bundle;
   replace the whole `.app` from the next beta release.
 - **Touch Bar is empty/not shown:** confirm hardware model is in the Intel
@@ -185,8 +194,8 @@ expected result and observed result. Keep **Intel (x86_64)** and
   runs, or use DNS Manager reset; capture `networking-state.json` and logs
   before deleting state.
 - **Autostart does not launch:** inspect
-  `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist` and
-  `~/Library/Logs/Zapret-Zen/autostart.log`; re-enable Autostart in the app if
+  `~/Library/LaunchAgents/com.peshkov.zapret-zen.beta.plist` and
+  `~/Library/Logs/Zapret-Zen Beta/autostart.log`; re-enable Autostart in the app if
   the app moved.
 - **Touch Bar feature disabled:** run the app from Terminal with
   `ZAPRET_ZEN_TOUCHBAR=0` to confirm the fallback works; for normal enablement
@@ -198,17 +207,18 @@ expected result and observed result. Keep **Intel (x86_64)** and
 
 Logs and state live at:
 
-- `~/Library/Logs/Zapret-Zen/`
-- `~/Library/Application Support/Zapret-Zen/networking-state.json`
-- `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist`
-- Diagnostics window in the app (platform/backend/permission summary)
+- `~/Library/Logs/Zapret-Zen Beta/` (stable: `~/Library/Logs/Zapret-Zen/`)
+- `~/Library/Application Support/Zapret-Zen Beta/networking-state.json`
+- `~/Library/LaunchAgents/com.peshkov.zapret-zen.beta.plist`
+- Diagnostics window in the app (platform/backend/permission summary, includes
+  the embedded release channel)
 
 Collect a diagnostic bundle without sudo:
 
 ```bash
 bash scripts/collect_macos_beta_logs.sh
 # optional custom destination or app path:
-APP_PATH=/Applications/Zapret-Zen.app bash scripts/collect_macos_beta_logs.sh ~/Desktop/my-beta-logs
+APP_PATH="/Applications/Zapret-Zen Beta.app" bash scripts/collect_macos_beta_logs.sh ~/Desktop/my-beta-logs
 ```
 
 The script captures `sw_vers`, `uname`, `hw.model`, `system_profiler`, app

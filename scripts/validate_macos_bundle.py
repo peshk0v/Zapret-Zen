@@ -24,8 +24,13 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+if str(ROOT_DIR / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR / "src"))
+
+from zapret_zen import branding  # noqa: E402
 
 from package_macos import (  # noqa: E402
     APP_BUNDLE_NAME,
@@ -126,10 +131,20 @@ def validate_metadata(
         value = payload.get(key)
         if not isinstance(value, str) or not value.strip():
             report.error("metadata", f"Info.plist {key} is missing or empty")
+    channel_value = payload.get("ZapretZenBuildChannel")
+    channel = ""
+    if not isinstance(channel_value, str) or not channel_value.strip():
+        report.error("metadata", "Info.plist ZapretZenBuildChannel is missing or empty")
+    else:
+        try:
+            channel = normalize_build_channel(channel_value)
+        except SystemExit as error:
+            report.error("metadata", str(error))
+    identity_channel = channel or "stable"
     expected = {
-        "CFBundleIdentifier": BUNDLE_ID,
-        "CFBundleName": "Zapret-Zen",
-        "CFBundleDisplayName": "Zapret-Zen",
+        "CFBundleIdentifier": branding.macos_bundle_id(identity_channel),
+        "CFBundleName": branding.short_application_name(identity_channel),
+        "CFBundleDisplayName": branding.application_name(identity_channel),
         "CFBundleExecutable": EXECUTABLE_NAME,
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": str(version),
@@ -154,37 +169,30 @@ def validate_metadata(
         )
     if not str(payload.get("NSAppleEventsUsageDescription", "")).strip():
         report.error("metadata", "NSAppleEventsUsageDescription is missing")
-    channel_value = payload.get("ZapretZenBuildChannel")
-    channel = ""
-    if not isinstance(channel_value, str) or not channel_value.strip():
-        report.error("metadata", "Info.plist ZapretZenBuildChannel is missing or empty")
-    else:
+    if channel == "stable" and re.search(r"\d+(?:\.\d+)*b\d+", str(version), re.IGNORECASE):
+        report.error(
+            "metadata",
+            f"beta version {version} must not be labelled with the stable build channel",
+        )
+    if expected_channel is not None:
         try:
-            channel = normalize_build_channel(channel_value)
+            expected = normalize_build_channel(expected_channel)
         except SystemExit as error:
             report.error("metadata", str(error))
-        if channel == "stable" and re.search(r"\d+(?:\.\d+)*b\d+", str(version), re.IGNORECASE):
-            report.error(
-                "metadata",
-                f"beta version {version} must not be labelled with the stable build channel",
-            )
-        if expected_channel is not None:
-            try:
-                expected = normalize_build_channel(expected_channel)
-            except SystemExit as error:
-                report.error("metadata", str(error))
-            else:
-                if channel and channel != expected:
-                    report.error(
-                        "metadata",
-                        f"Info.plist ZapretZenBuildChannel={channel!r}, expected {expected!r}",
-                    )
+        else:
+            if channel and channel != expected:
+                report.error(
+                    "metadata",
+                    f"Info.plist ZapretZenBuildChannel={channel!r}, expected {expected!r}",
+                )
     pkg_info = app / "Contents" / "PkgInfo"
     if not pkg_info.is_file() or pkg_info.read_text(encoding="ascii", errors="ignore").strip() != "APPL????":
         report.error("metadata", "Contents/PkgInfo is missing or invalid")
     report.ok(
         "metadata",
-        f"bundle id {BUNDLE_ID}, version {version}, channel {channel or 'unknown'}",
+        f"bundle id {branding.macos_bundle_id(identity_channel)}, "
+        f"name {branding.application_name(identity_channel)}, "
+        f"version {version}, channel {channel or 'unknown'}",
     )
     return payload
 
@@ -645,6 +653,35 @@ def validate_app_bundle(
     return payload
 
 
+def _candidate_bundle_names(expected_channel: str | None) -> tuple[str, ...]:
+    if expected_channel is not None:
+        try:
+            channel = normalize_build_channel(expected_channel)
+        except SystemExit:
+            channel = None
+        if channel is not None:
+            return (branding.macos_app_bundle_name(channel),)
+    names = [
+        branding.macos_app_bundle_name(channel)
+        for channel in (
+            branding.CHANNEL_STABLE,
+            branding.CHANNEL_BETA,
+            branding.CHANNEL_DEVELOPMENT,
+        )
+    ]
+    return tuple(dict.fromkeys(names))
+
+
+def _bundle_from_zip_names(
+    names: Sequence[str], expected_channel: str | None
+) -> str:
+    candidates = _candidate_bundle_names(expected_channel)
+    for candidate in candidates:
+        if f"{candidate}/Contents/Info.plist" in names:
+            return candidate
+    return candidates[0]
+
+
 def validate_zip_archive(
     zip_path: str | Path,
     *,
@@ -661,11 +698,12 @@ def validate_zip_archive(
     try:
         with zipfile.ZipFile(archive) as bundle:
             names = bundle.namelist()
+            bundle_name = _bundle_from_zip_names(names, expected_channel)
             required = [
-                f"{APP_BUNDLE_NAME}/Contents/Info.plist",
-                f"{APP_BUNDLE_NAME}/Contents/MacOS/{EXECUTABLE_NAME}",
-                f"{APP_BUNDLE_NAME}/Contents/MacOS/{SIDECAR_NAME}",
-                f"{APP_BUNDLE_NAME}/Contents/Resources/runtime/tg-ws-proxy-rs",
+                f"{bundle_name}/Contents/Info.plist",
+                f"{bundle_name}/Contents/MacOS/{EXECUTABLE_NAME}",
+                f"{bundle_name}/Contents/MacOS/{SIDECAR_NAME}",
+                f"{bundle_name}/Contents/Resources/runtime/tg-ws-proxy-rs",
             ]
             missing = [name for name in required if name not in names]
             if missing:
@@ -699,11 +737,11 @@ def validate_zip_archive(
                     "errors": [f"ditto failed to extract zip: {proc.stderr or proc.stdout}"],
                     "warnings": [],
                 }
-            app = Path(temp) / APP_BUNDLE_NAME
+            app = Path(temp) / bundle_name
             if not app.is_dir():
                 return {
                     "ok": False,
-                    "errors": [f"zip archive has no {APP_BUNDLE_NAME}"],
+                    "errors": [f"zip archive has no {bundle_name}"],
                     "warnings": [],
                 }
             result = validate_app_bundle(
@@ -795,11 +833,15 @@ def validate_dmg_archive(
                     "archive": str(archive),
                 }
             try:
-                app = mount / APP_BUNDLE_NAME
+                candidates = _candidate_bundle_names(expected_channel)
+                app = next(
+                    (mount / name for name in candidates if (mount / name).is_dir()),
+                    mount / candidates[0],
+                )
                 if not app.is_dir():
                     return {
                         "ok": False,
-                        "errors": [f"dmg contains no {APP_BUNDLE_NAME}"],
+                        "errors": [f"dmg contains no {candidates[0]}"],
                         "warnings": [],
                         "archive": str(archive),
                     }
@@ -843,7 +885,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--channel",
         default=None,
-        help="expected ZapretZenBuildChannel value (stable, beta, ci, intel-beta)",
+        help="expected ZapretZenBuildChannel value (stable, beta or development)",
     )
     parser.add_argument("--report", help="write the JSON validation report")
     parser.add_argument(

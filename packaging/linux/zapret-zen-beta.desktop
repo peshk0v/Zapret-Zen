@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Zapret-Zen Beta by peshk0v
+GenericName=DPI Bypass Manager (Beta)
+GenericName[ru]=Менеджер обхода DPI (Beta)
+Comment=Manage nfqws2, Telegram WS proxy and zapret strategies (beta channel)
+Comment[ru]=Управление nfqws2, Telegram WS proxy и стратегиями zapret (бета-канал)
+Exec=zapret-zen-beta
+TryExec=zapret-zen-beta
+Icon=zapret-zen
+Terminal=false
+Categories=Network;Utility;
+Keywords=zapret;dpi;bypass;nfqws2;vpn;beta;
+StartupNotify=true
+StartupWMClass=zapret-zen-beta

@@ -100,7 +100,9 @@ class MetadataAndTemplateTests(unittest.TestCase):
     def test_render_info_plist_contains_expected_metadata(self) -> None:
         raw = package.render_info_plist("3.3b2", build_channel="beta")
         payload = plistlib.loads(raw)
-        self.assertEqual(payload["CFBundleIdentifier"], "com.peshkov.zapret-zen")
+        self.assertEqual(payload["CFBundleIdentifier"], "com.peshkov.zapret-zen.beta")
+        self.assertEqual(payload["CFBundleName"], "Zapret-Zen Beta")
+        self.assertEqual(payload["CFBundleDisplayName"], "Zapret-Zen Beta by peshk0v")
         self.assertEqual(payload["CFBundleExecutable"], "zapret-zen")
         self.assertEqual(payload["CFBundleShortVersionString"], "3.3b2")
         self.assertEqual(payload["CFBundleVersion"], "3.3.2")
@@ -110,10 +112,20 @@ class MetadataAndTemplateTests(unittest.TestCase):
         self.assertTrue(payload["NSHighResolutionCapable"])
         self.assertTrue(payload["NSAppleEventsUsageDescription"])
         self.assertEqual(package.macos_build_version("3.3"), "3.3.0")
+        stable = plistlib.loads(
+            package.render_info_plist("3.3", build_channel="stable")
+        )
+        self.assertEqual(stable["CFBundleIdentifier"], "com.peshkov.zapret-zen")
+        self.assertEqual(stable["CFBundleName"], "Zapret-Zen")
+        self.assertEqual(stable["CFBundleDisplayName"], "Zapret-Zen by peshk0v")
+        self.assertEqual(stable["ZapretZenBuildChannel"], "stable")
         intel_beta = plistlib.loads(
             package.render_info_plist("3.3b3", build_channel="intel-beta")
         )
-        self.assertEqual(intel_beta["ZapretZenBuildChannel"], "intel-beta")
+        self.assertEqual(intel_beta["ZapretZenBuildChannel"], "beta")
+        self.assertEqual(
+            intel_beta["CFBundleDisplayName"], "Zapret-Zen Beta by peshk0v"
+        )
         with self.assertRaises(SystemExit):
             package.render_info_plist("3.3", build_channel="bad channel")
 
@@ -228,7 +240,7 @@ class BundleValidationTests(unittest.TestCase):
             app,
             arch="arm64",
             version="3.3b2",
-            expected_channel="intel-beta",
+            expected_channel="stable",
             strict_native_tools=False,
         )
         self.assertFalse(result["ok"])

@@ -10,8 +10,40 @@
   #define VersionInfoVer AppVersion
 #endif
 
+#ifndef Channel
+  #define Channel "stable"
+#endif
+
 #ifndef MyAppName
-  #define MyAppName "Zapret-Zen"
+  #if Channel == "beta"
+    #define MyAppName "Zapret-Zen Beta by peshk0v"
+  #else
+    #define MyAppName "Zapret-Zen by peshk0v"
+  #endif
+#endif
+
+#ifndef MyAppShortName
+  #if Channel == "beta"
+    #define MyAppShortName "Zapret-Zen Beta"
+  #else
+    #define MyAppShortName "Zapret-Zen"
+  #endif
+#endif
+
+#ifndef MyAppDirName
+  #if Channel == "beta"
+    #define MyAppDirName "Zapret-Zen Beta"
+  #else
+    #define MyAppDirName "Zapret-Zen"
+  #endif
+#endif
+
+#ifndef MyAppAutostartName
+  #if Channel == "beta"
+    #define MyAppAutostartName "ZapretZenBeta"
+  #else
+    #define MyAppAutostartName "ZapretZen"
+  #endif
 #endif
 
 #ifndef MyAppPublisher
@@ -23,13 +55,17 @@
 #endif
 
 [Setup]
+#if Channel == "beta"
+AppId={{9C4B7E2A-6D1F-4B8E-A3C5-2F7D8E1A4B69}
+#else
 AppId={{F5A2C73E-9B11-4E6B-8C2D-1A7E5D0B3F91}
+#endif
 AppName={#MyAppName}
 AppVersion={#AppVersion}
 AppVerName={#MyAppName} {#AppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={code:GetInstallPath}
-DefaultGroupName={#MyAppName}
+DefaultGroupName={#MyAppShortName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible arm64
@@ -62,11 +98,11 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
 ; English
-english.UpdatePageTitle=Update Zapret-Zen
+english.UpdatePageTitle=Update {#MyAppName}
 english.UpdatePageDescription=An existing installation was found. The installer will update the program in place.
 english.UpdateBody=Installed version: %1%nInstall path: %2%n%nInstalling version: %3%nYour settings, domain/IP lists, installed mods and custom themes will be preserved.
 ; Русский
-russian.UpdatePageTitle=Обновление Zapret-Zen
+russian.UpdatePageTitle=Обновление {#MyAppName}
 russian.UpdatePageDescription=Обнаружена существующая установка. Установщик обновит программу.
 russian.UpdateBody=Установленная версия: %1%nПуть установки: %2%n%nБудет установлена версия: %3%nВаши настройки, списки доменов/IP, установленные моды и пользовательские темы будут сохранены.
 
@@ -113,9 +149,15 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}
 
 [Code]
 const
+#if Channel == "beta"
+  UNINST_KEY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{9C4B7E2A-6D1F-4B8E-A3C5-2F7D8E1A4B69}_is1';
+  LEGACY_UNINSTALL_KEY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\ZapretZenBetaLegacy';
+#else
   UNINST_KEY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{F5A2C73E-9B11-4E6B-8C2D-1A7E5D0B3F91}_is1';
   LEGACY_UNINSTALL_KEY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\ZapretZen';
+#endif
   RUN_KEY = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  AUTOSTART_NAME = '{#MyAppAutostartName}';
 
 var
   UpdatePage: TWizardPage;
@@ -168,33 +210,41 @@ function GetInstallPath(Param: String): String;
 begin
   Result := GetExistingInstallDir();
   if Result = '' then
-    Result := ExpandConstant('{autopf}\Zapret-Zen');
+    Result := ExpandConstant('{autopf}\{#MyAppDirName}');
 end;
 
 procedure KillAppImages();
 var
   ResultCode: Integer;
+  InstallDir, ScriptPath, Script: String;
 begin
-  Exec('taskkill.exe', '/F /T /IM zapret_zen.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /T /IM zapret-zen-core.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /T /IM winws2.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /T /IM winws.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /T /IM TgWsProxy_windows.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /T /IM tg-ws-proxy.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /T /IM tg-ws-proxy-rs.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  InstallDir := ExpandConstant('{app}');
+  Script :=
+    '$root = ''' + InstallDir + ''';' + #13#10 +
+    'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10;
+  ScriptPath := ExpandConstant('{tmp}\zapret_zen_stop_channel_processes.ps1');
+  if SaveStringToFile(ScriptPath, Script, False) then
+    Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure RemoveAutostart();
 var
   ResultCode: Integer;
 begin
-  Exec('schtasks.exe', '/Delete /F /TN ZapretZen', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('schtasks.exe', '/Delete /F /TN ' + AUTOSTART_NAME, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  RegDeleteValue(HKCU, RUN_KEY, AUTOSTART_NAME);
+  RegDeleteValue(HKLM64, RUN_KEY, AUTOSTART_NAME);
+#if Channel != "beta"
   RegDeleteValue(HKCU, RUN_KEY, 'ZapretZen');
   RegDeleteValue(HKCU, RUN_KEY, 'ZapretHub');
   RegDeleteValue(HKCU, RUN_KEY, 'Zapret-Zen');
   RegDeleteValue(HKLM64, RUN_KEY, 'ZapretZen');
   RegDeleteValue(HKLM64, RUN_KEY, 'ZapretHub');
   RegDeleteValue(HKLM64, RUN_KEY, 'Zapret-Zen');
+#else
+  RegDeleteValue(HKCU, RUN_KEY, 'ZapretHub');
+  RegDeleteValue(HKLM64, RUN_KEY, 'ZapretHub');
+#endif
   Exec('sc.exe', 'stop zapret', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('sc.exe', 'delete zapret', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;

@@ -62,6 +62,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--payload-dir", default=str(root / "installer_payload"))
     parser.add_argument("--release-dir", default=str(root / f"release_{VERSION}"))
     parser.add_argument("--version", default=VERSION)
+    parser.add_argument("--channel", default="")
     return parser.parse_args()
 
 
@@ -104,9 +105,11 @@ def main() -> None:
     _zip_with_root(portable_arm64_dir, release_dir / f"zapret_zen_{version}_portable_win_arm64.zip")
 
     note = release_dir / "README_RELEASE.txt"
+    channel_line = f"Build channel: {args.channel}\n" if str(args.channel or "").strip() else ""
     note.write_text(
         "x64 and ARM64 portable builds are prepared for the Nuitka release pipeline.\n"
-        "The universal installer is expected to include both win_x64.zip and win_arm64.zip payloads.\n",
+        + channel_line
+        + "The universal installer is expected to include both win_x64.zip and win_arm64.zip payloads.\n",
         encoding="utf-8",
     )
 

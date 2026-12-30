@@ -51,8 +51,8 @@ hosted-runner documentation and `actions/runner-images`):
 | `.github/workflows/core-macos.yml` | Reusable (`workflow_call`) | Native macOS Rust fmt/clippy/test, PyO3 + sidecar build, Mach-O/dependency checks, macOS tests, mocked Touch Bar tests, full Python suite |
 | `.github/workflows/linux-build.yml` | Reusable | Native Linux bundle/AppImage/deb/rpm build, packaging verification and full Python tests |
 | `.github/workflows/macos-build.yml` | Reusable | Native macOS `.app` build, signing/ad-hoc status, Mach-O/dependency/channel checks, ZIP/DMG validation, packaged smoke test, optional pre-release publication |
-| `.github/workflows/macos-beta.yml` | Manual `workflow_dispatch` | Clearly marked Intel (x86_64) Touch Bar beta build: beta version validation, `intel-beta` channel, GitHub pre-release only |
-| `.github/workflows/release.yml` | Tags / manual | Stable/beta releases; passes the resolved stable/beta channel to both macOS builds |
+| `.github/workflows/macos-beta.yml` | Manual `workflow_dispatch` | Clearly marked Intel (x86_64) Touch Bar beta build: beta version validation, `beta` channel, GitHub pre-release only |
+| `.github/workflows/release.yml` | Tags / manual | Stable/beta releases; passes the resolved stable/beta channel to Windows, Linux, macOS builds and channel-specific Homebrew files |
 
 Job dependencies and failure propagation:
 
@@ -91,7 +91,7 @@ by the `ci-status` job:
   architecture, runs Rust fmt/clippy/tests, builds PyO3 and the Rust sidecar,
   checks `lipo -archs` slices and `otool -L` dependencies (no Homebrew leaks),
   runs macOS platform/packaging tests, explicit Touch Bar mock tests and the
-  full Python suite. `macos-build.yml` builds `Zapret-Zen.app`, verifies the
+  full Python suite. `macos-build.yml` builds `Zapret-Zen.app` (stable) or `Zapret-Zen Beta.app` (beta), verifies the
   Info.plist build channel, Mach-O architecture and dependencies, validates the
   staged bundle and both ZIP and DMG (including extraction validation on
   macOS), and runs the packaged `--diagnose-window` smoke test with an

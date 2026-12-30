@@ -9,6 +9,7 @@ from subprocess import CompletedProcess
 import subprocess
 import sys
 
+from zapret_zen import branding
 from zapret_zen.runtime_env import (
     homebrew_stable_path,
     is_appimage,
@@ -68,9 +69,21 @@ class AutostartManager:
     """
 
     RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    APP_NAME = "ZapretZen"
-    TASK_NAME = "ZapretZen"
     LEGACY_APP_NAMES = ("ZapretHub", "Zapret-Zen")
+
+    @property
+    def APP_NAME(self) -> str:
+        return branding.windows_autostart_name()
+
+    @property
+    def TASK_NAME(self) -> str:
+        return branding.windows_autostart_name()
+
+    def _owned_run_entry_names(self) -> tuple[str, ...]:
+        names = [branding.windows_autostart_name()]
+        if not branding.single_instance_suffix():
+            names.extend(["ZapretZen", *self.LEGACY_APP_NAMES])
+        return tuple(dict.fromkeys(names))
 
     def __init__(self, logging: LoggingManager) -> None:
         self.logging = logging
@@ -125,7 +138,9 @@ class AutostartManager:
 
     # -- macOS: LaunchAgent ----------------------------------------------
 
-    MACOS_LABEL = platform.MACOS_LAUNCH_AGENT_LABEL
+    @property
+    def MACOS_LABEL(self) -> str:
+        return platform.macos_launch_agent_label()
 
     def _macos_program_arguments(self) -> list[str]:
         executable = Path(sys.executable)
@@ -341,9 +356,9 @@ class AutostartManager:
             # sudo here — the GUI must start as the logged-in user.
             return self._linuxbrew_command(executable)
         if self._linux_is_installed():
-            # Always go through /usr/bin/zapret-zen: the wrapper exports the
-            # install marker that the updater and autostart rely on.
-            return "zapret-zen"
+            # Always go through /usr/bin/<channel launcher>: the wrapper
+            # exports the install marker that the updater and autostart rely on.
+            return branding.linux_desktop_id()
         if platform.IS_LINUX and not _is_python_executable(executable):
             return platform.desktop_exec_quote(str(executable))
         main_module = Path(__file__).resolve().parents[1] / "main.py"
@@ -472,7 +487,7 @@ class AutostartManager:
         command = argv[0]
         if shutil.which(command) or Path(command).is_file():
             return True
-        if command == "zapret-zen" and self._linux_is_installed():
+        if command == branding.linux_desktop_id() and self._linux_is_installed():
             return True
         return False
 
@@ -521,7 +536,7 @@ class AutostartManager:
         return (
             "[Desktop Entry]\n"
             "Type=Application\n"
-            "Name=Zapret-Zen\n"
+            f"Name={branding.application_name()}\n"
             "Comment=DPI bypass and network utilities\n"
             f"Exec={self._linux_command()} --autostart-launch\n"
             "Icon=zapret-zen\n"
@@ -564,7 +579,7 @@ class AutostartManager:
             return False
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.RUN_KEY, 0, winreg.KEY_READ) as key:
-                for name in (self.APP_NAME, *self.LEGACY_APP_NAMES):
+                for name in self._owned_run_entry_names():
                     try:
                         value, _ = winreg.QueryValueEx(key, name)
                     except FileNotFoundError:
@@ -647,7 +662,7 @@ class AutostartManager:
             return
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-                for name in (self.APP_NAME, *self.LEGACY_APP_NAMES):
+                for name in self._owned_run_entry_names():
                     try:
                         winreg.DeleteValue(key, name)
                     except FileNotFoundError:

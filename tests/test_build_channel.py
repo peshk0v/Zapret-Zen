@@ -26,14 +26,38 @@ from zapret_zen.services.install_method import (  # noqa: E402
 
 
 class BuildChannelMetadataTests(unittest.TestCase):
-    def test_environment_override_takes_precedence(self) -> None:
+    def test_environment_override_takes_precedence_for_development_trees(self) -> None:
         self.assertEqual(
             runtime_env.build_channel(environment={"ZAPRET_ZEN_BUILD_CHANNEL": "intel-beta"}),
-            "intel-beta",
+            "beta",
+        )
+        self.assertEqual(
+            runtime_env.build_channel(environment={"ZAPRET_ZEN_BUILD_CHANNEL": "ci"}),
+            "development",
         )
         self.assertTrue(runtime_env.is_beta_build("intel-beta"))
         self.assertTrue(runtime_env.is_beta_build("beta"))
         self.assertFalse(runtime_env.is_beta_build("stable"))
+
+    def test_embedded_release_channel_is_authoritative(self) -> None:
+        with mock.patch.object(
+            runtime_env, "_embedded_build_channel", return_value="stable"
+        ):
+            self.assertEqual(
+                runtime_env.build_channel(
+                    environment={"ZAPRET_ZEN_BUILD_CHANNEL": "beta"}
+                ),
+                "stable",
+            )
+        with mock.patch.object(
+            runtime_env, "_embedded_build_channel", return_value="beta"
+        ):
+            self.assertEqual(
+                runtime_env.build_channel(
+                    environment={"ZAPRET_ZEN_BUILD_CHANNEL": "stable"}
+                ),
+                "beta",
+            )
 
     def test_info_plist_channel_is_read_from_app_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -50,12 +74,12 @@ class BuildChannelMetadataTests(unittest.TestCase):
                 )
             )
             self.assertEqual(runtime_env.macos_info_plist_path(app), plist_path)
-            self.assertEqual(runtime_env.build_channel(app, environment={}), "intel-beta")
+            self.assertEqual(runtime_env.build_channel(app, environment={}), "beta")
             self.assertEqual(
                 runtime_env.build_channel(
                     app, environment={"ZAPRET_ZEN_BUILD_CHANNEL": "ci"}
                 ),
-                "ci",
+                "development",
             )
             self.assertEqual(
                 runtime_env.read_macos_info_plist(app)["CFBundleShortVersionString"],
@@ -64,16 +88,15 @@ class BuildChannelMetadataTests(unittest.TestCase):
             executable = contents / "MacOS" / "zapret-zen"
             executable.parent.mkdir()
             executable.write_bytes(b"x")
-            self.assertEqual(runtime_env.build_channel(executable, environment={}), "intel-beta")
+            self.assertEqual(runtime_env.build_channel(executable, environment={}), "beta")
 
     def test_missing_bundle_metadata_falls_back_without_raising(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             missing = Path(temp) / "Zapret-Zen.app"
             self.assertEqual(runtime_env.read_macos_info_plist(missing), {})
-            self.assertIn(
-                runtime_env.build_channel(missing, environment={}),
-                {"stable", "beta"},
-            )
+            channel = runtime_env.build_channel(missing, environment={})
+            self.assertIn(channel, {"development", "unknown"})
+            self.assertNotEqual(channel, "stable")
 
 
 class MacosManualUpdatePolicyTests(unittest.TestCase):
@@ -99,11 +122,12 @@ class MacosManualUpdatePolicyTests(unittest.TestCase):
         self.assertFalse(context.managed_by_package_manager)
         self.assertFalse(context.self_update_allowed)
         self.assertFalse(context.requires_elevation)
-        self.assertEqual(context.build_channel, "intel-beta")
+        self.assertEqual(context.build_channel, "beta")
         self.assertTrue(context.beta_build)
         self.assertIn("manual updates", context.block_reason.lower())
-        self.assertIn("intel-beta", context.block_reason)
+        self.assertIn("beta", context.block_reason)
         self.assertIn("stable", context.block_reason)
+        self.assertIn("Zapret-Zen Beta by peshk0v", context.block_reason)
         self.assertIn("GitHub Releases", context.package_manager_hint)
         self.assertEqual(InstallMethod.parse("darwin"), InstallMethod.MACOS)
         self.assertTrue(InstallMethod.MACOS.is_linux is False)
@@ -145,7 +169,7 @@ class MacosManualUpdatePolicyTests(unittest.TestCase):
         self.assertEqual(result["install_method"], "macos")
         self.assertFalse(result["self_update_allowed"])
         self.assertFalse(result["managed_by_package_manager"])
-        self.assertEqual(result["build_channel"], "intel-beta")
+        self.assertEqual(result["build_channel"], "beta")
         self.assertIn("manual updates", str(result["error"]).lower())
         json.dumps(result)  # must remain JSON-serializable for UI/tests
 
@@ -175,7 +199,8 @@ class MacosManualUpdatePolicyTests(unittest.TestCase):
         )
         result = manager.fetch_latest_application_release(update_branch="release")
         self.assertFalse(result["self_update_allowed"])
-        self.assertEqual(result["build_channel"], "intel-beta")
+        self.assertEqual(result["build_channel"], "beta")
+        self.assertEqual(result["update_branch"], "prerelease")
         self.assertNotIn("asset_name", result)
 
 

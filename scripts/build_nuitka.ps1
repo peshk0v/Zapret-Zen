@@ -5,7 +5,8 @@
     [string]$Compiler = "msvc",
     [ValidateSet("", "depends", "windepends")]
     [string]$DependencyTool = "",
-    [string]$Version = ""
+    [string]$Version = "",
+    [string]$Channel = "development"
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,6 +63,13 @@ if (-not $Version) {
     Write-Host "Injected version $Version into $initPy"
 }
 $nuitkaVersion = & $PythonExe -c "import re; m=re.search(r'^(\d+(?:\.\d+)*)','$Version'.strip()); parts=tuple(int(x) for x in (m.group(1) if m else '0').split('.')[:4]); print('.'.join(str(p) for p in parts))"
+
+& $PythonExe scripts\set_build_channel.py --channel $Channel --arch "$env:PROCESSOR_ARCHITECTURE"
+if ($LASTEXITCODE -ne 0) { throw "set_build_channel.py failed for channel $Channel" }
+$brandName = & $PythonExe -c "import sys; sys.path.insert(0,'src'); from zapret_zen import branding; print(branding.application_name(branding.normalize_channel(sys.argv[1])))" $Channel
+if ($LASTEXITCODE -ne 0) { throw "cannot resolve branding for channel $Channel" }
+$brandName = "$brandName".Trim()
+Write-Host "Application branding: $brandName (channel $Channel)"
 
 & $PythonExe scripts\sync_app_icon.py
 if ($LASTEXITCODE -ne 0) { throw "sync_app_icon.py failed with exit code $LASTEXITCODE" }
@@ -149,10 +157,10 @@ $nuitkaArgs = @(
   "--windows-console-mode=disable",
   "--windows-icon-from-ico=ui_assets\icons\app_shell.ico",
   '--company-name=peshk0v',
-  '--product-name=Zapret-Zen',
+  "--product-name=$brandName",
   "--file-version=$nuitkaVersion",
   "--product-version=$nuitkaVersion",
-  '--file-description=Zapret-Zen',
+  "--file-description=$brandName",
   '--copyright=peshk0v',
   "--output-dir=$OutputDir",
   "--output-filename=zapret_zen.exe",

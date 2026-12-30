@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from zapret_zen import __version__
+from zapret_zen import __version__, branding
 from zapret_zen.domain import ComponentDefinition, ComponentState, ConfigProfile
 from zapret_zen.domain.routing import (
     RoutingRule,
@@ -7470,7 +7470,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # получается компактным.
         self.setMinimumSize(720, 440)
         self.resize(*self._DEFAULT_WINDOW_SIZE)
-        self.setWindowTitle("Zapret-Zen")
+        self.setWindowTitle(branding.application_name())
         self.setWindowIcon(self._runtime_window_icon())
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
@@ -8995,14 +8995,23 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         row.setContentsMargins(12, 0, 12, 0)
         row.setSpacing(8)
 
-        title = QLabel("Zapret-Zen")
+        title = QLabel(branding.short_application_name())
         title.setProperty("class", "title")
         row.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        author = QLabel("by peshk0v")
+        author = QLabel(f"by {branding.PUBLISHER}")
         author.setProperty("class", "muted")
         author.setContentsMargins(0, 2, 0, 0)
         row.addWidget(author, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._beta_badge: QLabel | None = None
+        if branding.shows_beta_badge():
+            badge = QLabel(branding.BETA_BADGE_TEXT)
+            badge.setObjectName("BetaBadge")
+            badge.setProperty("class", "betaBadge")
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setToolTip(branding.application_name())
+            self._beta_badge = badge
+            row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addStretch(1)
 
         # Капсула «Перезапуск Zapret…» — стилизована под капсулу статуса на
@@ -14736,16 +14745,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             aur_label.setProperty("class", "infoBanner")
             updates_section.addWidget(aur_label)
         elif manual_only:
-            channel = str(getattr(install_context, "build_channel", "") or "stable").strip().lower()
-            if "beta" in channel or "prerelease" in channel:
+            channel = branding.normalize_channel(
+                getattr(install_context, "build_channel", "")
+                or branding.current_channel()
+            )
+            if branding.is_beta_channel(channel):
                 manual_text = self._t(
-                    f"Это предварительная сборка для macOS (канал {channel}). "
+                    f"Это бета-сборка для macOS (канал {channel}). "
                     "Встроенное обновление отключено: сборка не переключается на "
-                    "стабильный или тестовый канал. Обновляйтесь вручную через "
-                    "GitHub Releases.",
-                    f"This is a macOS preview build (channel {channel}). The in-app "
-                    "updater is disabled: this build never switches to the stable or "
-                    "development update channel. Update manually from GitHub Releases.",
+                    "стабильный канал. Обновляйтесь вручную через GitHub Releases.",
+                    f"This is a macOS beta build (channel {channel}). The in-app "
+                    "updater is disabled: this build never switches to the stable "
+                    "update channel. Update manually from GitHub Releases.",
                 )
             else:
                 manual_text = self._t(
@@ -14775,15 +14786,32 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             (self._t("Stable"), "release"),
             (self._t("Beta"), "prerelease"),
         ]
-        branch_is_beta = str(settings.update_branch).lower() in {"prerelease", "beta", "pre-release"}
-        if manual_only and "beta" in str(getattr(install_context, "build_channel", "")).lower():
-            branch_is_beta = True
-        branch_value = "prerelease" if branch_is_beta else "release"
+        embedded_channel = branding.normalize_channel(
+            getattr(install_context, "build_channel", "")
+            or branding.current_channel()
+        )
+        branch_value = branding.update_branch(embedded_channel)
         branch_w, _ = _segment(branch_items, branch_value, "update_branch")
-        if manual_only:
-            branch_w.setEnabled(False)
+        # The embedded build channel owns the update channel; switching
+        # branches in the UI can never move a stable build to beta or back.
+        branch_w.setEnabled(False)
+        branch_w.setToolTip(
+            self._t(
+                "Канал обновлений зафиксирован встройкой приложения.",
+                "The update channel is fixed by the embedded build metadata.",
+            )
+        )
         updates_section.addWidget(QLabel(self._t("Update branch")))
         updates_section.addWidget(branch_w)
+        locked_channel = self._t("Stable", "Stable") if branch_value == "release" else self._t("Beta", "Beta")
+        updates_section.addWidget(
+            QLabel(
+                self._t(
+                    f"Ветка обновлений зафиксирована: {locked_channel}",
+                    f"Update branch is locked: {locked_channel}",
+                )
+            )
+        )
 
         slider_row = QWidget()
         slider_row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
@@ -16207,8 +16235,19 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
         info.addWidget(
             self._about_rich_label(
-                f"<b>{tp.APP_NAME}</b> · {self._t('Версия', 'Version')} {html.escape(__version__)}",
+                f"<b>{html.escape(branding.application_name())}</b> · "
+                f"{self._t('Версия', 'Version')} {html.escape(__version__)}",
                 "settingsComponentTitle",
+            )
+        )
+        channel_label = branding.update_channel().capitalize()
+        info.addWidget(
+            self._about_rich_label(
+                self._t(
+                    f"Канал обновлений: {channel_label}",
+                    f"Release channel: {channel_label}",
+                ),
+                "settingsMeta",
             )
         )
         description = (
@@ -16639,7 +16678,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         cb = ctrl.get("tray_notifications")
         if isinstance(cb, QCheckBox):
             cb.setChecked(settings.tray_notifications_enabled)
-        _set_seg("update_branch", settings.update_branch)
+        effective_branch = getattr(
+            getattr(self.context, "updates", None),
+            "effective_update_branch",
+            branding.update_branch(),
+        )
+        _set_seg("update_branch", effective_branch)
 
         tab_bar = page.findChild(_SettingsTabBar, "SettingsTabBar")
         if tab_bar is not None:
@@ -16797,7 +16841,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             payload["tray_notifications_enabled"] = cb.isChecked()
         val = _read_seg("update_branch")
         if val:
-            payload["update_branch"] = val
+            # Always persist the branch dictated by the embedded channel.
+            payload["update_branch"] = getattr(
+                getattr(self.context, "updates", None),
+                "effective_update_branch",
+                branding.update_branch(),
+            )
 
         val = _read_seg("ipset_mode")
         if val:
@@ -16894,9 +16943,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         try:
             menu_bar = QMenuBar(None)
-            app_menu = menu_bar.addMenu("Zapret-Zen")
+            short_name = branding.short_application_name()
+            app_menu = menu_bar.addMenu(branding.application_name())
 
-            show_action = QAction(self._t("Открыть Zapret-Zen", "Open Zapret-Zen"), self)
+            show_action = QAction(
+                self._t(f"Открыть {short_name}", f"Open {short_name}"), self
+            )
             show_action.triggered.connect(self._restore_from_tray)
             app_menu.addAction(show_action)
 
@@ -16918,7 +16970,9 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             app_menu.addAction(permissions_action)
             app_menu.addSeparator()
 
-            quit_action = QAction(self._t("Завершить Zapret-Zen", "Quit Zapret-Zen"), self)
+            quit_action = QAction(
+                self._t(f"Завершить {short_name}", f"Quit {short_name}"), self
+            )
             quit_action.setMenuRole(QAction.MenuRole.QuitRole)
             quit_action.setShortcut(QKeySequence.StandardKey.Quit)
             quit_action.triggered.connect(self._exit_application)
@@ -17095,7 +17149,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         issue = snapshot.get("issue") if isinstance(snapshot.get("issue"), dict) else None
         if issue:
             message = issue.get("message_en" if language == "en" else "message_ru") or ""
-            self._show_error("Zapret-Zen", str(message))
+            self._show_error(branding.application_name(), str(message))
             return
         info = macos_integration.permission_requirement_message(
             requirement, language=language, snapshot=snapshot
@@ -17207,7 +17261,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             try:
                 self.context.notifications.add(
                     "info",
-                    "Zapret-Zen",
+                    branding.application_name(),
                     self._t(
                         "Разрешение macOS предоставлено: действие снова доступно.",
                         "macOS permission granted: the action is available again.",
@@ -17352,7 +17406,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             try:
                 self.context.notifications.add(
                     "warning",
-                    "Zapret-Zen",
+                    branding.application_name(),
                     message
                     or self._t(
                         "Авторизация администратора macOS не предоставлена.",
@@ -17369,9 +17423,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self.tray_icon = QSystemTrayIcon(self._runtime_tray_icon(tray_color), self)
         self._tray_icon_signature = self._tray_icon_signature_for(tray_color)
         menu = QMenu(self)
-        show_action = QAction(self._t("Open"), self)
+        short_name = branding.short_application_name()
+        show_action = QAction(
+            self._t(f"Открыть {short_name}", f"Open {short_name}"), self
+        )
         toggle_action = QAction(self._t("Components"), self)
-        quit_action = QAction(self._t("Exit"), self)
+        quit_action = QAction(
+            self._t(f"Завершить {short_name}", f"Quit {short_name}"), self
+        )
         show_action.triggered.connect(self._restore_from_tray)
         toggle_action.triggered.connect(self._tray_toggle_master_runtime)
         quit_action.triggered.connect(self._exit_application)
@@ -17384,7 +17443,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         menu.addAction(quit_action)
         self.tray_icon.setContextMenu(menu)
         self.tray_icon.activated.connect(self._on_tray_activated)
-        self.tray_icon.setToolTip("Zapret-Zen")
+        self.tray_icon.setToolTip(branding.application_name())
         self.tray_icon.show()
         self._rebuild_tray_menu()
         self._install_tray_theme_watcher()
@@ -17410,7 +17469,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 return
             self._tray_icon_signature = signature
             self.tray_icon.setIcon(self._runtime_tray_icon(color))
-            self.tray_icon.setToolTip("Zapret-Zen")
+            self.tray_icon.setToolTip(branding.application_name())
             if kick:
                 self.tray_icon.hide()
             self.tray_icon.show()
@@ -18099,27 +18158,30 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._background_notice_shown:
             return
         self._background_notice_shown = True
+        short_name = branding.short_application_name()
+        app_name = branding.application_name()
         message = self._t(
-            "Zapret-Zen работает в фоне, обход остаётся включённым. "
+            f"{short_name} работает в фоне, обход остаётся включённым. "
             "Запустите приложение снова, чтобы открыть окно.",
-            "Zapret-Zen keeps running in the background with the bypass on. "
+            f"{short_name} keeps running in the background with the bypass on. "
             "Launch it again to open the window.",
         )
         try:
             if sys.platform == "darwin":
                 escaped = message.replace("\\", "\\\\").replace('"', '\\"')
+                osa_title = app_name.replace("\\", "\\\\").replace('"', '\\"')
                 subprocess.Popen(
                     [
                         "osascript",
                         "-e",
-                        f'display notification "{escaped}" with title "Zapret-Zen"',
+                        f'display notification "{escaped}" with title "{osa_title}"',
                     ],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
             elif shutil.which("notify-send"):
                 subprocess.Popen(
-                    ["notify-send", "-a", "Zapret-Zen", "Zapret-Zen", message],
+                    ["notify-send", "-a", app_name, app_name, message],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -19915,12 +19977,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 badge.title_label.setText(titles[key])
         self._mark_dirty("dashboard")
 
+        short_name = branding.short_application_name()
         if self._tray_show_action is not None:
-            self._tray_show_action.setText(self._t("Open"))
+            self._tray_show_action.setText(
+                self._t(f"Открыть {short_name}", f"Open {short_name}")
+            )
         if self._tray_toggle_action is not None:
             self._tray_toggle_action.setText(self._t("Components"))
         if self._tray_quit_action is not None:
-            self._tray_quit_action.setText(self._t("Exit"))
+            self._tray_quit_action.setText(
+                self._t(f"Завершить {short_name}", f"Quit {short_name}")
+            )
 
         if hasattr(self, "files_list") and self.files_list.currentItem() is None:
             self.file_path_label.setText(self._t("Select a file"))
@@ -21497,7 +21564,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
 
         try:
-            branch = self.context.settings.get().update_branch
+            branch = getattr(
+                self.context.updates,
+                "effective_update_branch",
+                self.context.settings.get().update_branch,
+            )
             release = self.context.updates.fetch_latest_application_release(update_branch=branch, progress=emit_progress, force=manual)
         except Exception as error:
             release = {
@@ -21710,7 +21781,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             for cid, _name in components:
                 try:
                     if cid == "application":
-                        branch = self.context.settings.get().update_branch
+                        branch = getattr(
+                            self.context.updates,
+                            "effective_update_branch",
+                            self.context.settings.get().update_branch,
+                        )
                         release = self.context.updates.fetch_latest_application_release(update_branch=branch)
                         info = dict(release) if isinstance(release, dict) else {}
                         info.setdefault("current_version", __version__)
@@ -21817,18 +21892,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         dialog = AppDialog(self, self.context, self._t("Hotfix available") if is_hotfix else self._t("Update available"))
         if is_hotfix:
             message_text_ru = (
-                "Доступна обновленная сборка текущей версии Zapret-Zen.\n\n"
+                f"Доступна обновленная сборка текущей версии {branding.short_application_name()}.\n\n"
                 f"Версия: {release.get('current_version', '')}\n"
                 "Рекомендуется установить hotfix, даже если номер версии не изменился."
             )
             message_text_en = (
-                "An updated build of the current Zapret-Zen version is available.\n\n"
+                f"An updated build of the current {branding.short_application_name()} version is available.\n\n"
                 f"Version: {release.get('current_version', '')}\n"
                 "Installing this hotfix is recommended even though the version number did not change."
             )
         else:
-            message_text_ru = f"Вышла новая версия Zapret-Zen.\n\nТекущая версия: {release.get('current_version', '')}\nНовая версия: {release.get('latest_version', '')}"
-            message_text_en = f"A new Zapret-Zen version is available.\n\nCurrent version: {release.get('current_version', '')}\nNew version: {release.get('latest_version', '')}"
+            message_text_ru = f"Вышла новая версия {branding.short_application_name()}.\n\nТекущая версия: {release.get('current_version', '')}\nНовая версия: {release.get('latest_version', '')}"
+            message_text_en = f"A new {branding.short_application_name()} version is available.\n\nCurrent version: {release.get('current_version', '')}\nNew version: {release.get('latest_version', '')}"
         message = QLabel(
             self._t(message_text_ru, message_text_en)
         )

@@ -40,10 +40,10 @@ on:
         type: boolean
         default: false
       build_channel:
-        description: "Info.plist ZapretZenBuildChannel value (stable, beta, ci, intel-beta)"
+        description: "Info.plist ZapretZenBuildChannel value (stable, beta or development)"
         required: false
         type: string
-        default: "stable"
+        default: "development"
       prerelease_tag:
         description: "Explicit pre-release tag (empty derives the legacy ci-macos-* tag)"
         required: false
@@ -211,6 +211,19 @@ jobs:
           )"
           echo "Info.plist ZapretZenBuildChannel=${PLIST_CHANNEL}"
           test "$PLIST_CHANNEL" = "$BUILD_CHANNEL"
+          python - "$APP" "$BUILD_CHANNEL" <<'PY'
+          import plistlib, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("src").resolve()))
+          from zapret_zen import branding
+          payload = plistlib.loads((Path(sys.argv[1]) / "Contents" / "Info.plist").read_bytes())
+          channel = branding.normalize_channel(sys.argv[2])
+          assert payload["CFBundleDisplayName"] == branding.application_name(channel), payload
+          assert payload["CFBundleName"] == branding.short_application_name(channel), payload
+          assert payload["CFBundleIdentifier"] == branding.macos_bundle_id(channel), payload
+          assert Path(sys.argv[1]).name == branding.macos_app_bundle_name(channel), sys.argv[1]
+          print("branding verified:", payload["CFBundleDisplayName"], payload["CFBundleIdentifier"])
+          PY
 
       - name: Write CI version for artifact validation
         id: meta
@@ -265,6 +278,7 @@ jobs:
       - name: Smoke test packaged app (isolated HOME, offscreen Qt)
         env:
           ARCH: ${{ inputs.arch }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
         run: |
           set -euo pipefail
           APP="$(cat dist_macos/app-path.txt)"
@@ -290,6 +304,16 @@ jobs:
           PY
           test -f "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
           grep -q 'packaged (is_packaged_runtime): yes' "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
+          grep -q "channel: $BUILD_CHANNEL" "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
+          BRAND_NAME="$(python - "$BUILD_CHANNEL" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("src").resolve()))
+          from zapret_zen import branding
+          print(branding.application_name(branding.normalize_channel(sys.argv[1])))
+          PY
+          )"
+          grep -q "$BRAND_NAME" "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
           grep -q 'MainWindow: __init__ complete' "$SMOKE/tmp/zapret_zen_startup_trace.log"
           if [ -s "$SMOKE/tmp/zapret_zen_startup_error.log" ]; then
             cat "$SMOKE/tmp/zapret_zen_startup_error.log" >&2

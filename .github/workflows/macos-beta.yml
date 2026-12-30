@@ -2,7 +2,7 @@ name: macOS Intel beta (Touch Bar)
 
 # Dedicated workflow for preliminary Intel macOS builds distributed to an
 # external tester with an Intel MacBook Pro (Touch Bar). It builds only the
-# native x86_64 app on macos-15-intel, labels it with the intel-beta channel
+# native x86_64 app on macos-15-intel, labels it with the beta channel
 # (in-app updates disabled; never stable/development channels) and publishes a
 # clearly marked GitHub pre-release. No stable release/tag is ever created.
 on:
@@ -60,7 +60,7 @@ jobs:
       runner: macos-15-intel
       artifact_name: zapret-zen-macos-x64-intel-beta
       version: ${{ needs.prepare.outputs.version }}
-      build_channel: intel-beta
+      build_channel: beta
       sign_mode: auto
       notarize: auto
       publish_prerelease: true

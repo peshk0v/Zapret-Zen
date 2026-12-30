@@ -20,6 +20,12 @@ EXPLICIT_VERSION=0
 UNINSTALL=0
 PURGE=0
 DRY_RUN=0
+APP_BRAND="Zapret-Zen by peshk0v"
+INSTALL_NAME="zapret-zen"
+INSTALL_DIR="/opt/zapret-zen"
+LAUNCHER="zapret-zen"
+DESKTOP_NAME="zapret-zen.desktop"
+PROFILE_NAME=".zapret-zen"
 
 TMP=""
 SUDO=""
@@ -176,6 +182,24 @@ resolve_tag() {
     esac
 }
 
+set_channel_layout() {
+    if [ "$CHANNEL" = "beta" ]; then
+        APP_BRAND="Zapret-Zen Beta by peshk0v"
+        INSTALL_NAME="zapret-zen-beta"
+        INSTALL_DIR="/opt/zapret-zen-beta"
+        LAUNCHER="zapret-zen-beta"
+        DESKTOP_NAME="zapret-zen-beta.desktop"
+        PROFILE_NAME=".zapret-zen-beta"
+    else
+        APP_BRAND="Zapret-Zen by peshk0v"
+        INSTALL_NAME="zapret-zen"
+        INSTALL_DIR="/opt/zapret-zen"
+        LAUNCHER="zapret-zen"
+        DESKTOP_NAME="zapret-zen.desktop"
+        PROFILE_NAME=".zapret-zen"
+    fi
+}
+
 asset_url() {
     printf '%s/releases/download/%s/%s' "$GITHUB" "$TAG" "$1"
 }
@@ -294,15 +318,15 @@ install_tar() {
     root="$(find "$extract" -mindepth 1 -maxdepth 1 -type d -print -quit)"
     [ -n "$root" ] || die "unexpected archive layout"
 
-    run_root rm -rf /opt/zapret-zen
-    run_root install -d -m 0755 /opt/zapret-zen
-    run_root cp -a "$root/." /opt/zapret-zen/
+    run_root rm -rf "$INSTALL_DIR"
+    run_root install -d -m 0755 "$INSTALL_DIR"
+    run_root cp -a "$root/." "$INSTALL_DIR/"
     # The archive preserves the builder's uid; a non-root helper in /opt would
     # be picked up by find_privileged_helper() and pkexec would either refuse
     # it or trust a user-writable binary.
-    run_root chown -R root:root /opt/zapret-zen
-    run_root chmod -R go-w /opt/zapret-zen
-    run_root rm -rf /opt/zapret-zen/libexec
+    run_root chown -R root:root "$INSTALL_DIR"
+    run_root chmod -R go-w "$INSTALL_DIR"
+    run_root rm -rf "$INSTALL_DIR/libexec"
 
     run_root install -d -m 0755 /usr/libexec/zapret-zen
     [ -f "$root/libexec/zapret-zen-privileged" ] \
@@ -318,9 +342,9 @@ install_tar() {
         run_root install -Dm644 "$root/49-zapret-zen.rules" \
             /usr/share/polkit-1/rules.d/49-zapret-zen.rules
     fi
-    if [ -f "$root/zapret-zen.desktop" ]; then
-        run_root install -Dm644 "$root/zapret-zen.desktop" \
-            /usr/share/applications/zapret-zen.desktop
+    if [ -f "$root/$DESKTOP_NAME" ]; then
+        run_root install -Dm644 "$root/$DESKTOP_NAME" \
+            "/usr/share/applications/$DESKTOP_NAME"
     fi
     if [ -d "$root/ui_assets/icons/hicolor" ]; then
         for icon in "$root"/ui_assets/icons/hicolor/*/apps/*; do
@@ -333,25 +357,25 @@ install_tar() {
             /usr/share/icons/hicolor/256x256/apps/zapret-zen.png
     fi
 
-    cat > "$TMP/zapret-zen" <<'EOF'
+    cat > "$TMP/$LAUNCHER" <<EOF
 #!/bin/sh
 export ZAPRET_ZEN_PACKAGE_FORMAT=tar.gz
-exec /opt/zapret-zen/zapret-zen "$@"
+exec $INSTALL_DIR/zapret-zen "\$@"
 EOF
-    run_root install -m 0755 "$TMP/zapret-zen" /usr/bin/zapret-zen
-    run_root install -d -m 0755 /usr/share/zapret-zen
+    run_root install -m 0755 "$TMP/$LAUNCHER" "/usr/bin/$LAUNCHER"
+    run_root install -d -m 0755 "/usr/share/$INSTALL_NAME"
 
     if [ -f "$root/LICENSE" ]; then
-        run_root install -Dm644 "$root/LICENSE" /usr/share/licenses/zapret-zen/LICENSE
+        run_root install -Dm644 "$root/LICENSE" "/usr/share/licenses/$INSTALL_NAME/LICENSE"
     fi
     if [ -f "$root/THIRD_PARTY_NOTICES.md" ]; then
         run_root install -Dm644 "$root/THIRD_PARTY_NOTICES.md" \
-            /usr/share/licenses/zapret-zen/THIRD_PARTY_NOTICES.md
+            "/usr/share/licenses/$INSTALL_NAME/THIRD_PARTY_NOTICES.md"
     fi
     if [ -d "$root/third-party-licenses" ]; then
-        run_root mkdir -p /usr/share/licenses/zapret-zen/third-party-licenses
+        run_root mkdir -p "/usr/share/licenses/$INSTALL_NAME/third-party-licenses"
         run_root cp -a "$root/third-party-licenses/." \
-            /usr/share/licenses/zapret-zen/third-party-licenses/
+            "/usr/share/licenses/$INSTALL_NAME/third-party-licenses/"
     fi
 
     if has update-desktop-database; then
@@ -396,27 +420,29 @@ check_runtime_dependencies() {
 
 uninstall() {
     local removed=0
+    local package
 
-    if has dpkg && dpkg -s zapret-zen >/dev/null 2>&1; then
-        if [ "$DRY_RUN" -eq 1 ]; then
-            log "Would run: apt-get remove -y zapret-zen"
-        else
-            run_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y zapret-zen
+    for package in zapret-zen zapret-zen-beta; do
+        if has dpkg && dpkg -s "$package" >/dev/null 2>&1; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                log "Would run: apt-get remove -y $package"
+            else
+                run_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y "$package"
+            fi
+            removed=1
         fi
-        removed=1
-    fi
-    if has rpm && rpm -q zapret-zen >/dev/null 2>&1; then
-        if [ "$DRY_RUN" -eq 1 ]; then
-            log "Would remove the zapret-zen rpm package"
-        elif has zypper; then
-            run_root zypper --non-interactive remove -y zapret-zen
-        else
-            run_root dnf remove -y zapret-zen || run_root rpm -e zapret-zen
+        if has rpm && rpm -q "$package" >/dev/null 2>&1; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                log "Would remove the $package rpm package"
+            elif has zypper; then
+                run_root zypper --non-interactive remove -y "$package"
+            else
+                run_root dnf remove -y "$package" || run_root rpm -e "$package"
+            fi
+            removed=1
         fi
-        removed=1
-    fi
+    done
     if has pacman; then
-        local package
         for package in zapret-zen-bin zapret-zen-beta-bin; do
             if pacman -Q "$package" >/dev/null 2>&1; then
                 if [ "$DRY_RUN" -eq 1 ]; then
@@ -430,11 +456,13 @@ uninstall() {
     fi
 
     if [ "$DRY_RUN" -eq 1 ]; then
-        log "Would remove /opt/zapret-zen, /usr/libexec/zapret-zen, polkit files and the desktop entry"
+        log "Would remove /opt/zapret-zen, /opt/zapret-zen-beta, /usr/libexec/zapret-zen, polkit files and both desktop entries"
     else
-        run_root rm -rf /opt/zapret-zen /usr/libexec/zapret-zen /usr/share/zapret-zen
-        run_root rm -f /usr/bin/zapret-zen \
+        run_root rm -rf /opt/zapret-zen /opt/zapret-zen-beta /usr/libexec/zapret-zen \
+            /usr/share/zapret-zen /usr/share/zapret-zen-beta
+        run_root rm -f /usr/bin/zapret-zen /usr/bin/zapret-zen-beta \
             /usr/share/applications/zapret-zen.desktop \
+            /usr/share/applications/zapret-zen-beta.desktop \
             /usr/share/polkit-1/actions/org.zapretzen.policy \
             /usr/share/polkit-1/rules.d/49-zapret-zen.rules
         run_root sh -c 'rm -f /usr/share/icons/hicolor/*/apps/zapret-zen.png /usr/share/icons/hicolor/*/apps/zapret-zen.svg'
@@ -457,24 +485,30 @@ uninstall() {
     # is kept unless --purge was requested.
     if [ -n "$home" ]; then
         local autostart_dir="${XDG_CONFIG_HOME:-$home/.config}/autostart"
-        local autostart_entry="$autostart_dir/zapret-zen.desktop"
-        if [ -f "$autostart_entry" ]; then
-            if [ "$DRY_RUN" -eq 1 ]; then
-                log "Would remove $autostart_entry"
-            else
-                rm -f "$autostart_entry"
+        local autostart_entry
+        for autostart_entry in \
+            "$autostart_dir/zapret-zen.desktop" \
+            "$autostart_dir/zapret-zen-beta.desktop"; do
+            if [ -f "$autostart_entry" ]; then
+                if [ "$DRY_RUN" -eq 1 ]; then
+                    log "Would remove $autostart_entry"
+                else
+                    rm -f "$autostart_entry"
+                fi
             fi
-        fi
+        done
     fi
 
     if [ "$PURGE" -eq 1 ]; then
-        if [ -n "$home" ] && [ -d "$home/.zapret-zen" ]; then
-            if [ "$DRY_RUN" -eq 1 ]; then
-                log "Would remove $home/.zapret-zen"
-            else
-                rm -rf "$home/.zapret-zen"
+        for PROFILE_NAME in .zapret-zen .zapret-zen-beta; do
+            if [ -n "$home" ] && [ -d "$home/$PROFILE_NAME" ]; then
+                if [ "$DRY_RUN" -eq 1 ]; then
+                    log "Would remove $home/$PROFILE_NAME"
+                else
+                    rm -rf -- "${home:?}/${PROFILE_NAME:?}"
+                fi
             fi
-        fi
+        done
     fi
 
     if [ "$removed" -eq 0 ]; then
@@ -497,6 +531,7 @@ main() {
     require_tools
     detect_arch
     resolve_tag
+    set_channel_layout
     choose_method
 
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -522,8 +557,8 @@ main() {
     check_runtime_dependencies
 
     log ""
-    log "Zapret-Zen ${VERSION} installed."
-    log "Run 'zapret-zen' or use the application menu."
+    log "${APP_BRAND} ${VERSION} installed."
+    log "Run '$LAUNCHER' or use the application menu."
     log "The first privileged start asks for polkit authentication."
 }
 

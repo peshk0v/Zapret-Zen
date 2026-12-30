@@ -149,7 +149,7 @@ class CiMatrixTests(unittest.TestCase):
             "arch: x86_64",
             "runner: macos-15-intel",
             "artifact_name: zapret-zen-macos-x64-intel-beta",
-            "build_channel: intel-beta",
+            "build_channel: beta",
             "sign_mode: auto",
             "notarize: auto",
             "publish_prerelease: true",
@@ -160,13 +160,25 @@ class CiMatrixTests(unittest.TestCase):
             self.assertIn(needle, self.macos_beta)
         self.assertIn("permissions:\n      contents: write", self.macos_beta)
 
-    def test_release_passes_resolved_channel_to_both_macos_builds(self) -> None:
+    def test_release_passes_resolved_channel_to_all_platform_builds(self) -> None:
         self.assertEqual(
             self.release.count("build_channel: ${{ needs.prepare.outputs.channel }}"),
-            2,
+            4,
         )
         self.assertIn("artifact_name: zapret-zen-macos-x64", self.release)
         self.assertIn("artifact_name: zapret-zen-macos-arm64", self.release)
+        self.assertIn("build_channel: development", self.ci)
+        self.assertNotIn("build_channel: ci", self.ci)
+        self.assertIn("BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}", self.release)
+        self.assertIn("-Channel $env:BUILD_CHANNEL", self.release)
+        self.assertIn("-Channel development", self.ci)
+        self.assertIn("build_channel: development", self.ci)
+        self.assertIn('--channel "$CHANNEL"', self.release)
+        self.assertIn("BUILD_CHANNEL: ${{ inputs.build_channel }}", self.linux_build)
+        linux_script = (
+            REPO_ROOT / "scripts" / "build_linux_bundle.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('--channel "$BUILD_CHANNEL"', linux_script)
 
 
 class BetaVersionResolutionTests(unittest.TestCase):

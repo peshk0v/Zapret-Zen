@@ -33,9 +33,16 @@ DEFAULT_TEMPLATE_DIR = ROOT / "packaging" / "homebrew"
 DEFAULT_REPOSITORY = "peshk0v/Zapret-Zen"
 SUMS_ASSET_NAME = "SHA256SUMS.txt"
 VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]*$")
+BETA_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*b[0-9]+$", re.IGNORECASE)
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SUMS_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+)$")
 PLACEHOLDER_RE = re.compile(r"@@[A-Z0-9_]+@@")
+
+CHANNELS = ("stable", "beta")
+CHANNEL_FILES = {
+    "stable": ("zapret-zen", "zapret-zen"),
+    "beta": ("zapret-zen-beta", "zapret-zen-beta"),
+}
 
 # key -> (release asset suffix, template token prefix)
 PLATFORMS: Mapping[str, tuple[str, str]] = {
@@ -91,6 +98,10 @@ def resolve_version(
     return version
 
 
+def is_beta_version(version: str) -> bool:
+    return bool(BETA_VERSION_RE.fullmatch(str(version or "").strip()))
+
+
 def validate_stable_release(release: Mapping[str, Any]) -> None:
     if not isinstance(release, Mapping):
         raise UpdateError("release metadata must be a JSON object")
@@ -104,6 +115,40 @@ def validate_stable_release(release: Mapping[str, Any]) -> None:
         raise UpdateError("release metadata has an invalid prerelease flag")
     if release.get("draft") not in {None, False}:
         raise UpdateError("release metadata has an invalid draft flag")
+
+
+def validate_release_channel(
+    release: Mapping[str, Any], channel: str, version: str
+) -> None:
+    if channel not in CHANNELS:
+        raise UpdateError(f"invalid Homebrew channel: {channel!r}")
+    if not isinstance(release, Mapping):
+        raise UpdateError("release metadata must be a JSON object")
+    if release.get("draft") is True:
+        raise UpdateError("refusing to generate Homebrew files from a draft release")
+    if release.get("draft") not in {None, False}:
+        raise UpdateError("release metadata has an invalid draft flag")
+    prerelease = release.get("prerelease")
+    if prerelease not in {None, False, True}:
+        raise UpdateError("release metadata has an invalid prerelease flag")
+    if channel == "stable":
+        if prerelease is True:
+            raise UpdateError(
+                "refusing to update the stable Homebrew tap from a prerelease"
+            )
+        if is_beta_version(version):
+            raise UpdateError(
+                f"stable Homebrew package cannot use beta version {version!r}"
+            )
+        return
+    if prerelease is not True:
+        raise UpdateError(
+            "beta Homebrew package requires a prerelease release"
+        )
+    if not is_beta_version(version):
+        raise UpdateError(
+            f"beta Homebrew package requires a beta version like 3.3b1, got {version!r}"
+        )
 
 
 def parse_sha256sums(text: str) -> dict[str, str]:
@@ -282,9 +327,13 @@ def render_files(
     version: str,
     tag: str,
     resolved: Mapping[str, Mapping[str, str]],
+    channel: str = "stable",
 ) -> dict[str, str]:
-    formula_template_path = template_dir / "Formula" / "zapret-zen.rb.in"
-    cask_template_path = template_dir / "Casks" / "zapret-zen.rb.in"
+    if channel not in CHANNELS:
+        raise UpdateError(f"invalid Homebrew channel: {channel!r}")
+    formula_name, cask_name = CHANNEL_FILES[channel]
+    formula_template_path = template_dir / "Formula" / f"{formula_name}.rb.in"
+    cask_template_path = template_dir / "Casks" / f"{cask_name}.rb.in"
     try:
         formula_template = formula_template_path.read_text(encoding="utf-8")
     except OSError as error:
@@ -308,10 +357,10 @@ def render_files(
         cask_replacements[f"SHA256_{token}"] = resolved[platform]["sha256"]
 
     return {
-        "Formula/zapret-zen.rb": render_template(
+        f"Formula/{formula_name}.rb": render_template(
             formula_template, formula_replacements
         ),
-        "Casks/zapret-zen.rb": render_template(cask_template, cask_replacements),
+        f"Casks/{cask_name}.rb": render_template(cask_template, cask_replacements),
     }
 
 
@@ -327,8 +376,14 @@ def write_outputs(output_dir: Path, files: Mapping[str, str]) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default=None, help="Release version (e.g. 3.3)")
+    parser.add_argument("--version", default=None, help="Release version (e.g. 3.3 or 3.3b1)")
     parser.add_argument("--tag", default=None, help="Release tag (e.g. 3.3 or v3.3)")
+    parser.add_argument(
+        "--channel",
+        default="stable",
+        choices=CHANNELS,
+        help="Release channel: stable (zapret-zen) or beta (zapret-zen-beta)",
+    )
     parser.add_argument(
         "--repository",
         default=DEFAULT_REPOSITORY,
@@ -373,9 +428,9 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as error:
             raise UpdateError(f"cannot read SHA256SUMS.txt: {error}") from error
 
-        validate_stable_release(release)
         tag = normalize_tag(release, args.tag)
         version = resolve_version(release, args.version, tag)
+        validate_release_channel(release, args.channel, version)
         sums = parse_sha256sums(sums_bytes.decode("utf-8", errors="strict"))
         resolved = validate_release_and_assets(
             release,
@@ -392,12 +447,14 @@ def main(argv: list[str] | None = None) -> int:
             version=version,
             tag=tag,
             resolved=resolved,
+            channel=args.channel,
         )
         written = write_outputs(Path(args.output), files)
     except UnicodeDecodeError as error:
         raise UpdateError(f"SHA256SUMS.txt is not valid UTF-8: {error}") from error
 
-    print(f"Generated Homebrew metadata for Zapret-Zen {version} (tag {tag}):")
+    package_label = "Zapret-Zen Beta" if args.channel == "beta" else "Zapret-Zen"
+    print(f"Generated Homebrew metadata for {package_label} {version} (tag {tag}):")
     for path in written:
         print(f"  {path}")
     return 0

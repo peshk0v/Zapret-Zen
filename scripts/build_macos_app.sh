@@ -16,7 +16,7 @@ VERSION="${VERSION:-}"
 SIGN_MODE="${SIGN_MODE:-auto}"
 NOTARIZE="${NOTARIZE:-auto}"
 PACKAGE_FORMATS="${PACKAGE_FORMATS:-all}"
-BUILD_CHANNEL="${BUILD_CHANNEL:-stable}"
+BUILD_CHANNEL="${BUILD_CHANNEL:-development}"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -88,7 +88,25 @@ parts = (re.findall(r"[0-9]+", sys.argv[1]) + ["0", "0", "0", "0"])[:4]
 print(".".join(parts))
 PY
 )"
-log "Zapret-Zen $VERSION (Nuitka file version $NUITKA_VERSION), macOS $ARCH, channel $BUILD_CHANNEL"
+BUILD_CHANNEL="$("$PYTHON" scripts/set_build_channel.py --channel "$BUILD_CHANNEL" --arch "$ARCH" | sed -n 's/.*channel \([^ ]*\) in.*/\1/p')"
+[[ -n "$BUILD_CHANNEL" ]] || die "failed to embed build channel metadata"
+BRAND_INFO="$("$PYTHON" - "$BUILD_CHANNEL" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("src").resolve()))
+from zapret_zen import branding
+channel = branding.normalize_channel(sys.argv[1])
+print("|".join([
+    branding.application_name(channel),
+    branding.short_application_name(channel),
+    branding.macos_bundle_id(channel),
+    branding.macos_app_bundle_name(channel),
+]))
+PY
+)"
+IFS='|' read -r BRAND_NAME SHORT_NAME BUNDLE_ID APP_BUNDLE_NAME <<<"$BRAND_INFO"
+[[ -n "$BRAND_NAME" && -n "$APP_BUNDLE_NAME" ]] || die "failed to resolve branding for channel $BUILD_CHANNEL"
+log "$BRAND_NAME $VERSION (Nuitka file version $NUITKA_VERSION), macOS $ARCH, channel $BUILD_CHANNEL"
 
 # --- dependencies -----------------------------------------------------------
 for tool in cargo rustc maturin curl ditto hdiutil; do
@@ -174,15 +192,15 @@ NUITKA_ARGS=(
   --nofollow-import-to=tkinter
   --macos-app-console-mode=disable
   --macos-app-icon=ui_assets/icons/app.icns
-  --macos-app-name=Zapret-Zen
-  --macos-signed-app-name=com.peshkov.zapret-zen
+  --macos-app-name="$SHORT_NAME"
+  --macos-signed-app-name="$BUNDLE_ID"
   --macos-app-version="$NUITKA_VERSION"
   --macos-app-macos-min-version="$MACOSX_DEPLOYMENT_TARGET"
   --macos-app-category-type=public.app-category.utilities
   --macos-app-mode=gui
   --macos-sign-identity=ad-hoc
   --company-name=peshk0v
-  --product-name=Zapret-Zen
+  --product-name="$BRAND_NAME"
   --file-version="$NUITKA_VERSION"
   --product-version="$NUITKA_VERSION"
   --output-dir="$OUTPUT_DIR"
@@ -206,7 +224,7 @@ for candidate_app in "$OUTPUT_DIR"/*.app; do
   fi
 done
 [[ -n "$APP_SOURCE" ]] || die "Nuitka did not produce a .app bundle"
-APP="$OUTPUT_DIR/Zapret-Zen.app"
+APP="$OUTPUT_DIR/$APP_BUNDLE_NAME"
 rm -rf "$APP"
 mv "$APP_SOURCE" "$APP"
 [[ -x "$APP/Contents/MacOS/zapret-zen" ]] || die "Nuitka bundle is missing Contents/MacOS/zapret-zen"
@@ -241,7 +259,8 @@ if [[ "$PACKAGE_FORMATS" != "none" ]]; then
     --version "$VERSION" \
     --arch "$ARCH" \
     --out "$RELEASE_DIR" \
-    --formats "$PACKAGE_FORMATS"
+    --formats "$PACKAGE_FORMATS" \
+    --channel "$BUILD_CHANNEL"
 fi
 
 # --- validate application bundle -------------------------------------------

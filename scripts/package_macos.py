@@ -23,15 +23,20 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from zapret_zen import branding  # noqa: E402
+
 PACKAGING_DIR = ROOT / "packaging" / "macos"
 TEMPLATE_PATH = PACKAGING_DIR / "Info.plist.template"
 ENTITLEMENTS_PATH = PACKAGING_DIR / "entitlements.plist"
 
-APP_NAME = "Zapret-Zen"
-APP_BUNDLE_NAME = "Zapret-Zen.app"
+APP_NAME = branding.BASE_APP_NAME
+APP_BUNDLE_NAME = branding.STABLE_MACOS_APP_BUNDLE
 EXECUTABLE_NAME = "zapret-zen"
 SIDECAR_NAME = "zapret-zen-core"
-BUNDLE_ID = "com.peshkov.zapret-zen"
+BUNDLE_ID = branding.STABLE_BUNDLE_ID
 MIN_MACOS_VERSION = "12.0"
 SUPPORTED_ARCHES = ("arm64", "x86_64")
 ARCH_ALIASES = {
@@ -172,11 +177,15 @@ def macos_build_version(version: str) -> str:
 
 
 def normalize_build_channel(value: object) -> str:
-    channel = str(value or "").strip().lower()
-    if not channel or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", channel):
+    channel = branding.normalize_channel(value)
+    if channel not in {
+        branding.CHANNEL_STABLE,
+        branding.CHANNEL_BETA,
+        branding.CHANNEL_DEVELOPMENT,
+    }:
         raise SystemExit(
             f"invalid macOS build channel: {value!r} "
-            "(use lowercase letters, digits, '.', '_' or '-')"
+            "(use stable, beta or development)"
         )
     return channel
 
@@ -185,16 +194,19 @@ def render_info_plist(
     version: str,
     *,
     executable: str = EXECUTABLE_NAME,
-    bundle_id: str = BUNDLE_ID,
+    bundle_id: str | None = None,
     min_macos_version: str = MIN_MACOS_VERSION,
     build_channel: str = "stable",
     template_path: Path = TEMPLATE_PATH,
 ) -> bytes:
     template = Path(template_path).read_text(encoding="utf-8")
     channel = normalize_build_channel(build_channel)
+    bundle = bundle_id or branding.macos_bundle_id(channel)
     values = {
         "@EXECUTABLE@": executable,
-        "@BUNDLE_ID@": bundle_id,
+        "@BUNDLE_ID@": bundle,
+        "@APP_NAME@": branding.application_name(channel),
+        "@APP_SHORT_NAME@": branding.short_application_name(channel),
         "@VERSION@": str(version),
         "@BUILD_VERSION@": macos_build_version(version),
         "@MIN_MACOS@": min_macos_version,
@@ -218,12 +230,14 @@ def write_info_plist(
 ) -> Path:
     target = Path(app_dir) / "Contents" / "Info.plist"
     target.parent.mkdir(parents=True, exist_ok=True)
+    channel = normalize_build_channel(build_channel)
     target.write_bytes(
         render_info_plist(
             version,
             executable=executable,
+            bundle_id=branding.macos_bundle_id(channel),
             min_macos_version=min_macos_version,
-            build_channel=build_channel,
+            build_channel=channel,
         )
     )
     pkg_info = target.parent / "PkgInfo"
@@ -492,6 +506,9 @@ def stage_app(
         "arch": target_arch,
         "version": str(version),
         "build_channel": channel,
+        "application_name": branding.application_name(channel),
+        "bundle_id": branding.macos_bundle_id(channel),
+        "app_bundle_name": branding.macos_app_bundle_name(channel),
         "executable": str(executable),
         "resources": str(resources),
     }
@@ -563,6 +580,7 @@ def create_dmg_archive(
     target: str | Path,
     *,
     version: str,
+    build_channel: str = "stable",
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     hdiutil: str | None = None,
     ditto: str | None = None,
@@ -603,7 +621,7 @@ def create_dmg_archive(
                 hdiutil_bin,
                 "create",
                 "-volname",
-                f"{APP_NAME} {version}",
+                f"{branding.short_application_name(build_channel)} {version}",
                 "-srcfolder",
                 str(staging),
                 "-ov",
@@ -631,6 +649,7 @@ def package_artifacts(
     arch: str,
     out_dir: str | Path,
     formats: Sequence[str] = ("zip", "dmg"),
+    build_channel: str = "stable",
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> list[Path]:
     app = Path(app_dir)
@@ -656,6 +675,7 @@ def package_artifacts(
                     app,
                     out / artifact_name(version, target_arch, "dmg"),
                     version=version,
+                    build_channel=build_channel,
                     runner=runner,
                 )
             )
@@ -686,6 +706,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     package.add_argument("--arch", required=True)
     package.add_argument("--out", required=True)
     package.add_argument("--formats", default="zip,dmg")
+    package.add_argument("--channel", default="stable")
 
     info = sub.add_parser("info", help="print release artifact names and metadata")
     info.add_argument("--version", required=True)
@@ -720,6 +741,7 @@ def main(argv: list[str] | None = None) -> int:
             arch=args.arch,
             out_dir=args.out,
             formats=formats,
+            build_channel=args.channel,
         )
         for path in produced:
             print(path)

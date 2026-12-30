@@ -284,35 +284,76 @@ def read_macos_info_plist(path: str | Path | None = None) -> dict[str, object]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _embedded_build_channel() -> object | None:
+    try:
+        from zapret_zen import build_info
+
+        return getattr(build_info, "BUILD_CHANNEL", None)
+    except Exception:  # noqa: BLE001 - partial imports during early startup
+        return None
+
+
 def build_channel(
     path: str | Path | None = None,
     *,
     environment: Mapping[str, str] | None = None,
 ) -> str:
-    """Build channel recorded by packaging or the environment.
+    """Release channel embedded in this build (never inferred from install type).
 
-    Precedence: ``ZAPRET_ZEN_BUILD_CHANNEL`` override, the macOS bundle's
-    ``ZapretZenBuildChannel`` Info.plist key, then a beta-looking source
-    version (``3.3b3``). Unknown/unmarked trees fall back to ``stable``.
+    Precedence:
+    1. Embedded build metadata (``zapret_zen.build_info.BUILD_CHANNEL``) when it
+       names a real release channel (``stable``/``beta``). Packaged builds
+       always embed this value, so environment/plist/download method can never
+       flip a stable or beta release.
+    2. Explicit ``ZAPRET_ZEN_BUILD_CHANNEL`` override for source/dev builds.
+    3. macOS bundle ``ZapretZenBuildChannel`` ``Info.plist`` key (covers legacy
+       bundles and validates staged bundles).
+    4. A beta-looking source version (``3.3b3``) is treated as beta.
+    5. Missing/invalid/empty metadata resolves to ``unknown`` in packaged builds
+       and explicit ``development`` for source trees. Neither is ever treated
+       as stable.
     """
+    from zapret_zen import branding
+
     env = os.environ if environment is None else environment
+    embedded_raw = _embedded_build_channel()
+    embedded = branding.parse_channel(embedded_raw)
+    if embedded in (branding.CHANNEL_STABLE, branding.CHANNEL_BETA):
+        return embedded
+
     raw = str(env.get("ZAPRET_ZEN_BUILD_CHANNEL", "") or "").strip().lower()
     if raw:
-        return raw
+        parsed = branding.parse_channel(raw)
+        if parsed is not None:
+            return parsed
+
     payload = read_macos_info_plist(path)
-    value = str(payload.get("ZapretZenBuildChannel", "") or "").strip().lower()
+    value = payload.get("ZapretZenBuildChannel", "")
     if value:
-        return value
+        parsed = branding.parse_channel(value)
+        if parsed is not None:
+            return parsed
+        return branding.CHANNEL_UNKNOWN
+
     try:
         from zapret_zen import __version__ as version
     except Exception:  # noqa: BLE001 - partial imports during early startup
         version = ""
     if re.search(r"\d+(?:\.\d+)*b\d+", str(version or ""), re.IGNORECASE):
-        return "beta"
-    return "stable"
+        return branding.CHANNEL_BETA
+
+    if embedded_raw is not None and str(embedded_raw).strip():
+        if embedded == branding.CHANNEL_DEVELOPMENT:
+            return branding.CHANNEL_DEVELOPMENT
+        return branding.CHANNEL_UNKNOWN
+    if is_packaged_runtime() or path is not None:
+        return branding.CHANNEL_UNKNOWN
+    return branding.CHANNEL_DEVELOPMENT
 
 
 def is_beta_build(channel: str | None = None) -> bool:
-    value = str(build_channel() if channel is None else channel).strip().lower()
-    return "beta" in value or "prerelease" in value or value in {"beta", "pre"}
+    from zapret_zen import branding
+
+    value = build_channel() if channel is None else channel
+    return branding.is_beta_channel(value)
 

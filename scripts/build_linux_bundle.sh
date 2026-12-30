@@ -45,6 +45,7 @@ fi
 VERSION="${VERSION:-}"
 SKIP_NFQWS2="${SKIP_NFQWS2:-0}"
 PACKAGE_FORMATS="${PACKAGE_FORMATS:-all}"
+BUILD_CHANNEL="${BUILD_CHANNEL:-development}"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -68,7 +69,23 @@ parts = (re.findall(r"[0-9]+", sys.argv[1]) + ["0", "0", "0", "0"])[:4]
 print(".".join(parts))
 PY
 )"
-log "Zapret-Zen $VERSION (Nuitka file version $NUITKA_VERSION), arch $ARCH"
+BUILD_CHANNEL="$("$PYTHON" scripts/set_build_channel.py --channel "$BUILD_CHANNEL" --arch "$ARCH" | sed -n 's/.*channel \([^ ]*\) in.*/\1/p')"
+[[ -n "$BUILD_CHANNEL" ]] || { echo "error: failed to embed build channel metadata" >&2; exit 1; }
+BRAND_INFO="$("$PYTHON" - "$BUILD_CHANNEL" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("src").resolve()))
+from zapret_zen import branding
+channel = branding.normalize_channel(sys.argv[1])
+print("|".join([
+    branding.application_name(channel),
+    branding.linux_desktop_id(channel),
+]))
+PY
+)"
+IFS='|' read -r BRAND_NAME DESKTOP_ID <<<"$BRAND_INFO"
+[[ -n "$BRAND_NAME" && -n "$DESKTOP_ID" ]] || { echo "error: failed to resolve branding for channel $BUILD_CHANNEL" >&2; exit 1; }
+log "$BRAND_NAME $VERSION (Nuitka file version $NUITKA_VERSION), arch $ARCH, channel $BUILD_CHANNEL"
 
 # --- dependencies -----------------------------------------------------------
 if ! "$PYTHON" -c "import PySide6" >/dev/null 2>&1; then
@@ -236,7 +253,7 @@ NUITKA_ARGS=(
   --nofollow-import-to=tkinter
   --linux-icon=ui_assets/icons/app.png
   --company-name=peshk0v
-  --product-name=Zapret-Zen
+  --product-name="$BRAND_NAME"
   --file-version="$NUITKA_VERSION"
   --product-version="$NUITKA_VERSION"
   --output-dir="$OUTPUT_DIR"
@@ -261,7 +278,7 @@ mkdir -p "$DIST/libexec"
 install -m 0755 "$HELPER" "$DIST/libexec/zapret-zen-privileged"
 install -m 0644 packaging/linux/org.zapretzen.policy "$DIST/org.zapretzen.policy"
 install -m 0644 packaging/linux/49-zapret-zen.rules "$DIST/49-zapret-zen.rules"
-install -m 0644 packaging/linux/zapret-zen.desktop "$DIST/zapret-zen.desktop"
+install -m 0644 "packaging/linux/$DESKTOP_ID.desktop" "$DIST/$DESKTOP_ID.desktop"
 [[ -x "$DIST/zapret-zen-core" ]] || {
   echo "error: Rust core sidecar missing from the bundle: $DIST/zapret-zen-core" >&2
   exit 1
@@ -380,6 +397,7 @@ log "packaging ($PACKAGE_FORMATS)"
   --bundle "$DIST" \
   --version "$VERSION" \
   --arch "$ARCH" \
+  --channel "$BUILD_CHANNEL" \
   --out "$RELEASE_DIR"
 
 if [[ "$PACKAGE_FORMATS" == "all" && "${ALLOW_MISSING_PACKAGERS:-0}" != "1" ]]; then

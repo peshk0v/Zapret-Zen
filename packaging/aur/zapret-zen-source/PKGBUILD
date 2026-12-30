@@ -69,6 +69,8 @@ build() {
   # Версия пакета — единственный источник для UI и метаданных wheel.
   sed -i "s/^__version__ = .*/__version__ = \"$pkgver\"/" src/zapret_zen/__init__.py
   sed -i "s/^version = .*/version = \"$pkgver\"/" pyproject.toml
+  # Source AUR package is the stable channel release build.
+  python scripts/set_build_channel.py --channel stable
 
   export CARGO_NET_OFFLINE=false
   cargo build --release -p zen-core-cli --manifest-path core-rs/Cargo.toml

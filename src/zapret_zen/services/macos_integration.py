@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from zapret_zen.services import macos_permissions
+from zapret_zen import branding
 from zapret_zen.services import platform_compat as platform
 
 _DEDUPE_NETWORK = "macos_network_backend"
@@ -219,7 +220,7 @@ def run_startup_checks(
         _notify(
             notifications,
             "warning",
-            "Zapret-Zen",
+            branding.application_name(),
             "Найдено незавершённое изменение сетевых настроек macOS; выполняется восстановление.",
             dedupe_key=f"{_DEDUPE_NETWORK}:pending_restore",
         )
@@ -229,7 +230,7 @@ def run_startup_checks(
         _notify(
             notifications,
             "error",
-            "Zapret-Zen",
+            branding.application_name(),
             f"Не удалось восстановить сетевые настройки macOS при запуске: {restore_error}",
             dedupe_key=f"{_DEDUPE_NETWORK}:restore_error",
         )
@@ -239,7 +240,7 @@ def run_startup_checks(
         _notify(
             notifications,
             "error",
-            "Zapret-Zen",
+            branding.application_name(),
             f"Файл состояния сети macOS повреждён или не поддерживается: {journal_error}",
             dedupe_key=f"{_DEDUPE_NETWORK}:journal_error",
         )

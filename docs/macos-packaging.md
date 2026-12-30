@@ -29,8 +29,9 @@ The approach mirrors the Linux bundle pipeline and uses only the tools already
 required by the project:
 
 - **Nuitka** (`--standalone --macos-create-app-bundle --enable-plugin=pyside6`)
-  builds `Zapret-Zen.app` with the Python runtime and PySide6/Qt frameworks
-  inside the bundle. No global user Python/PySide6 installation is required.
+  builds `Zapret-Zen.app` (stable) or `Zapret-Zen Beta.app` (beta) with the
+  Python runtime and PySide6/Qt frameworks inside the bundle. No global user
+  Python/PySide6 installation is required.
 - **maturin** builds the PyO3 extension `zapret_zen_core` for the native host
   architecture and it is embedded in `Contents/MacOS`.
 - **Cargo** builds the `zapret-zen-core` Rust sidecar for the native host
@@ -117,14 +118,20 @@ Key environment variables:
   `notarized=false` and warn), or `required` (fail if notarization is not
   possible/accepted).
 - `PACKAGE_FORMATS`: `all`, `zip`, `dmg` or `none`.
-- `BUILD_CHANNEL` (default `stable`): written to `Info.plist`
-  `ZapretZenBuildChannel` so the app knows its build/update channel. Beta
-  builds must use a beta channel (`beta` or `intel-beta`) and never `stable`.
+- `BUILD_CHANNEL` (default `development`): canonical `stable`, `beta` or
+  `development` (legacy aliases `intel-beta`→`beta`, `ci`→`development` are
+  normalized). It is embedded both in `src/zapret_zen/build_info.py` and
+  `Info.plist` `ZapretZenBuildChannel`, and drives exact branding
+  (`Zapret-Zen by peshk0v` / `Zapret-Zen Beta by peshk0v`), bundle identifier
+  (`com.peshkov.zapret-zen` / `com.peshkov.zapret-zen.beta`) and bundle name.
+  Beta builds never use `stable`; missing/invalid metadata resolves to
+  `unknown`, never stable.
 - `OUTPUT_DIR` (default `dist_macos`) and `RELEASE_DIR` (default `release`).
 
 Outputs:
 
-- `dist_macos/Zapret-Zen.app` — staged, signed app bundle.
+- `dist_macos/Zapret-Zen.app` (stable) or `dist_macos/Zapret-Zen Beta.app`
+  (beta) — staged, signed app bundle.
 - `dist_macos/signing-status.json` — actual signed/notarized/stapled status.
 - `dist_macos/validation-report.json` — validation result and Mach-O map.
 - `release/zapret-zen-v<version>-macos-<arch>.zip` — app bundle zip (`ditto`).
@@ -149,15 +156,18 @@ Nuitka/PySide6/maturin/Rust versions come from the pinned Python environment and
   signed inner-to-outer with `--force`, `--options runtime` and `--timestamp`
   for Developer ID builds. The main app receives the entitlements plist.
   `codesign --verify --deep --strict` is run immediately after signing.
-- `Info.plist` metadata: `CFBundleIdentifier=com.peshkov.zapret-zen`,
-  `CFBundleExecutable=zapret-zen`, `CFBundleIconFile=app.icns`,
-  `CFBundleShortVersionString`, numeric `CFBundleVersion`,
-  `LSMinimumSystemVersion=12.0`, `NSHighResolutionCapable=true`,
-  `NSPrincipalClass=NSApplication`, `LSApplicationCategoryType`,
-  `NSAppleEventsUsageDescription` and `ZapretZenBuildChannel`
-  (`stable`/`beta`/`ci`/`intel-beta`). Validation rejects a beta version
-  (`3.3bN`) labelled as `stable` and verifies the expected channel when one is
-  supplied.
+- `Info.plist` metadata: channel-specific `CFBundleIdentifier`
+  (`com.peshkov.zapret-zen` stable, `com.peshkov.zapret-zen.beta` beta),
+  `CFBundleName`/`CFBundleDisplayName` (`Zapret-Zen` /
+  `Zapret-Zen by peshk0v` stable, `Zapret-Zen Beta` /
+  `Zapret-Zen Beta by peshk0v` beta), `CFBundleExecutable=zapret-zen`,
+  `CFBundleIconFile=app.icns`, `CFBundleShortVersionString`, numeric
+  `CFBundleVersion`, `LSMinimumSystemVersion=12.0`,
+  `NSHighResolutionCapable=true`, `NSPrincipalClass=NSApplication`,
+  `LSApplicationCategoryType`, `NSAppleEventsUsageDescription` and
+  `ZapretZenBuildChannel` (`stable`/`beta`/`development`). Validation rejects a
+  beta version (`3.3bN`) labelled as `stable` and verifies exact branding,
+  bundle id and the expected channel when supplied.
 
 ### Credentials (GitHub Actions secrets, never committed)
 
@@ -220,7 +230,8 @@ is rejected by validation if any arm64-only dependency is present.
 Preliminary builds for the external Intel Touch Bar tester use the dedicated
 `macOS Intel beta (Touch Bar)` workflow (`.github/workflows/macos-beta.yml`),
 which calls the same reusable `macos-build.yml` on `macos-15-intel` with
-`build_channel: intel-beta` and publishes a clearly marked GitHub
+`build_channel: beta` (bundle `Zapret-Zen Beta.app`, identifier
+`com.peshkov.zapret-zen.beta`) and publishes a clearly marked GitHub
 **pre-release** (`macos-beta-<version>-<beta-id>`) containing the ZIP, DMG,
 `SHA256SUMS-macos-x86_64.txt` and `MACOS-BETA-TESTING.md`. It never creates a
 stable release or marks a build latest. GitHub Actions artifacts remain
@@ -230,8 +241,8 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
 
 ## 5. Installation, first launch, permissions
 
-- **Install:** open `.dmg` (or unzip `.zip`) and move `Zapret-Zen.app` to
-  `/Applications`.
+- **Install:** open `.dmg` (or unzip `.zip`) and move `Zapret-Zen.app` (stable)
+  or `Zapret-Zen Beta.app` (beta) to `/Applications`.
 - **First launch:** signed/notarized builds open normally. Ad-hoc/unsigned CI
   builds are not notarized; macOS Gatekeeper may block them. Use Finder
   Control-click → Open, or once:
@@ -246,12 +257,15 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
   - Autostart creates `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist`.
   - No Accessibility, Screen Recording, Full Disk Access or local network
     entitlement is required.
-- **State locations:**
-  - `~/Library/Application Support/Zapret-Zen` (settings, runtime profile,
-    networking state journal)
-  - `~/Library/Caches/Zapret-Zen`
-  - `~/Library/Logs/Zapret-Zen`
-  - `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist`
+- **State locations:** stable keeps the historical paths; beta uses isolated
+  `* Beta` / `.beta` paths so both apps can coexist without sharing state:
+  - `~/Library/Application Support/Zapret-Zen` (stable) /
+    `~/Library/Application Support/Zapret-Zen Beta` (beta) — settings, runtime
+    profile, networking state journal
+  - `~/Library/Caches/Zapret-Zen` / `~/Library/Caches/Zapret-Zen Beta`
+  - `~/Library/Logs/Zapret-Zen` / `~/Library/Logs/Zapret-Zen Beta`
+  - `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist` (stable) /
+    `~/Library/LaunchAgents/com.peshkov.zapret-zen.beta.plist` (beta)
 - **Start/stop:** launch from Applications/Dock; quit from the menu/tray. DNS
   and routing/PF changes are restored on clean shutdown and at startup from the
   journal; use DNS Manager reset before quitting manually if you want to clear
@@ -261,18 +275,22 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
 ## 6. Updating
 
 - 3.3 macOS builds are distributed as full `.app` bundles. Replace
-  `/Applications/Zapret-Zen.app` with the new signed/notarized bundle (Finder
-  drag/merge or `rm -rf` old app then copy). Do not patch files inside the app
-  bundle: any change invalidates the code signature.
-- User data under `~/Library` is preserved across app replacement.
+  `/Applications/Zapret-Zen.app` (stable) or
+  `/Applications/Zapret-Zen Beta.app` (beta) with the new signed/notarized
+  bundle (Finder drag/merge or `rm -rf` old app then copy). Do not patch files
+  inside the app bundle: any change invalidates the code signature.
+- User data under `~/Library` is preserved across app replacement of the same
+  channel; stable and beta profiles are separate, so beta does not overwrite
+  stable data and vice versa.
 - In-app updates are intentionally disabled for macOS builds. The app
   detects the macOS bundle, reports manual updates only, disables/refuses
   update checks and self-update paths, and never selects Windows/Linux assets
   or a stable/development channel. Beta builds carry
-  `ZapretZenBuildChannel=intel-beta` and lock the settings channel display to
-  beta/manual-only. Full Homebrew/App Store update alignment remains a future
-  roadmap step; update manually from GitHub Releases pre-releases/releases (or
-  the Homebrew tap/cask when published). Homebrew/App Store ownership must not
+  `ZapretZenBuildChannel=beta` and lock the settings channel display to
+  beta/manual-only; their exact name is `Zapret-Zen Beta by peshk0v`. Full
+  Homebrew/App Store update alignment remains a future roadmap step; update
+  manually from GitHub Releases pre-releases/releases (or the Homebrew
+  tap/cask `zapret-zen-beta` for beta). Homebrew/App Store ownership must not
   be overwritten in-place.
 - See `docs/macos-beta-testing.md` for the Intel beta update policy and
   tester instructions.
@@ -292,6 +310,10 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
 3. If DNS/routing/PF changes are active, restore/reset them in the app (or run
    the backend cleanup) so `/etc/hosts`, DNS and `/etc/pf.conf` are back to
    their original state.
+   For beta use `launchctl bootout "gui/$(id -u)/com.peshkov.zapret-zen.beta"`
+   and remove `~/Library/LaunchAgents/com.peshkov.zapret-zen.beta.plist`; beta
+   state lives in the `Zapret-Zen Beta` Application Support/Caches/Logs
+   directories.
 4. Move `/Applications/Zapret-Zen.app` to the Trash.
 5. Remove per-user state (optional purge; this also deletes the networking
    journal, so do it only after restoring network settings):
@@ -336,9 +358,9 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
 `scripts/validate_macos_bundle.py` checks:
 
 - bundle structure (`Contents/MacOS`, `Contents/Resources`, required files);
-- `Info.plist`/`PkgInfo` metadata against expected version/bundle id/min OS/
-  build channel (beta versions cannot be labelled `stable`, expected channel
-  mismatch is rejected);
+- `Info.plist`/`PkgInfo` metadata against expected version, channel-specific
+  bundle id/name/display name, min OS and build channel (beta versions cannot
+  be labelled `stable`, expected channel mismatch is rejected);
 - executable permissions on launcher, sidecar and `tg-ws-proxy-rs`;
 - required resource inclusion (icons, fonts, themes, mods, configs, templates,
   translations, runtime, strategies, licenses);

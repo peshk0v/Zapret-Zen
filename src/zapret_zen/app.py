@@ -19,6 +19,7 @@ from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from zapret_zen import branding
 from zapret_zen.runtime_env import (
     development_install_root,
     is_macos_app_bundle,
@@ -94,7 +95,9 @@ def _set_windows_app_id() -> None:
     if not sys.platform.startswith("win"):
         return
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("peshk0v.ZapretZen")  # type: ignore[attr-defined]
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(  # type: ignore[attr-defined]
+            branding.windows_app_user_model_id()
+        )
     except Exception:
         return
 
@@ -125,7 +128,17 @@ def _desktop_file_name(env: dict[str, str] | None = None) -> str:
             preferred.append(selected)
     except Exception:
         pass
-    candidates = tuple(dict.fromkeys([*preferred, "zapret-zen", "zapretzen"]))
+    candidates = tuple(
+        dict.fromkeys(
+            [
+                *preferred,
+                branding.linux_desktop_id(),
+                "zapret-zen-beta",
+                "zapret-zen",
+                "zapretzen",
+            ]
+        )
+    )
     for candidate in candidates:
         for root in search_roots:
             if (root / "applications" / f"{candidate}.desktop").is_file():
@@ -154,12 +167,24 @@ def _expected_python_dll_name() -> str:
 
 
 def _uninstall_registry_keys() -> list[tuple[int, str]]:
-    return [
-        (winreg.HKEY_LOCAL_MACHINE, _INNO_UNINSTALL_KEY),
-        (winreg.HKEY_CURRENT_USER, _INNO_UNINSTALL_KEY),
-        (winreg.HKEY_LOCAL_MACHINE, _LEGACY_UNINSTALL_KEY),
-        (winreg.HKEY_CURRENT_USER, _LEGACY_UNINSTALL_KEY),
+    channel_key = branding.windows_uninstall_key()
+    keys = [
+        (winreg.HKEY_LOCAL_MACHINE, channel_key),
+        (winreg.HKEY_CURRENT_USER, channel_key),
     ]
+    if branding.normalize_channel(branding.current_channel()) in {
+        branding.CHANNEL_STABLE,
+        branding.CHANNEL_DEVELOPMENT,
+    }:
+        keys.extend(
+            [
+                (winreg.HKEY_LOCAL_MACHINE, _INNO_UNINSTALL_KEY),
+                (winreg.HKEY_CURRENT_USER, _INNO_UNINSTALL_KEY),
+                (winreg.HKEY_LOCAL_MACHINE, _LEGACY_UNINSTALL_KEY),
+                (winreg.HKEY_CURRENT_USER, _LEGACY_UNINSTALL_KEY),
+            ]
+        )
+    return keys
 
 
 def _self_heal_windows_install() -> None:
@@ -208,7 +233,13 @@ def _self_heal_windows_install() -> None:
                             winreg.SetValueEx(handle, "DisplayIcon", 0, winreg.REG_SZ, display_icon)
                             winreg.SetValueEx(handle, "InstallLocation", 0, winreg.REG_SZ, str(install_dir))
                             if not _existing_value(handle, "DisplayName"):
-                                winreg.SetValueEx(handle, "DisplayName", 0, winreg.REG_SZ, "Zapret-Zen")
+                                winreg.SetValueEx(
+                                    handle,
+                                    "DisplayName",
+                                    0,
+                                    winreg.REG_SZ,
+                                    branding.application_name(),
+                                )
                             if not _existing_value(handle, "DisplayVersion"):
                                 winreg.SetValueEx(handle, "DisplayVersion", 0, winreg.REG_SZ, _version_string)
                             winreg.SetValueEx(handle, "NoModify", 0, winreg.REG_DWORD, 1)
@@ -266,11 +297,13 @@ def _ensure_admin_windows(argv: list[str]) -> int:
 def _single_instance_key() -> str:
     # Never derive this from sys.executable: each AppImage launch is mounted
     # under a fresh /tmp/.mount_* directory, so a path-based key made every
-    # launch look like a brand-new application instance.
+    # launch look like a brand-new application instance. The channel suffix
+    # lets stable and beta installations run side by side.
     uid = getattr(os, "getuid", lambda: None)()
+    suffix = branding.single_instance_suffix()
     if uid is not None:
-        return f"zapret_zen_single_instance_v1_{uid}"
-    return "zapret_zen_single_instance_v1"
+        return f"zapret_zen_single_instance_v1{suffix}_{uid}"
+    return f"zapret_zen_single_instance_v1{suffix}"
 
 
 class _SingleInstanceLock:
@@ -437,7 +470,7 @@ def _show_platform_support_error(message: str) -> None:
     try:
         if QApplication.instance() is None:
             _ZapretApplication(sys.argv)
-        QMessageBox.critical(None, "Zapret-Zen", message)
+        QMessageBox.critical(None, branding.application_name(), message)
     except Exception:
         pass
 
@@ -507,8 +540,14 @@ _LEGACY_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Za
 def _registered_install_dir() -> Path | None:
     if not sys.platform.startswith("win"):
         return None
+    subkeys = [branding.windows_uninstall_key()]
+    if branding.normalize_channel(branding.current_channel()) in {
+        branding.CHANNEL_STABLE,
+        branding.CHANNEL_DEVELOPMENT,
+    }:
+        subkeys.extend([_INNO_UNINSTALL_KEY, _LEGACY_UNINSTALL_KEY])
     for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        for subkey in (_INNO_UNINSTALL_KEY, _LEGACY_UNINSTALL_KEY):
+        for subkey in subkeys:
             try:
                 with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as key:
                     value, _ = winreg.QueryValueEx(key, "InstallLocation")
@@ -534,7 +573,9 @@ def _run_uninstall(install_dir_arg: str, silent: bool = False) -> int:
     if install_dir_arg:
         install_dir = Path(install_dir_arg)
     else:
-        install_dir = _registered_install_dir() or Path("C:\\Program Files\\Zapret-Zen")
+        install_dir = _registered_install_dir() or (
+            Path("C:\\Program Files") / branding.windows_install_dir_name()
+        )
     inno_uninstaller = install_dir / "unins000.exe"
     if inno_uninstaller.exists():
         args = [str(inno_uninstaller), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
@@ -616,6 +657,9 @@ def _run_inner(argv: list[str] | None = None) -> int:
     try:
         from zapret_zen import __version__
         _startup_trace(f"run: version={__version__}")
+        _startup_trace(
+            f"run: app={branding.application_name()} channel={branding.current_channel()}"
+        )
     except Exception:
         pass
     runtime_argv = list(argv if argv is not None else sys.argv[1:])
@@ -650,9 +694,9 @@ def _run_inner(argv: list[str] | None = None) -> int:
         _configure_frozen_window_environment()
         _self_heal_windows_install()
         app = _ZapretApplication(sys.argv)
-        app.setApplicationName("Zapret-Zen")
+        app.setApplicationName(branding.application_name())
         app.setOrganizationName("ZapretZen")
-        app.setApplicationDisplayName("Zapret-Zen")
+        app.setApplicationDisplayName(branding.application_name())
         if sys.platform.startswith("linux") and hasattr(app, "setDesktopFileName"):
             app.setDesktopFileName(_desktop_file_name())
         app.setQuitOnLastWindowClosed(False)
@@ -733,9 +777,9 @@ def _run_inner(argv: list[str] | None = None) -> int:
     app = _ZapretApplication(sys.argv)
     _startup_trace("run: QApplication created")
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName("Zapret-Zen")
+    app.setApplicationName(branding.application_name())
     app.setOrganizationName("ZapretZen")
-    app.setApplicationDisplayName("Zapret-Zen")
+    app.setApplicationDisplayName(branding.application_name())
     if sys.platform.startswith("linux") and hasattr(app, "setDesktopFileName"):
         app.setDesktopFileName(_desktop_file_name())
     app_icon = _load_app_icon()
@@ -986,7 +1030,11 @@ def _run_inner(argv: list[str] | None = None) -> int:
         def fail_bootstrap(self, message: str) -> None:
             _startup_trace(f"finish_bootstrap: failed {message}")
             _write_startup_error(message or "Failed to prepare the application")
-            QMessageBox.critical(None, "Zapret-Zen", message or "Failed to prepare the application")
+            QMessageBox.critical(
+                None,
+                branding.application_name(),
+                message or "Failed to prepare the application",
+            )
             app.quit()
 
     bootstrap_bridge = _BootstrapBridge()

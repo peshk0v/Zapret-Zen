@@ -207,14 +207,19 @@ jobs:
 
       - name: Build Nuitka x64
         shell: pwsh
-        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version "${{ steps.version.outputs.version }}"
+        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version "${{ steps.version.outputs.version }}" -Channel development
 
-      - name: Verify Rust core in the Windows dist
+      - name: Verify Rust core and channel metadata in the Windows dist
         shell: pwsh
         run: |
           $dist = ".\dist_nuitka\main.dist"
           if (-not (Test-Path "$dist\zapret_zen_core.pyd")) { throw "zapret_zen_core.pyd is missing from $dist" }
           if (-not (Test-Path "$dist\zapret-zen-core.exe")) { throw "zapret-zen-core.exe is missing from $dist" }
+          $brand = & python -c "import sys; sys.path.insert(0,'src'); from zapret_zen import branding; print(branding.application_name(branding.normalize_channel('development')))"
+          $brand = "$brand".Trim()
+          $vi = (Get-Item "$dist\zapret_zen.exe").VersionInfo
+          if ($vi.ProductName.Trim() -ne $brand) { throw "unexpected ProductName: $($vi.ProductName)" }
+          if (-not (Select-String -Path "src\zapret_zen\build_info.py" -Pattern "BUILD_CHANNEL = 'development'" -Quiet)) { throw "build_info.py does not embed development channel" }
 
       - name: SignPath placeholder
         shell: pwsh
@@ -240,6 +245,7 @@ jobs:
       runner: ubuntu-22.04
       glibc_baseline: "2.35"
       artifact_name: zapret-zen-linux-x64
+      build_channel: development
 
   build-linux-arm64:
     # Native AArch64 runner. PySide6 6.12 publishes aarch64 wheels built
@@ -251,6 +257,7 @@ jobs:
       runner: ubuntu-24.04-arm
       glibc_baseline: "2.39"
       artifact_name: zapret-zen-linux-arm64
+      build_channel: development
 
   build-macos-x64:
     # Native Intel macOS runner. CI builds are ad-hoc signed (never
@@ -260,7 +267,7 @@ jobs:
       arch: x86_64
       runner: macos-15-intel
       artifact_name: zapret-zen-macos-x64
-      build_channel: ci
+      build_channel: development
       sign_mode: adhoc
       notarize: off
 
@@ -271,7 +278,7 @@ jobs:
       arch: arm64
       runner: macos-15
       artifact_name: zapret-zen-macos-arm64
-      build_channel: ci
+      build_channel: development
       sign_mode: adhoc
       notarize: off
 

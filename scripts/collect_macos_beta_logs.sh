@@ -4,7 +4,7 @@
 # Usage (on the test Mac, without sudo):
 #   bash scripts/collect_macos_beta_logs.sh [output-directory]
 # or from the repository root:
-#   APP_PATH=/Applications/Zapret-Zen.app bash scripts/collect_macos_beta_logs.sh
+#   APP_PATH="/Applications/Zapret-Zen Beta.app" bash scripts/collect_macos_beta_logs.sh
 #
 # The script only reads files/logs and runs diagnostic commands; it never
 # elevates privileges or changes system/network settings. Review the archive
@@ -12,7 +12,7 @@
 
 set -u
 
-APP_PATH="${APP_PATH:-/Applications/Zapret-Zen.app}"
+APP_PATH="${APP_PATH:-/Applications/Zapret-Zen Beta.app}"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 OUTPUT_DIR="${1:-$HOME/Desktop/zapret-zen-beta-logs-$TIMESTAMP}"
 mkdir -p "$OUTPUT_DIR"
@@ -52,12 +52,16 @@ else
   printf 'App bundle not found at %s\n' "$APP_PATH" > "$OUTPUT_DIR/app-missing.txt"
 fi
 
-if [ -d "$HOME/Library/Logs/Zapret-Zen" ]; then
+if [ -d "$HOME/Library/Logs/Zapret-Zen Beta" ]; then
+  cp -R "$HOME/Library/Logs/Zapret-Zen Beta" "$OUTPUT_DIR/app-logs"
+elif [ -d "$HOME/Library/Logs/Zapret-Zen" ]; then
   cp -R "$HOME/Library/Logs/Zapret-Zen" "$OUTPUT_DIR/app-logs"
 fi
 
 for state_file in \
+  "$HOME/Library/Application Support/Zapret-Zen Beta/networking-state.json" \
   "$HOME/Library/Application Support/Zapret-Zen/networking-state.json" \
+  "$HOME/Library/LaunchAgents/com.peshkov.zapret-zen.beta.plist" \
   "$HOME/Library/LaunchAgents/com.peshkov.zapret-zen.plist"; do
   if [ -f "$state_file" ]; then
     safe_name="$(basename "$state_file")"
@@ -65,8 +69,9 @@ for state_file in \
   fi
 done
 
-LAUNCH_LABEL="gui/$(id -u)/com.peshkov.zapret-zen"
-run_capture launch-agent.txt launchctl print "$LAUNCH_LABEL"
+LAUNCH_LABEL="gui/$(id -u)/com.peshkov.zapret-zen.beta"
+run_capture launch-agent-beta.txt launchctl print "$LAUNCH_LABEL"
+run_capture launch-agent.txt launchctl print "gui/$(id -u)/com.peshkov.zapret-zen"
 run_capture dns-config.txt scutil --dns
 run_capture network-services.txt networksetup -listallnetworkservices
 run_capture pf-rules.txt pfctl -sr

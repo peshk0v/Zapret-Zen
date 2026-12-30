@@ -32,9 +32,55 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from zapret_zen import branding  # noqa: E402
+
 PACKAGING = ROOT / "packaging" / "linux"
 HELPER_BINARY = ROOT / "core-rs" / "target" / "release" / "zapret-zen-privileged"
 APP_NAME = "zapret-zen"
+BUNDLE_EXECUTABLE = "zapret-zen"
+HELPER_NAME = "zapret-zen-privileged"
+_ACTIVE_CHANNEL = branding.CHANNEL_STABLE
+
+
+def set_active_channel(value: object) -> str:
+    """Select the release channel whose layout this packaging run produces."""
+    global _ACTIVE_CHANNEL
+    normalized = branding.normalize_channel(value)
+    if normalized not in {
+        branding.CHANNEL_STABLE,
+        branding.CHANNEL_BETA,
+        branding.CHANNEL_DEVELOPMENT,
+    }:
+        raise SystemExit(f"invalid Linux package channel: {value!r}")
+    _ACTIVE_CHANNEL = normalized
+    return normalized
+
+
+def active_channel() -> str:
+    return _ACTIVE_CHANNEL
+
+
+def _identity_channel(channel: object | None = None) -> str:
+    return branding.normalize_channel(channel or _ACTIVE_CHANNEL)
+
+
+def package_name(channel: object | None = None) -> str:
+    return branding.linux_package_name(_identity_channel(channel))
+
+
+def install_dir_name(channel: object | None = None) -> str:
+    return branding.linux_install_dir_name(_identity_channel(channel))
+
+
+def desktop_id(channel: object | None = None) -> str:
+    return branding.linux_desktop_id(_identity_channel(channel))
+
+
+def application_name(channel: object | None = None) -> str:
+    return branding.application_name(_identity_channel(channel))
 ARCH_ALIASES = {
     "x86_64": "x86_64",
     "amd64": "x86_64",
@@ -457,12 +503,15 @@ def stage_payload(
 ) -> Path:
     """Собрать FHS-раскладку пакета в ``stage`` и вернуть корень."""
     ensure_bundle(bundle, arch)
-    appdir = stage / "usr" / "lib" / APP_NAME
+    pkg_name = package_name()
+    install_dir = install_dir_name()
+    launcher = desktop_id()
+    appdir = stage / "usr" / "lib" / install_dir
     copy_tree(bundle, appdir)
 
     # Nuitka standalone: бинарник и lib/ лежат вместе. Запускаем его напрямую,
     # чтобы sys.executable указывал на каталог с runtime/ и lib/.
-    wrapper = stage / "usr" / "bin" / APP_NAME
+    wrapper = stage / "usr" / "bin" / launcher
     wrapper.parent.mkdir(parents=True, exist_ok=True)
     env_lines = ""
     if package_format in {"deb", "rpm"}:
@@ -472,22 +521,22 @@ def stage_payload(
     wrapper.write_text(
         "#!/bin/sh\n"
         f"{env_lines}"
-        f'exec /usr/lib/{APP_NAME}/{APP_NAME} "$@"\n',
+        f'exec /usr/lib/{install_dir}/{BUNDLE_EXECUTABLE} "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
 
     if package_format in {"deb", "rpm"}:
-        marker_dir = stage / "usr" / "share" / APP_NAME
+        marker_dir = stage / "usr" / "share" / pkg_name
         marker_dir.mkdir(parents=True, exist_ok=True)
         (marker_dir / f".{package_format}-install").write_text(
             f"format={package_format}\nversion={version}\n",
             encoding="utf-8",
         )
 
-    desktop = stage / "usr" / "share" / "applications" / f"{APP_NAME}.desktop"
+    desktop = stage / "usr" / "share" / "applications" / f"{launcher}.desktop"
     desktop.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(PACKAGING / f"{APP_NAME}.desktop", desktop)
+    shutil.copy2(PACKAGING / f"{launcher}.desktop", desktop)
 
     hicolor_source = bundle / "ui_assets" / "icons" / "hicolor"
     if not hicolor_source.is_dir():
@@ -504,7 +553,7 @@ def stage_payload(
         if icon_source.is_file():
             shutil.copy2(icon_source, icon)
 
-    helper = stage / "usr" / "libexec" / APP_NAME / f"{APP_NAME}-privileged"
+    helper = stage / "usr" / "libexec" / APP_NAME / HELPER_NAME
     helper.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(_helper_binary(bundle), helper)
     helper.chmod(0o755)
@@ -523,7 +572,7 @@ def stage_payload(
     cache.mkdir(parents=True, exist_ok=True)
     cache.chmod(0o755)
 
-    license_dir = stage / "usr" / "share" / "licenses" / APP_NAME
+    license_dir = stage / "usr" / "share" / "licenses" / pkg_name
     license_dir.mkdir(parents=True, exist_ok=True)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         source = ROOT / name
@@ -531,12 +580,12 @@ def stage_payload(
             shutil.copy2(source, license_dir / name)
     _copy_license_texts(license_dir)
 
-    doc_dir = stage / "usr" / "share" / "doc" / APP_NAME
+    doc_dir = stage / "usr" / "share" / "doc" / pkg_name
     doc_dir.mkdir(parents=True, exist_ok=True)
     (doc_dir / "README").write_text(
-        f"Zapret-Zen {version}\n\n"
+        f"{application_name()} {version}\n\n"
         f"{DESCRIPTION}\n\n"
-        "Run `zapret-zen` from the application menu or terminal. The first start\n"
+        f"Run `{launcher}` from the application menu or terminal. The first start\n"
         "asks for polkit authentication to configure nftables and launch nfqws2.\n",
         encoding="utf-8",
     )
@@ -545,7 +594,7 @@ def stage_payload(
 
 def _helper_binary(bundle: Path) -> Path:
     """The Rust privileged helper, built by ``build_linux_bundle.sh``."""
-    packaged = bundle / "libexec" / f"{APP_NAME}-privileged"
+    packaged = bundle / "libexec" / HELPER_NAME
     if packaged.is_file():
         return packaged
     if HELPER_BINARY.is_file():
@@ -793,14 +842,15 @@ def _verify_rpm_package(
 ) -> None:
     canonical = normalize_arch(arch)
     label = f"RPM package {target.name}"
+    install_dir = install_dir_name()
     listing = run(["rpm", "-qpl", str(target)]).stdout
     _verify_listing_contains(
         label,
         listing,
         (
-            "/usr/lib/zapret-zen/zapret-zen-core",
-            "/usr/libexec/zapret-zen/zapret-zen-privileged",
-            "/usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2",
+            f"/usr/lib/{install_dir}/zapret-zen-core",
+            f"/usr/libexec/{APP_NAME}/{HELPER_NAME}",
+            f"/usr/lib/{install_dir}/runtime/zapret2-linux/bin/nfqws2",
         ),
     )
     metadata = run(
@@ -851,10 +901,10 @@ def _verify_rpm_package(
         if not stat.S_ISDIR(entry[0])
     }
     required_payload = (
-        "usr/lib/zapret-zen/zapret-zen-core",
-        "usr/libexec/zapret-zen/zapret-zen-privileged",
-        "usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2",
-        "usr/lib/zapret-zen/runtime/tg-ws-proxy-rs",
+        f"usr/lib/{install_dir}/zapret-zen-core",
+        f"usr/libexec/{APP_NAME}/{HELPER_NAME}",
+        f"usr/lib/{install_dir}/runtime/zapret2-linux/bin/nfqws2",
+        f"usr/lib/{install_dir}/runtime/tg-ws-proxy-rs",
     )
     missing_payload = [name for name in required_payload if name not in payload_files]
     if missing_payload:
@@ -882,14 +932,15 @@ def _verify_deb_package(
 ) -> None:
     canonical = normalize_arch(arch)
     label = f"DEB package {target.name}"
+    install_dir = install_dir_name()
     listing = run(["dpkg-deb", "--contents", str(target)]).stdout
     _verify_listing_contains(
         label,
         listing,
         (
-            "/usr/lib/zapret-zen/zapret-zen-core",
-            "/usr/libexec/zapret-zen/zapret-zen-privileged",
-            "/usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2",
+            f"/usr/lib/{install_dir}/zapret-zen-core",
+            f"/usr/libexec/{APP_NAME}/{HELPER_NAME}",
+            f"/usr/lib/{install_dir}/runtime/zapret2-linux/bin/nfqws2",
         ),
     )
     expected_deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(canonical, canonical)
@@ -919,10 +970,10 @@ def _verify_deb_package(
             if marker not in script_path.read_text(encoding="utf-8"):
                 raise SystemExit(f"{label} maintainer script {script} is incomplete")
         for relative in (
-            "usr/lib/zapret-zen/zapret-zen-core",
-            "usr/libexec/zapret-zen/zapret-zen-privileged",
-            "usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2",
-            "usr/lib/zapret-zen/runtime/tg-ws-proxy-rs",
+            f"usr/lib/{install_dir}/zapret-zen-core",
+            f"usr/libexec/{APP_NAME}/{HELPER_NAME}",
+            f"usr/lib/{install_dir}/runtime/zapret2-linux/bin/nfqws2",
+            f"usr/lib/{install_dir}/runtime/tg-ws-proxy-rs",
         ):
             path = extracted / relative
             if not path.is_file() or not os.access(path, os.X_OK):
@@ -946,9 +997,10 @@ def build_tar(bundle: Path, version: str, arch: str, out: Path) -> Path:
         # Портативный архив несёт helper рядом с приложением.
         helper_dir = release_root / "libexec"
         helper_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(_helper_binary(bundle), helper_dir / f"{APP_NAME}-privileged")
-        (helper_dir / f"{APP_NAME}-privileged").chmod(0o755)
-        shutil.copy2(PACKAGING / f"{APP_NAME}.desktop", release_root / f"{APP_NAME}.desktop")
+        shutil.copy2(_helper_binary(bundle), helper_dir / HELPER_NAME)
+        (helper_dir / HELPER_NAME).chmod(0o755)
+        launcher = desktop_id()
+        shutil.copy2(PACKAGING / f"{launcher}.desktop", release_root / f"{launcher}.desktop")
         shutil.copy2(PACKAGING / "org.zapretzen.policy", release_root / "org.zapretzen.policy")
         shutil.copy2(PACKAGING / "49-zapret-zen.rules", release_root / "49-zapret-zen.rules")
         # Архив — единственный источник для AUR (-bin) и для ручной установки,
@@ -988,20 +1040,27 @@ def build_deb(bundle: Path, version: str, arch: str, out: Path) -> Path:
         installed_size = sum(
             item.stat().st_size for item in stage.rglob("*") if item.is_file()
         ) // 1024
+        pkg_name = package_name()
+        other_package = (
+            branding.STABLE_PACKAGE_NAME
+            if pkg_name == branding.BETA_PACKAGE_NAME
+            else branding.BETA_PACKAGE_NAME
+        )
         (debian / "control").write_text(
             "\n".join(
                 [
-                    f"Package: {APP_NAME}",
+                    f"Package: {pkg_name}",
                     f"Version: {normalize_deb_version(version)}",
                     "Section: net",
                     "Priority: optional",
                     f"Architecture: {deb_arch}",
                     f"Depends: {DEB_DEPENDS}",
+                    f"Conflicts: {other_package}",
                     f"Maintainer: {MAINTAINER}",
                     f"Homepage: {HOMEPAGE}",
                     f"Installed-Size: {installed_size}",
                     f"Description: {DESCRIPTION}",
-                    " Zapret-Zen provides a PySide6 desktop UI for zapret2/nfqws2,",
+                    f" {application_name()} provides a PySide6 desktop UI for zapret2/nfqws2,",
                     " Telegram WS proxy and runtime updates. Privileged operations",
                     " (nftables and nfqws2) are performed through a polkit helper.",
                     "",
@@ -1062,24 +1121,27 @@ def _rpm_quote(path: str) -> str:
     return path.replace("\\", "\\\\").replace("%", "%%")
 
 
-_RPM_OWNED_DIRS = (
-    "/usr/lib/zapret-zen",
-    "/usr/share/zapret-zen",
-    "/usr/libexec/zapret-zen",
-    "/usr/share/doc/zapret-zen",
-    "/usr/share/licenses/zapret-zen",
-    "/var/cache/zapret-zen",
-)
+def _rpm_owned_dirs() -> tuple[str, ...]:
+    pkg_name = package_name()
+    return (
+        f"/usr/lib/{install_dir_name()}",
+        f"/usr/share/{pkg_name}",
+        "/usr/libexec/zapret-zen",
+        f"/usr/share/doc/{pkg_name}",
+        f"/usr/share/licenses/{pkg_name}",
+        "/var/cache/zapret-zen",
+    )
 
 
 def _rpm_files(stage: Path) -> list[str]:
+    owned_dirs = _rpm_owned_dirs()
     lines: list[str] = []
     for path in sorted(stage.rglob("*")):
         relative = "/" + str(path.relative_to(stage))
         if path.is_dir():
             # Стандартные /usr, /usr/bin, /usr/share принадлежат filesystem;
             # перечисляем только каталоги, которые реально создаёт пакет.
-            if relative == "/var/cache/zapret-zen" or relative.startswith(_RPM_OWNED_DIRS):
+            if relative == "/var/cache/zapret-zen" or relative.startswith(owned_dirs):
                 lines.append(f"%dir {_rpm_quote(relative)}")
         else:
             mode = oct(path.stat().st_mode & 0o777)[2:].zfill(4)
@@ -1101,14 +1163,20 @@ def build_rpm(bundle: Path, version: str, arch: str, out: Path) -> Path:
         topdir = temp_root / "rpmbuild"
         for name in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
             (topdir / name).mkdir(parents=True, exist_ok=True)
-        spec = topdir / "SPECS" / f"{APP_NAME}.spec"
+        pkg_name = package_name()
+        other_package = (
+            branding.STABLE_PACKAGE_NAME
+            if pkg_name == branding.BETA_PACKAGE_NAME
+            else branding.BETA_PACKAGE_NAME
+        )
+        spec = topdir / "SPECS" / f"{pkg_name}.spec"
         files = "\n".join(_rpm_files(stage))
         spec.write_text(
             "\n".join(
                 [
                     f"%global _topdir {topdir}",
                     f"%global __os_install_post %{{nil}}",
-                    f"Name: {APP_NAME}",
+                    f"Name: {pkg_name}",
                     f"Version: {normalize_rpm_version(version)}",
                     "Release: 1",
                     "Summary: Desktop manager for zapret2/nfqws2 DPI bypass",
@@ -1116,6 +1184,7 @@ def build_rpm(bundle: Path, version: str, arch: str, out: Path) -> Path:
                     f"URL: {HOMEPAGE}",
                     f"BuildArch: {rpm_arch}",
                     f"Requires: {RPM_REQUIRES}",
+                    f"Conflicts: {other_package}",
                     "",
                     "%description",
                     DESCRIPTION,
@@ -1317,9 +1386,9 @@ fi
 APPDIR="$HERE"
 export APPDIR
 
-BUNDLE="$APPDIR/usr/lib/zapret-zen"
+BUNDLE="$APPDIR/usr/lib/@INSTALL_DIR@"
 if [ ! -x "$BUNDLE/zapret-zen" ]; then
-  echo "Zapret-Zen AppImage: application binary is missing in $BUNDLE" >&2
+  echo "@APP_NAME@ AppImage: application binary is missing in $BUNDLE" >&2
   exit 1
 fi
 
@@ -1468,20 +1537,22 @@ def _bundle_appimage_libraries(appdir: Path) -> Path:
 
 def _stage_appdir(bundle: Path, appdir: Path, version: str) -> None:
     appdir.mkdir(parents=True, exist_ok=True)
-    bundle_dest = appdir / "usr" / "lib" / APP_NAME
+    install_dir = install_dir_name()
+    launcher = desktop_id()
+    bundle_dest = appdir / "usr" / "lib" / install_dir
     copy_tree(bundle, bundle_dest)
 
     # Root desktop entry: inside an AppImage the entry point is AppRun.
-    desktop_text = (PACKAGING / f"{APP_NAME}.desktop").read_text(encoding="utf-8")
+    desktop_text = (PACKAGING / f"{launcher}.desktop").read_text(encoding="utf-8")
     desktop_text = re.sub(r"(?m)^Exec=.*$", "Exec=AppRun %F", desktop_text)
     desktop_text = re.sub(r"(?m)^TryExec=.*$", "TryExec=AppRun", desktop_text)
     if "X-AppImage-Version=" not in desktop_text:
         desktop_text = desktop_text.rstrip("\n") + f"\nX-AppImage-Version={version}\n"
-    root_desktop = appdir / f"{APP_NAME}.desktop"
+    root_desktop = appdir / f"{launcher}.desktop"
     root_desktop.write_text(desktop_text, encoding="utf-8")
     share_applications = appdir / "usr" / "share" / "applications"
     share_applications.mkdir(parents=True, exist_ok=True)
-    (share_applications / f"{APP_NAME}.desktop").write_text(
+    (share_applications / f"{launcher}.desktop").write_text(
         desktop_text, encoding="utf-8"
     )
 
@@ -1534,7 +1605,7 @@ def _stage_appdir(bundle: Path, appdir: Path, version: str) -> None:
     rules_file.write_text(appimage_rules_text, encoding="utf-8")
     rules_file.chmod(0o644)
 
-    license_dir = appdir / "usr" / "share" / "licenses" / APP_NAME
+    license_dir = appdir / "usr" / "share" / "licenses" / package_name()
     license_dir.mkdir(parents=True, exist_ok=True)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         source = ROOT / name
@@ -1545,7 +1616,12 @@ def _stage_appdir(bundle: Path, appdir: Path, version: str) -> None:
     _bundle_appimage_libraries(appdir)
 
     apprun = appdir / "AppRun"
-    apprun.write_text(APP_RUN_SCRIPT, encoding="utf-8")
+    apprun.write_text(
+        APP_RUN_SCRIPT.replace("@INSTALL_DIR@", install_dir).replace(
+            "@APP_NAME@", application_name()
+        ),
+        encoding="utf-8",
+    )
     apprun.chmod(0o755)
     _normalize_tree_permissions(appdir)
 
@@ -1700,7 +1776,7 @@ def _verify_appimage_glibc(root: Path, arch: str = "x86_64") -> tuple[int, int, 
 
 
 def _runtime_library_env(root: Path) -> dict[str, str]:
-    bundle = root / "usr" / "lib" / APP_NAME
+    bundle = root / "usr" / "lib" / install_dir_name()
     paths = [
         str(root / "usr" / "lib"),
         str(bundle),
@@ -1715,11 +1791,11 @@ def _verify_libraries_available(label: str, root: Path, arch: str) -> None:
     """Run ldd on the entry points with the AppDir library paths applied."""
     if shutil.which("ldd") is None:
         raise SystemExit(f"{label}: ldd is required to verify runtime libraries")
-    bundle = root / "usr" / "lib" / APP_NAME
+    bundle = root / "usr" / "lib" / install_dir_name()
     candidates = [
-        bundle / "zapret-zen",
+        bundle / BUNDLE_EXECUTABLE,
         bundle / "zapret-zen-core",
-        bundle / "libexec" / f"{APP_NAME}-privileged",
+        bundle / "libexec" / HELPER_NAME,
         bundle / "runtime" / "zapret2-linux" / "bin" / "nfqws2",
         bundle / "runtime" / "tg-ws-proxy-rs",
         bundle / "PySide6" / "qt-plugins" / "platforms" / "libqxcb.so",
@@ -1756,14 +1832,14 @@ def _verify_libraries_available(label: str, root: Path, arch: str) -> None:
 
 def _verify_bundled_rust_core(label: str, root: Path) -> None:
     """Execute the bundled Rust sidecar and helper self-tests."""
-    bundle = root / "usr" / "lib" / APP_NAME
+    bundle = root / "usr" / "lib" / install_dir_name()
     sidecar = bundle / "zapret-zen-core"
     result = run([str(sidecar), "--self-test"], check=False)
     if result.returncode != 0 or '"ok":true' not in result.stdout:
         raise SystemExit(
             f"{label} Rust core self-test failed: {result.stdout}{result.stderr}"
         )
-    helper = bundle / "libexec" / f"{APP_NAME}-privileged"
+    helper = bundle / "libexec" / HELPER_NAME
     result = run([str(helper), "self-test"], check=False)
     if result.returncode != 0 or '"ok":true' not in result.stdout:
         raise SystemExit(
@@ -1865,25 +1941,27 @@ def _verify_appimage(target: Path, arch: str = "x86_64") -> None:
     with tempfile.TemporaryDirectory(prefix="zapret-zen-appimage-check-") as temp:
         run(_appimage_exec_command(target) + ["--appimage-extract"], cwd=Path(temp))
         root = Path(temp) / "squashfs-root"
+        install_dir = install_dir_name()
+        launcher = desktop_id()
         for required in (
             "AppRun",
-            f"{APP_NAME}.desktop",
+            f"{launcher}.desktop",
             f"{APP_NAME}.png",
             ".DirIcon",
-            f"usr/lib/{APP_NAME}/zapret-zen",
-            f"usr/lib/{APP_NAME}/zapret-zen-core",
-            f"usr/lib/{APP_NAME}/libexec/zapret-zen-privileged",
-            f"usr/lib/{APP_NAME}/runtime/zapret2-linux/bin/nfqws2",
-            f"usr/lib/{APP_NAME}/runtime/tg-ws-proxy-rs",
-            f"usr/lib/{APP_NAME}/runtime/dns_manager.py",
-            f"usr/lib/{APP_NAME}/runtime/tg-ws-proxy/.github/cfproxy-domains.txt",
-            f"usr/lib/{APP_NAME}/runtime/tg-ws-proxy/proxy/__init__.py",
-            f"usr/lib/{APP_NAME}/zapret_zen/translations/ru.json",
-            f"usr/lib/{APP_NAME}/themes/dark.json",
-            f"usr/lib/{APP_NAME}/ui_assets/icons/app.png",
-            f"usr/lib/{APP_NAME}/strategies/zapret2-linux/general.bat",
-            f"usr/lib/{APP_NAME}/strategies/netzapret-linux",
-            f"usr/lib/{APP_NAME}/sample_data/default_mods",
+            f"usr/lib/{install_dir}/zapret-zen",
+            f"usr/lib/{install_dir}/zapret-zen-core",
+            f"usr/lib/{install_dir}/libexec/{HELPER_NAME}",
+            f"usr/lib/{install_dir}/runtime/zapret2-linux/bin/nfqws2",
+            f"usr/lib/{install_dir}/runtime/tg-ws-proxy-rs",
+            f"usr/lib/{install_dir}/runtime/dns_manager.py",
+            f"usr/lib/{install_dir}/runtime/tg-ws-proxy/.github/cfproxy-domains.txt",
+            f"usr/lib/{install_dir}/runtime/tg-ws-proxy/proxy/__init__.py",
+            f"usr/lib/{install_dir}/zapret_zen/translations/ru.json",
+            f"usr/lib/{install_dir}/themes/dark.json",
+            f"usr/lib/{install_dir}/ui_assets/icons/app.png",
+            f"usr/lib/{install_dir}/strategies/zapret2-linux/general.bat",
+            f"usr/lib/{install_dir}/strategies/netzapret-linux",
+            f"usr/lib/{install_dir}/sample_data/default_mods",
             "usr/share/polkit-1/actions/org.zapretzen.policy",
             "usr/share/polkit-1/rules.d/49-zapret-zen.rules",
         ):
@@ -1891,11 +1969,11 @@ def _verify_appimage(target: Path, arch: str = "x86_64") -> None:
                 raise SystemExit(f"AppImage is missing required path: {required}")
         for executable in (
             "AppRun",
-            f"usr/lib/{APP_NAME}/zapret-zen",
-            f"usr/lib/{APP_NAME}/zapret-zen-core",
-            f"usr/lib/{APP_NAME}/libexec/zapret-zen-privileged",
-            f"usr/lib/{APP_NAME}/runtime/zapret2-linux/bin/nfqws2",
-            f"usr/lib/{APP_NAME}/runtime/tg-ws-proxy-rs",
+            f"usr/lib/{install_dir}/zapret-zen",
+            f"usr/lib/{install_dir}/zapret-zen-core",
+            f"usr/lib/{install_dir}/libexec/{HELPER_NAME}",
+            f"usr/lib/{install_dir}/runtime/zapret2-linux/bin/nfqws2",
+            f"usr/lib/{install_dir}/runtime/tg-ws-proxy-rs",
         ):
             if not os.access(root / executable, os.X_OK):
                 raise SystemExit(f"AppImage lost the executable bit: {executable}")
@@ -1919,7 +1997,7 @@ def _verify_appimage(target: Path, arch: str = "x86_64") -> None:
             )
         if not any(
             re.search(r"zapret_zen_core[^/]*\.so$", str(path.relative_to(root)))
-            for path in (root / "usr" / "lib" / APP_NAME).rglob("zapret_zen_core*.so")
+            for path in (root / "usr" / "lib" / install_dir).rglob("zapret_zen_core*.so")
         ):
             raise SystemExit("AppImage has no Rust PyO3 module (zapret_zen_core*.so)")
         _verify_elf_arch(root, arch, "AppImage")
@@ -1990,9 +2068,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bundle", type=Path, required=True, help="Nuitka .dist directory")
     parser.add_argument("--version", default="")
     parser.add_argument("--arch", default="x86_64")
+    parser.add_argument("--channel", default="stable")
     parser.add_argument("--out", type=Path, default=ROOT / "release")
     args = parser.parse_args(argv)
 
+    set_active_channel(args.channel)
     arch = normalize_arch(args.arch)
     if arch not in SUPPORTED_ARCHES:
         parser.error(

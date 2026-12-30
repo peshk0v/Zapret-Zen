@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from zapret_zen import __version__
+from zapret_zen import __version__, branding
 from zapret_zen.domain import UpdateInfo
 from zapret_zen.runtime_env import (
     development_install_root,
@@ -41,6 +41,10 @@ class UpdateManagedByPackageManager(RuntimeError):
 
 class UpdateIntegrityError(RuntimeError):
     """A downloaded update did not match the release checksum."""
+
+
+class UpdateChannelMismatch(RuntimeError):
+    """A release belongs to a different release channel than this build."""
 
 
 def _paths_json(
@@ -107,6 +111,13 @@ class UpdatesManager:
         self.storage = storage
         self.logging = logging
         self.install_context = install_context or detect_install_context()
+        raw_channel = getattr(self.install_context, "build_channel", "")
+        parsed_channel = branding.parse_channel(raw_channel)
+        self.build_channel = (
+            parsed_channel
+            if parsed_channel is not None
+            else branding.current_channel()
+        )
         recovery = getattr(processes, "with_github_connectivity_recovery", None)
         self.github = GitHubNetworkClient(
             logging,
@@ -147,6 +158,29 @@ class UpdatesManager:
     @property
     def target_arch(self) -> str:
         return self.install_context.target_arch
+
+    @property
+    def update_channel(self) -> str:
+        """Update channel dictated by the embedded build channel."""
+        return branding.update_channel(self.build_channel)
+
+    @property
+    def effective_update_branch(self) -> str:
+        """Release branch locked to the embedded channel (stable/beta)."""
+        return branding.update_branch(self.build_channel)
+
+    def _validate_release_channel(self, release: dict[str, object]) -> None:
+        version = ""
+        for key in ("version", "latest_version", "tag_name", "tag"):
+            value = release.get(key)
+            if value is not None and str(value).strip():
+                version = str(value).strip()
+                break
+        if version and not branding.version_matches_channel(version, self.build_channel):
+            raise UpdateChannelMismatch(
+                f"Update {version} does not belong to the {self.build_channel} "
+                "release channel."
+            )
 
     # ── Release check ───────────────────────────────────────────────────────
     def check_updates(self) -> list[UpdateInfo]:
@@ -206,16 +240,22 @@ class UpdatesManager:
                 "requires_elevation": False,
                 "package_manager_hint": context.package_manager_hint,
                 "target_arch": context.target_arch,
-                "build_channel": context.build_channel,
+                "build_channel": self.build_channel,
+                "update_channel": self.update_channel,
+                "update_branch": self.effective_update_branch,
             }
         if progress is not None:
             progress(None, 0, 0, "check", "")
+        # The embedded build channel owns the update channel: a stable build
+        # can never request beta and a beta build can never request stable,
+        # regardless of a stale settings value or caller argument.
+        effective_branch = self.effective_update_branch
         payload = core_bridge.check_app_update_json(
             self._paths_json(),
             __version__,
             self.install_context.method.value,
             self.install_context.target_arch,
-            update_branch=update_branch or "release",
+            update_branch=effective_branch,
             force=bool(force),
         )
         if not payload:
@@ -225,7 +265,53 @@ class UpdatesManager:
         result = json.loads(payload)
         if not isinstance(result, dict):
             raise RuntimeError("The native update checker returned an invalid result.")
+        if self._result_has_wrong_channel(result):
+            if not force:
+                # A stale cache entry from an older updater may still contain a
+                # foreign-channel release. Re-check once without the cache.
+                payload = core_bridge.check_app_update_json(
+                    self._paths_json(),
+                    __version__,
+                    self.install_context.method.value,
+                    self.install_context.target_arch,
+                    update_branch=effective_branch,
+                    force=True,
+                )
+                result = json.loads(payload) if payload else None
+            if not isinstance(result, dict) or self._result_has_wrong_channel(result):
+                return {
+                    "status": "error",
+                    "current_version": __version__,
+                    "latest_version": __version__,
+                    "error": (
+                        "The release metadata for this update does not match "
+                        f"the {self.build_channel} channel. No update was selected."
+                    ),
+                    "html_url": f"{self.REPO_URL}/releases",
+                    "releases": [],
+                    "install_method": self.install_context.method.value,
+                    "managed_by_package_manager": self.managed_by_package_manager,
+                    "self_update_allowed": self.self_update_allowed,
+                    "requires_elevation": self.install_context.requires_elevation,
+                    "package_manager_hint": self.install_context.package_manager_hint,
+                    "target_arch": self.install_context.target_arch,
+                    "build_channel": self.build_channel,
+                    "update_channel": self.update_channel,
+                    "update_branch": effective_branch,
+                }
+        result["build_channel"] = self.build_channel
+        result["update_channel"] = self.update_channel
+        result["update_branch"] = effective_branch
         return result
+
+    def _result_has_wrong_channel(self, result: dict[str, object]) -> bool:
+        status = str(result.get("status", "") or "").lower()
+        if status not in {"available", "up-to-date"}:
+            return False
+        latest = str(result.get("latest_version", "") or "").strip()
+        if not latest:
+            return False
+        return not branding.version_matches_channel(latest, self.build_channel)
 
     # ── Prepare / stage ─────────────────────────────────────────────────────
     def _require_self_update(self) -> None:
@@ -251,6 +337,7 @@ class UpdatesManager:
     ) -> dict[str, object]:
         """Download, verify and unpack the release asset."""
         self._require_self_update()
+        self._validate_release_channel(release)
         download_status = self.download_status_for_release(release)
         if progress is not None:
             progress(None, 0, 0, download_status, str(release.get("asset_name", "")))
@@ -301,11 +388,14 @@ class UpdatesManager:
         prepared = json.loads(payload)
         if not isinstance(prepared, dict):
             raise RuntimeError("The native updater returned an invalid payload.")
+        self._validate_release_channel(prepared)
         self.logging.log(
             "info",
             "App update prepared",
             version=str(prepared.get("version", "")),
             kind=str(prepared.get("kind", "")),
+            build_channel=self.build_channel,
+            update_channel=self.update_channel,
         )
         return prepared
 
@@ -322,6 +412,7 @@ class UpdatesManager:
         prepared = json.loads(payload)
         if not isinstance(prepared, dict):
             raise RuntimeError("The native updater returned an invalid payload.")
+        self._validate_release_channel(prepared)
         return prepared
 
     def stage_prepared_update(self, prepared: dict[str, object]) -> dict[str, object]:
@@ -371,6 +462,7 @@ class UpdatesManager:
     ) -> dict[str, object]:
         """Run the platform updater for a prepared payload."""
         self._require_self_update()
+        self._validate_release_channel(prepared_update)
         elevated = self.install_context.requires_elevation and _effective_uid() != 0
         if progress is not None:
             status = (

@@ -35,9 +35,37 @@ APP_DIR_NAME = "Zapret-Zen"
 # лежат здесь, чтобы установка в /usr оставалась только для чтения.
 LINUX_APP_DIR_NAME = ".zapret-zen"
 
-#: macOS LaunchAgent label (reverse-DNS) and bundle identifier.
+#: macOS LaunchAgent label (reverse-DNS) and bundle identifier (stable base;
+#: beta builds use the channel-aware helpers below).
 MACOS_LAUNCH_AGENT_LABEL = "com.peshkov.zapret-zen"
 MACOS_BUNDLE_ID = "com.peshkov.zapret-zen"
+
+
+def _branding():
+    from zapret_zen import branding
+
+    return branding
+
+
+def profile_dir_name(channel: str | None = None) -> str:
+    """Per-channel profile directory name (stable keeps ``Zapret-Zen``)."""
+    return _branding().profile_dir_name(channel)
+
+
+def linux_profile_dir_name(channel: str | None = None) -> str:
+    return _branding().linux_profile_dir_name(channel)
+
+
+def macos_bundle_id(channel: str | None = None) -> str:
+    return _branding().macos_bundle_id(channel)
+
+
+def macos_launch_agent_label(channel: str | None = None) -> str:
+    return _branding().macos_launch_agent_label(channel)
+
+
+def linux_desktop_id(channel: str | None = None) -> str:
+    return _branding().linux_desktop_id(channel)
 
 #: The zapret2 capture engine exists only on Windows (winws2/WinDivert) and
 #: Linux (nfqws2/NFQUEUE). macOS has no engine and must not advertise one.
@@ -328,34 +356,41 @@ def _home_dir() -> Path:
 
 
 def macos_application_support_root() -> Path:
-    return _home_dir() / "Library" / "Application Support" / APP_DIR_NAME
+    return _home_dir() / "Library" / "Application Support" / profile_dir_name()
 
 
 def macos_cache_root() -> Path:
-    return _home_dir() / "Library" / "Caches" / APP_DIR_NAME
+    return _home_dir() / "Library" / "Caches" / profile_dir_name()
 
 
 def macos_logs_root() -> Path:
-    return _home_dir() / "Library" / "Logs" / APP_DIR_NAME
+    return _home_dir() / "Library" / "Logs" / profile_dir_name()
 
 
 def macos_launch_agent_path() -> Path:
-    return _home_dir() / "Library" / "LaunchAgents" / f"{MACOS_LAUNCH_AGENT_LABEL}.plist"
+    return (
+        _home_dir()
+        / "Library"
+        / "LaunchAgents"
+        / f"{macos_launch_agent_label()}.plist"
+    )
 
 
 def user_data_root() -> Path:
     """Каталог состояния приложения (совпадает с ``zen-core::paths``).
 
-    Windows: ``%APPDATA%\\Zapret-Zen``. Linux: ``~/.zapret-zen`` — один
-    профиль на пользователя независимо от способа установки. macOS:
-    ``~/Library/Application Support/Zapret-Zen``.
+    Stable/development: Windows ``%APPDATA%\\Zapret-Zen``, Linux
+    ``~/.zapret-zen``, macOS ``~/Library/Application Support/Zapret-Zen``.
+    Beta/unknown builds use the ``* Beta`` / ``.zapret-zen-beta`` variant so
+    stable and beta profiles never collide. Stable keeps the historical path
+    so existing installations and user data are preserved.
     """
     if IS_WINDOWS:
         appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        return Path(appdata) / APP_DIR_NAME
+        return Path(appdata) / profile_dir_name()
     if IS_MACOS:
         return macos_application_support_root()
-    return _home_dir() / LINUX_APP_DIR_NAME
+    return _home_dir() / linux_profile_dir_name()
 
 
 def user_config_root() -> Path:
@@ -371,7 +406,7 @@ def user_cache_root() -> Path:
 
 
 def user_logs_root() -> Path:
-    """Корень логов; на macOS — ``~/Library/Logs/Zapret-Zen``."""
+    """Корень логов; на macOS — ``~/Library/Logs/<profile>``."""
     if IS_MACOS:
         return macos_logs_root()
     return user_data_root() / "logs"
@@ -1164,7 +1199,7 @@ def terminate_process_group(process: subprocess.Popen, *, grace: float = 3.0) ->
 
 
 def autostart_desktop_path() -> Path:
-    return xdg_config_home() / "autostart" / "zapret-zen.desktop"
+    return xdg_config_home() / "autostart" / f"{linux_desktop_id()}.desktop"
 
 
 def autostart_launch_agent_path() -> Path:
@@ -1234,7 +1269,7 @@ def system_cache_layout() -> Path:
     """Системный кэш, если он доступен на запись, иначе пользовательский."""
     if IS_MACOS:
         if is_root():
-            return Path("/Library/Caches") / APP_DIR_NAME
+            return Path("/Library/Caches") / profile_dir_name()
         return user_cache_root()
     if not IS_WINDOWS and is_root():
         return SYSTEM_CACHE_ROOT

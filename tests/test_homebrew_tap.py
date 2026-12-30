@@ -179,6 +179,85 @@ class HomebrewMetadataTests(unittest.TestCase):
         self.assertIn("/releases/download/v3.4/zapret-zen-v3.4-linux-x86_64.tar.gz", formula)
         self.assertIn("/releases/download/v3.4/zapret-zen-v#{version}-macos-x86_64.zip", cask)
 
+    def test_generates_beta_formula_and_cask_from_prerelease(self) -> None:
+        release_path, sums_path = _fixture(
+            self.root, version="3.3b1", tag="3.3b1", prerelease=True
+        )
+        result = _run_generator(
+            self.root,
+            release_path,
+            sums_path,
+            version="3.3b1",
+            tag="3.3b1",
+            channel="beta",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        formula = (
+            self.root / "out" / "Formula" / "zapret-zen-beta.rb"
+        ).read_text(encoding="utf-8")
+        cask = (
+            self.root / "out" / "Casks" / "zapret-zen-beta.rb"
+        ).read_text(encoding="utf-8")
+        self.assertFalse((self.root / "out" / "Formula" / "zapret-zen.rb").exists())
+        self.assertFalse((self.root / "out" / "Casks" / "zapret-zen.rb").exists())
+
+        self.assertIn("class ZapretZenBeta < Formula", formula)
+        self.assertIn('version "3.3b1"', formula)
+        self.assertIn("beta channel", formula)
+        self.assertIn(
+            "releases/download/3.3b1/zapret-zen-v3.3b1-linux-aarch64.tar.gz",
+            formula,
+        )
+        self.assertIn(
+            "releases/download/3.3b1/zapret-zen-v3.3b1-linux-x86_64.tar.gz",
+            formula,
+        )
+        self.assertIn('bin/"zapret-zen-beta"', formula)
+        self.assertIn('libexec/"zapret-zen-beta.desktop"', formula)
+        self.assertIn("depends_on :linux", formula)
+
+        self.assertIn('cask "zapret-zen-beta" do', cask)
+        self.assertIn('name "Zapret-Zen Beta"', cask)
+        self.assertIn('app "Zapret-Zen Beta.app"', cask)
+        self.assertIn('version "3.3b1"', cask)
+        self.assertIn(
+            "releases/download/3.3b1/zapret-zen-v#{version}-macos-arm64.zip",
+            cask,
+        )
+        self.assertIn(
+            "releases/download/3.3b1/zapret-zen-v#{version}-macos-x86_64.zip",
+            cask,
+        )
+        self.assertIn('launchctl: "com.peshkov.zapret-zen.beta"', cask)
+        self.assertIn('"~/Library/Application Support/Zapret-Zen Beta"', cask)
+        self.assertNotIn("@@", formula + cask)
+
+    def test_beta_channel_rejects_stable_release_or_version(self) -> None:
+        release_path, sums_path = _fixture(self.root, version="3.3b1", tag="3.3b1", prerelease=False)
+        result = _run_generator(
+            self.root, release_path, sums_path, version="3.3b1", tag="3.3b1", channel="beta"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("prerelease", result.stderr)
+        self.assertFalse((self.root / "out").exists())
+
+        release_path, sums_path = _fixture(self.root, version="3.3", tag="3.3", prerelease=True)
+        result = _run_generator(
+            self.root, release_path, sums_path, version="3.3", tag="3.3", channel="beta"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("beta version", result.stderr)
+        self.assertFalse((self.root / "out").exists())
+
+    def test_stable_channel_rejects_beta_version(self) -> None:
+        release_path, sums_path = _fixture(self.root, version="3.3b1", tag="3.3b1")
+        result = _run_generator(
+            self.root, release_path, sums_path, version="3.3b1", tag="3.3b1"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("beta version", result.stderr)
+        self.assertFalse((self.root / "out").exists())
+
     def test_rejects_prerelease_and_draft_releases(self) -> None:
         release_path, sums_path = _fixture(self.root, prerelease=True)
         result = _run_generator(self.root, release_path, sums_path)
@@ -240,16 +319,21 @@ class HomebrewMetadataTests(unittest.TestCase):
                 )
                 self.assertEqual(checked.returncode, 0, checked.stderr)
 
-    def test_release_workflow_publishes_only_after_successful_stable_release(self) -> None:
+    def test_release_workflow_publishes_channel_specific_homebrew_files(self) -> None:
         workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("  publish-homebrew:", workflow)
         job = workflow.split("  publish-homebrew:", 1)[1]
         self.assertIn("needs:\n      - prepare\n      - release", job)
-        self.assertIn("needs.prepare.outputs.prerelease == 'false'", job)
+        self.assertNotIn("prerelease == 'false'", job)
+        self.assertIn("CHANNEL: ${{ needs.prepare.outputs.channel }}", job)
         self.assertIn("HOMEBREW_TAP_TOKEN", job)
         self.assertIn("scripts/update_homebrew_tap.py", job)
+        self.assertIn("--channel \"$CHANNEL\"", job)
         self.assertIn("peshk0v/homebrew-zapret-zen", job)
         self.assertIn("SHA256SUMS.txt", job)
+        self.assertIn("PACKAGE=\"zapret-zen-beta\"", job)
+        self.assertIn("Formula/${PACKAGE}.rb", job)
+        self.assertIn("Casks/${PACKAGE}.rb", job)
         # Validate before commit/push.
         self.assertLess(job.index("update_homebrew_tap.py"), job.index("git push"))
 

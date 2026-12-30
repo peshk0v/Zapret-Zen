@@ -7,8 +7,9 @@ import secrets
 import sys
 from typing import Any
 
+from zapret_zen import branding
 from zapret_zen.domain import AppPaths
-from zapret_zen.runtime_env import development_install_root, is_appimage, is_homebrew_path, is_packaged_runtime, packaged_install_root, packaged_resource_root
+from zapret_zen.runtime_env import build_channel, development_install_root, is_appimage, is_homebrew_path, is_packaged_runtime, packaged_install_root, packaged_resource_root
 from zapret_zen.services import core_bridge
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.ui.theme import load_theme_registry
@@ -195,6 +196,11 @@ def bootstrap_application() -> ApplicationContext:
         resource_root = install_root
 
     portable_flag = install_root / "portable.flag"
+    channel = branding.normalize_channel(build_channel())
+    isolated_beta_profile = channel in {
+        branding.CHANNEL_BETA,
+        branding.CHANNEL_UNKNOWN,
+    }
     is_portable = (
         not is_packaged_runtime()
         or portable_flag.exists()
@@ -205,28 +211,33 @@ def bootstrap_application() -> ApplicationContext:
         writable_root = install_root
         config_root = install_root
     elif platform.IS_WINDOWS:
-        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        data_root = Path(appdata) / "Zapret-Zen"
+        # Per-channel profile: stable keeps %APPDATA%\Zapret-Zen; beta/unknown
+        # use %APPDATA%\Zapret-Zen Beta so installations coexist safely.
+        data_root = platform.user_data_root()
         # Windows-раскладка исторически держит configs/runtime рядом с exe.
         writable_root = install_root
         config_root = install_root
-        _migrate_legacy_portable_data(install_root, data_root)
+        if not isolated_beta_profile:
+            _migrate_legacy_portable_data(install_root, data_root)
     elif platform.IS_MACOS:
-        # macOS: состояние в ~/Library/Application Support/Zapret-Zen,
+        # macOS: состояние в ~/Library/Application Support/<profile>,
         # кэш/логи — в ~/Library/Caches и ~/Library/Logs. .app-бандл только
         # для чтения; runtime/configs/mods живут в профиле пользователя.
         data_root = platform.user_data_root()
         writable_root = data_root
         config_root = platform.user_config_root()
-        _migrate_legacy_portable_data(install_root, data_root)
+        if not isolated_beta_profile:
+            _migrate_legacy_portable_data(install_root, data_root)
     else:
-        # Linux: состояние в ~/.zapret-zen, установочный каталог (/usr/lib)
-        # только для чтения. runtime/configs/mods обязаны быть записываемыми.
+        # Linux: состояние в профиле канала (~/.zapret-zen stable,
+        # ~/.zapret-zen-beta beta), установочный каталог (/usr/lib) только для
+        # чтения. runtime/configs/mods обязаны быть записываемыми.
         data_root = platform.user_data_root()
         writable_root = data_root
         config_root = platform.user_config_root()
-        _migrate_linux_legacy_xdg(data_root)
-        _migrate_legacy_portable_data(install_root, data_root)
+        if not isolated_beta_profile:
+            _migrate_linux_legacy_xdg(data_root)
+            _migrate_legacy_portable_data(install_root, data_root)
 
     runtime_dir = writable_root / "runtime"
     ui_assets_dir = install_root / "ui_assets"
@@ -289,6 +300,22 @@ def bootstrap_application() -> ApplicationContext:
     files = FilesManager(storage, settings)
     discord_rpc = DiscordRPCService()
     _prime_first_run_state(settings, processes)
+
+    try:
+        from zapret_zen import __version__ as app_version
+
+        logging.log(
+            "info",
+            "Application started",
+            app=branding.application_name(),
+            version=app_version,
+            build_channel=branding.current_channel(),
+            update_channel=branding.update_channel(),
+            install_root=str(install_root),
+            data_root=str(data_root),
+        )
+    except Exception as error:  # noqa: BLE001 - startup logging must not break bootstrap
+        logger.warning("application start logging failed: %s", error)
 
     _tr.set_language(settings.get().language)
     try:
