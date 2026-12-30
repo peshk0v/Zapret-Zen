@@ -113,7 +113,7 @@ def sync_homebrew_desktop_entry(
     install_root: Path | None = None,
 ) -> bool:
     """Write/update the user's menu entry and icons for a Homebrew install."""
-    if platform.IS_WINDOWS:
+    if platform.IS_WINDOWS or platform.IS_MACOS:
         return False
     exe = Path(sys.executable if executable is None else executable)
     if not is_homebrew_path(exe):

@@ -76,11 +76,46 @@ pub struct PlatformDetection {
     pub is_macos: bool,
 }
 
+/// Resolve the real macOS architecture, accounting for Rosetta 2.
+///
+/// An x86_64 process running under Rosetta on Apple Silicon reports
+/// `x86_64` from the compiler target, but `sysctl.proc_translated=1` and/or
+/// `hw.optional.arm64=1`. The OS environment is ARM64 in that case.
+pub fn resolve_macos_arch(
+    compile_arch: &str,
+    proc_translated: bool,
+    arm64_optional: bool,
+) -> MacosArch {
+    let parsed = MacosArch::parse(compile_arch);
+    if parsed == MacosArch::X86_64 && (proc_translated || arm64_optional) {
+        MacosArch::Arm64
+    } else {
+        parsed
+    }
+}
+
 /// Compile-time/runtime platform detection (no host mutation).
 pub fn detect_platform() -> PlatformDetection {
+    #[cfg(target_os = "macos")]
+    let arch = {
+        let runner = crate::macos::commands::SystemCommandRunner;
+        let sysctl = |name: &str| -> bool {
+            runner
+                .run("/usr/sbin/sysctl", &["-n".to_string(), name.to_string()])
+                .map(|output| output.success && output.stdout.trim() == "1")
+                .unwrap_or(false)
+        };
+        resolve_macos_arch(
+            std::env::consts::ARCH,
+            sysctl("sysctl.proc_translated"),
+            sysctl("hw.optional.arm64"),
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let arch = MacosArch::parse(std::env::consts::ARCH);
     PlatformDetection {
         os: std::env::consts::OS,
-        arch: MacosArch::parse(std::env::consts::ARCH),
+        arch,
         is_macos: std::env::consts::OS == "macos",
     }
 }
@@ -314,6 +349,14 @@ impl MacosNetworking {
             }
         }
         Ok(())
+    }
+
+    /// Whether the journal currently records applied DNS settings.
+    pub fn dns_applied(&self) -> Result<bool> {
+        Ok(self
+            .load_journal()?
+            .and_then(|journal| journal.dns)
+            .is_some())
     }
 
     pub fn restore_dns(&self) -> Result<()> {

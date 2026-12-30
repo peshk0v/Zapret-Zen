@@ -261,6 +261,16 @@ pub trait PlatformSystem:
         Err(PlatformError::unsupported("system DNS cache flush"))
     }
 
+    /// Restore DNS configuration recorded in the platform state journal.
+    fn dns_restore_pending(&self) -> Result<()> {
+        Err(PlatformError::unsupported("system DNS restore"))
+    }
+
+    /// Whether DNS changes are currently recorded as applied in the journal.
+    fn dns_journal_active(&self) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Restore any host networking state left behind by a previous run.
     /// Returns `true` when something was restored.
     fn restore_pending_network_state(&self) -> Result<bool> {

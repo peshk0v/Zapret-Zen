@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import plistlib
 import shlex
 import shutil
 from subprocess import CompletedProcess
@@ -79,12 +80,16 @@ class AutostartManager:
     def is_enabled(self) -> bool:
         if platform.IS_WINDOWS:
             return self._task_exists() or self._run_entry_exists()
+        if platform.IS_MACOS:
+            return self._macos_entry_is_valid()
         return self._linux_entry_is_valid()
 
     def has_entry(self) -> bool:
         """Whether an OS login entry file/task exists (even if it is stale)."""
         if platform.IS_WINDOWS:
             return self._task_exists() or self._run_entry_exists()
+        if platform.IS_MACOS:
+            return platform.autostart_launch_agent_path().is_file()
         return platform.autostart_desktop_path().is_file()
 
     def set_enabled(self, enabled: bool) -> bool:
@@ -96,6 +101,8 @@ class AutostartManager:
         """
         if platform.IS_WINDOWS:
             return self._set_enabled_windows(enabled)
+        if platform.IS_MACOS:
+            return self._set_enabled_macos(enabled)
         return self._set_enabled_linux(enabled)
 
     def ensure_runs_elevated(self) -> None:
@@ -115,6 +122,200 @@ class AutostartManager:
                 self.logging.log("info", "Windows autostart migrated from Run entry to scheduled task")
             return
         self._create_task(self._build_command())
+
+    # -- macOS: LaunchAgent ----------------------------------------------
+
+    MACOS_LABEL = platform.MACOS_LAUNCH_AGENT_LABEL
+
+    def _macos_program_arguments(self) -> list[str]:
+        executable = Path(sys.executable)
+        if is_homebrew_path(executable):
+            stable = homebrew_stable_path(executable, prefer_bin=True) or executable
+            executable = stable
+        if not _is_python_executable(executable) and executable.suffix.lower() != ".exe":
+            return [str(executable), "--autostart-launch"]
+        main_module = Path(__file__).resolve().parents[1] / "main.py"
+        return [str(executable), str(main_module), "--autostart-launch"]
+
+    def _macos_render_plist(self) -> bytes:
+        logs_dir = platform.user_logs_root()
+        program_args = self._macos_program_arguments()
+        payload = {
+            "Label": self.MACOS_LABEL,
+            "ProgramArguments": program_args,
+            "RunAtLoad": True,
+            "KeepAlive": False,
+            "ProcessType": "Interactive",
+            "StandardOutPath": str(logs_dir / "autostart.log"),
+            "StandardErrorPath": str(logs_dir / "autostart.log"),
+        }
+        return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=False)
+
+    def _launchctl(self, args: list[str]) -> CompletedProcess[str]:
+        launchctl = shutil.which("launchctl") or "/bin/launchctl"
+        return subprocess.run(
+            [launchctl, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+
+    def _macos_launchctl_loaded(self) -> bool:
+        if not platform.IS_MACOS:
+            return False
+        try:
+            proc = self._launchctl(["print", f"gui/{os.getuid()}/{self.MACOS_LABEL}"])
+        except Exception:
+            return False
+        return proc.returncode == 0
+
+    def _macos_entry_is_valid(self) -> bool:
+        target = platform.autostart_launch_agent_path()
+        if not target.is_file():
+            return False
+        try:
+            payload = plistlib.loads(target.read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        if str(payload.get("Label", "") or "") != self.MACOS_LABEL:
+            return False
+        args = payload.get("ProgramArguments")
+        if not isinstance(args, list) or not args:
+            return False
+        program = str(args[0] or "").strip()
+        if not program:
+            return False
+        if not (Path(program).is_file() or shutil.which(program)):
+            return False
+        return True
+
+    def _macos_bootstrap(self) -> bool:
+        target = platform.autostart_launch_agent_path()
+        if self._macos_launchctl_loaded():
+            return True
+        try:
+            proc = self._launchctl(["bootstrap", f"gui/{os.getuid()}", str(target)])
+        except Exception as error:
+            self.logging.log("warning", "launchctl bootstrap failed", error=str(error))
+            return False
+        if proc.returncode == 0:
+            return True
+        detail = (proc.stderr or proc.stdout or "").strip()
+        lowered = detail.lower()
+        if "already" in lowered or "service already loaded" in lowered or "bootstrap failed: 5" in lowered:
+            return self._macos_launchctl_loaded() or proc.returncode == 0
+        if "bootstrap failed: 5" in lowered:
+            return self._macos_launchctl_loaded()
+        self.logging.log(
+            "warning",
+            "launchctl bootstrap rejected LaunchAgent",
+            error=detail,
+            path=str(target),
+        )
+        return False
+
+    def _set_enabled_macos(self, enabled: bool) -> bool:
+        target = platform.autostart_launch_agent_path()
+        if not enabled:
+            try:
+                proc = self._launchctl(["bootout", f"gui/{os.getuid()}/{self.MACOS_LABEL}"])
+                if proc.returncode != 0:
+                    detail = (proc.stderr or proc.stdout or "").strip()
+                    lowered = detail.lower()
+                    if detail and "could not find service" not in lowered and "no such process" not in lowered:
+                        self.logging.log(
+                            "warning",
+                            "launchctl bootout returned an error",
+                            error=detail,
+                        )
+            except Exception as error:
+                self.logging.log("warning", "launchctl bootout failed", error=str(error))
+            try:
+                target.unlink(missing_ok=True)
+            except OSError as error:
+                self.logging.log("warning", "Failed to remove LaunchAgent", error=str(error))
+            actual = self.is_enabled()
+            if actual:
+                self.logging.log(
+                    "warning",
+                    "macOS LaunchAgent still present after disable",
+                    path=str(target),
+                )
+            else:
+                self.logging.log("info", "macOS autostart disabled", path=str(target))
+            return actual
+        try:
+            logs_dir = platform.user_logs_root()
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = self._macos_render_plist()
+            temp = target.with_suffix(".plist.tmp")
+            temp.write_bytes(data)
+            temp.chmod(0o644)
+            os.replace(temp, target)
+        except OSError as error:
+            self.logging.log("warning", "Failed to write LaunchAgent", error=str(error))
+            return self.is_enabled()
+        if not self._macos_entry_is_valid():
+            self.logging.log(
+                "warning",
+                "LaunchAgent was written but its program does not resolve",
+                path=str(target),
+            )
+            return False
+        loaded = self._macos_bootstrap()
+        if not loaded:
+            self.logging.log(
+                "error",
+                "macOS rejected LaunchAgent bootstrap",
+                path=str(target),
+            )
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
+        actual = self._macos_entry_is_valid() and self._macos_launchctl_loaded()
+        if actual:
+            self.logging.log("info", "macOS autostart enabled", path=str(target))
+        else:
+            self.logging.log(
+                "warning",
+                "macOS LaunchAgent is not loaded after bootstrap",
+                path=str(target),
+            )
+        return actual
+
+    def repair_macos_entry(self) -> bool:
+        """Rewrite a stale macOS LaunchAgent program path if needed."""
+        if not platform.IS_MACOS:
+            return False
+        target = platform.autostart_launch_agent_path()
+        if not target.is_file():
+            return False
+        try:
+            payload = plistlib.loads(target.read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            payload = {}
+        expected = self._macos_program_arguments()
+        if isinstance(payload, dict) and payload.get("ProgramArguments") == expected:
+            return False
+        try:
+            logs_dir = platform.user_logs_root()
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            temp = target.with_suffix(".plist.tmp")
+            temp.write_bytes(self._macos_render_plist())
+            temp.chmod(0o644)
+            os.replace(temp, target)
+        except OSError:
+            return False
+        self._launchctl(["bootout", f"gui/{os.getuid()}/{self.MACOS_LABEL}"])
+        self._macos_bootstrap()
+        self.logging.log("info", "macOS autostart LaunchAgent repaired", path=str(target))
+        return True
 
     # -- Linux: XDG autostart --------------------------------------------
 

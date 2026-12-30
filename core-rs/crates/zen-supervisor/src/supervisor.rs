@@ -2181,9 +2181,15 @@ impl Supervisor {
             return Ok(self.state(component_id));
         }
         match component_id {
-            DNS_MANAGER => Err(ActionError::unsupported(
-                "DNS manager; still provided by the Python runtime",
-            )),
+            DNS_MANAGER => {
+                if self.platform.name() == "macos" {
+                    self.start_dns_manager(component_id)
+                } else {
+                    Err(ActionError::unsupported(
+                        "DNS manager; still provided by the Python runtime",
+                    ))
+                }
+            }
             _ => self.start_generic(component_id),
         }
     }
@@ -2191,6 +2197,16 @@ impl Supervisor {
     pub fn stop(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
         if component_id == ZAPRET {
             return Ok(self.stop_zapret());
+        }
+        if component_id == DNS_MANAGER && self.platform.name() == "macos" {
+            if let Err(error) = self.platform.dns_restore_pending() {
+                let state = ComponentState::error(component_id, error.to_string());
+                self.states.insert(component_id.to_string(), state);
+                return Err(ActionError::new(error.to_string()));
+            }
+            let state = ComponentState::stopped(component_id);
+            self.states.insert(component_id.to_string(), state);
+            return Ok(self.states[component_id].clone());
         }
         if let Some(child) = self.children.remove(component_id) {
             self.platform.terminate(&child, DEFAULT_STOP_GRACE)?;
@@ -2204,6 +2220,140 @@ impl Supervisor {
             let _ = self.platform.kill_image("TgWsProxy_windows.exe");
         }
         let state = ComponentState::stopped(component_id);
+        self.states.insert(component_id.to_string(), state.clone());
+        Ok(state)
+    }
+
+    /// Start the macOS DNS manager: snapshot, apply and verify through the
+    /// platform backend. Never reports `running` unless the backend succeeded.
+    fn start_dns_manager(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
+        if self.platform.dns_journal_active().unwrap_or(false) {
+            let state = ComponentState {
+                component_id: component_id.to_string(),
+                status: STATUS_RUNNING.to_string(),
+                pid: None,
+                last_error: String::new(),
+            };
+            self.states.insert(component_id.to_string(), state.clone());
+            return Ok(state);
+        }
+        let settings = self.settings.get().clone();
+        let mut ipv4: Vec<String> = Vec::new();
+        let mut ipv6: Vec<String> = Vec::new();
+        if settings.dns_custom_server {
+            let doh = settings.dns_custom_doh.trim();
+            if doh.is_empty() {
+                let state =
+                    ComponentState::error(component_id, "Custom DNS-over-HTTPS address is empty.");
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+            let host = doh
+                .split("://")
+                .nth(1)
+                .unwrap_or(doh)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let mut resolved = false;
+            if !host.is_empty() {
+                use std::net::ToSocketAddrs;
+                if let Ok(addrs) = (host, 443u16).to_socket_addrs() {
+                    for addr in addrs {
+                        let ip = addr.ip();
+                        let text = ip.to_string();
+                        if ip.is_ipv4() {
+                            if !ipv4.contains(&text) {
+                                ipv4.push(text);
+                            }
+                        } else if !ipv6.contains(&text) {
+                            ipv6.push(text);
+                        }
+                        resolved = true;
+                    }
+                }
+            }
+            if !resolved || (ipv4.is_empty() && ipv6.is_empty()) {
+                let state = ComponentState::error(
+                    component_id,
+                    format!("Could not resolve DNS-over-HTTPS host: {doh}"),
+                );
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+        } else {
+            let presets = zen_core::dns::presets(&self.paths);
+            let selected = if settings.selected_dns_preset.trim().is_empty() {
+                presets
+                    .first()
+                    .and_then(|item| item.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            } else {
+                settings.selected_dns_preset.trim().to_string()
+            };
+            if selected.is_empty() {
+                let state = ComponentState::error(component_id, "No DNS preset selected.");
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+            let Some(preset) = presets
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(selected.as_str()))
+            else {
+                let state =
+                    ComponentState::error(component_id, format!("Unknown DNS preset: {selected}"));
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            };
+            let split = |key: &str| -> Vec<String> {
+                preset
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            ipv4 = split("ipv4");
+            ipv6 = split("ipv6");
+        }
+        let snapshot = match self.platform.dns_snapshot() {
+            Ok(value) => value,
+            Err(error) => {
+                let state = ComponentState::error(component_id, error.to_string());
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+        };
+        if snapshot
+            .get("services")
+            .and_then(Value::as_array)
+            .map(|items| items.is_empty())
+            .unwrap_or(true)
+        {
+            let state = ComponentState::error(
+                component_id,
+                "No active network services found for DNS snapshot",
+            );
+            self.states.insert(component_id.to_string(), state.clone());
+            return Ok(state);
+        }
+        if let Err(error) = self.platform.dns_apply(&snapshot, &ipv4, &ipv6) {
+            let state = ComponentState::error(component_id, error.to_string());
+            self.states.insert(component_id.to_string(), state.clone());
+            return Ok(state);
+        }
+        let state = ComponentState {
+            component_id: component_id.to_string(),
+            status: STATUS_RUNNING.to_string(),
+            pid: None,
+            last_error: String::new(),
+        };
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
     }
@@ -2429,6 +2579,15 @@ impl Supervisor {
         }
 
         let capabilities = self.platform.capabilities();
+        if capabilities.capture == "none"
+            || (self.platform.name() == "macos" && capabilities.capture != "netfilter")
+        {
+            return Ok(self.fail_zapret_start(
+                component_id,
+                None,
+                "Unsupported: packet capture engine is not supported on macOS: there is no nfqws2/winws2 build and no signed Network Extension system extension. Zapret cannot be started on this platform.",
+            ));
+        }
         let runtime_pack = capabilities.runtime_pack;
         let dialect = if capabilities.capture == "netfilter" {
             Dialect::Linux

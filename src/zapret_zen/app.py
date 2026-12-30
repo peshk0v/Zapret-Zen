@@ -14,12 +14,19 @@ from pathlib import Path
 if sys.platform.startswith("win"):
     import winreg
 
-from PySide6.QtCore import QLoggingCategory, QObject, QTimer, Qt, Slot
+from PySide6.QtCore import QEvent, QLoggingCategory, QObject, QTimer, Qt, Slot
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from zapret_zen.runtime_env import development_install_root, is_packaged_runtime, packaged_install_root, packaged_resource_root
+from zapret_zen.runtime_env import (
+    development_install_root,
+    is_macos_app_bundle,
+    is_packaged_runtime,
+    packaged_install_root,
+    packaged_resource_root,
+)
+from zapret_zen.services import platform_compat as _platform
 
 def _startup_trace(message: str) -> None:
     try:
@@ -375,12 +382,64 @@ def _create_single_instance_server(server_name: str) -> QLocalServer | None:
 def _icon_names_for_platform() -> tuple[str, ...]:
     # Linux panels/AppIndicator need an icon with explicit pixmap sizes, so
     # prefer the multi-size PNG over an SVG-only QIcon. Windows uses the
-    # embedded ICO or PNG fallback.
+    # embedded ICO or PNG fallback; macOS prefers the bundled .icns/PNG.
     if sys.platform.startswith("linux"):
         return ("app.png", "app.svg", "app.ico")
     if sys.platform.startswith("win"):
         return ("app.ico", "app.png")
+    if sys.platform == "darwin":
+        return ("app.icns", "app.png", "app.svg")
     return ("app.png", "app.ico")
+
+
+class _ZapretApplication(QApplication):
+    """QApplication with macOS Dock icon / reopen handling."""
+
+    def event(self, event) -> bool:
+        if sys.platform == "darwin" and event.type() == QEvent.Type.ApplicationActivate:
+            window = getattr(self, "_single_instance_window", None)
+            if window is not None:
+                try:
+                    if not window.isVisible():
+                        window.restore_from_external_launch()
+                except Exception:
+                    pass
+        return super().event(event)
+
+
+def _platform_support_error() -> str:
+    """Return a user-facing error when the OS/architecture is unsupported."""
+    try:
+        from zapret_zen.services import macos_permissions
+
+        issue = macos_permissions.macos_support_issue()
+    except Exception:
+        issue = None
+    if issue is not None:
+        if _platform.IS_MACOS:
+            language = os.environ.get("LANG", "") or os.environ.get("LC_ALL", "")
+            if language.lower().startswith("ru") or not language:
+                return issue.message_ru
+            return issue.message_en
+        return "Unsupported platform or architecture."
+    if not _platform.PLATFORM_SUPPORTED:
+        return f"Unsupported platform or architecture: {_platform.PLATFORM_IDENTIFIER}"
+    return ""
+
+
+def _show_platform_support_error(message: str) -> None:
+    _startup_trace(f"run: unsupported platform: {message}")
+    _write_startup_error(message)
+    try:
+        print(message, file=sys.stderr)
+    except Exception:
+        pass
+    try:
+        if QApplication.instance() is None:
+            _ZapretApplication(sys.argv)
+        QMessageBox.critical(None, "Zapret-Zen", message)
+    except Exception:
+        pass
 
 
 def _resolve_app_icon_path() -> Path | None:
@@ -522,6 +581,10 @@ def _configure_qt_logging() -> None:
 
 
 def run(argv: list[str] | None = None) -> int:
+    if "--macos-privileged-action" in (sys.argv[1:] if argv is None else list(argv)):
+        from zapret_zen.services.macos_privileged import cli_main
+
+        return cli_main(sys.argv[1:] if argv is None else list(argv))
     multiprocessing.freeze_support()
     _configure_qt_logging()
     _startup_trace("run: freeze_support passed")
@@ -565,7 +628,12 @@ def _run_inner(argv: list[str] | None = None) -> int:
     parser.add_argument("--diagnose-window", action="store_true")
     known, _ = parser.parse_known_args(runtime_argv)
 
-    if not sys.platform.startswith("win"):
+    support_error = _platform_support_error()
+    if support_error:
+        _show_platform_support_error(support_error)
+        return 4
+
+    if sys.platform.startswith("linux"):
         try:
             from zapret_zen.services.desktop_integration import ensure_desktop_integration
 
@@ -581,10 +649,11 @@ def _run_inner(argv: list[str] | None = None) -> int:
         _set_windows_app_id()
         _configure_frozen_window_environment()
         _self_heal_windows_install()
-        app = QApplication(sys.argv)
+        app = _ZapretApplication(sys.argv)
         app.setApplicationName("Zapret-Zen")
         app.setOrganizationName("ZapretZen")
-        if not sys.platform.startswith("win") and hasattr(app, "setDesktopFileName"):
+        app.setApplicationDisplayName("Zapret-Zen")
+        if sys.platform.startswith("linux") and hasattr(app, "setDesktopFileName"):
             app.setDesktopFileName(_desktop_file_name())
         app.setQuitOnLastWindowClosed(False)
         _startup_trace("run: diagnose-window bootstrap")
@@ -661,12 +730,13 @@ def _run_inner(argv: list[str] | None = None) -> int:
     from zapret_zen.services.updates import record_installed_build_stamp
     record_installed_build_stamp()
     _startup_trace("run: before QApplication")
-    app = QApplication(sys.argv)
+    app = _ZapretApplication(sys.argv)
     _startup_trace("run: QApplication created")
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Zapret-Zen")
     app.setOrganizationName("ZapretZen")
-    if not sys.platform.startswith("win") and hasattr(app, "setDesktopFileName"):
+    app.setApplicationDisplayName("Zapret-Zen")
+    if sys.platform.startswith("linux") and hasattr(app, "setDesktopFileName"):
         app.setDesktopFileName(_desktop_file_name())
     app_icon = _load_app_icon()
     _startup_trace(f"run: app_icon loaded={app_icon is not None}")
@@ -767,9 +837,14 @@ def _run_inner(argv: list[str] | None = None) -> int:
             if context is None:
                 raise RuntimeError("Application context is missing")
             settings = context.settings.get()
-            if not sys.platform.startswith("win"):
+            if sys.platform.startswith("linux"):
                 try:
                     context.autostart.repair_linux_entry()
+                except Exception:
+                    pass
+            elif sys.platform == "darwin":
+                try:
+                    context.autostart.repair_macos_entry()
                 except Exception:
                     pass
             actual_autostart = bool(context.autostart.is_enabled())
@@ -851,11 +926,12 @@ def _run_inner(argv: list[str] | None = None) -> int:
                 except Exception as error:
                     _startup_trace(f"privileged daemon probe failed: {error!r}")
 
-            threading.Thread(
-                target=_probe_privileged_daemon,
-                name="zapret-zen-privileged-probe",
-                daemon=True,
-            ).start()
+            if sys.platform.startswith("linux"):
+                threading.Thread(
+                    target=_probe_privileged_daemon,
+                    name="zapret-zen-privileged-probe",
+                    daemon=True,
+                ).start()
 
             def _confirm_update_launch_healthy() -> None:
                 try:
@@ -886,6 +962,25 @@ def _run_inner(argv: list[str] | None = None) -> int:
 
             QTimer.singleShot(900, _attach_backend_after_show)
             _startup_trace("finish_bootstrap: backend attach scheduled")
+
+            if sys.platform == "darwin":
+                def _run_macos_startup_checks() -> None:
+                    try:
+                        from zapret_zen.services import macos_integration
+
+                        macos_integration.run_startup_checks(
+                            context.logging,
+                            context.notifications,
+                            context.paths,
+                        )
+                    except Exception as macos_error:  # noqa: BLE001
+                        context.logging.log(
+                            "warning",
+                            "macOS startup checks failed",
+                            error=str(macos_error),
+                        )
+
+                QTimer.singleShot(1200, _run_macos_startup_checks)
 
         @Slot(str)
         def fail_bootstrap(self, message: str) -> None:

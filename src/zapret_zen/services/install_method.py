@@ -201,7 +201,16 @@ def normalize_channel(value: object) -> str:
 
 
 def target_arch(machine: str | None = None) -> str:
-    value = (machine or platform.machine()).lower()
+    if machine is None:
+        try:
+            from zapret_zen.services import platform_compat
+
+            value = platform_compat.platform_arch()
+        except Exception:
+            value = platform.machine().lower()
+    else:
+        value = str(machine).lower()
+    value = value.lower()
     if "arm" in value or "aarch64" in value:
         return "aarch64"
     return "x86_64"

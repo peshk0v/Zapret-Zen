@@ -436,6 +436,24 @@ fn platform_detection_maps_both_apple_architectures() {
 }
 
 #[test]
+fn rosetta_process_resolves_to_arm64_hardware() {
+    assert_eq!(resolve_macos_arch("x86_64", true, true), MacosArch::Arm64);
+    assert_eq!(resolve_macos_arch("x86_64", false, true), MacosArch::Arm64);
+    assert_eq!(
+        resolve_macos_arch("x86_64", false, false),
+        MacosArch::X86_64
+    );
+    assert_eq!(
+        resolve_macos_arch("aarch64", false, false),
+        MacosArch::Arm64
+    );
+    assert_eq!(
+        resolve_macos_arch("riscv64", false, false),
+        MacosArch::Other
+    );
+}
+
+#[test]
 fn extension_assessment_is_honest_about_entitlements_and_capabilities() {
     let packet = extension::ExtensionSuitability::from_kind(extension::ExtensionKind::PacketTunnel);
     let proxy =

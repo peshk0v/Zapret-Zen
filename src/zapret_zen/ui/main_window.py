@@ -90,6 +90,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMenuBar,
     QPushButton,
     QListWidget,
     QListWidgetItem,
@@ -343,6 +344,7 @@ class _UiSignals(QObject):
     update_install_progress = Signal(object)
     update_stage_done = Signal(object)
     page_payload_ready = Signal(str, object)
+    macos_permission_result = Signal(object)
 
 
 class _WrappingPageCanvas(QWidget):
@@ -4481,7 +4483,7 @@ class AppDialog(QDialog):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 42:
-            if sys.platform.startswith("linux"):
+            if sys.platform.startswith("linux") or sys.platform == "darwin":
                 handle = self.windowHandle()
                 if handle is not None:
                     try:
@@ -7035,6 +7037,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._ui_signals.update_install_progress.connect(self._on_update_install_progress)
         self._ui_signals.update_stage_done.connect(self._on_update_stage_done)
         self._ui_signals.page_payload_ready.connect(self._on_page_payload_ready)
+        self._ui_signals.macos_permission_result.connect(self._on_macos_permission_result)
+        self._macos_permission_dialog: AppDialog | None = None
+        self._macos_permission_status_label: QLabel | None = None
+        self._macos_permission_requirement_id = ""
+        self._macos_permission_pending_action: tuple[str, str] | None = None
+        self._macos_menu_bar: QMenuBar | None = None
         self._updating_general_combo = False
         self._pending_info_message: tuple[str, str] | None = None
         self._components_cards_root: QWidget | None = None
@@ -7477,6 +7485,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._install_linux_titlebar_drag_filter()
         self._attach_button_animations_recursive(self.centralWidget())
         self._setup_tray()
+        self._setup_macos_menu_bar()
         self._quit_shortcut = QShortcut(QKeySequence.StandardKey.Quit, self)
         self._quit_shortcut.activated.connect(self._exit_application)
         self._prepare_onboarding_services_stage()
@@ -9184,6 +9193,19 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             except Exception:
                 pass
+            if platform_compat.IS_MACOS:
+                try:
+                    from zapret_zen.services import macos_permissions
+
+                    if macos_permissions.is_permission_error(state.last_error):
+                        requirement = macos_permissions.permission_requirement_for_action(
+                            state.component_id
+                        )
+                        self._show_macos_permission_dialog(
+                            requirement, error=state.last_error
+                        )
+                except Exception:
+                    pass
             self._toast_notification(
                 "error",
                 self._t("Component failed to start"),
@@ -9335,6 +9357,20 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
         if "no general script found" in lowered:
             return self._t("Zapret configuration was not found.")
+        if "packet capture engine is not supported on macos" in lowered:
+            return self._t(
+                "На macOS нет движка захвата пакетов (nfqws2/WinDivert) и подписанного "
+                "Network Extension, поэтому Zapret на macOS не запускается.",
+                "macOS has no packet capture engine (nfqws2/WinDivert) or signed Network "
+                "Extension, so Zapret cannot be started on macOS.",
+            )
+        if platform_compat.IS_MACOS and "permission denied" in lowered:
+            return self._t(
+                "macOS отклонила операцию: нужны права администратора. "
+                "Откройте окно разрешений macOS и подтвердите авторизацию.",
+                "macOS denied the operation: administrator privileges are required. "
+                "Open the macOS permission dialog and authorize the action.",
+            )
         return text
 
     def _build_tools_menu(self) -> QMenu:
@@ -16811,6 +16847,382 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         before = self.context.settings.get()
         QTimer.singleShot(0, lambda p=payload, b=before: self._apply_settings_payload(b, p))
 
+    def _setup_macos_menu_bar(self) -> None:
+        if not platform_compat.IS_MACOS:
+            return
+        if getattr(self, "_macos_menu_bar", None) is not None:
+            return
+        try:
+            menu_bar = QMenuBar(None)
+            app_menu = menu_bar.addMenu("Zapret-Zen")
+
+            show_action = QAction(self._t("Открыть Zapret-Zen", "Open Zapret-Zen"), self)
+            show_action.triggered.connect(self._restore_from_tray)
+            app_menu.addAction(show_action)
+
+            toggle_action = QAction(self._t("Компоненты", "Components"), self)
+            toggle_action.triggered.connect(self._tray_toggle_master_runtime)
+            app_menu.addAction(toggle_action)
+
+            settings_action = QAction(self._t("Настройки…", "Settings…"), self)
+            settings_action.setMenuRole(QAction.MenuRole.PreferencesRole)
+            settings_action.triggered.connect(lambda: self._switch_page(3))
+            app_menu.addAction(settings_action)
+
+            permissions_action = QAction(
+                self._t("Разрешения macOS…", "macOS permissions…"), self
+            )
+            permissions_action.triggered.connect(
+                lambda: self._show_macos_permission_dialog(None, force=True)
+            )
+            app_menu.addAction(permissions_action)
+            app_menu.addSeparator()
+
+            quit_action = QAction(self._t("Завершить Zapret-Zen", "Quit Zapret-Zen"), self)
+            quit_action.setMenuRole(QAction.MenuRole.QuitRole)
+            quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+            quit_action.triggered.connect(self._exit_application)
+            app_menu.addAction(quit_action)
+
+            window_menu = menu_bar.addMenu(self._t("Окно", "Window"))
+            hide_action = QAction(self._t("Скрыть окно", "Hide window"), self)
+            hide_action.setShortcut(QKeySequence.StandardKey.Close)
+            hide_action.triggered.connect(self.hide)
+            window_menu.addAction(hide_action)
+            minimize_action = QAction(self._t("Свернуть окно", "Minimize window"), self)
+            minimize_action.triggered.connect(self.showMinimized)
+            window_menu.addAction(minimize_action)
+
+            self._macos_menu_bar = menu_bar
+        except Exception as error:
+            try:
+                self.context.logging.log(
+                    "warning", "Failed to build macOS menu bar", error=str(error)
+                )
+            except Exception:
+                pass
+
+    def _macos_permission_tracker(self):
+        from zapret_zen.services.macos_permissions import PermissionPromptTracker
+
+        return PermissionPromptTracker(self.context.paths.data_dir / "macos_permissions.json")
+
+    def _macos_permission_status_text(self, status: str) -> str:
+        mapping = {
+            "granted": self._t("Разрешено", "Granted"),
+            "authorization_required": self._t(
+                "Требуется авторизация администратора",
+                "Administrator authorization required",
+            ),
+            "denied": self._t("Доступ запрещён", "Denied"),
+            "unavailable": self._t("Недоступно", "Unavailable"),
+            "unsupported": self._t("Не поддерживается", "Unsupported"),
+        }
+        return mapping.get(str(status or ""), str(status or "unknown"))
+
+    def _show_macos_permission_dialog(
+        self,
+        requirement_id: str | None = None,
+        error: str = "",
+        *,
+        force: bool = False,
+    ) -> None:
+        if not platform_compat.IS_MACOS:
+            return
+        try:
+            from zapret_zen.services import macos_integration, macos_permissions
+        except Exception:
+            return
+        requirement = macos_permissions.permission_requirement_for_action(
+            requirement_id or "admin_privileges"
+        )
+        tracker = self._macos_permission_tracker()
+        reason = (str(error or requirement or "")[:300]).strip()
+        if not tracker.should_prompt(requirement, reason=reason, force=force):
+            try:
+                self.context.logging.log(
+                    "info",
+                    "macOS permission prompt suppressed",
+                    requirement=requirement,
+                )
+            except Exception:
+                pass
+            return
+        tracker.mark_prompted(requirement, reason=reason)
+        snapshot = macos_permissions.permission_snapshot()
+        language = "en" if getattr(self.context.settings.get(), "language", "ru") == "en" else "ru"
+        issue = snapshot.get("issue") if isinstance(snapshot.get("issue"), dict) else None
+        if issue:
+            message = issue.get("message_en" if language == "en" else "message_ru") or ""
+            self._show_error("Zapret-Zen", str(message))
+            return
+        info = macos_integration.permission_requirement_message(
+            requirement, language=language, snapshot=snapshot
+        )
+        current = self._macos_permission_dialog
+        if current is not None:
+            try:
+                current.accept()
+                current.deleteLater()
+            except Exception:
+                pass
+            self._macos_permission_dialog = None
+        dialog = AppDialog(self, self.context, info.get("title") or self._t("Разрешения macOS", "macOS permissions"))
+        status_label = QLabel(
+            f"{self._macos_permission_status_text(info.get('status', ''))} "
+            f"— {info.get('details', '')}".strip()
+        )
+        status_label.setWordWrap(True)
+        status_label.setProperty("class", "subtitle")
+        dialog.body_layout.addWidget(status_label)
+        body = QLabel(
+            f"{self._t('Что требуется', 'What is required')}: {info.get('what', '')}\n\n"
+            f"{self._t('Зачем это нужно', 'Why it is needed')}: {info.get('why', '')}\n\n"
+            f"{self._t('Как предоставить доступ', 'How to grant access')}: {info.get('how', '')}"
+            + (f"\n\n{error}" if error else "")
+        )
+        body.setWordWrap(True)
+        dialog.body_layout.addWidget(body)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        can_request_admin = (
+            requirement in {"admin_privileges", "system_dns", "routing_firewall"}
+            and not bool(snapshot.get("is_root"))
+            and bool(snapshot.get("osascript_available"))
+        )
+        if can_request_admin:
+            request_btn = QPushButton(
+                self._t("Запросить права администратора", "Request administrator privileges")
+            )
+            request_btn.setObjectName("DialogPrimaryButton")
+            request_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            request_btn.setMinimumHeight(36)
+            request_btn.clicked.connect(
+                lambda: self._request_macos_admin_authorization(dialog, requirement)
+            )
+            buttons.addWidget(request_btn)
+        settings_btn = QPushButton(
+            self._t("Открыть системные настройки", "Open System Settings")
+        )
+        settings_btn.setObjectName("DialogSecondaryButton")
+        settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        settings_btn.setMinimumHeight(36)
+        pane = {
+            "system_dns": "network",
+            "routing_firewall": "network",
+            "autostart": "login_items",
+            "admin_privileges": "users",
+        }.get(requirement, "privacy")
+        settings_btn.clicked.connect(lambda: macos_permissions.open_system_settings(pane))
+        buttons.addWidget(settings_btn)
+        refresh_btn = QPushButton(self._t("Проверить снова", "Check again"))
+        refresh_btn.setObjectName("DialogSecondaryButton")
+        refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_btn.setMinimumHeight(36)
+        refresh_btn.clicked.connect(self._refresh_macos_permission_dialog)
+        buttons.addWidget(refresh_btn)
+        close_btn = QPushButton(self._t("Закрыть", "Close"))
+        close_btn.setObjectName("DialogSecondaryButton")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setMinimumHeight(36)
+        close_btn.clicked.connect(dialog.accept)
+        buttons.addWidget(close_btn)
+        dialog.body_layout.addLayout(buttons)
+        self._macos_permission_dialog = dialog
+        self._macos_permission_status_label = status_label
+        self._macos_permission_requirement_id = requirement
+        dialog.prepare_and_center()
+        dialog.show()
+        dialog.raise_()
+
+    def _refresh_macos_permission_dialog(self) -> None:
+        from zapret_zen.services import macos_integration, macos_permissions
+
+        requirement = getattr(self, "_macos_permission_requirement_id", "") or "admin_privileges"
+        snapshot = macos_permissions.permission_snapshot()
+        language = "en" if getattr(self.context.settings.get(), "language", "ru") == "en" else "ru"
+        info = macos_integration.permission_requirement_message(
+            requirement, language=language, snapshot=snapshot
+        )
+        status = str(info.get("status", ""))
+        if self._macos_permission_status_label is not None:
+            try:
+                self._macos_permission_status_label.setText(
+                    f"{self._macos_permission_status_text(status)} — {info.get('details', '')}".strip()
+                )
+            except Exception:
+                pass
+        try:
+            self.context.logging.log(
+                "info",
+                "macOS permission re-checked",
+                requirement=requirement,
+                status=status,
+            )
+        except Exception:
+            pass
+        if status == "granted":
+            self._macos_permission_tracker().clear(requirement)
+            try:
+                self.context.notifications.add(
+                    "info",
+                    "Zapret-Zen",
+                    self._t(
+                        "Разрешение macOS предоставлено: действие снова доступно.",
+                        "macOS permission granted: the action is available again.",
+                    ),
+                    source="macos",
+                    details={"dedupe_key": f"macos_permission_granted:{requirement}"},
+                )
+            except Exception:
+                pass
+
+    def _request_macos_admin_authorization(self, dialog: AppDialog | None, requirement: str) -> None:
+        from zapret_zen.services import macos_integration, macos_permissions, macos_privileged
+
+        if self._macos_permission_status_label is not None:
+            self._macos_permission_status_label.setText(
+                self._t(
+                    "Ожидание подтверждения macOS в системном диалоге…",
+                    "Waiting for macOS confirmation in the system dialog…",
+                )
+            )
+        pending = getattr(self, "_macos_permission_pending_action", None)
+
+        def worker() -> None:
+            followup: dict[str, object] | None = None
+            try:
+                if (
+                    requirement == "system_dns"
+                    and pending is not None
+                    and pending[1] == "dns-manager"
+                ):
+                    action_name = str(pending[0])
+                    if action_name in {"stop_component"}:
+                        result = macos_privileged.run_dns_action("dns_reset")
+                        followup = {
+                            "action": "stop_component",
+                            "payload": {"component_id": "dns-manager"},
+                        }
+                    else:
+                        result = macos_integration.apply_dns_manager_privileged(
+                            self.context.paths, self.context.settings.get()
+                        )
+                        followup = {
+                            "action": "start_component",
+                            "payload": {"component_id": "dns-manager"},
+                        }
+                else:
+                    result = macos_permissions.request_admin_permission()
+                payload = {
+                    "ok": bool(result.ok),
+                    "status": result.status,
+                    "message": result.message,
+                    "requirement": requirement,
+                    "followup": followup,
+                }
+            except Exception as error:  # noqa: BLE001
+                payload = {
+                    "ok": False,
+                    "status": "failed",
+                    "message": str(error),
+                    "requirement": requirement,
+                    "followup": None,
+                }
+            self._ui_signals.macos_permission_result.emit(payload)
+
+        threading.Thread(
+            target=worker,
+            name="zapret-zen-macos-permission",
+            daemon=True,
+        ).start()
+
+    def _on_macos_permission_result(self, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        requirement = str(payload.get("requirement", "") or "admin_privileges")
+        ok = bool(payload.get("ok"))
+        status = str(payload.get("status", "") or "")
+        message = str(payload.get("message", "") or "")
+        try:
+            self.context.logging.log(
+                "info" if ok else "warning",
+                "macOS admin authorization result",
+                requirement=requirement,
+                status=status,
+                ok=ok,
+            )
+        except Exception:
+            pass
+        if self._macos_permission_status_label is not None:
+            text = (
+                self._t(
+                    "Авторизация администратора подтверждена. Привилегированное действие "
+                    "будет запрашивать подтверждение macOS при необходимости.",
+                    "Administrator authorization succeeded. A privileged action will ask "
+                    "macOS for confirmation when needed.",
+                )
+                if ok
+                else message
+                or self._t(
+                    f"Авторизация не предоставлена ({status}).",
+                    f"Authorization was not granted ({status}).",
+                )
+            )
+            try:
+                self._macos_permission_status_label.setText(text)
+            except Exception:
+                pass
+        if ok:
+            followup = payload.get("followup")
+            if isinstance(followup, dict):
+                action = str(followup.get("action", "") or "")
+                action_payload = followup.get("payload")
+                if action:
+                    try:
+                        self._submit_backend_task(
+                            action,
+                            dict(action_payload) if isinstance(action_payload, dict) else {},
+                            action_id="dns-manager",
+                        )
+                        self._mark_dirty("dashboard", "components", "tray")
+                    except Exception as error:
+                        try:
+                            self.context.logging.log(
+                                "warning",
+                                "Failed to refresh DNS manager after authorization",
+                                error=str(error),
+                            )
+                        except Exception:
+                            pass
+                    try:
+                        self._toast_notification(
+                            "success",
+                            self._t("DNS Manager", "DNS Manager"),
+                            self._t(
+                                "DNS применён с правами администратора macOS.",
+                                "DNS was applied with macOS administrator privileges.",
+                            ),
+                        )
+                    except Exception:
+                        pass
+            self._refresh_macos_permission_dialog()
+        elif status in {"cancelled", "denied", "unavailable", "timeout", "failed"}:
+            try:
+                self.context.notifications.add(
+                    "warning",
+                    "Zapret-Zen",
+                    message
+                    or self._t(
+                        "Авторизация администратора macOS не предоставлена.",
+                        "macOS administrator authorization was not granted.",
+                    ),
+                    source="macos",
+                    details={"dedupe_key": f"macos_permission_result:{requirement}:{status}"},
+                )
+            except Exception:
+                pass
+
     def _setup_tray(self) -> None:
         tray_color = self._tray_icon_color()
         self.tray_icon = QSystemTrayIcon(self._runtime_tray_icon(tray_color), self)
@@ -16953,7 +17365,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         super().closeEvent(event)
 
     def _start_system_window_move(self) -> bool:
-        if not sys.platform.startswith("linux"):
+        if not (sys.platform.startswith("linux") or sys.platform == "darwin"):
             return False
         if self.isMaximized() or self.isFullScreen():
             return False
@@ -16966,7 +17378,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return False
 
     def _start_system_resize(self, edge: str) -> bool:
-        if not sys.platform.startswith("linux") or not edge:
+        if not (sys.platform.startswith("linux") or sys.platform == "darwin") or not edge:
             return False
         handle = self.windowHandle()
         if handle is None:
@@ -17549,7 +17961,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             "Launch it again to open the window.",
         )
         try:
-            if shutil.which("notify-send"):
+            if sys.platform == "darwin":
+                escaped = message.replace("\\", "\\\\").replace('"', '\\"')
+                subprocess.Popen(
+                    [
+                        "osascript",
+                        "-e",
+                        f'display notification "{escaped}" with title "Zapret-Zen"',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            elif shutil.which("notify-send"):
                 subprocess.Popen(
                     ["notify-send", "-a", "Zapret-Zen", "Zapret-Zen", message],
                     stdout=subprocess.DEVNULL,
@@ -18177,6 +18600,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._update_runtime_snapshot_from_payload(payload)
         self._update_mods_cache_from_payload(payload)
         self._update_general_options_from_payload(payload)
+        if action in {"start_component", "stop_component"} and platform_compat.IS_MACOS:
+            state_payload = payload.get("state") if isinstance(payload, dict) else None
+            if (
+                isinstance(state_payload, dict)
+                and str(state_payload.get("status", "")) == "error"
+                and platform_compat.IS_MACOS
+            ):
+                self._macos_permission_pending_action = (
+                    action,
+                    str(state_payload.get("component_id", action_id) or action_id),
+                )
         if action in {"toggle_master_runtime", "start_enabled_components", "start_component", "select_general", "apply_settings", "load_startup_snapshot", "load_components_payload", "select_runtime_mode"}:
             self._notify_component_errors_from_payload(payload)
         self._notify_telegram_proxy_status_from_payload(payload)
@@ -18445,6 +18879,33 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         source = self._backend_error_source(action, str(message.get("source", "") or ""))
         raw_error = str(message.get("error", self._t("Unknown error.")))
         error = self._friendly_backend_error(raw_error, source=source, action=action)
+        if platform_compat.IS_MACOS:
+            try:
+                from zapret_zen.services import macos_permissions
+
+                if macos_permissions.is_permission_error(raw_error):
+                    target_action = (
+                        action_id
+                        if action in {"start_component", "stop_component", "toggle_component_enabled"}
+                        else action
+                    )
+                    requirement = macos_permissions.permission_requirement_for_action(
+                        str(target_action or action)
+                    )
+                    self._macos_permission_pending_action = (
+                        action,
+                        str(target_action or action),
+                    )
+                    self._show_macos_permission_dialog(requirement, error=raw_error)
+            except Exception as permission_error:
+                try:
+                    self.context.logging.log(
+                        "warning",
+                        "macOS permission workflow failed",
+                        error=str(permission_error),
+                    )
+                except Exception:
+                    pass
         if action == "load_startup_snapshot":
             self.context.logging.log("error", "startup_snapshot_failed", error=error)
             self._ensure_local_runtime_snapshot()
@@ -21910,6 +22371,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 status = str(item.get("status", "") or "")
                 message = str(item.get("message", "") or "")
                 lines.append(f"{name}: {status}" + (f" ({message})" if message else ""))
+            if platform_compat.IS_MACOS:
+                try:
+                    from zapret_zen.services import macos_integration
+
+                    lines.extend(macos_integration.diagnostics_summary())
+                except Exception as error:
+                    lines.append(f"macOS diagnostics unavailable: {error}")
             self._show_info(
                 self._t("Diagnostics"),
                 "\n".join(lines) or self._t("No diagnostics data."),

@@ -710,6 +710,26 @@ class ProcessManager:
         return target
 
     def _start_zapret(self, component_id: str) -> ComponentState:
+        if platform.IS_MACOS or not platform.CAPTURE_ENGINE_AVAILABLE:
+            message = (
+                "Packet capture engine is not supported on macOS: nfqws2/winws2 and a "
+                "signed Network Extension are unavailable. Zapret cannot be started on "
+                "this platform."
+            )
+            state = ComponentState(
+                component_id=component_id,
+                status="error",
+                last_error=message,
+            )
+            self._states[component_id] = state
+            self._invalidate_state_cache()
+            self.logging.log(
+                "error",
+                "Zapret start rejected: capture engine unavailable",
+                platform=platform.PLATFORM_IDENTIFIER,
+                error=message,
+            )
+            return state
         # всегда перезапускаем, чтобы не было конфликтов со сторонними процессами
         self.stop_component(component_id)
         self._last_command_warnings = []
@@ -945,6 +965,26 @@ class ProcessManager:
         ipset_mode: str,
         game_mode: str,
     ) -> ComponentState:
+        if platform.IS_MACOS or not platform.CAPTURE_ENGINE_AVAILABLE:
+            message = (
+                "Packet capture engine is not supported on macOS: nfqws2/winws2 and a "
+                "signed Network Extension are unavailable. Zapret cannot be started on "
+                "this platform."
+            )
+            state = ComponentState(
+                component_id=component_id,
+                status="error",
+                last_error=message,
+            )
+            self._states[component_id] = state
+            self._invalidate_state_cache()
+            self.logging.log(
+                "error",
+                "Zapret batch start rejected: capture engine unavailable",
+                platform=platform.PLATFORM_IDENTIFIER,
+                error=message,
+            )
+            return state
         self.stop_component(component_id)
         selected_option = self._resolve_selected_general_option()
         if selected_option is None:
@@ -1332,11 +1372,17 @@ class ProcessManager:
         """Windows command plan from the native core, or ``None`` to fall back."""
         if not core_bridge.enabled():
             return None
+        if platform.IS_MACOS:
+            dialect = "macos"
+        elif platform.IS_WINDOWS:
+            dialect = "windows"
+        else:
+            dialect = "linux"
         payload = core_bridge.compose_command(
             core_bridge.serialize_paths(self.storage.paths),
             core_bridge.serialize_settings(self.settings.get()),
             script_name,
-            "windows" if platform.IS_WINDOWS else "linux",
+            dialect,
             json.dumps(options, ensure_ascii=False),
         )
         if not payload:
@@ -2105,7 +2151,26 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             if not adapters:
                 raise RuntimeError("No active network adapters/links found for DNS snapshot")
 
-            dns.apply_system_dns(adapters, ipv4, ipv6, doh=doh_url)
+            if platform.IS_MACOS and not platform.is_root():
+                # Use the one-shot macOS authorization workflow instead of a
+                # direct networksetup call that would fail with EPERM.
+                from zapret_zen.services import macos_privileged
+
+                privileged = macos_privileged.run_dns_action(
+                    "dns_apply",
+                    {
+                        "snapshot": adapters,
+                        "ipv4": list(ipv4),
+                        "ipv6": list(ipv6),
+                    },
+                )
+                if not privileged.ok:
+                    raise PermissionError(
+                        privileged.message
+                        or "Для изменения DNS на macOS требуются права администратора."
+                    )
+            else:
+                dns.apply_system_dns(adapters, ipv4, ipv6, doh=doh_url)
             dns.write_state(state_file, {
                 "active": True,
                 "servers": {"ipv4": list(ipv4), "ipv6": list(ipv6), "source": source, "doh": doh_url},
@@ -2140,22 +2205,40 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
 
             s = dns.read_state(state_file)
             adapters = s.get("previous_adapters")
-            if adapters:
+            if adapters and not (platform.IS_MACOS and not platform.is_root()):
                 try:
                     dns.restore_system_dns(adapters)
                 except RuntimeError as error:
                     self.logging.log("warning", "DNS Manager restore had issues", error=str(error))
-            try:
-                dns.reset_system_dns()
-            except RuntimeError as error:
-                state.last_error = str(error)
-                self.logging.log("warning", "DNS Manager reset had issues", error=str(error))
+            reset_ok = True
+            if platform.IS_MACOS and not platform.is_root():
+                from zapret_zen.services import macos_privileged
+
+                reset = macos_privileged.run_dns_action("dns_reset")
+                if not reset.ok:
+                    reset_ok = False
+                    state.last_error = (
+                        reset.message
+                        or "Не удалось сбросить DNS на macOS: нужны права администратора."
+                    )
+                    self.logging.log("warning", "DNS Manager reset had issues", error=state.last_error)
+            else:
+                try:
+                    dns.reset_system_dns()
+                except RuntimeError as error:
+                    reset_ok = False
+                    state.last_error = str(error)
+                    self.logging.log("warning", "DNS Manager reset had issues", error=str(error))
+            if not reset_ok:
+                # DNS was not restored/reset: never report a clean "stopped".
+                state.status = "error"
             dns.write_state(state_file, {
-                "active": False,
+                "active": not reset_ok,
                 "reset_at": datetime.utcnow().isoformat(),
                 "last_error": state.last_error,
             })
-            self.logging.log("info", "DNS Manager stopped (DNS reset)")
+            if reset_ok:
+                self.logging.log("info", "DNS Manager stopped (DNS reset)")
         except Exception as error:
             state.last_error = str(error)
             try:
@@ -3317,6 +3400,9 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             return False, None
         if platform.IS_WINDOWS:
             command = ["ping", "-n", "1", "-w", "1200", host]
+        elif platform.IS_MACOS:
+            # BSD/macOS ping -W takes milliseconds, not seconds.
+            command = ["ping", "-c", "1", "-W", "2000", host]
         else:
             command = ["ping", "-c", "1", "-W", "2", host]
         proc = self._run_quiet(command)
@@ -3796,6 +3882,17 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         return False
 
     def _telegram_desktop_candidates(self) -> list[Path]:
+        if platform.IS_MACOS:
+            candidates = [
+                Path("/Applications/Telegram.app"),
+                Path.home() / "Applications" / "Telegram.app",
+                Path("/Applications/Telegram Desktop.app"),
+                Path("/Applications/Telegram.localized/Telegram.app"),
+            ]
+            resolved = shutil.which("telegram-desktop") or shutil.which("Telegram")
+            if resolved:
+                candidates.append(Path(resolved))
+            return [path for path in candidates if path.exists()]
         if not platform.IS_WINDOWS:
             candidates: list[Path] = []
             for name in ("telegram-desktop", "Telegram", "telegram"):
@@ -3833,6 +3930,20 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             unique.append(candidate)
         return unique
 
+    def _launch_telegram_candidate(self, candidate: Path, link: str = "") -> bool:
+        if platform.IS_MACOS and candidate.suffix.lower() == ".app":
+            opener = shutil.which("open") or "/usr/bin/open"
+            command = [opener, "-a", str(candidate)]
+            if link:
+                command.append(link)
+            subprocess.Popen(command, **self._popen_kwargs)
+            return True
+        command = [str(candidate)]
+        if link:
+            command.append(link)
+        subprocess.Popen(command, **self._popen_kwargs)
+        return True
+
     def _start_telegram_desktop(self) -> tuple[bool, bool]:
         candidates = self._telegram_desktop_candidates()
         candidate_found = False
@@ -3840,10 +3951,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
             if candidate.exists():
                 candidate_found = True
                 try:
-                    subprocess.Popen(
-                        [str(candidate)],
-                        **self._popen_kwargs,
-                    )
+                    self._launch_telegram_candidate(candidate)
                     self.logging.log("info", "Telegram launch requested", path=str(candidate))
                     return candidate_found, True
                 except Exception as error:
@@ -3886,7 +3994,7 @@ Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
         # 1) Prefer a known Telegram Desktop binary: hand it the tg:// URL.
         for candidate in self._telegram_desktop_candidates():
             try:
-                subprocess.Popen([str(candidate), tg_link], **self._popen_kwargs)
+                self._launch_telegram_candidate(candidate, tg_link)
                 self.logging.log("info", "Telegram proxy link handed to Telegram", link=tg_link, path=str(candidate))
                 return True
             except Exception as error:

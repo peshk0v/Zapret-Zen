@@ -33,6 +33,20 @@ logger = logging.getLogger(__name__)
 
 def _is_system_install(install_root: Path) -> bool:
     """Системная установка (deb/rpm/AUR/AppImage/Homebrew) в отличие от распакованного tar.gz."""
+    if platform.IS_MACOS:
+        from zapret_zen.runtime_env import is_macos_app_bundle
+
+        if is_homebrew_path(install_root) or is_homebrew_path(sys.executable):
+            return True
+        if is_macos_app_bundle(sys.executable) or is_macos_app_bundle(install_root):
+            return True
+        try:
+            resolved = str(install_root.resolve())
+        except OSError:
+            resolved = str(install_root)
+        return resolved.startswith("/Applications/") or resolved.startswith(
+            "/System/Applications/"
+        )
     if not platform.IS_LINUX:
         return False
     if is_appimage():
@@ -197,6 +211,14 @@ def bootstrap_application() -> ApplicationContext:
         writable_root = install_root
         config_root = install_root
         _migrate_legacy_portable_data(install_root, data_root)
+    elif platform.IS_MACOS:
+        # macOS: состояние в ~/Library/Application Support/Zapret-Zen,
+        # кэш/логи — в ~/Library/Caches и ~/Library/Logs. .app-бандл только
+        # для чтения; runtime/configs/mods живут в профиле пользователя.
+        data_root = platform.user_data_root()
+        writable_root = data_root
+        config_root = platform.user_config_root()
+        _migrate_legacy_portable_data(install_root, data_root)
     else:
         # Linux: состояние в ~/.zapret-zen, установочный каталог (/usr/lib)
         # только для чтения. runtime/configs/mods обязаны быть записываемыми.
@@ -208,6 +230,11 @@ def bootstrap_application() -> ApplicationContext:
 
     runtime_dir = writable_root / "runtime"
     ui_assets_dir = install_root / "ui_assets"
+    if platform.IS_MACOS:
+        # In a Nuitka .app bundle resources live in Contents/Resources.
+        bundled_ui_assets = resource_root / "ui_assets"
+        if bundled_ui_assets.is_dir():
+            ui_assets_dir = bundled_ui_assets
     sample_data_dir = writable_root / "sample_data"
     themes_dir = config_root / "themes"
     _hydrate_bundled_assets(
@@ -219,6 +246,12 @@ def bootstrap_application() -> ApplicationContext:
         themes_dir=themes_dir,
     )
 
+    if platform.IS_MACOS:
+        cache_dir = platform.user_cache_root()
+        logs_dir = platform.user_logs_root()
+    else:
+        cache_dir = data_root / "cache"
+        logs_dir = data_root / "logs"
     paths = AppPaths(
         install_root=install_root,
         core_dir=install_root / "core",
@@ -228,8 +261,8 @@ def bootstrap_application() -> ApplicationContext:
         mods_dir=writable_root / "mods",
         merged_runtime_dir=writable_root / "merged_runtime",
         backups_dir=data_root / "backups",
-        cache_dir=data_root / "cache",
-        logs_dir=data_root / "logs",
+        cache_dir=cache_dir,
+        logs_dir=logs_dir,
         data_dir=data_root / "data",
         ui_assets_dir=ui_assets_dir,
         themes_dir=themes_dir,
@@ -256,6 +289,12 @@ def bootstrap_application() -> ApplicationContext:
     _prime_first_run_state(settings, processes)
 
     _tr.set_language(settings.get().language)
+    try:
+        from zapret_zen.services import macos_integration
+
+        macos_integration.log_platform_context(logging, paths)
+    except Exception as error:  # noqa: BLE001 - startup logging must not break bootstrap
+        logger.warning("platform context logging failed: %s", error)
 
     return ApplicationContext(
         paths=paths,
@@ -340,6 +379,8 @@ def _hydrate_bundled_assets(
         if not source.exists():
             continue
         try:
+            if source.resolve() == target.resolve():
+                continue
             # Докладываем отсутствующие файлы, не перетирая пользовательские.
             _merge_missing(source, target)
         except OSError as error:

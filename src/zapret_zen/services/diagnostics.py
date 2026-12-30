@@ -120,6 +120,14 @@ class DiagnosticsManager:
     def _check_zapret_runtime_tree(self, root: Path, *, visible: bool) -> DiagnosticResult | None:
         if not root.exists():
             return None
+        if platform.IS_MACOS or not platform.CAPTURE_ENGINE_AVAILABLE:
+            return DiagnosticResult(
+                "Merged runtime",
+                "warning",
+                "Packet capture engine is not supported on macOS: nfqws2/winws2 and a "
+                "signed Network Extension are unavailable.",
+                {"path": str(root)},
+            )
 
         missing = []
         if not (root / "bin" / platform.ENGINE_EXE).exists():

@@ -344,6 +344,14 @@ impl PlatformSystem for MacosSystem {
         self.networking.flush_dns_cache()
     }
 
+    fn dns_restore_pending(&self) -> Result<()> {
+        self.networking.restore_dns()
+    }
+
+    fn dns_journal_active(&self) -> Result<bool> {
+        self.networking.dns_applied()
+    }
+
     fn restore_pending_network_state(&self) -> Result<bool> {
         self.networking.restore_pending()
     }

@@ -191,7 +191,54 @@ def packaged_install_root() -> Path:
     return Path(sys.executable).resolve().parent
 
 
+def is_macos_app_bundle(path: str | Path | None = None) -> bool:
+    """True when ``path`` (or ``sys.executable``) lives inside a macOS .app."""
+    if sys.platform != "darwin" and path is None:
+        return False
+    value = Path(sys.executable) if path is None else Path(path)
+    try:
+        resolved = value.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = value
+    parts = resolved.parts
+    if "Contents" in parts:
+        index = parts.index("Contents")
+        if index > 0 and parts[index - 1].endswith(".app"):
+            if index + 1 < len(parts) and parts[index + 1] in {"MacOS", "Resources", "Frameworks"}:
+                return True
+    if resolved.is_dir() and resolved.name in {"MacOS", "Resources"}:
+        return resolved.parent.name == "Contents" and resolved.parent.parent.suffix == ".app"
+    return False
+
+
+def macos_bundle_path(path: str | Path | None = None) -> Path | None:
+    """Path to the enclosing ``.app`` bundle, if any."""
+    value = Path(sys.executable) if path is None else Path(path)
+    try:
+        resolved = value.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = value
+    for candidate in resolved.parents:
+        if candidate.suffix == ".app":
+            return candidate
+    return None
+
+
 def packaged_resource_root() -> Path:
     install_root = packaged_install_root()
-    return Path(getattr(sys, "_MEIPASS", install_root))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass)
+    # Nuitka macOS .app: executables/sidecars live in Contents/MacOS while
+    # bundled data (runtime/, ui_assets/, themes/) lives in Contents/Resources.
+    if sys.platform == "darwin":
+        if install_root.name == "MacOS" and install_root.parent.name == "Contents":
+            resources = install_root.parent / "Resources"
+            if resources.is_dir():
+                return resources
+        if is_macos_app_bundle(install_root):
+            resources = install_root / "Resources"
+            if resources.is_dir():
+                return resources
+    return install_root
 
