@@ -278,7 +278,10 @@ class HomebrewPathRegressionTests(unittest.TestCase):
                 "Terminal=false\n",
                 encoding="utf-8",
             )
-            icon_source = libexec / "ui_assets" / "icons" / "hicolor" / "256x256" / "apps"
+            # Homebrew installs the icon tree into share of the formula keg.
+            icon_source = (
+                keg / "share" / "zapret-zen-beta" / "icons" / "hicolor" / "256x256" / "apps"
+            )
             icon_source.mkdir(parents=True)
             (icon_source / "zapret-zen.png").write_bytes(b"png-icon")
             stale = apps_dir / "zapret-zen.desktop"

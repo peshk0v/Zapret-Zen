@@ -121,7 +121,7 @@ def sync_homebrew_desktop_entry(
     info = homebrew_cellar_info(exe)
     if info is None:
         return False
-    prefix, formula, _version, _relative = info
+    prefix, formula, version, _relative = info
     desktop_id = formula if formula in HOMEBREW_DESKTOP_IDS else "zapret-zen"
     launcher = homebrew_stable_path(exe, prefer_bin=True)
     if launcher is None:
@@ -160,10 +160,23 @@ def sync_homebrew_desktop_entry(
     except OSError:
         return False
 
-    try:
-        _copy_user_icons(root / "ui_assets" / "icons" / "hicolor", icons_dir)
-    except OSError:
-        pass
+    keg_root = prefix / "Cellar" / formula / version
+    icon_sources = (
+        root / "ui_assets" / "icons" / "hicolor",
+        # Homebrew `install` moves the icon tree out of libexec into the
+        # formula keg's share directory.
+        keg_root / "share" / "icons" / "hicolor",
+        keg_root / "share" / f"{desktop_id}" / "icons" / "hicolor",
+        prefix / "share" / "icons" / "hicolor",
+        prefix / "share" / f"{desktop_id}" / "icons" / "hicolor",
+    )
+    for icon_source in icon_sources:
+        try:
+            if icon_source.is_dir():
+                _copy_user_icons(icon_source, icons_dir)
+                break
+        except OSError:
+            continue
 
     # Drop a stale sibling Homebrew shortcut whose launcher no longer exists
     # (for example after `brew uninstall zapret-zen` left zapret-zen.desktop).
