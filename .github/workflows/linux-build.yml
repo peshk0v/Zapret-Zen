@@ -222,13 +222,21 @@ jobs:
             INSTALL_DIR="zapret-zen-beta"
             DESKTOP_ID="zapret-zen-beta"
             PACKAGE_NAME="zapret-zen-beta"
-            BRAND_NAME="Zapret-Zen Beta by peshk0v"
+            DESKTOP_BRAND_NAME="Zapret-Zen Beta by peshk0v"
           else
             INSTALL_DIR="zapret-zen"
             DESKTOP_ID="zapret-zen"
             PACKAGE_NAME="zapret-zen"
-            BRAND_NAME="Zapret-Zen by peshk0v"
+            DESKTOP_BRAND_NAME="Zapret-Zen by peshk0v"
           fi
+          APP_BRAND_NAME="$(python - "$BUILD_CHANNEL" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("src").resolve()))
+          from zapret_zen import branding
+          print(branding.application_name(branding.normalize_channel(sys.argv[1])))
+          PY
+          )"
           BUNDLE="$(cat dist_linux/bundle-path.txt)"
           echo "bundle: $BUNDLE"
           ls -la "$BUNDLE" > "$RUNNER_TEMP/bundle-list.txt"
@@ -326,7 +334,7 @@ jobs:
           test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/$INSTALL_DIR/runtime/tg-ws-proxy-rs"
           find "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/$INSTALL_DIR" -name 'zapret_zen_core*.so' -type f | grep -q .
           grep -q '^Exec=AppRun' "$RUNNER_TEMP/appimage-extract/squashfs-root/$DESKTOP_ID.desktop"
-          grep -q "Name=$BRAND_NAME" "$RUNNER_TEMP/appimage-extract/squashfs-root/$DESKTOP_ID.desktop"
+          grep -q "Name=$DESKTOP_BRAND_NAME" "$RUNNER_TEMP/appimage-extract/squashfs-root/$DESKTOP_ID.desktop"
 
           # Real headless startup smoke test of the packaged AppImage runtime
           # (native execution, not cross-compilation verification).
@@ -339,7 +347,7 @@ jobs:
           test -f "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
           grep -q 'packaged (is_packaged_runtime): yes' "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
           grep -q "channel: $BUILD_CHANNEL" "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
-          grep -q "$BRAND_NAME" "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
+          grep -q "$APP_BRAND_NAME" "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
           grep -q 'MainWindow: __init__ complete' "$SMOKE/tmp/zapret_zen_startup_trace.log"
           if [ -s "$SMOKE/tmp/zapret_zen_startup_error.log" ]; then
             cat "$SMOKE/tmp/zapret_zen_startup_error.log" >&2
