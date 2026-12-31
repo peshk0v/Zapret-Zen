@@ -73,7 +73,9 @@ class BuildChannelMetadataTests(unittest.TestCase):
                     }
                 )
             )
-            self.assertEqual(runtime_env.macos_info_plist_path(app), plist_path)
+            self.assertEqual(
+                runtime_env.macos_info_plist_path(app), plist_path.resolve()
+            )
             self.assertEqual(runtime_env.build_channel(app, environment={}), "beta")
             self.assertEqual(
                 runtime_env.build_channel(

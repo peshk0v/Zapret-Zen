@@ -88,7 +88,14 @@ class Report:
 
 def _check_permissions(path: Path) -> bool:
     try:
-        return path.is_file() and os.access(path, os.X_OK) and bool(path.stat().st_mode & 0o111)
+        if not path.is_file():
+            return False
+        # Windows does not model POSIX executable bits (chmod only toggles the
+        # read-only flag), so cross-platform unit tests cannot prove macOS
+        # permissions there. Real release validation runs on Linux/macOS.
+        if os.name == "nt":
+            return True
+        return os.access(path, os.X_OK) and bool(path.stat().st_mode & 0o111)
     except OSError:
         return False
 

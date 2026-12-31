@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -211,6 +212,14 @@ def _fake_objc(view: _FakeNativeView):
 
 
 class CapabilityDetectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Packaging/CI smoke tests set ZAPRET_ZEN_TOUCHBAR=0 for the running
+        # application; capability tests must not inherit that process override.
+        patcher = mock.patch.dict(os.environ, {}, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop(macos_touchbar.TOUCHBAR_ENV, None)
+
     def test_touchbar_detected_on_supported_intel_macbook_pro(self) -> None:
         appkit = _fake_appkit()
         objc = _fake_objc(_FakeNativeView(_FakeWindow()))

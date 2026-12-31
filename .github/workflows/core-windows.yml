@@ -1,0 +1,98 @@
+name: Windows core checks (reusable)
+
+# Shared native Windows checks for x86_64 (windows-latest) and ARM64
+# (windows-11-arm). Called from ci.yml so both architectures run the same
+# Rust formatting/lint/tests, PyO3 build and Python test suite on native hosts.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: "Native runner label matching arch (windows-latest / windows-11-arm)"
+        required: true
+        type: string
+      arch:
+        description: "Host architecture: x86_64 or arm64"
+        required: true
+        type: string
+
+jobs:
+  core:
+    name: Windows ${{ inputs.arch }} Rust and Python tests
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Verify native Windows runner architecture
+        shell: pwsh
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+          $expected = if ($env:ARCH -eq "x86_64") { "x64" } else { $env:ARCH }
+          if ($osArch -ne $expected) { throw "Windows runner architecture $osArch does not match expected $($env:ARCH)" }
+          Write-Host "Windows runner architecture: $osArch"
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .[dev]
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
+
+      - name: Verify runtime fixtures are tracked
+        shell: pwsh
+        run: |
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/data/installed_mods.json
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/mods/bundle-one/general.bat
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        run: cargo test --workspace
+
+      - name: Build native Python module
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip maturin
+          maturin build --release --manifest-path core-rs/crates/zen-py/Cargo.toml
+          $wheel = Get-ChildItem core-rs/target/wheels/*.whl | Select-Object -First 1
+          python -m pip install --force-reinstall $wheel.FullName
+
+      - name: Python tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      # Widget tests need a real QApplication; the aggregate run gets a
+      # QCoreApplication from the backend sidecar tests, so they run here.
+      - name: Python routing UI tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: >-
+          python -m unittest tests.test_routing_ui
+          tests.test_smart_autoselect_ui tests.test_general_test_progress_ui -v

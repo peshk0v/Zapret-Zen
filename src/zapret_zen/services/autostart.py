@@ -60,6 +60,12 @@ def _is_python_executable(path: Path) -> bool:
     return name.startswith("python") or name in {"py", "pypy", "pypy3"}
 
 
+def _current_uid() -> int:
+    """Return the POSIX user id, or 0 on platforms without ``os.getuid``."""
+    getter = getattr(os, "getuid", None)
+    return int(getter()) if callable(getter) else 0
+
+
 class AutostartManager:
     """Автозапуск приложения при входе в систему.
 
@@ -180,7 +186,7 @@ class AutostartManager:
         if not platform.IS_MACOS:
             return False
         try:
-            proc = self._launchctl(["print", f"gui/{os.getuid()}/{self.MACOS_LABEL}"])
+            proc = self._launchctl(["print", f"gui/{_current_uid()}/{self.MACOS_LABEL}"])
         except Exception:
             return False
         return proc.returncode == 0
@@ -212,7 +218,7 @@ class AutostartManager:
         if self._macos_launchctl_loaded():
             return True
         try:
-            proc = self._launchctl(["bootstrap", f"gui/{os.getuid()}", str(target)])
+            proc = self._launchctl(["bootstrap", f"gui/{_current_uid()}", str(target)])
         except Exception as error:
             self.logging.log("warning", "launchctl bootstrap failed", error=str(error))
             return False
@@ -236,7 +242,7 @@ class AutostartManager:
         target = platform.autostart_launch_agent_path()
         if not enabled:
             try:
-                proc = self._launchctl(["bootout", f"gui/{os.getuid()}/{self.MACOS_LABEL}"])
+                proc = self._launchctl(["bootout", f"gui/{_current_uid()}/{self.MACOS_LABEL}"])
                 if proc.returncode != 0:
                     detail = (proc.stderr or proc.stdout or "").strip()
                     lowered = detail.lower()
@@ -327,7 +333,7 @@ class AutostartManager:
             os.replace(temp, target)
         except OSError:
             return False
-        self._launchctl(["bootout", f"gui/{os.getuid()}/{self.MACOS_LABEL}"])
+        self._launchctl(["bootout", f"gui/{_current_uid()}/{self.MACOS_LABEL}"])
         self._macos_bootstrap()
         self.logging.log("info", "macOS autostart LaunchAgent repaired", path=str(target))
         return True

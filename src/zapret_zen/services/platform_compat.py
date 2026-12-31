@@ -183,7 +183,7 @@ def detect_platform_info(
     elif os_name == "linux":
         supported_arch = arch in {"arm64", "x86_64"}
     elif os_name == "windows":
-        supported_arch = arch == "x86_64"
+        supported_arch = arch in {"x86_64", "arm64"}
     else:
         supported_arch = False
     identifier = f"{os_name}-{arch}" if supported_arch else f"{os_name}-{arch}" if os_name != "unknown" else "unknown"

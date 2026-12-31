@@ -132,8 +132,23 @@ maturin build --release \
   --out "$OUTPUT_DIR/wheels"
 "$PYTHON" -m pip install --force-reinstall --no-deps "$OUTPUT_DIR"/wheels/*.whl >/dev/null
 NATIVE_MODULE="$("$PYTHON" - <<'PY'
-import pathlib, zapret_zen_core
-print(pathlib.Path(zapret_zen_core.__file__).resolve())
+import importlib.machinery
+import pathlib
+import zapret_zen_core
+
+module = pathlib.Path(zapret_zen_core.__file__).resolve()
+candidates = []
+if module.suffix in {".so", ".pyd", ".dylib"}:
+    candidates.append(module)
+else:
+    # Modern maturin wheels install the extension as
+    # ``zapret_zen_core/__init__.py`` next to a compiled ``*.so``/``*.pyd``.
+    suffixes = (*importlib.machinery.EXTENSION_SUFFIXES, ".so", ".pyd")
+    for suffix in suffixes:
+        candidates.extend(sorted(module.parent.glob(f"*{suffix}")))
+if not candidates:
+    raise SystemExit(f"no compiled extension found for zapret_zen_core ({module})")
+print(candidates[0])
 PY
 )"
 [[ -f "$NATIVE_MODULE" ]] || die "built zapret_zen_core module not found: $NATIVE_MODULE"

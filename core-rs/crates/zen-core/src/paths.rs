@@ -299,7 +299,14 @@ mod tests {
         let Some(home) = std::env::var_os("HOME") else {
             return;
         };
-        let profile = PathBuf::from(home).join(".zapret-zen");
+        let home_path = PathBuf::from(home);
+        #[cfg(target_os = "macos")]
+        let profile = home_path
+            .join("Library")
+            .join("Application Support")
+            .join("Zapret-Zen");
+        #[cfg(not(target_os = "macos"))]
+        let profile = home_path.join(".zapret-zen");
         let paths = AppPaths::installed("/opt/zapret-zen");
         assert_eq!(paths.runtime_dir, profile.join("runtime"));
         assert_eq!(paths.configs_dir, profile.join("configs"));
@@ -311,6 +318,22 @@ mod tests {
             paths.ui_assets_dir,
             PathBuf::from("/opt/zapret-zen/ui_assets")
         );
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                paths.cache_dir,
+                home_path.join("Library").join("Caches").join("Zapret-Zen")
+            );
+            assert_eq!(
+                paths.logs_dir,
+                home_path.join("Library").join("Logs").join("Zapret-Zen")
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(paths.cache_dir, profile.join("cache"));
+            assert_eq!(paths.logs_dir, profile.join("logs"));
+        }
         assert!(!paths.is_portable);
     }
 

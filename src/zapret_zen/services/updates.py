@@ -150,10 +150,11 @@ class UpdatesManager:
     @property
     def supports_silent_staging(self) -> bool:
         """Background download-and-install-on-next-launch for Windows and AppImage."""
-        return (
-            sys.platform.startswith("win")
-            or self.install_context.method is InstallMethod.LINUX_APPIMAGE
-        ) and not self.managed_by_package_manager
+        method = self.install_context.method
+        return method in {
+            InstallMethod.WINDOWS,
+            InstallMethod.LINUX_APPIMAGE,
+        } and not self.managed_by_package_manager
 
     @property
     def target_arch(self) -> str:

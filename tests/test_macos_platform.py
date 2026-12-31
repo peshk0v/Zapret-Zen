@@ -76,6 +76,12 @@ class PlatformDetectionTests(unittest.TestCase):
         self.assertEqual(info.identifier, "windows-x86_64")
         self.assertTrue(info.supported)
 
+    def test_windows_arm64(self) -> None:
+        info = platform_compat.detect_platform_info(sys_platform="win32", machine="ARM64")
+        self.assertEqual(info.identifier, "windows-arm64")
+        self.assertEqual(info.arch, "arm64")
+        self.assertTrue(info.supported)
+
     def test_unsupported_architecture_is_not_supported(self) -> None:
         info = platform_compat.detect_platform_info(sys_platform="darwin", machine="ppc64")
         self.assertFalse(info.supported)

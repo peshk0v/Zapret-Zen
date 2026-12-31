@@ -317,7 +317,8 @@ class BundleValidationTests(unittest.TestCase):
         )
         self.assertFalse(result["ok"])
         joined = " ".join(result["errors"])
-        self.assertIn("sidecar is not executable", joined)
+        if os.name != "nt":
+            self.assertIn("sidecar is not executable", joined)
         self.assertIn("CFBundleIdentifier", joined)
 
     def test_external_dylib_dependency_is_rejected(self) -> None:
@@ -476,10 +477,11 @@ class StagingTests(unittest.TestCase):
         self.assertEqual(result["build_channel"], "beta")
         self.assertTrue((app / "Contents" / "Resources" / "app.icns").is_file())
         self.assertTrue((app / "Contents" / "Resources" / "runtime" / "tg-ws-proxy-rs").is_file())
-        self.assertEqual(
-            (app / "Contents" / "Resources" / "runtime" / "tg-ws-proxy-rs").stat().st_mode & 0o111,
-            0o111,
-        )
+        if os.name != "nt":
+            self.assertEqual(
+                (app / "Contents" / "Resources" / "runtime" / "tg-ws-proxy-rs").stat().st_mode & 0o111,
+                0o111,
+            )
         self.assertTrue((app / "Contents" / "MacOS" / "zapret-zen-core").is_file())
         payload = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
         self.assertEqual(payload["CFBundleShortVersionString"], "3.3b2")

@@ -72,167 +72,36 @@ jobs:
       arch: x86_64
 
   core-windows:
-    name: Windows x86_64 Rust and Python tests
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+    # Native x86_64 Windows runner: Rust and Python tests.
+    uses: ./.github/workflows/core-windows.yml
+    with:
+      runner: windows-latest
+      arch: x86_64
 
-      - name: Verify native Windows runner architecture
-        shell: pwsh
-        run: |
-          python -c "import platform; arch = platform.machine().lower(); assert arch in ('amd64', 'x86_64'), arch; print('Windows runner architecture:', arch)"
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-          cache: "pip"
-          cache-dependency-path: pyproject.toml
-
-      - name: Install Python dependencies
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e .[dev]
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: core-rs
-
-      - name: Verify runtime fixtures are tracked
-        shell: pwsh
-        run: |
-          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/data/installed_mods.json
-          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/mods/bundle-one/general.bat
-
-      - name: cargo fmt
-        working-directory: core-rs
-        run: cargo fmt --all --check
-
-      - name: cargo clippy
-        working-directory: core-rs
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: cargo test
-        working-directory: core-rs
-        run: cargo test --workspace
-
-      - name: Build native Python module
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pip maturin
-          maturin build --release --manifest-path core-rs/crates/zen-py/Cargo.toml
-          $wheel = Get-ChildItem core-rs/target/wheels/*.whl | Select-Object -First 1
-          python -m pip install --force-reinstall $wheel.FullName
-
-      - name: Python tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s tests -p "test_*.py" -v
-
-      # Widget tests need a real QApplication; the aggregate run gets a
-      # QCoreApplication from the backend sidecar tests, so they run here.
-      - name: Python routing UI tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: >-
-          python -m unittest tests.test_routing_ui
-          tests.test_smart_autoselect_ui tests.test_general_test_progress_ui -v
+  core-windows-arm64:
+    # Native Windows ARM64 runner: Rust and Python tests on windows-11-arm.
+    uses: ./.github/workflows/core-windows.yml
+    with:
+      runner: windows-11-arm
+      arch: arm64
 
   build-windows-x64:
-    name: Build Windows x86_64 artifact
-    runs-on: windows-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+    # Native x86_64 Windows runner: Nuitka build and PE/channel checks.
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      runner: windows-latest
+      arch: x86_64
+      msvc_arch: x64
+      artifact_name: zapret-zen-ci-windows
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-          cache: "pip"
-          cache-dependency-path: pyproject.toml
-
-      - name: Install dependencies
-        shell: pwsh
-        env:
-          PIP_PREFER_BINARY: "1"
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e .[dev]
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: core-rs
-
-      - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Resolve CI version
-        id: version
-        shell: pwsh
-        run: |
-          $tags = @(git ls-remote --tags --refs origin | ForEach-Object { ($_ -split "`t")[1] -replace '^refs/tags/', '' })
-          $candidates = foreach ($tag in $tags) {
-            $text = $tag.TrimStart('v')
-            if ($text -match '^(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
-              [pscustomobject]@{
-                Major = [int]$Matches[1]
-                Minor = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
-                Patch = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
-              }
-            }
-          }
-          if (-not $candidates) { throw "No version tags found on origin" }
-          $latest = $candidates | Sort-Object Major, Minor, Patch | Select-Object -Last 1
-          # Dev build of the next patch, below the real release: 3.0 -> 3.0.1d<run>.
-          $version = "$($latest.Major).$($latest.Minor).$($latest.Patch + 1)d${{ github.run_number }}"
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "CI version: $version"
-
-      - name: Build Nuitka x64
-        shell: pwsh
-        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version "${{ steps.version.outputs.version }}" -Channel development
-
-      - name: Verify Rust core and channel metadata in the Windows dist
-        shell: pwsh
-        run: |
-          $dist = ".\dist_nuitka\main.dist"
-          if (-not (Test-Path "$dist\zapret_zen_core.pyd")) { throw "zapret_zen_core.pyd is missing from $dist" }
-          if (-not (Test-Path "$dist\zapret-zen-core.exe")) { throw "zapret-zen-core.exe is missing from $dist" }
-          $brand = & python -c "import sys; sys.path.insert(0,'src'); from zapret_zen import branding; print(branding.application_name(branding.normalize_channel('development')))"
-          $brand = "$brand".Trim()
-          $vi = (Get-Item "$dist\zapret_zen.exe").VersionInfo
-          if ($vi.ProductName.Trim() -ne $brand) { throw "unexpected ProductName: $($vi.ProductName)" }
-          if (-not (Select-String -Path "src\zapret_zen\build_info.py" -Pattern "BUILD_CHANNEL = 'development'" -Quiet)) { throw "build_info.py does not embed development channel" }
-
-      - name: SignPath placeholder
-        shell: pwsh
-        run: .\scripts\signpath_stub.ps1 -InputPath ".\dist_nuitka\main.dist\zapret_zen.exe"
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: zapret-zen-ci-windows
-          path: |
-            dist_nuitka/main.dist/**
-          if-no-files-found: error
-          retention-days: 14
+  build-windows-arm64:
+    # Native Windows ARM64 runner: Nuitka build and PE/channel checks.
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      runner: windows-11-arm
+      arch: arm64
+      msvc_arch: arm64
+      artifact_name: zapret-zen-ci-windows-arm64
 
   build-linux-x64:
     # Build on the oldest supported Ubuntu LTS (22.04, glibc 2.35), matching
@@ -292,7 +161,9 @@ jobs:
       - core-macos-arm64
       - core-macos-x64
       - core-windows
+      - core-windows-arm64
       - build-windows-x64
+      - build-windows-arm64
       - build-linux-x64
       - build-linux-arm64
       - build-macos-x64
@@ -333,6 +204,8 @@ jobs:
           groups = [
               ("Windows", "x86_64", ["core-windows", "build-windows-x64"],
                "Hosted VM runner only; physical Windows hardware not tested"),
+              ("Windows", "ARM64", ["core-windows-arm64", "build-windows-arm64"],
+               "Hosted ARM64 VM runner only; physical Windows ARM64 hardware not tested; tg-ws-proxy-rs uses the Python fallback"),
               ("Linux", "x86_64", ["core-linux", "build-linux-x64"],
                "Hosted VM runner only; physical Linux hardware not tested"),
               ("Linux", "ARM64", ["core-linux-arm64", "build-linux-arm64"],
