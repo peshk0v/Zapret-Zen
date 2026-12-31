@@ -1,9 +1,8 @@
 //! Effective privileges for macOS.
 //!
 //! The core never elevates itself: the Python bootstrap owns `osascript`/
-//! LaunchDaemon elevation. Here we only detect whether the current process is
-//! already root, and keep the capture privilege check honest — packet capture
-//! is gated on the engine, which has no macOS build.
+//! LaunchDaemon elevation. Capture launch goes through the one-shot
+//! `--macos-privileged-action` helper in [`super::capture`].
 
 use crate::traits::Result;
 
@@ -49,16 +48,21 @@ pub fn is_admin_with(runner: &dyn CommandRunner) -> bool {
         .unwrap_or(false)
 }
 
-/// Capture requires a packet engine, and macOS has none. Fail with a message the
-/// UI can show verbatim instead of a mysterious `pfctl` permission error.
+/// Capture requires the `utunws2` runtime pack and an administrator helper;
+/// root elevation is requested when the engine is launched, never assumed from
+/// the current process. Keep this check a success when the engine exists so a
+/// non-elevated desktop session is not rejected before the helper runs.
 pub fn require_capture_privileges() -> Result<()> {
-    Err(super::engine::capture_unsupported())
+    if super::engine::engine_supported() {
+        Ok(())
+    } else {
+        Err(super::engine::capture_unsupported())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::PlatformError;
 
     struct StubRunner {
         output: CommandOutput,
@@ -88,10 +92,10 @@ mod tests {
     }
 
     #[test]
-    fn capture_privileges_fail_with_the_engine_gate() {
-        let error = require_capture_privileges().unwrap_err();
-        assert!(matches!(error, PlatformError::Unsupported { .. }));
-        assert!(error.to_string().contains("macOS"));
+    fn capture_privileges_are_delegated_to_the_admin_helper() {
+        // The engine runs as a non-root user; elevation is requested by the
+        // one-shot macOS helper only when launch_capture_engine is called.
+        require_capture_privileges().unwrap();
     }
 
     #[test]

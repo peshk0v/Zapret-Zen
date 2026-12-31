@@ -99,10 +99,12 @@ REQUIRED_RESOURCES = (
     "runtime/tg-ws-proxy-rs",
     "runtime/tg-ws-proxy/proxy/__init__.py",
     "runtime/tg-ws-proxy/.github/cfproxy-domains.txt",
+    "runtime/zapret2-macos/bin/utunws2",
     "runtime/zapret2-macos/lists/list-general.txt",
     "runtime/zapret2-macos/lua/blobs.lua",
     "runtime/zapret2-macos/utils/targets.txt",
     "strategies/zapret/general.bat",
+    "strategies/zapret2-linux/general.bat",
     "strategies/netzapret/mod.json",
 )
 FORBIDDEN_BUNDLE_SUFFIXES = (
@@ -656,12 +658,17 @@ def _ensure_config_and_pack_defaults(repo: Path, resources: Path) -> None:
         )
 
 
-def _stage_runtime_pack(source_root: Path, resources: Path) -> None:
-    """Stage text-only config/lists/lua for the macOS runtime profile.
+def _stage_runtime_pack(
+    source_root: Path,
+    resources: Path,
+    *,
+    utunws2: Path | None = None,
+) -> None:
+    """Stage lists/Lua/payload blobs and the native ``utunws2`` engine.
 
-    No capture engine binary is shipped on macOS in 3.3. Only platform-neutral
-    text resources (lists, Lua helper scripts, target lists) are copied so the
-    UI and runtime layout stay complete without pretending nfqws2/winws2 exist.
+    The macOS pack shares zapret2's Lua/lists/payload data with the Linux pack
+    but ships its own Mach-O engine, ``utunws2`` (zapret2 + utun/PF/BPF
+    transport). The Linux ``nfqws2`` binary is never copied into the bundle.
     """
     pack = resources / "runtime" / "zapret2-macos"
     pack.mkdir(parents=True, exist_ok=True)
@@ -674,6 +681,31 @@ def _stage_runtime_pack(source_root: Path, resources: Path) -> None:
         if target.exists():
             shutil.rmtree(target)
         shutil.copytree(source, target, symlinks=True, ignore=_ignore_junk)
+
+    bin_source = linux_pack / "bin"
+    bin_target = pack / "bin"
+    if bin_target.exists():
+        shutil.rmtree(bin_target)
+    bin_target.mkdir(parents=True, exist_ok=True)
+    if bin_source.is_dir():
+        for item in sorted(bin_source.iterdir()):
+            if not item.is_file() or item.name in {"nfqws2", ".gitkeep"}:
+                continue
+            if item.suffix.lower() not in {".bin", ".txt", ".json"}:
+                continue
+            _copy_file(item, bin_target / item.name, 0o644)
+
+    engine_source = (
+        Path(utunws2)
+        if utunws2 is not None
+        else source_root / "runtime" / "zapret2-macos" / "bin" / "utunws2"
+    )
+    if not engine_source.is_file():
+        raise SystemExit(
+            "macOS capture engine utunws2 is missing: "
+            f"{engine_source}. Run scripts/build_macos_utunws2.sh first."
+        )
+    _copy_file(engine_source, bin_target / "utunws2", 0o755)
     for path in list(pack.rglob("*")):
         if path.is_file() and path.name == ".gitkeep":
             path.unlink()
@@ -690,6 +722,7 @@ def stage_app(
     sidecar: str | Path,
     native_module: str | Path,
     tg_ws_proxy_rs: str | Path,
+    utunws2: str | Path | None = None,
     repo_root: str | Path = ROOT,
     executable_name: str = EXECUTABLE_NAME,
     min_macos_version: str = MIN_MACOS_VERSION,
@@ -747,6 +780,10 @@ def stage_app(
     _copy_dir(repo / "src" / "zapret_zen" / "translations", resources / "translations")
     _copy_dir(repo / "strategies" / "zapret", resources / "strategies" / "zapret")
     _copy_dir(
+        repo / "strategies" / "zapret2-linux",
+        resources / "strategies" / "zapret2-linux",
+    )
+    _copy_dir(
         repo / "strategies" / "netzapret", resources / "strategies" / "netzapret"
     )
 
@@ -756,7 +793,17 @@ def stage_app(
     _copy_dir(
         repo / "runtime" / "tg-ws-proxy", runtime_resources / "tg-ws-proxy"
     )
-    _stage_runtime_pack(repo, resources)
+    _stage_runtime_pack(
+        repo,
+        resources,
+        utunws2=Path(utunws2) if utunws2 is not None else None,
+    )
+    engine_target = resources / "runtime" / "zapret2-macos" / "bin" / "utunws2"
+    engine_archs = macho_architectures(engine_target)
+    if not macho_contains_arch(engine_archs, target_arch):
+        raise SystemExit(
+            f"utunws2 {engine_target} is not a {target_arch} Mach-O: {engine_archs}"
+        )
     _copy_file(repo / "LICENSE", resources / "LICENSE")
     _copy_file(
         repo / "THIRD_PARTY_NOTICES.md", resources / "THIRD_PARTY_NOTICES.md"
@@ -971,6 +1018,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     stage.add_argument("--sidecar", required=True)
     stage.add_argument("--native-module", required=True)
     stage.add_argument("--tg-ws-proxy-rs", required=True)
+    stage.add_argument("--utunws2", default="")
     stage.add_argument("--executable", default=EXECUTABLE_NAME)
     stage.add_argument("--min-macos-version", default=MIN_MACOS_VERSION)
     stage.add_argument("--channel", default="stable")
@@ -1006,6 +1054,7 @@ def main(argv: list[str] | None = None) -> int:
             sidecar=args.sidecar,
             native_module=args.native_module,
             tg_ws_proxy_rs=args.tg_ws_proxy_rs,
+            utunws2=args.utunws2 or None,
             repo_root=args.repo_root,
             executable_name=args.executable,
             min_macos_version=args.min_macos_version,

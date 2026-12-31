@@ -74,6 +74,10 @@ class PermissionSnapshotTests(unittest.TestCase):
                 platform_compat, "autostart_launch_agent_path", return_value=agent
             ), mock.patch.object(
                 macos_permissions, "osascript_path", return_value="/usr/bin/osascript"
+            ), mock.patch.object(
+                platform_compat, "IS_MACOS", True
+            ), mock.patch.object(
+                platform_compat, "CAPTURE_ENGINE_AVAILABLE", True
             ):
                 snapshot = macos_permissions.permission_snapshot(
                     version="14.5", admin_group=True, root=True
@@ -81,11 +85,11 @@ class PermissionSnapshotTests(unittest.TestCase):
         statuses = {item["id"]: item["status"] for item in snapshot["requirements"]}
         self.assertEqual(statuses["admin_privileges"], "granted")
         self.assertEqual(statuses["system_dns"], "granted")
-        self.assertEqual(statuses["capture_engine"], "unavailable")
+        self.assertEqual(statuses["capture_engine"], "granted")
         self.assertEqual(statuses["network_extension"], "unavailable")
         self.assertEqual(statuses["autostart"], "granted")
         self.assertTrue(snapshot["supported"])
-        self.assertFalse(snapshot["capture_engine_available"])
+        self.assertTrue(snapshot["capture_engine_available"])
 
     def test_non_admin_user_requires_authorization(self) -> None:
         fake_info = platform_compat.PlatformInfo(

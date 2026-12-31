@@ -11,6 +11,9 @@ pub const WINDOWS_RUNTIME_PACK: &str = "zapret-discord-youtube";
 /// Linux engine pack: `nfqws2`, Lua libraries and lists, built by
 /// `scripts/build_nfqws2.sh`.
 pub const LINUX_RUNTIME_PACK: &str = "zapret2-linux";
+/// macOS engine pack: `utunws2`, Lua libraries, lists and helper data, built by
+/// `scripts/build_macos_utunws2.sh` and staged by `scripts/package_macos.py`.
+pub const MACOS_RUNTIME_PACK: &str = "zapret2-macos";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppPaths {
@@ -105,6 +108,9 @@ impl AppPaths {
     pub fn strategy_pack(&self, runtime_pack: &str) -> PathBuf {
         let name = match runtime_pack {
             LINUX_RUNTIME_PACK => "zapret2-linux",
+            // The POSIX engine pack shares the nfqws2 strategy set: the macOS
+            // pack adds utun/BPF transport and uses the same zapret2 args/Lua.
+            MACOS_RUNTIME_PACK => "zapret2-linux",
             _ => "zapret",
         };
         self.strategies_dir().join(name)

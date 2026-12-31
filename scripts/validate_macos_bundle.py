@@ -340,6 +340,7 @@ def validate_architectures(
         app / "Contents" / "MacOS" / EXECUTABLE_NAME,
         app / "Contents" / "MacOS" / SIDECAR_NAME,
         app / "Contents" / "Resources" / "runtime" / "tg-ws-proxy-rs",
+        app / "Contents" / "Resources" / "runtime" / "zapret2-macos" / "bin" / "utunws2",
         *sorted((app / "Contents" / "MacOS").glob("zapret_zen_core*.so")),
     ]
     for path in required:

@@ -179,15 +179,16 @@ impl MacosNetworking {
         }
     }
 
-    /// Honest capability matrix: host DNS/routing/firewall are implemented,
-    /// packet capture is not (no engine and no Network Extension extension).
+    /// Honest capability matrix: host DNS/routing/firewall and the utun/PF/BPF
+    /// capture engine are implemented; a transparent Network Extension proxy is
+    /// still a separate, unbuilt feature.
     pub fn capabilities_json(&self) -> Value {
         json!({
             "host_dns": true,
             "host_routing": true,
             "host_firewall": "pf",
-            "packet_capture": "none",
-            "capture_engine": "none",
+            "packet_capture": "utun",
+            "capture_engine": zen_core::command::UTUNWS2_EXE,
             "transparent_proxy": "network-extension-required",
             "network_extension_entitlement": extension::NETWORK_EXTENSION_ENTITLEMENT,
             "network_extension_extension_built": false,

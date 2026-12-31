@@ -217,7 +217,7 @@ class DependencyNormalizationTests(unittest.TestCase):
             ],
             install_calls,
         )
-        self.assertEqual(result["checked_macho"], 8)
+        self.assertEqual(result["checked_macho"], 9)
         self.assertEqual(len(result["changes"]), 4)
 
     def test_unresolved_external_dependency_fails_before_changes(self) -> None:
@@ -357,6 +357,10 @@ def _make_app(
     proxy.parent.mkdir(parents=True, exist_ok=True)
     proxy.write_bytes(_thin_macho(arch))
     proxy.chmod(0o755)
+    engine = resources / "runtime" / "zapret2-macos" / "bin" / "utunws2"
+    engine.parent.mkdir(parents=True, exist_ok=True)
+    engine.write_bytes(_thin_macho(arch))
+    engine.chmod(0o755)
     package.write_info_plist(app, version, build_channel=channel)
     return app
 
@@ -379,7 +383,7 @@ class BundleValidationTests(unittest.TestCase):
         self.assertTrue(result["ok"], result["errors"])
         self.assertIn("metadata", result["checks"])
         self.assertIn("architecture", result["checks"])
-        self.assertEqual(len(result["macho"]), 4)
+        self.assertEqual(len(result["macho"]), 5)
 
     def test_beta_version_with_stable_channel_is_rejected(self) -> None:
         app = _make_app(self.root, channel="stable")
@@ -645,6 +649,7 @@ class StagingTests(unittest.TestCase):
             "default_packs/base_config.json": b"{}",
             "src/zapret_zen/translations/ru.json": b"{}",
             "strategies/zapret/general.bat": b"@echo off",
+            "strategies/zapret2-linux/general.bat": b"@echo off",
             "strategies/netzapret/mod.json": b"{}",
             "runtime/dns_manager.py": b"PRESETS = {}\n",
             "runtime/tg-ws-proxy/proxy/__init__.py": b"__version__ = '1'\n",
@@ -652,6 +657,8 @@ class StagingTests(unittest.TestCase):
             "runtime/zapret2-linux/lists/list-general.txt": b"example.com\n",
             "runtime/zapret2-linux/lua/blobs.lua": b"-- lua\n",
             "runtime/zapret2-linux/utils/targets.txt": b"target\n",
+            "runtime/zapret2-linux/bin/stun.bin": b"stun",
+            "runtime/zapret2-macos/bin/utunws2": _thin_macho("arm64"),
             "LICENSE": b"MIT",
             "THIRD_PARTY_NOTICES.md": b"notices",
             "third-party-licenses/MIT.txt": b"MIT",
@@ -695,6 +702,13 @@ class StagingTests(unittest.TestCase):
                 0o111,
             )
         self.assertTrue((app / "Contents" / "MacOS" / "zapret-zen-core").is_file())
+        engine = app / "Contents" / "Resources" / "runtime" / "zapret2-macos" / "bin" / "utunws2"
+        self.assertTrue(engine.is_file())
+        if os.name != "nt":
+            self.assertEqual(engine.stat().st_mode & 0o111, 0o111)
+        self.assertTrue(
+            (app / "Contents" / "Resources" / "runtime" / "zapret2-macos" / "bin" / "stun.bin").is_file()
+        )
         payload = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
         self.assertEqual(payload["CFBundleShortVersionString"], "3.3b2")
         self.assertEqual(payload["ZapretZenBuildChannel"], "beta")
@@ -1010,6 +1024,8 @@ class ScriptAndWorkflowTests(unittest.TestCase):
             "native builds only",
             "--macos-create-app-bundle",
             "--macos-app-icon=ui_assets/icons/app.icns",
+            "scripts/build_macos_utunws2.sh",
+            "--utunws2 \"$UTUNWS2_BIN\"",
             "scripts/package_macos.py stage",
             "scripts/package_macos.py normalize-deps",
             "--channel \"$BUILD_CHANNEL\"",

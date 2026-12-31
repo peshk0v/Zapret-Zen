@@ -1,13 +1,8 @@
-//! macOS backend: host administration behind an engine gate.
+//! macOS backend: host administration plus `utunws2` packet capture.
 //!
-//! Upstream `zapret2` does not support macOS, so there is no packet engine and
-//! no honest way to install **capture** rules. Everything that needs an engine —
-//! [`CaptureFirewall::apply_capture`] and the capture privilege check — is gated
-//! behind the [`engine`] feasibility gate and returns
-//! [`PlatformError::Unsupported`]. The engine binary name in
-//! [`PlatformCapabilities`] is *not* advertised as usable.
-//!
-//! What is implemented (and tested with a fake command runner):
+//! The capture transport is [`capture`]: a one-shot administrator helper opens
+//! `utun`, configures PF `route-to` and starts the zapret2-based `utunws2`
+//! engine with BPF reinjection. Host administration remains split across:
 //! * [`pfctl`] — deterministic `pfctl -a zapret-zen` anchor rules for the
 //!   [`Firewall`] trait (`rule_exists`, `add_rule`, `delete_rule`), including a
 //!   managed `/etc/pf.conf` reference, validation, PF enablement and rollback;
@@ -22,6 +17,7 @@
 //! Shared POSIX process/hosts code comes from [`crate::unix`].
 
 pub mod cache;
+pub mod capture;
 pub mod commands;
 pub mod engine;
 pub mod launchd;
@@ -36,9 +32,9 @@ use std::time::Duration;
 use zen_core::hosts;
 
 use crate::traits::{
-    Autostart, CaptureConfig, CaptureFirewall, ChildHandle, Firewall, FirewallRule, HostsFile,
-    PlatformCapabilities, PlatformError, PlatformSystem, ProcessControl, Result, ServiceControl,
-    SpawnSpec,
+    Autostart, CaptureConfig, CaptureFirewall, CaptureLaunchSpec, ChildHandle, Firewall,
+    FirewallRule, HostsFile, PlatformCapabilities, PlatformError, PlatformSystem, ProcessControl,
+    Result, ServiceControl, SpawnSpec,
 };
 use crate::unix::ProcessManager;
 
@@ -48,6 +44,7 @@ use networking::{MacosNetworking, service_health_json};
 
 pub struct MacosSystem {
     processes: ProcessManager,
+    runner: Arc<dyn CommandRunner>,
     firewall: Arc<pfctl::PfctlFirewall>,
     service: launchd::LaunchdService,
     autostart: launchd::LaunchdService,
@@ -78,6 +75,7 @@ impl MacosSystem {
         );
         Self {
             processes: ProcessManager::new(),
+            runner,
             firewall,
             service,
             autostart,
@@ -115,6 +113,7 @@ impl MacosSystem {
         );
         Self {
             processes: ProcessManager::new(),
+            runner,
             firewall,
             service,
             autostart,
@@ -193,19 +192,27 @@ impl Firewall for MacosSystem {
 
 impl CaptureFirewall for MacosSystem {
     fn capture_backend(&self) -> &'static str {
-        "none"
+        "utun"
     }
 
     fn apply_capture(&self, _config: &CaptureConfig) -> Result<()> {
-        Err(engine::capture_unsupported())
+        // PF route-to rules can only be installed once the utun engine exists.
+        // The supervisor starts them atomically through `launch_capture_engine`.
+        Err(PlatformError::Unsupported {
+            platform: "macos",
+            feature: "standalone PF capture without a running utunws2 engine",
+        })
     }
 
     fn teardown_capture(&self) -> Result<()> {
+        // The root watchdog flushes the capture anchor when utunws2 or the app
+        // exits; teardown here is deliberately non-destructive because an
+        // engine may still be running (e.g. during a failed preflight).
         Ok(())
     }
 
     fn capture_active(&self) -> Result<bool> {
-        Ok(false)
+        self.processes.image_running(zen_core::command::UTUNWS2_EXE)
     }
 
     fn queue_in_use(&self, _qnum: u16) -> Result<bool> {
@@ -214,6 +221,10 @@ impl CaptureFirewall for MacosSystem {
 
     fn check_capture_privileges(&self) -> Result<()> {
         privileges::require_capture_privileges()
+    }
+
+    fn launch_capture_engine(&self, spec: &CaptureLaunchSpec) -> Result<u32> {
+        capture::launch(spec, self.runner.as_ref())
     }
 }
 
@@ -288,11 +299,9 @@ impl PlatformSystem for MacosSystem {
 
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities {
-            runtime_pack: zen_core::paths::LINUX_RUNTIME_PACK,
-            engine: zen_core::command::NFQWS2_EXE,
-            // No macOS zapret2 build: capture stays off and the engine name is
-            // not advertised as usable.
-            capture: "none",
+            runtime_pack: zen_core::paths::MACOS_RUNTIME_PACK,
+            engine: zen_core::command::UTUNWS2_EXE,
+            capture: "utun",
             supports_system_service: true,
             supports_user_autostart: true,
         }
@@ -427,26 +436,32 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_reflect_the_engine_gate_and_launchd_support() {
+    fn capabilities_advertise_utun_capture_and_launchd_support() {
         let system = MacosSystem::new();
         let capabilities = system.capabilities();
         assert_eq!(system.name(), "macos");
-        assert_eq!(system.capture_backend(), "none");
-        assert!(!engine::engine_supported());
+        assert_eq!(system.capture_backend(), "utun");
+        assert!(engine::engine_supported());
+        assert_eq!(
+            capabilities.runtime_pack,
+            zen_core::paths::MACOS_RUNTIME_PACK
+        );
+        assert_eq!(capabilities.engine, zen_core::command::UTUNWS2_EXE);
+        assert_eq!(capabilities.capture, "utun");
         assert!(capabilities.supports_system_service);
         assert!(capabilities.supports_user_autostart);
     }
 
     #[test]
-    fn driven_capture_stays_unsupported_below_the_gate() {
+    fn standalone_capture_waits_for_the_utun_engine_launch() {
         let system = MacosSystem::new();
         let error = system
             .apply_capture(&CaptureConfig::new(100, Default::default()))
             .unwrap_err();
         assert!(matches!(error, PlatformError::Unsupported { .. }));
-        assert!(error.to_string().contains("macOS"));
-        assert!(system.check_capture_privileges().is_err());
-        assert_eq!(system.capture_backend(), "none");
+        assert!(error.to_string().contains("utunws2"));
+        assert!(system.check_capture_privileges().is_ok());
+        assert_eq!(system.capture_backend(), "utun");
     }
 
     #[test]
@@ -580,7 +595,7 @@ mod tests {
         let status = system.network_status().unwrap();
         assert_eq!(status["platform"], "macos");
         assert_eq!(status["supported"], true);
-        assert_eq!(status["capabilities"]["packet_capture"], "none");
+        assert_eq!(status["capabilities"]["packet_capture"], "utun");
         assert_eq!(
             status["capabilities"]["transparent_proxy"],
             "network-extension-required"

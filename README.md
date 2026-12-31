@@ -29,7 +29,7 @@ WS-прокси и наборами стратегий через интерфе
 ## Возможности
 
 - Запуск, остановка и мониторинг статуса движка zapret2: `winws2` на Windows,
-  `nfqws2` на Linux. На macOS движок перехвата пакетов пока не поддерживается.
+  `nfqws2` на Linux и `utunws2` (utun + PF route-to + BPF) на macOS.
 - Telegram WS-прокси на `tg-ws-proxy-rs` (на Windows ARM64 пока используется
   Python-фолбэк).
 - Блокировка QUIC через системный firewall на Windows и nftables на Linux; на
@@ -73,7 +73,7 @@ WS-прокси и наборами стратегий через интерфе
 | --- | --- | --- | --- |
 | Windows 10/11 | x64, arm64 | x64 — поддерживается; arm64 — сборка и CI-проверки на `windows-11-arm`, проверка на физическом ARM64-оборудовании не выполнялась | `winws2` + WinDivert |
 | Linux | x86_64, aarch64 (ARM64) | поддерживается | `nfqws2` + nftables (iptables fallback), NFQUEUE |
-| macOS 12+ | arm64, x86_64 | бета: автоматическая сборка и smoke-проверка в CI; проверка на физическом Mac ожидается | движок перехвата не поддерживается (нет `nfqws2`/`winws2`/Network Extension) |
+| macOS 12+ | arm64, x86_64 | бета: автоматическая сборка и smoke-проверка в CI; проверка на физическом Mac ожидается | `utunws2` + utun/PF route-to/BPF (IPv4) |
 
 Linux-сборки x86_64 собраны на Ubuntu 22.04 (glibc 2.35), ARM64 — нативных
 aarch64-сборках на Ubuntu 24.04 (glibc 2.39, требование колёс PySide6 6.12).
@@ -147,10 +147,13 @@ brew install --cask zapret-zen
 Finder → Control-click → Open. Встроенное самообновление на macOS отключено;
 обновляйте приложение заменой `.app` или через `brew upgrade --cask`.
 
-Ограничения macOS-беты: нет перехвата пакетов (движок `nfqws2`/`winws2` и
-Network Extension не входят в 3.3); DNS, hosts, маршруты и PF требуют
-подтверждения прав администратора; Touch Bar поддерживается только на Intel
-MacBook Pro из списка моделей и пока не проверен на физическом устройстве.
+Ограничения macOS-беты: движок `utunws2` реализован и собирается из zapret2,
+но перехват на физическом Apple Silicon/Intel Mac ещё требует проверки в
+реальном трафике; маршрутизация в перехват — IPv4 через PF `route-to`/utun50;
+DNS, hosts, маршруты, PF и запуск движка требуют разового подтверждения прав
+администратора; постоянный root-помощник не устанавливается; Touch Bar
+поддерживается только на Intel MacBook Pro из списка моделей и пока не проверен
+на физическом устройстве.
 Подробности — в [`docs/macos-packaging.md`](docs/macos-packaging.md) и
 [`docs/macos-networking-backend.md`](docs/macos-networking-backend.md).
 

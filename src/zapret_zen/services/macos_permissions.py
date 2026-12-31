@@ -294,27 +294,40 @@ def permission_requirements(
         ),
         PermissionRequirement(
             id="capture_engine",
-            title_ru="Движок захвата пакетов",
-            title_en="Packet capture engine",
-            what_ru="На macOS нет движка nfqws2/winws2 и подписанного Network Extension.",
-            what_en="macOS has no nfqws2/winws2 engine and no signed Network Extension.",
+            title_ru="Движок захвата пакетов (utunws2)",
+            title_en="Packet capture engine (utunws2)",
+            what_ru=(
+                "macOS использует utunws2: zapret2 с транспортом utun + PF route-to + /dev/bpf."
+            ),
+            what_en=(
+                "macOS uses utunws2: zapret2 with utun + PF route-to + /dev/bpf transport."
+            ),
             why_ru=(
-                "Apple не поддерживает NFQUEUE/WinDivert; для перехвата трафика требуется "
-                "подписанный системный Network Extension с отдельным entitlement."
+                "Для открытия utun, настройки PF route-to и /dev/bpf нужен однократный запрос "
+                "прав администратора macOS; затем движок работает от имени пользователя."
             ),
             why_en=(
-                "Apple does not provide NFQUEUE/WinDivert; traffic interception requires a signed "
-                "system Network Extension with its own entitlement."
+                "Opening utun, configuring PF route-to and /dev/bpf requires a one-shot macOS "
+                "administrator authorization; the engine then drops to the desktop user."
             ),
             how_ru=(
-                "Запуск компонента Zapret на macOS намеренно отключён и возвращает явную ошибку."
+                "Разрешите запрос администратора при запуске компонента Zapret. Watchdog сбросит "
+                "PF и восстановит сеть после остановки движка или приложения."
             ),
             how_en=(
-                "Starting the Zapret component on macOS is intentionally disabled and returns a "
-                "clear error."
+                "Approve the administrator prompt when starting Zapret. The watchdog flushes PF "
+                "and restores networking when the engine or application exits."
             ),
-            status="unavailable",
-            details="capture=none; network extension is not built or signed",
+            status=(
+                "granted"
+                if (platform.IS_MACOS and platform.CAPTURE_ENGINE_AVAILABLE and is_root)
+                else (
+                    "authorization_required"
+                    if in_admin
+                    else "denied"
+                )
+            ),
+            details="capture=utun; engine=utunws2; PF route-to + BPF",
         ),
         PermissionRequirement(
             id="autostart",
@@ -392,7 +405,7 @@ def permission_snapshot(
         "is_root": platform.is_root() if root is None else bool(root),
         "admin_group": admin_group_member() if admin_group is None else bool(admin_group),
         "osascript_available": bool(osascript_path()),
-        "capture_engine_available": False,
+        "capture_engine_available": bool(platform.IS_MACOS and platform.CAPTURE_ENGINE_AVAILABLE),
         "requirements": [item.as_dict() for item in requirements],
     }
 

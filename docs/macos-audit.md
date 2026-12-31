@@ -6,6 +6,11 @@ macOS x86_64 (Intel) as part of the Zapret-Zen 3.3 multi-platform release,
 without breaking the existing Linux x86_64/ARM64 and Windows x86_64
 implementations.
 
+> **Historical note.** This is the pre-implementation audit retained for
+> rationale. The implemented capture path is the `utunws2`/PF/BPF engine
+> documented in `docs/macos-networking-backend.md`; the old `engine_supported()
+> == false` gate described below no longer reflects the branch.
+
 This document is an audit and plan only. No macOS implementation, packaging or
 networking changes were made in this step. Items marked **verify in spike**
 depend on Apple entitlements, current SDK/runner behaviour or upstream

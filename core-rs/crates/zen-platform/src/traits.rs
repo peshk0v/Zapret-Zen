@@ -134,7 +134,21 @@ impl CaptureConfig {
     }
 }
 
-/// Netfilter capture used by the Linux `nfqws2` backend.
+/// Everything a platform-owned privileged launcher needs to start an engine.
+///
+/// Linux uses its privileged helper for nftables/NFQUEUE; macOS uses this to
+/// run the one-shot administrator helper that opens `utun`, configures PF and
+/// starts `utunws2`. Windows keeps `--wf-*` in argv and never calls it.
+#[derive(Debug, Clone)]
+pub struct CaptureLaunchSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub log_path: PathBuf,
+    pub plan: CapturePlan,
+}
+
+/// Capture firewall/transport used by the POSIX engines.
 ///
 /// Windows keeps `--wf-*` inside `argv` and returns `Ok(())` from every method:
 /// the trait exists so the supervisor stays platform-neutral.
@@ -173,6 +187,15 @@ pub trait CaptureFirewall: Send + Sync {
     fn set_capture_pid(&self, pid: u32) -> Result<()> {
         let _ = pid;
         Ok(())
+    }
+
+    /// Start an engine that must be launched by a privileged platform helper
+    /// (macOS `utunws2`). Returns the engine pid.
+    fn launch_capture_engine(&self, spec: &CaptureLaunchSpec) -> Result<u32> {
+        let _ = spec;
+        Err(PlatformError::unsupported(
+            "privileged packet-capture launch",
+        ))
     }
 }
 

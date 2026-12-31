@@ -29,21 +29,36 @@ Implemented on macOS:
 - Network Extension suitability assessment and read-only status probing
   (`systemextensionsctl list`, `sw_vers`).
 
-Not implemented / explicitly gated off:
+Packet capture and privileged launch:
 
-- **packet capture / transparent proxy engine** for macOS. There is no
-  `zapret2` build for macOS, and no Network Extension system extension is
-  built or signed in this repository. `capture` remains `"none"`; engine start
-  paths fail with an explicit `Unsupported` error on macOS;
-- **persistent privileged helper** (signed LaunchDaemon/XPC or `SMAppService`).
-  The backend runs commands directly and fails with a clear
+- **`utunws2` capture engine.** `scripts/build_macos_utunws2.sh` builds a native
+  zapret2 `nfqws2` binary with the Flowseal macOS transport: a utun control
+  socket, PF `route-to` into `utun50` and raw Ethernet reinjection through
+  `/dev/bpf*`. `scripts/zapret2-macos/patches/zapret2-macos.patch` adds the
+  Apple entry point (`utun_main`), `--user` support and the BPF sender.
+  `PlatformCapabilities` reports `capture="utun"`, `engine="utunws2"` and
+  `runtime_pack="zapret2-macos"`.
+- **One-shot administrator helper.** Capture setup is a root-only request
+  (`capture_start`) handled by the existing
+  `--macos-privileged-action` entry point. It resolves the physical gateway and
+  MAC, starts `utunws2`, configures `utun50`, enables PF and loads the capture
+  anchor. A detached root watchdog flushes the anchor, releases the PF enable
+  token and restores `net.inet.tcp.keepinit` when the app or engine exits.
+- **Transparent proxy / Network Extension** is still not implemented or signed.
+  Packet interception uses the packet-level utun/PF/BPF path above, not a
+  Network Extension provider.
+- **persistent privileged helper** (signed LaunchDaemon/XPC or `SMAppService`)
+  is not implemented. The backend runs commands directly and fails with a clear
   `PermissionDenied` error when the caller lacks administrator/root rights. It
-  never elevates itself and never bypasses Apple's authorization model;
+  never elevates itself and never bypasses Apple's authorization model; capture
+  uses the one-shot `osascript` helper described above.
 - DoH templates are not installed into system DNS on macOS (only resolver IP
   addresses are applied; apps with their own DoH keep using it).
 
-Nothing in this step was verified against real macOS hardware/VM. All tests
-use a fake command runner; see section 6.
+The Rust/Python integration and command-runner tests pass on Linux, and the C
+patch applies cleanly to zapret2 v1.0.9. The native Mach-O build, PF/BPF
+behaviour and real traffic still require a macOS host/runner and physical Mac
+validation; see section 6.
 
 ## 2. Architecture
 
@@ -119,10 +134,15 @@ macOS host actions actually ran.
   through to Linux (`resolvectl`/`nmcli`/`resolv.conf`) or Windows (`netsh`/
   PowerShell) code. The CLI `--snapshot/--apply/--restore/--reset` now use the
   same system dispatch and understand the macOS snapshot object.
-- `src/zapret_zen/services/components.py` allows DNS Manager on macOS; the
-  Python QUIC firewall path returns `False` with an explicit note that macOS
-  `pf` updates require the privileged helper/core backend and no capture engine
-  exists yet.
+- The Rust supervisor starts `utunws2` through the macOS privileged helper;
+  `zen-supervisor` inserts `--user=<desktop user>` before generating an
+  `@config` file, runs `utunws2` readiness checks and stops/cleans the engine
+  together with the watchdog-managed PF anchor. The legacy Python component
+  path in `components.py` remains guarded; actual macOS start/stop goes through
+  the Rust sidecar.
+- `src/zapret_zen/services/macos_capture.py` implements PF/utun setup and the
+  root watchdog; `platform_compat.py`, `macos_permissions.py`, `diagnostics.py`
+  and the bootstrap path layout advertise and check the `zapret2-macos` pack.
 
 ## 3. Network Extension evaluation
 
@@ -144,11 +164,12 @@ needs_dns_interception)` returns `PacketTunnel` for packet-level desync,
 silently). `macos_network_status_json()` exposes these assessments plus the
 read-only installed/activated state from `systemextensionsctl list`.
 
-Conclusion: for a faithful zapret2 packet-level engine, `NEPacketTunnelProvider`
-is the only candidate, but it is a separate multi-step project requiring an
-Apple entitlement, signed system extension, a userspace TCP/IP stack and a new
-Rust engine implementation. This step does not claim transparent proxy or
-packet capture support on macOS.
+Conclusion: Network Extension is not used by Zapret-Zen's capture path. The
+implemented engine keeps zapret2 packet-level semantics and uses the open
+utun/PF/route-to/BPF transport from Flowseal instead, which avoids an Apple
+Network Extension entitlement, a userspace TCP/IP stack and a system extension.
+A `NEPacketTunnelProvider` remains a separate future option for a transparent
+proxy, not a prerequisite for `utunws2`.
 
 ### Required Apple Developer account, entitlements, approval and signing
 
@@ -246,51 +267,52 @@ Files written by the backend when privileged:
 
 ## 6. Tests executed
 
-All networking tests use a fake command runner/mocks and do not modify the
-host. They do not prove real macOS system networking behaviour.
+All host-command tests use a fake command runner/mocks and do not modify the
+Linux test host. They do not prove real macOS system networking or capture
+behaviour.
 
 Rust:
 
-- `cargo fmt --all --check` — passed.
+- `cargo fmt --all -- --check` — passed.
 - `cargo clippy --workspace --all-targets -- -D warnings` — passed.
-- `cargo test -p zen-platform --lib` — 145 passed (includes the new macOS
-  networking, PF, launchd, journal, parser and rollback tests using fake
-  command runners).
-- `cargo test --workspace --exclude zapret-zen-core-py` — passed
-  (`zen-supervisor`: 159 passed, plus `zen-core`, `zen-api`, `zen-cli`,
-  `zen-privileged`).
-- `cargo test -p zapret-zen-core-py` — 5 passed (run locally with a temporary
-  `LIBRARY_PATH` link to the existing `libpython3.15.so.1.0`; the host lacked
-  the unversioned `libpython3.15.so` development symlink, an environment
-  issue, not a code failure).
+- `cargo test --workspace` — passed (including the macOS utun/PF/BPF launch
+  request, dialect, platform capability, networking, PF, launchd and journal
+  tests).
+- `cargo check --target aarch64-apple-darwin` and
+  `--target x86_64-apple-darwin` for `zen-core`, `zen-api`, `zen-platform`,
+  `zen-supervisor` and `zen-core-cli` — passed (compile check only; no macOS
+  linker/SDK was used).
+- The macOS engine patch passes `git apply --check` against zapret2 `v1.0.9`.
 
-Coverage includes: platform architecture mapping, extension assessment and
-parser, DNS/service/route parsers, DNS lifecycle/verification/rollback/
-permission errors/restore retry, route validation/conflict/rollback/cleanup,
-launchd component start/stop/health, journal round-trip/corruption/version,
-pending restore and capability reporting, plus PF anchor block/rollback tests.
+Python:
 
-Python (`python3 -m unittest tests.test_dns_manager_macos
-tests.test_dns_manager_linux tests.test_quic_firewall ... -v`): 14 DNS tests
-(6 macOS + 8 Linux) and the QUIC firewall/regression subset passed (63 tests
-run, 18 skipped because the native module is not installed in the host Python
-environment). macOS dispatch to the Rust core, snapshot/apply/restore/reset
-serialization, no Windows/Linux fallback, clear missing-core error and core
-error propagation are covered.
+- Full `unittest` discovery — 820 tests passed, 14 skipped.
+- `tests.test_macos_capture` — 12 tests: default-route/MAC parsing, PF rule
+  generation, watchdog script, payload validation, engine/watchdog launch,
+  `@config` single-argument behavior and failure cleanup.
+- `tests.test_macos_packaging`, `tests.test_macos_platform`,
+  `tests.test_macos_permissions`, `tests.test_macos_components`,
+  `tests.test_macos_integration` — passed in the project virtualenv with
+  PySide6 6.12.1.
+- `scripts/check_licenses.py`, `scripts/check_service_catalog.py`,
+  `compileall` and `bash -n` passed.
 
-CI: `.github/workflows/ci.yml` keeps the Intel `core-macos` job and adds a
-matching `core-macos-arm64` job (`macos-15`) with fmt/clippy/test and the Python
-macOS DNS test. Both are non-blocking until verified on hosted runners; this
-environment has no macOS target/toolchain, so ARM64/x86_64 macOS compilation
-was not executed here and no real networking test is marked passed.
+CI: `.github/workflows/macos-build.yml` builds `utunws2` before packaging,
+checks its Mach-O architecture and dependencies, and validates the staged
+bundle. Native macOS runner builds and physical Mac traffic tests remain the
+verification gate; the local Linux environment cannot compile or execute
+Mach-O/PF/BPF code.
 
 ## 7. Known limitations / blockers
 
-1. **No packet capture or transparent proxy engine** on macOS; Network
-   Extension extension is not implemented/signed/entitled. This is the main
-   blocker for feature parity with Linux/Windows.
-2. **No persistent privileged helper**. DNS/routes/PF need the core to run
-   with admin/root privileges; unprivileged calls fail clearly.
+1. **macOS capture requires native validation.** `utunws2` is implemented and
+   built from pinned zapret2 sources, but the Mach-O build, PF route-to, utun
+   and BPF injection have not been exercised on a real macOS host/Mac yet.
+   Capture routing is currently IPv4-only (`inet`); a Network Extension
+   transparent proxy is not implemented or signed.
+2. **No persistent privileged helper**. DNS/routes/PF and capture setup use
+   one-shot `osascript` authorization; unprivileged calls fail clearly. The
+   root capture watchdog exits when the app or engine stops.
 3. **DoH not applied to system DNS** (resolver addresses only).
 4. **PF restore overwrites `/etc/pf.conf` with the saved original**; external
    edits to `/etc/pf.conf` made while Zapret Zen is active would be lost on
@@ -298,5 +320,7 @@ was not executed here and no real networking test is marked passed.
 5. **Routes** are explicit non-default routes only; replacing an existing
    specific route is intentionally refused.
 6. **No real hardware verification yet** for Apple Silicon/Intel traffic,
-   PF/QUIC, DNS, LaunchDaemon helper, Network Extension. Those remain explicit
-   gates in the roadmap.
+   capture strategies under DPI, PF/QUIC, DNS, LaunchDaemon or helper flows.
+   The Flowseal first-TCP-gap workaround from zapret1 has not been ported to
+   the zapret2 reassembly model; real macOS traffic testing must confirm
+   strategy behavior.

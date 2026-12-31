@@ -38,9 +38,9 @@ pub mod linux;
 pub mod macos;
 
 pub use traits::{
-    Autostart, CaptureConfig, CaptureFirewall, ChildHandle, Firewall, FirewallRule, HostsFile,
-    PlatformCapabilities, PlatformError, PlatformSystem, ProcessControl, Result, ServiceControl,
-    SpawnSpec,
+    Autostart, CaptureConfig, CaptureFirewall, CaptureLaunchSpec, ChildHandle, Firewall,
+    FirewallRule, HostsFile, PlatformCapabilities, PlatformError, PlatformSystem, ProcessControl,
+    Result, ServiceControl, SpawnSpec,
 };
 
 /// The implementation for the OS this binary was compiled for.

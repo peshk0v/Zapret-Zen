@@ -9,10 +9,13 @@ CI/CD/testing infrastructure is documented in `docs/ci-testing-matrix.md` and
 Status update (3.3b3): macOS ARM64/x86_64 native backend, application
 integration, optional Touch Bar (Intel MacBook Pro), app bundle packaging and
 beta/stable channel branding are implemented; the CI matrix covers Windows
-x86_64/ARM64, Linux x86_64/ARM64 and macOS ARM64/x86_64. Physical macOS
-hardware validation, physical Touch Bar testing, Developer ID/notarization
-confirmation and the external Intel beta remain open gates and are reported as
-pending, not passed.
+x86_64/ARM64, Linux x86_64/ARM64 and macOS ARM64/x86_64. The `utunws2`
+zapret2 engine (utun + PF route-to + BPF) is implemented on this branch with
+one-shot administrator setup and a root cleanup watchdog; see
+`docs/macos-networking-backend.md`. Physical macOS hardware validation
+(including native `utunws2` traffic), physical Touch Bar testing, Developer
+ID/notarization confirmation and the external Intel beta remain open gates and
+are reported as pending, not passed.
 
 Each step must keep Linux x86_64/ARM64 and Windows x86_64 green, stay on the
 single `feat/macos-support` branch, and commit completed units separately.

@@ -67,13 +67,22 @@ def macos_launch_agent_label(channel: str | None = None) -> str:
 def linux_desktop_id(channel: str | None = None) -> str:
     return _branding().linux_desktop_id(channel)
 
-#: The zapret2 capture engine exists only on Windows (winws2/WinDivert) and
-#: Linux (nfqws2/NFQUEUE). macOS has no engine and must not advertise one.
-CAPTURE_ENGINE_AVAILABLE = IS_WINDOWS or IS_LINUX
+#: The zapret2 capture engine exists on Windows (winws2/WinDivert), Linux
+#: (nfqws2/NFQUEUE) and macOS (utunws2/utun+PF+BPF).
+CAPTURE_ENGINE_AVAILABLE = IS_WINDOWS or IS_LINUX or IS_MACOS
 
-# Имя движка в runtime-паке: Windows — winws2.exe, Linux — nfqws2.
-ENGINE_EXE = "winws2.exe" if IS_WINDOWS else ("nfqws2" if IS_LINUX else "")
-LEGACY_ENGINE_EXE = "winws.exe" if IS_WINDOWS else ("nfqws2" if IS_LINUX else "")
+# Имя движка в runtime-паке: Windows — winws2.exe, Linux — nfqws2,
+# macOS — utunws2.
+ENGINE_EXE = (
+    "winws2.exe"
+    if IS_WINDOWS
+    else ("nfqws2" if IS_LINUX else ("utunws2" if IS_MACOS else ""))
+)
+LEGACY_ENGINE_EXE = (
+    "winws.exe"
+    if IS_WINDOWS
+    else ("nfqws2" if IS_LINUX else ("utunws2" if IS_MACOS else ""))
+)
 
 RUNTIME_PACK = (
     "zapret-discord-youtube"
@@ -243,10 +252,10 @@ def platform_capabilities(info: PlatformInfo | None = None) -> PlatformCapabilit
         )
     if IS_MACOS:
         return PlatformCapabilities(
-            engine_available=False,
-            engine="",
+            engine_available=True,
+            engine="utunws2",
             runtime_pack="zapret2-macos",
-            capture="none",
+            capture="utun",
             dns_backend="networksetup",
             firewall_backend="pf",
             autostart_kind="launch_agent",

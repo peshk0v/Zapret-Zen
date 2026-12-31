@@ -144,14 +144,15 @@ class MacosPathsTests(unittest.TestCase):
             self.assertIsNone(platform_compat.wrap_privileged(["/bin/true"]))
             self.assertIn("macOS", platform_compat.last_helper_error())
 
-    def test_macos_capabilities_never_advertise_capture_engine(self) -> None:
+    def test_macos_capabilities_advertise_utun_capture_engine(self) -> None:
         with mock.patch.object(platform_compat, "IS_MACOS", True), mock.patch.object(
             platform_compat, "IS_WINDOWS", False
         ), mock.patch.object(platform_compat, "IS_LINUX", False):
             caps = platform_compat.platform_capabilities()
-        self.assertFalse(caps.engine_available)
-        self.assertEqual(caps.engine, "")
-        self.assertEqual(caps.capture, "none")
+        self.assertTrue(caps.engine_available)
+        self.assertEqual(caps.engine, "utunws2")
+        self.assertEqual(caps.capture, "utun")
+        self.assertEqual(caps.runtime_pack, "zapret2-macos")
         self.assertEqual(caps.dns_backend, "networksetup")
         self.assertEqual(caps.firewall_backend, "pf")
         self.assertEqual(caps.autostart_kind, "launch_agent")
@@ -269,6 +270,7 @@ class BootstrapMacosTests(unittest.TestCase):
                     stack.enter_context(patcher)
                 context = bootstrap.bootstrap_application()
 
+            self.assertEqual(context.paths.install_root, resources)
             self.assertEqual(context.paths.data_dir, data_root / "data")
             self.assertEqual(context.paths.runtime_dir, data_root / "runtime")
             self.assertEqual(context.paths.cache_dir, cache_root)

@@ -191,6 +191,12 @@ def bootstrap_application() -> ApplicationContext:
     if is_packaged_runtime():
         install_root = packaged_install_root()
         resource_root = packaged_resource_root()
+        if platform.IS_MACOS:
+            # Static assets (strategies/, sample_data/, strategies/zapret2-linux)
+            # live in Contents/Resources inside a signed .app bundle. The
+            # executable helper lives in Contents/MacOS; paths.install_root must
+            # point at the read-only resource root so strategy lookup works.
+            install_root = resource_root
     else:
         install_root = development_install_root(__file__)
         resource_root = install_root

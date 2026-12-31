@@ -89,10 +89,12 @@ separately and are not implied by Intel beta feedback.
    Expect a beta version (`3.3bN`), channel `beta` and bundle id
    `com.peshkov.zapret-zen.beta`.
 6. Permissions: normal UI/strategies/diagnostics/Telegram proxy need no admin
-   rights. DNS/hosts/routing/PF actions show a one-shot macOS administrator
-   prompt via `osascript`; the user must be an administrator. Packet capture is
-   not available on macOS 3.3 (no `nfqws2`/`winws2`, no Network Extension);
-   the UI must report that explicitly.
+   rights. DNS/hosts/routing/PF actions and starting the `utunws2` capture
+   engine show a one-shot macOS administrator prompt via `osascript`; the user
+   must be an administrator. Capture uses PF `route-to`/utun50/BPF (IPv4) and a
+   root watchdog cleans it up when the app/engine exits; a transparent Network
+   Extension proxy is not part of this release. Native macOS traffic validation
+   of `utunws2` is still pending.
 
 ## Testing checklist
 

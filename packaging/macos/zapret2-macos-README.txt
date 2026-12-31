@@ -1,11 +1,15 @@
 Zapret-Zen macOS runtime pack (zapret2-macos)
 =============================================
 
-This directory contains the platform-neutral runtime resources used by the UI:
-domain/IP lists, Lua helper scripts and diagnostic target lists.
+This directory contains the macOS zapret2 runtime pack:
 
-macOS 3.3 does not ship a packet capture engine. There is no nfqws2/winws2
-binary and no signed Network Extension in this bundle, so the Zapret capture
-component is intentionally disabled on macOS. The strategies available in the
-application can still be browsed and edited, and DNS Manager, the Telegram WS
-proxy and host diagnostics work without packet capture.
+* `bin/utunws2` — zapret2 nfqws2 with the macOS utun/PF/BPF transport;
+* `bin/*.bin` — payload blobs used by the bundled Lua strategies;
+* `lists/`, `lua/`, `utils/` — shared zapret2 lists, Lua helpers and targets.
+
+`utunws2` opens a utun control socket, receives packets that PF routes into
+`utun50`, and reinjects raw Ethernet frames through `/dev/bpf*`. Root privileges
+are requested only by the one-shot macOS administrator helper when the Zapret
+component starts; the engine drops to the desktop user afterwards. A root
+watchdog flushes the PF capture anchor and restores the TCP `keepinit` sysctl
+when the engine or application exits.

@@ -52,7 +52,7 @@ class ZapretRuntimeBuilder:
         return self.storage.paths.install_root / "strategies"
 
     def _strategy_pack_dir(self) -> Path:
-        name = "zapret2-linux" if platform.IS_LINUX else "zapret"
+        name = "zapret2-linux" if (platform.IS_LINUX or platform.IS_MACOS) else "zapret"
         return self.strategies_root() / name
 
     def _strategy_bundle_title(self, root: Path) -> str:

@@ -29,9 +29,10 @@ Permissions
   Telegram WS proxy works without administrator rights.
 - DNS changes, /etc/hosts changes and routing/PF changes request macOS
   administrator authorization (one system password prompt per action).
-- Packet capture is not available on macOS in this release: there is no
-  nfqws2/winws2 engine and no signed Network Extension. The UI reports this
-  explicitly instead of starting a fake engine.
+- Packet capture uses the bundled utunws2 engine (utun + PF route-to + BPF)
+  and requests the same one-shot administrator authorization when Zapret starts.
+  Capture routing is IPv4-only; a signed Network Extension transparent proxy is
+  not part of this release. Native macOS traffic validation remains pending.
 - Autostart writes a LaunchAgent to ~/Library/LaunchAgents. No Accessibility,
   Screen Recording or Full Disk Access permission is required.
 
@@ -65,6 +66,9 @@ Uninstalling
    stored in ~/Library/Application Support/Zapret-Zen/networking-state.json;
    privileged PF files are /etc/pf.anchors/zapret-zen.rules and
    /etc/pf.anchors/zapret-zen.state.json (removed/restored by the backend).
+   Stop Zapret before deleting the app so the capture watchdog flushes the
+   `com.apple/zapret-zen` PF anchor and stops `utunws2`; after a force-kill
+   check `pfctl -a com.apple/zapret-zen -sr` and `pgrep -x utunws2`.
 
 Troubleshooting
 ---------------
@@ -72,5 +76,6 @@ Troubleshooting
   Control-click > Open flow above; this is expected for ad-hoc builds.
 - "Zapret-Zen is damaged": re-download the correct architecture (arm64 for
   Apple Silicon, x86_64 for Intel) and verify SHA256SUMS.txt.
-- If the UI reports missing Packet capture engine: expected on macOS 3.3.
+- If capture does not start, approve the administrator prompt and check
+  ~/Library/Logs/Zapret-Zen/zapret.log plus `pfctl -a com.apple/zapret-zen -sr`.
 - Check ~/Library/Logs/Zapret-Zen and the Diagnostics window for details.

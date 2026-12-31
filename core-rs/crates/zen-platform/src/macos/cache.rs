@@ -1,15 +1,12 @@
 //! Runtime cache for macOS: `~/Library/Caches/Zapret-Zen`.
 //!
-//! The engine is not supported on macOS, so `prepare_runtime_directory` is a
-//! no-op that leaves the built runtime tree untouched. The cache root still
-//! exists because the sidecar and the tg-ws-proxy component write logs and small
-//! artefacts there.
+//! The cache root holds active runtime generations (including `utunws2`) and
+//! logs. The engine opens its privileged descriptors before dropping to the
+//! desktop user, so the user-owned runtime tree does not need root chmods.
 
 use std::path::{Path, PathBuf};
 
 use crate::traits::{PlatformError, Result};
-
-use super::engine;
 
 /// Directory name under `~/Library/Caches`.
 pub const CACHE_DIR_NAME: &str = "Zapret-Zen";
@@ -57,14 +54,9 @@ pub fn ensure_for_home(home: &Path) -> Result<PathBuf> {
 
 /// Mark the built runtime tree as usable by the engine.
 ///
-/// There is no macOS engine, so this is a no-op: nothing is chmod-ed and no
-/// files are touched. It exists so the supervisor stays platform-neutral.
+/// The runtime lives in the user's Library cache/profile and `utunws2` drops
+/// to that user before reading Lua/lists, so no root chmod pass is needed.
 pub fn prepare_runtime_directory(_root: &Path) -> Result<()> {
-    if engine::engine_supported() {
-        // A future macOS engine would need `0755` here; until then there is
-        // nothing to prepare.
-        return Err(engine::capture_unsupported());
-    }
     Ok(())
 }
 

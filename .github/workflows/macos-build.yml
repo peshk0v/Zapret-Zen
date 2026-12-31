@@ -176,7 +176,7 @@ jobs:
       - name: Lint scripts and Python syntax
         run: |
           set -euo pipefail
-          bash -n scripts/build_macos_app.sh scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh scripts/collect_macos_beta_logs.sh
+          bash -n scripts/build_macos_app.sh scripts/build_macos_utunws2.sh scripts/install_linux.sh scripts/build_linux_bundle.sh scripts/build_nfqws2.sh scripts/collect_macos_beta_logs.sh
           python -m compileall -q -f src tests scripts
 
       - name: Build, sign and package macOS app
@@ -213,6 +213,7 @@ jobs:
             "$APP/Contents/MacOS/zapret-zen" \
             "$APP/Contents/MacOS/zapret-zen-core" \
             "$APP/Contents/Resources/runtime/tg-ws-proxy-rs" \
+            "$APP/Contents/Resources/runtime/zapret2-macos/bin/utunws2" \
             "$MODULE"; do
             test -f "$binary"
             echo "== ${binary}"
@@ -342,6 +343,16 @@ jobs:
             exit 1
           fi
 
+      - name: Smoke test utunws2 capture setup (root, no osascript prompt)
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          APP="$(cat dist_macos/app-path.txt)"
+          PYTHON_BIN="$(command -v python)"
+          sudo env "PYTHONPATH=$GITHUB_WORKSPACE/src" "$PYTHON_BIN" \
+            scripts/smoke_macos_capture.py --app "$APP"
+
       - name: Record macOS platform validation status
         if: always()
         run: |
@@ -350,7 +361,7 @@ jobs:
             echo ""
             echo "| Check | Status |"
             echo "| --- | --- |"
-            echo "| Native ${{ inputs.arch }} app build, signing status, ZIP/DMG validation and smoke test | ${{ job.status }} |"
+            echo "| Native ${{ inputs.arch }} app build, signing status, ZIP/DMG validation, packaged-app smoke and utunws2 capture smoke | ${{ job.status }} |"
             echo "| Physical ${{ inputs.arch }} hardware validation | **NOT RUN** (requires physical macOS hardware) |"
             echo "| Physical Touch Bar validation (Intel) | **NOT RUN** — requires Intel MacBook Pro with Touch Bar |"
             echo "| External Intel beta feedback | **AWAITING EXTERNAL BETA FEEDBACK** |"

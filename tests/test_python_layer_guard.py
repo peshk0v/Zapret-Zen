@@ -48,6 +48,7 @@ ALLOWLIST: dict[str, set[str]] = {
     # Stage 3/6: process inspection and installation helpers.
     "github_network.py": {"ssl", "urllib.error", "urllib.request"},
     "install_method.py": {"subprocess"},
+    "macos_capture.py": {"subprocess"},
     "macos_permissions.py": {"subprocess"},
     "mods.py": {"ctypes", "zipfile"},
     "platform_compat.py": {"subprocess"},
@@ -71,6 +72,7 @@ STAGE = {
     "components.py": "stage 3 (supervisor)",
     "github_network.py": "stage 6 (github client)",
     "install_method.py": "stage 6 (install)",
+    "macos_capture.py": "stage 3 (macOS utun/PF privileged capture setup)",
     "macos_permissions.py": "stage 3 (macOS permissions and one-shot authorization)",
     "mods.py": "stage 6 (mods)",
     "platform_compat.py": "stage 3 (platform paths)",

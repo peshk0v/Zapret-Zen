@@ -42,25 +42,33 @@ required by the project:
 - **tg-ws-proxy-rs v2.8.3** is downloaded per architecture from the upstream
   release, verified against pinned archive and extracted-binary SHA-256 values
   and shipped as `Contents/Resources/runtime/tg-ws-proxy-rs`.
-- There is **no separate privileged helper or Network Extension** in 3.3. The
-  macOS privileged flow re-invokes the signed application binary in
-  `--macos-privileged-action` mode through one-shot `osascript` authorization
-  (implemented in earlier steps). `zen-privileged` remains Linux-only and is not
-  packaged on macOS. No `zfqws2`/`winws2` engine is shipped or advertised.
+- **Capture engine `utunws2`.** `scripts/build_macos_utunws2.sh` clones pinned
+  zapret2 `v1.0.9`, applies `scripts/zapret2-macos/patches/zapret2-macos.patch`
+  and the utun/BPF overlay, builds static LuaJIT and produces `utunws2` with
+  the utun + PF `route-to` + `/dev/bpf*` transport. It is shipped at
+  `Contents/Resources/runtime/zapret2-macos/bin/utunws2`.
+- **One-shot administrator helper, no persistent daemon or Network Extension.**
+  The signed application binary is re-invoked in
+  `--macos-privileged-action` mode through `osascript` authorization for DNS,
+  hosts, routes, PF and `capture_start`; `zen-privileged` remains Linux-only and
+  is not packaged on macOS. A root watchdog started for capture flushes the PF
+  anchor and restores `keepinit` when the app/engine exits.
 - `scripts/package_macos.py stage` copies all resources into
   `Contents/Resources`: `ui_assets` (icons incl. `app.icns`, fonts, service
   icons, licenses), `themes`, `sample_data`, `configs` templates,
-  `default_packs`, translations, `strategies/zapret` and `strategies/netzapret`,
-  platform-neutral `runtime/zapret2-macos` text resources (lists/Lua/targets),
-  `runtime/dns_manager.py`, `runtime/tg-ws-proxy`, `runtime/tg-ws-proxy-rs`,
-  `LICENSE`, `THIRD_PARTY_NOTICES.md`, `third-party-licenses` and
-  `INSTALL.txt`. It writes `Info.plist` from
+  `default_packs`, translations, `strategies/zapret`,
+  `strategies/zapret2-linux` (the POSIX strategies used on macOS),
+  `strategies/netzapret`, `runtime/zapret2-macos` with `bin/utunws2`, payload
+  blobs, lists/Lua/targets, `runtime/dns_manager.py`, `runtime/tg-ws-proxy`,
+  `runtime/tg-ws-proxy-rs`, `LICENSE`, `THIRD_PARTY_NOTICES.md`,
+  `third-party-licenses` and `INSTALL.txt`. It writes `Info.plist` from
   `packaging/macos/Info.plist.template` and `PkgInfo`.
 - Existing code resolves the layout: `runtime_env.packaged_install_root()`
   returns `Contents/MacOS` (sidecar/launcher), `packaged_resource_root()`
   returns `Contents/Resources` (runtime assets/UI assets/translations), and
-  `bootstrap` hydrates writable user-profile copies under
-  `~/Library/Application Support/Zapret-Zen`.
+  `bootstrap` sets `paths.install_root` to `Contents/Resources` on macOS so
+  `strategies/` resolve inside the signed bundle, while hydrating writable
+  user-profile copies under `~/Library/Application Support/Zapret-Zen`.
 
 ### Architecture policy: separate native builds, no implicit universal2
 
@@ -89,13 +97,14 @@ Requirements for building on a Mac:
 
 - macOS 12+ matching the target architecture.
 - Xcode Command Line Tools (clang, `codesign`, `otool`, `lipo`, `ditto`,
-  `hdiutil`, `plutil`, `xcrun`).
+  `hdiutil`, `plutil`, `xcrun`, `make`).
+- `git` and `curl` for pinned zapret2/LuaJIT checkout/build.
 - Python 3.11+ with project dependencies and dev extras:
   `python3 -m pip install -e ".[dev,macos-touchbar]" maturin`
   (`macos-touchbar` installs PyObjC only on x86_64; on ARM64 the optional Touch
   Bar integration stays disabled).
 - Rust stable toolchain (`cargo`, `rustc`).
-- `curl` (for the pinned `tg-ws-proxy-rs` download).
+- `make` and `xcrun` for the pinned zapret2/LuaJIT `utunws2` build.
 
 Build both architectures on their native hosts:
 
@@ -262,8 +271,9 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
   - Normal UI/strategies/diagnostics/Telegram proxy use needs no admin rights.
   - DNS/hosts/routing/PF actions request one-shot macOS administrator
     authorization via `osascript`; Admin group membership is required.
-  - Packet capture is unavailable on macOS 3.3 (no `nfqws2`/`winws2`, no signed
-    Network Extension); the UI reports this explicitly.
+  - Packet capture uses `utunws2` with a one-shot administrator prompt, PF
+    `route-to` into `utun50` and BPF reinjection; native macOS traffic validation
+    remains a release gate.
   - Autostart creates `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist`.
   - No Accessibility, Screen Recording, Full Disk Access or local network
     entitlement is required.
@@ -338,9 +348,11 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
    `/etc/pf.anchors/zapret-zen.state.json`. Remove them only if the backend
    state journal has already been restored and no PF reference remains in
    `/etc/pf.conf` (check with `pfctl -sr`).
-7. There is no root LaunchDaemon/helper or Network Extension to uninstall in
-   3.3. If a future signed helper/daemon is added, its installer/uninstaller
-   must remove it explicitly.
+7. There is no root LaunchDaemon/persistent helper or Network Extension to
+   uninstall. Stop Zapret in the app before deleting it: the capture watchdog
+   flushes the PF anchor, stops `utunws2` and releases the PF token when the app
+   exits. If the app was force-killed, check `pfctl -a com.apple/zapret-zen -sr`
+   and `pgrep -x utunws2`, and stop it before reinstall/update.
 
 ## 8. Troubleshooting
 
@@ -352,8 +364,11 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
 - **Permission errors on DNS/hosts/routing:** the user must be an administrator
   and approve the macOS authorization prompt; running the app as root is not
   required or recommended.
-- **"Packet capture engine is not supported":** expected on macOS 3.3; there is
-  no capture engine/Network Extension in this release.
+- **Capture does not start / administrator prompt:** approve the one-shot
+  macOS authorization prompt, check `~/Library/Logs/Zapret-Zen/zapret.log` for
+  `utunws2`, verify a default IPv4 route and gateway ARP entry exist, and run
+  `pfctl -a com.apple/zapret-zen -sr`. Capture is IPv4 route-to only; a
+  transparent Network Extension proxy is not part of this release.
 - **Autostart does not run:** check
   `~/Library/LaunchAgents/com.peshkov.zapret-zen.plist` points to the current
   app path and `~/Library/Logs/Zapret-Zen/autostart.log`; use the app's
@@ -371,7 +386,8 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
 - `Info.plist`/`PkgInfo` metadata against expected version, channel-specific
   bundle id/name/display name, min OS and build channel (beta versions cannot
   be labelled `stable`, expected channel mismatch is rejected);
-- executable permissions on launcher, sidecar and `tg-ws-proxy-rs`;
+- executable permissions on launcher, sidecar, `tg-ws-proxy-rs` and
+  `runtime/zapret2-macos/bin/utunws2`;
 - required resource inclusion (icons, fonts, themes, mods, configs, templates,
   translations, runtime, strategies, licenses);
 - absence of Linux/Windows payloads (`nfqws2`, `winws2.exe`, WinDivert, Linux
@@ -386,8 +402,12 @@ see `docs/macos-beta-testing.md` and `docs/ci-testing-matrix.md`.
   `hdiutil verify` + mount/extraction validation on macOS.
 
 The reusable workflow runs validation on every build, validates both ZIP and
-DMG, and performs a headless `--diagnose-window` smoke test from the packaged
-app with an isolated `HOME`/`TMPDIR` and `QT_QPA_PLATFORM=offscreen`.
+DMG, performs a headless `--diagnose-window` smoke test from the packaged app
+with an isolated `HOME`/`TMPDIR` and `QT_QPA_PLATFORM=offscreen`, and runs
+`scripts/smoke_macos_capture.py` as root on the native runner: it starts the
+staged `utunws2`, verifies `utun50`, the PF `com.apple/zapret-zen` route-to
+anchor and the watchdog teardown. This exercises root setup without an
+`osascript` prompt; physical Mac/DPI traffic validation remains separate.
 
 ## 10. Remaining limitations
 
@@ -402,8 +422,11 @@ app with an isolated `HOME`/`TMPDIR` and `QT_QPA_PLATFORM=offscreen`.
 - `runtime/tg-ws-proxy-rs` is pinned to upstream v2.8.3 macOS assets; upstream
   has no separate arm64/x86_64 issue, both are verified thin Mach-O slices, but
   runtime behaviour of the proxy on macOS remains to be tested on hardware.
-- No capture engine/Network Extension and no persistent privileged helper are
-  part of 3.3; DNS/routing/PF rely on one-shot administrator authorization.
+- `utunws2` capture and no persistent privileged helper: DNS/routing/PF and
+  capture rely on one-shot administrator authorization. Capture is IPv4 PF
+  `route-to`/utun/BPF; real traffic behavior still needs physical Mac
+  validation, and the Flowseal zapret1 first-TCP-gap workaround has not been
+  ported to zapret2 reassembly.
 - Intel hosted `macos-15-intel` runners can be slower to allocate than ARM64;
   both `core-macos-x64` and `core-macos-arm64` (via `.github/workflows/core-macos.yml`)
   and both macOS build jobs are blocking, and the `ci-status` report fails if a

@@ -1350,7 +1350,7 @@ fn status_reports_extension_errors_and_pending_restore_without_failing() {
         .fail("networksetup -listallnetworkservices", "permission denied");
     let status = networking.status();
     assert_eq!(status["supported"], true);
-    assert_eq!(status["capabilities"]["packet_capture"], "none");
+    assert_eq!(status["capabilities"]["packet_capture"], "utun");
     assert!(status["network_extension"]["status"]["query_error"].is_string());
     assert!(status["errors"].as_array().unwrap().iter().any(|item| {
         item.as_str()
@@ -1386,13 +1386,14 @@ fn status_reports_extension_errors_and_pending_restore_without_failing() {
 }
 
 #[test]
-fn capabilities_report_no_packet_capture_or_transparent_proxy() {
+fn capabilities_report_utun_capture_without_transparent_proxy() {
     let (_state, networking, root) = setup("caps");
     let capabilities = networking.capabilities_json();
     assert_eq!(capabilities["host_dns"], true);
     assert_eq!(capabilities["host_routing"], true);
     assert_eq!(capabilities["host_firewall"], "pf");
-    assert_eq!(capabilities["packet_capture"], "none");
+    assert_eq!(capabilities["packet_capture"], "utun");
+    assert_eq!(capabilities["capture_engine"], "utunws2");
     assert_eq!(
         capabilities["transparent_proxy"],
         "network-extension-required"

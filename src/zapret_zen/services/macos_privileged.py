@@ -30,6 +30,7 @@ ALLOWED_ACTIONS = frozenset(
         "dns_reset",
         "dns_flush_cache",
         "write_hosts",
+        "capture_start",
     }
 )
 
@@ -108,6 +109,11 @@ def execute_request(request: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("write_hosts only allows /etc/hosts")
             _write_hosts_atomically(Path(requested_path), str(payload.get("content", "") or ""))
             return PrivilegedActionResult(True, "ok", result={"path": requested_path}).as_response()
+        if action == "capture_start":
+            from zapret_zen.services import macos_capture
+
+            result = macos_capture.start_capture(payload)
+            return PrivilegedActionResult(True, "ok", result=result).as_response()
 
         from zapret_zen.services import core_bridge
 

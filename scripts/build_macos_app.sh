@@ -160,6 +160,14 @@ SIDECAR="$ROOT/core-rs/target/release/zapret-zen-core"
 [[ -x "$SIDECAR" ]] || die "sidecar was not built: $SIDECAR"
 "$SIDECAR" --self-test >/dev/null || die "bundled Rust sidecar failed --self-test"
 
+# --- macOS capture engine (utunws2) -----------------------------------------
+log "building macOS zapret2 capture engine (utunws2) for $ARCH"
+ENGINE_RUNTIME_DIR="$OUTPUT_DIR/runtime/zapret2-macos"
+OUTPUT_DIR="$ENGINE_RUNTIME_DIR" ARCH="$ARCH" \
+  bash scripts/build_macos_utunws2.sh
+UTUNWS2_BIN="$ENGINE_RUNTIME_DIR/bin/utunws2"
+[[ -x "$UTUNWS2_BIN" ]] || die "utunws2 was not built: $UTUNWS2_BIN"
+
 # --- tg-ws-proxy-rs ---------------------------------------------------------
 sha256_file() {
   shasum -a 256 "$1" | awk '{print $1}'
@@ -253,6 +261,7 @@ log "staging resources, Info.plist and native binaries"
   --sidecar "$SIDECAR" \
   --native-module "$NATIVE_MODULE" \
   --tg-ws-proxy-rs "$TG_RS_BINARY" \
+  --utunws2 "$UTUNWS2_BIN" \
   --channel "$BUILD_CHANNEL" \
   --executable zapret-zen
 
