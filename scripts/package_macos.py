@@ -695,6 +695,16 @@ def _stage_runtime_pack(
                 continue
             _copy_file(item, bin_target / item.name, 0o644)
 
+    # The Linux pack's payload blobs are gitignored, so a clean checkout has
+    # none of them there. The tracked Windows pack carries the same
+    # platform-neutral blobs (including tls_clienthello_www_google_com.bin).
+    windows_bin = source_root / "runtime" / "zapret-discord-youtube" / "bin"
+    if windows_bin.is_dir():
+        for item in sorted(windows_bin.iterdir()):
+            if not item.is_file() or item.suffix.lower() != ".bin":
+                continue
+            _copy_file(item, bin_target / item.name, 0o644)
+
     engine_source = (
         Path(utunws2)
         if utunws2 is not None

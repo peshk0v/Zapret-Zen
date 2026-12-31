@@ -658,6 +658,7 @@ class StagingTests(unittest.TestCase):
             "runtime/zapret2-linux/lua/blobs.lua": b"-- lua\n",
             "runtime/zapret2-linux/utils/targets.txt": b"target\n",
             "runtime/zapret2-linux/bin/stun.bin": b"stun",
+            "runtime/zapret-discord-youtube/bin/tls_clienthello_www_google_com.bin": b"tls",
             "runtime/zapret2-macos/bin/utunws2": _thin_macho("arm64"),
             "LICENSE": b"MIT",
             "THIRD_PARTY_NOTICES.md": b"notices",
@@ -708,6 +709,18 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(engine.stat().st_mode & 0o111, 0o111)
         self.assertTrue(
             (app / "Contents" / "Resources" / "runtime" / "zapret2-macos" / "bin" / "stun.bin").is_file()
+        )
+        self.assertEqual(
+            (
+                app
+                / "Contents"
+                / "Resources"
+                / "runtime"
+                / "zapret2-macos"
+                / "bin"
+                / "tls_clienthello_www_google_com.bin"
+            ).read_bytes(),
+            b"tls",
         )
         payload = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
         self.assertEqual(payload["CFBundleShortVersionString"], "3.3b2")
