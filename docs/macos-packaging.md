@@ -131,6 +131,13 @@ Key environment variables:
   `unknown`, never stable.
 - `OUTPUT_DIR` (default `dist_macos`) and `RELEASE_DIR` (default `release`).
 
+Before signing, `scripts/package_macos.py normalize-deps` rewrites any
+bundled Mach-O reference to an external path whose library basename is already
+present in the bundle (for example Homebrew OpenSSL copied by Nuitka on Intel)
+to `@loader_path/...`; unresolved external dependencies fail the build.
+Validation then confirms that no Homebrew, framework or user-path dylib
+references remain.
+
 Outputs:
 
 - `dist_macos/Zapret-Zen.app` (stable) or `dist_macos/Zapret-Zen Beta.app`
