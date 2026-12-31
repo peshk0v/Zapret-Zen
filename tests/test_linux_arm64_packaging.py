@@ -95,6 +95,60 @@ class LinuxArm64PackagingTests(unittest.TestCase):
             self.assertTrue(config["glibc_baseline"])
         self.assertEqual(self.package.APPIMAGE_ARCH["aarch64"]["glibc_baseline"], "2.39")
 
+    def test_appimage_build_stages_non_ascii_paths_into_ascii_staging(self) -> None:
+        arch = self.package.host_arch()
+        if arch not in self.package.SUPPORTED_ARCHES:
+            self.skipTest(f"unsupported host arch: {arch}")
+        work = self.root / "Проекты" / "Сборка"
+        work.mkdir(parents=True)
+        tool = work / "appimagetool.AppImage"
+        tool.write_bytes(b"#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        runtime = work / "runtime"
+        runtime.write_bytes(b"runtime-bytes")
+        bundle = work / "bundle"
+        bundle.mkdir()
+        out = work / "выпуск"
+        captured: dict[str, object] = {}
+
+        def fake_run(command, **kwargs):
+            captured["command"] = list(command)
+            captured["cwd"] = kwargs.get("cwd")
+            captured["tool_exists"] = Path(command[0]).is_file()
+            runtime_arg = command[command.index("--runtime-file") + 1]
+            captured["runtime_bytes"] = Path(runtime_arg).read_bytes()
+            Path(command[-1]).write_bytes(b"fake-appimage")
+            return self.package.subprocess.CompletedProcess(command, 0, "", "")
+
+        with (
+            mock.patch.object(
+                self.package.shutil, "which", return_value="/usr/bin/mksquashfs"
+            ),
+            mock.patch.object(self.package, "_appimage_tool", return_value=tool),
+            mock.patch.object(self.package, "_appimage_runtime", return_value=runtime),
+            mock.patch.object(
+                self.package,
+                "_stage_appdir",
+                side_effect=lambda _bundle, appdir, _version: appdir.mkdir(
+                    parents=True, exist_ok=True
+                ),
+            ),
+            mock.patch.object(self.package.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(self.package, "_verify_appimage"),
+        ):
+            target = self.package.build_appimage(bundle, "1.0", arch, out)
+
+        command = captured["command"]
+        self.assertTrue(all(arg.isascii() for arg in command), command)
+        self.assertTrue(captured["tool_exists"])
+        self.assertEqual(captured["runtime_bytes"], b"runtime-bytes")
+        self.assertTrue(str(captured["cwd"]).isascii())
+        self.assertEqual(
+            target, out / self.package.artifact_name("1.0", arch, "appimage")
+        )
+        self.assertEqual(target.read_bytes(), b"fake-appimage")
+        self.assertTrue(target.stat().st_mode & 0o111)
+
     def test_appimage_system_library_regex_accepts_aarch64_loader(self) -> None:
         pattern = self.package._APPIMAGE_SYSTEM_LIBRARY_RE
         self.assertIsNotNone(pattern.match("ld-linux-aarch64.so.1"))

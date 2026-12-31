@@ -2012,6 +2012,42 @@ def _verify_appimage(target: Path, arch: str = "x86_64") -> None:
     _run_appimage_smoke(target, arch)
 
 
+def _ascii_temp_directory(prefix: str) -> tempfile.TemporaryDirectory[str]:
+    """Temporary directory whose path is pure ASCII.
+
+    appimagetool 1.9.1 converts option arguments through the process locale
+    and fails with ``Option parsing failed: Invalid byte sequence in
+    conversion input`` when a path contains non-ASCII characters (for example
+    a Cyrillic checkout directory such as ``Проекты``). Keeping the scratch
+    tree ASCII avoids the conversion even when ``TMPDIR`` itself is
+    non-ASCII.
+    """
+    base: str | None = None
+    if not str(Path(tempfile.gettempdir())).isascii():
+        fallback = Path("/tmp")
+        if fallback.is_dir() and str(fallback).isascii():
+            base = str(fallback)
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=base)
+
+
+def _stage_ascii_path(path: Path, directory: Path, name: str) -> Path:
+    """Return ``path`` when ASCII, otherwise an ASCII copy in ``directory``."""
+    if str(path).isascii():
+        return path
+    staged = directory / name
+    if staged.exists():
+        if staged.is_dir():
+            shutil.rmtree(staged)
+        else:
+            staged.unlink()
+    if path.is_dir():
+        shutil.copytree(path, staged)
+    else:
+        shutil.copy2(path, staged)
+        staged.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return staged
+
+
 def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
     arch = normalize_arch(arch)
     _require_native_host(arch, "AppImage")
@@ -2024,21 +2060,27 @@ def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
     target = out / artifact_name(version, arch, "appimage")
     tool = _appimage_tool(arch)
     runtime = _appimage_runtime(arch)
-    with tempfile.TemporaryDirectory(prefix="zapret-zen-appimage-") as temp:
+    with _ascii_temp_directory("zapret-zen-appimage-") as temp:
         temp_root = Path(temp)
+        # Stage non-ASCII tool/runtime/output paths into the ASCII scratch
+        # tree so appimagetool never receives Cyrillic option values.
+        staged_tool = _stage_ascii_path(tool, temp_root, "appimagetool")
+        staged_runtime = _stage_ascii_path(runtime, temp_root, "runtime")
         appdir = temp_root / "Zapret-Zen.AppDir"
         _stage_appdir(bundle, appdir, version)
         target.unlink(missing_ok=True)
-        command = [str(tool)]
+        output = target if str(target).isascii() else temp_root / target.name
+        output.unlink(missing_ok=True)
+        command = [str(staged_tool)]
         if _is_appimage_binary(tool):
             command.append("--appimage-extract-and-run")
         command.extend(
             [
                 "--no-appstream",
                 "--runtime-file",
-                str(runtime),
+                str(staged_runtime),
                 str(appdir),
-                str(target),
+                str(output),
             ]
         )
         env = os.environ.copy()
@@ -2050,13 +2092,16 @@ def build_appimage(bundle: Path, version: str, arch: str, out: Path) -> Path:
             env=env,
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
         )
-        if result.returncode != 0 or not target.is_file():
+        if result.returncode != 0 or not output.is_file():
             raise SystemExit(
                 f"appimagetool failed ({result.returncode}): "
                 f"{result.stdout}{result.stderr}"
             )
+        if output != target:
+            shutil.move(str(output), str(target))
     target.chmod(0o755)
     _verify_appimage(target, arch)
     return target
