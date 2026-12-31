@@ -50,6 +50,8 @@ class QuicFirewallTests(unittest.TestCase):
             run_quiet = mock.Mock()
             manager = _manager(Path(tmp), run_quiet)
             with mock.patch.object(platform, "IS_WINDOWS", False), mock.patch.object(
+                platform, "IS_MACOS", False
+            ), mock.patch.object(
                 platform, "IS_LINUX", True
             ), mock.patch.object(
                 privileged_daemon, "ensure_started"
@@ -67,6 +69,8 @@ class QuicFirewallTests(unittest.TestCase):
             run_quiet = mock.Mock()
             manager = _manager(Path(tmp), run_quiet)
             with mock.patch.object(platform, "IS_WINDOWS", False), mock.patch.object(
+                platform, "IS_MACOS", False
+            ), mock.patch.object(
                 platform, "IS_LINUX", True
             ), mock.patch.object(
                 privileged_daemon, "ensure_started", return_value=True
@@ -84,6 +88,8 @@ class QuicFirewallTests(unittest.TestCase):
             marker.write_text("1\n", encoding="utf-8")
             manager = _manager(Path(tmp), mock.Mock())
             with mock.patch.object(platform, "IS_WINDOWS", False), mock.patch.object(
+                platform, "IS_MACOS", False
+            ), mock.patch.object(
                 platform, "IS_LINUX", True
             ), mock.patch.object(
                 privileged_daemon, "ensure_started", return_value=True
@@ -100,6 +106,8 @@ class QuicFirewallTests(unittest.TestCase):
             manager = _manager(Path(tmp), run_quiet)
             helper = Path("/usr/libexec/zapret-zen/zapret-zen-privileged")
             with mock.patch.object(platform, "IS_WINDOWS", False), mock.patch.object(
+                platform, "IS_MACOS", False
+            ), mock.patch.object(
                 platform, "IS_LINUX", True
             ), mock.patch.object(
                 privileged_daemon, "ensure_started", return_value=False
@@ -120,7 +128,9 @@ class QuicFirewallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run_quiet = mock.Mock(return_value=types.SimpleNamespace(returncode=0, stdout="", stderr=""))
             manager = _manager(Path(tmp), run_quiet)
-            with mock.patch.object(platform, "IS_WINDOWS", True):
+            with mock.patch.object(platform, "IS_WINDOWS", True), mock.patch.object(
+                platform, "IS_MACOS", False
+            ):
                 self.assertTrue(manager.set_quic_blocked(True))
             run_quiet.assert_called_once_with(
                 [

@@ -572,7 +572,14 @@ class RustCoreInitializationRegressionTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertTrue(payload["ok"])
         self.assertTrue(payload["core"])
-        self.assertEqual(payload["platform"].lower(), "linux")
+        expected_platform = (
+            "macos"
+            if sys.platform == "darwin"
+            else "windows"
+            if sys.platform.startswith("win")
+            else "linux"
+        )
+        self.assertEqual(payload["platform"].lower(), expected_platform)
 
 
 @requires_native_arm64_runtime
