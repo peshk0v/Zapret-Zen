@@ -48,10 +48,16 @@ validate = _load("validate_macos_bundle", VALIDATE_SCRIPT)
 sign = _load("sign_macos_app", SIGN_SCRIPT)
 
 
-def _thin_macho(arch: str) -> bytes:
+def _thin_macho(arch: str, *, filetype: int = 0) -> bytes:
     cputype = package.CPU_TYPES[arch]
     # 64-bit little-endian Mach-O header (28 bytes) plus padding.
-    return b"\xcf\xfa\xed\xfe" + struct.pack("<I", cputype) + b"\x00" * 64
+    return (
+        b"\xcf\xfa\xed\xfe"
+        + struct.pack("<I", cputype)
+        + struct.pack("<I", 0)
+        + struct.pack("<I", filetype)
+        + b"\x00" * 56
+    )
 
 
 def _fat_macho(*archs: str) -> bytes:
@@ -95,6 +101,157 @@ class MachOParsingTests(unittest.TestCase):
         path = self.root / "text"
         path.write_text("hello", encoding="utf-8")
         self.assertIsNone(package.macho_architectures(path))
+
+
+class DependencyNormalizationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_macho_is_dylib_checks_header_filetype(self) -> None:
+        dylib = self.root / "libexample.dylib"
+        dylib.write_bytes(_thin_macho("arm64", filetype=6))
+        executable = self.root / "tool"
+        executable.write_bytes(_thin_macho("arm64", filetype=2))
+        self.assertTrue(package.macho_is_dylib(dylib))
+        self.assertFalse(package.macho_is_dylib(executable))
+
+    def test_external_references_are_rewritten_to_bundled_siblings(self) -> None:
+        app = _make_app(self.root)
+        macos = app / "Contents" / "MacOS"
+        for name in (
+            "libcrypto.3.dylib",
+            "libssl.3.dylib",
+            "libcrypto.dylib",
+            "libssl.dylib",
+        ):
+            (macos / name).write_bytes(_thin_macho("arm64", filetype=6))
+
+        calls: list[list[str]] = []
+
+        def runner(command, **kwargs):
+            calls.append([str(part) for part in command])
+            if len(command) >= 2 and command[1] == "-L":
+                path = Path(command[2])
+                if path.name == "libcrypto.dylib":
+                    out = (
+                        f"{path}:\n"
+                        "\t/usr/local/opt/openssl@3/lib/libcrypto.3.dylib "
+                        "(compatibility version 3.0.0, current version 3.0.0)\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                    )
+                elif path.name == "libssl.dylib":
+                    out = (
+                        f"{path}:\n"
+                        "\t/usr/local/opt/openssl@3/lib/libssl.3.dylib "
+                        "(compatibility version 3.0.0, current version 3.0.0)\n"
+                        "\t/usr/local/Cellar/openssl@3/3.6.3/lib/libcrypto.3.dylib "
+                        "(compatibility version 3.0.0, current version 3.0.0)\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                    )
+                elif path.name == "zapret-zen":
+                    out = (
+                        f"{path}:\n"
+                        "\t/usr/local/opt/openssl@3/lib/libssl.3.dylib "
+                        "(compatibility version 3.0.0, current version 3.0.0)\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                    )
+                elif path.name in {"libcrypto.3.dylib", "libssl.3.dylib"}:
+                    out = (
+                        f"{path}:\n"
+                        f"\t@loader_path/{path.name} "
+                        "(compatibility version 3.0.0, current version 3.0.0)\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                    )
+                else:
+                    out = (
+                        f"{path}:\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                    )
+                return SimpleNamespace(returncode=0, stdout=out, stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        result = package.normalize_bundle_dependencies(
+            app,
+            runner=runner,
+            tool_finder=lambda name: f"/usr/bin/{name}",
+        )
+        install_calls = [call for call in calls if call[0].endswith("install_name_tool")]
+        self.assertEqual(len(install_calls), 4)
+        self.assertIn(
+            [
+                "/usr/bin/install_name_tool",
+                "-id",
+                "@loader_path/libcrypto.dylib",
+                str(macos / "libcrypto.dylib"),
+            ],
+            install_calls,
+        )
+        self.assertIn(
+            [
+                "/usr/bin/install_name_tool",
+                "-id",
+                "@loader_path/libssl.dylib",
+                str(macos / "libssl.dylib"),
+            ],
+            install_calls,
+        )
+        self.assertIn(
+            [
+                "/usr/bin/install_name_tool",
+                "-change",
+                "/usr/local/Cellar/openssl@3/3.6.3/lib/libcrypto.3.dylib",
+                "@loader_path/libcrypto.3.dylib",
+                str(macos / "libssl.dylib"),
+            ],
+            install_calls,
+        )
+        self.assertIn(
+            [
+                "/usr/bin/install_name_tool",
+                "-change",
+                "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
+                "@loader_path/libssl.3.dylib",
+                str(macos / "zapret-zen"),
+            ],
+            install_calls,
+        )
+        self.assertEqual(result["checked_macho"], 8)
+        self.assertEqual(len(result["changes"]), 4)
+
+    def test_unresolved_external_dependency_fails_before_changes(self) -> None:
+        app = _make_app(self.root)
+        calls: list[list[str]] = []
+
+        def runner(command, **kwargs):
+            calls.append([str(part) for part in command])
+            if len(command) >= 2 and command[1] == "-L":
+                path = Path(command[2])
+                if path.name == "zapret-zen":
+                    out = (
+                        f"{path}:\n"
+                        "\t/opt/homebrew/lib/libmissing.dylib (compatibility version 1.0.0)\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                    )
+                else:
+                    out = (
+                        f"{path}:\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                    )
+                return SimpleNamespace(returncode=0, stdout=out, stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with self.assertRaises(SystemExit) as context:
+            package.normalize_bundle_dependencies(
+                app,
+                runner=runner,
+                tool_finder=lambda name: f"/usr/bin/{name}",
+            )
+        self.assertIn("/opt/homebrew/lib/libmissing.dylib", str(context.exception))
+        self.assertFalse(
+            any(call[0].endswith("install_name_tool") for call in calls)
+        )
 
 
 class MetadataAndTemplateTests(unittest.TestCase):
@@ -854,6 +1011,7 @@ class ScriptAndWorkflowTests(unittest.TestCase):
             "--macos-create-app-bundle",
             "--macos-app-icon=ui_assets/icons/app.icns",
             "scripts/package_macos.py stage",
+            "scripts/package_macos.py normalize-deps",
             "--channel \"$BUILD_CHANNEL\"",
             "scripts/sign_macos_app.py",
             "scripts/validate_macos_bundle.py",

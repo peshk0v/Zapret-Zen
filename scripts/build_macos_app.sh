@@ -256,6 +256,10 @@ log "staging resources, Info.plist and native binaries"
   --channel "$BUILD_CHANNEL" \
   --executable zapret-zen
 
+# --- normalize bundled dylib references -------------------------------------
+log "normalizing bundled Mach-O dependencies"
+"$PYTHON" scripts/package_macos.py normalize-deps --app "$APP"
+
 # --- sign / notarize --------------------------------------------------------
 log "signing ($SIGN_MODE) and notarization ($NOTARIZE)"
 "$PYTHON" scripts/sign_macos_app.py \

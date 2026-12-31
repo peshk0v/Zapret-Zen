@@ -313,6 +313,233 @@ def macho_contains_arch(architectures: Sequence[str] | None, target_arch: str) -
     return target in architectures
 
 
+def macho_is_dylib(path: str | Path) -> bool:
+    """Return True when the first Mach-O slice is a shared library (MH_DYLIB)."""
+    file_path = Path(path)
+    try:
+        if not file_path.is_file() or file_path.is_symlink():
+            return False
+        with file_path.open("rb") as stream:
+            head = stream.read(8)
+            if len(head) < 8:
+                return False
+            magic = head[:4]
+            thin_specs = {
+                b"\xcf\xfa\xed\xfe": ("<", 12),
+                b"\xce\xfa\xed\xfe": ("<", 12),
+                b"\xfe\xed\xfa\xcf": (">", 12),
+                b"\xfe\xed\xfa\xce": (">", 12),
+            }
+            if magic in thin_specs:
+                endian, filetype_offset = thin_specs[magic]
+                stream.seek(filetype_offset)
+                raw = stream.read(4)
+                if len(raw) != 4:
+                    return False
+                return struct.unpack(endian + "I", raw)[0] == 6
+            fat_specs = {
+                b"\xca\xfe\xba\xbe": (">", False),
+                b"\xbe\xba\xfe\xca": ("<", False),
+                b"\xca\xfe\xba\xbf": (">", True),
+                b"\xbf\xba\xfe\xca": ("<", True),
+            }
+            if magic not in fat_specs:
+                return False
+            endian, is64 = fat_specs[magic]
+            nfat = struct.unpack(endian + "I", head[4:8])[0]
+            if nfat == 0 or nfat > 64:
+                return False
+            entry = stream.read(16)
+            if len(entry) < 16:
+                return False
+            if is64:
+                slice_offset = struct.unpack(endian + "Q", entry[8:16])[0]
+            else:
+                slice_offset = struct.unpack(endian + "I", entry[8:12])[0]
+            if slice_offset <= 0:
+                return False
+            stream.seek(slice_offset)
+            slice_head = stream.read(16)
+            if len(slice_head) < 16:
+                return False
+            slice_magic = slice_head[:4]
+            if slice_magic not in thin_specs:
+                return False
+            slice_endian, _ = thin_specs[slice_magic]
+            return struct.unpack(slice_endian + "I", slice_head[12:16])[0] == 6
+    except (OSError, struct.error):
+        return False
+
+
+_SYSTEM_DEPENDENCY_PREFIXES = (
+    "/usr/lib/",
+    "/System/Library/",
+    "/Library/Apple/System/Library/",
+    "/System/iOSSupport/",
+)
+
+
+def _parse_otool_dependencies(output: str) -> list[str]:
+    dependencies: list[str] = []
+    for line in output.splitlines()[1:]:
+        if not line.startswith((" ", "\t")):
+            continue
+        stripped = line.strip()
+        if not stripped or stripped.startswith("("):
+            continue
+        dependency = stripped.split(" (", 1)[0].strip()
+        if dependency:
+            dependencies.append(dependency)
+    return dependencies
+
+
+def _is_system_dependency_path(dependency: str) -> bool:
+    return dependency.startswith(_SYSTEM_DEPENDENCY_PREFIXES) or dependency in {
+        "/usr/lib/libSystem.B.dylib",
+        "/usr/lib/libobjc.A.dylib",
+    }
+
+
+def _resolve_tool(name: str, tool_finder: Callable[[str], str | None]) -> str | None:
+    found = tool_finder(name)
+    if found:
+        return found
+    default = Path("/usr/bin") / name
+    return str(default) if default.is_file() else None
+
+
+def _find_bundled_dependency(
+    path: Path,
+    dependency: str,
+    *,
+    app: Path,
+    by_name: Mapping[str, list[Path]],
+) -> Path | None:
+    candidates = by_name.get(Path(dependency).name, [])
+    if not candidates:
+        return None
+    for preferred in (
+        path.parent / Path(dependency).name,
+        app / "Contents" / "MacOS" / Path(dependency).name,
+        app / "Contents" / "Frameworks" / Path(dependency).name,
+    ):
+        if preferred in candidates:
+            return preferred
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+def normalize_bundle_dependencies(
+    app_dir: str | Path,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    tool_finder: Callable[[str], str | None] = shutil.which,
+) -> dict[str, object]:
+    """Rewrite external bundled-library references to @loader_path siblings.
+
+    Nuitka copies some libraries (for example OpenSSL on Intel macOS) while
+    keeping their original Homebrew install names in LC_ID_DYLIB and
+    LC_LOAD_DYLIB. Those paths do not exist on user machines and break
+    relocation. Rewrite only references whose basename actually exists as a
+    bundled Mach-O; leave unknown external dependencies for validation to
+    reject explicitly.
+    """
+    app = Path(app_dir)
+    if not app.is_dir():
+        raise SystemExit(f"app bundle not found for dependency normalization: {app}")
+    otool = _resolve_tool("otool", tool_finder)
+    install_name_tool = _resolve_tool("install_name_tool", tool_finder)
+    if not otool or not install_name_tool:
+        raise SystemExit("otool and install_name_tool are required to normalize macOS dependencies")
+
+    macho_files = sorted(
+        path
+        for path in app.rglob("*")
+        if path.is_file() and not path.is_symlink() and macho_architectures(path)
+    )
+    by_name: dict[str, list[Path]] = {}
+    for path in macho_files:
+        by_name.setdefault(path.name, []).append(path)
+
+    operations: list[tuple[str, Path, str | None, str]] = []
+    unresolved: list[str] = []
+    for path in macho_files:
+        result = runner(
+            [otool, "-L", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise SystemExit(
+                f"otool -L failed for {path.relative_to(app)}: "
+                f"{result.stderr or result.stdout}"
+            )
+        dependencies = _parse_otool_dependencies(result.stdout or "")
+        is_dylib = macho_is_dylib(path)
+        for index, dependency in enumerate(dependencies):
+            if dependency.startswith("@"):
+                continue
+            if is_dylib and index == 0:
+                new_id = f"@loader_path/{path.name}"
+                if dependency != new_id:
+                    operations.append(("id", path, None, new_id))
+                continue
+            if _is_system_dependency_path(dependency):
+                continue
+            target = _find_bundled_dependency(
+                path, dependency, app=app, by_name=by_name
+            )
+            if target is None:
+                unresolved.append(
+                    f"{path.relative_to(app)} -> {dependency}"
+                )
+                continue
+            relative = os.path.relpath(target, start=path.parent).replace(os.sep, "/")
+            new_dependency = f"@loader_path/{relative}"
+            if dependency != new_dependency:
+                operations.append(("change", path, dependency, new_dependency))
+
+    if unresolved:
+        raise SystemExit(
+            "unresolved external Mach-O dependencies:\n  "
+            + "\n  ".join(unresolved)
+        )
+
+    changes: list[dict[str, str]] = []
+    seen_changes: set[tuple[str, str]] = set()
+    for kind, path, old, new in operations:
+        key = (str(path), old or "")
+        if key in seen_changes:
+            continue
+        seen_changes.add(key)
+        if kind == "id":
+            command = [install_name_tool, "-id", new, str(path)]
+        else:
+            assert old is not None
+            command = [install_name_tool, "-change", old, new, str(path)]
+        result = runner(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            raise SystemExit(
+                f"install_name_tool failed for {path.relative_to(app)}: "
+                f"{result.stderr or result.stdout}"
+            )
+        changes.append(
+            {
+                "file": str(path.relative_to(app)),
+                "kind": kind,
+                "old": old or str(path),
+                "new": new,
+            }
+        )
+    return {
+        "app": str(app),
+        "checked_macho": len(macho_files),
+        "changes": changes,
+    }
+
+
 def _is_elf_or_pe(path: Path) -> str:
     try:
         with path.open("rb") as stream:
@@ -749,6 +976,12 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     stage.add_argument("--channel", default="stable")
     stage.add_argument("--repo-root", default=str(ROOT))
 
+    normalize = sub.add_parser(
+        "normalize-deps",
+        help="rewrite bundled Mach-O dependencies to @loader_path siblings",
+    )
+    normalize.add_argument("--app", required=True)
+
     package = sub.add_parser("package", help="create ZIP/DMG distribution artifacts")
     package.add_argument("--app", required=True)
     package.add_argument("--version", required=True)
@@ -781,6 +1014,17 @@ def main(argv: list[str] | None = None) -> int:
         import json
 
         print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    if args.command == "normalize-deps":
+        import json
+
+        print(
+            json.dumps(
+                normalize_bundle_dependencies(args.app),
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
         return 0
     if args.command == "package":
         formats = [item.strip() for item in args.formats.split(",") if item.strip()]
