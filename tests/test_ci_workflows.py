@@ -160,6 +160,22 @@ class CiMatrixTests(unittest.TestCase):
             self.assertIn(needle, self.macos_beta)
         self.assertIn("permissions:\n      contents: write", self.macos_beta)
 
+    def test_release_syncs_mods_from_official_zapret_mods_before_builds(self) -> None:
+        self.assertIn("  sync-mods:", self.release)
+        self.assertIn("repository: peshk0v/Zapret-Mods", self.release)
+        self.assertIn("ref: main", self.release)
+        self.assertIn("scripts/sync_zapret_mods.py", self.release)
+        self.assertIn("scripts/import_zapret_mods.py", self.release)
+        self.assertIn("--allow-other-commit", self.release)
+        self.assertIn("name: synced-mods", self.release)
+        self.assertEqual(self.release.count("- sync-mods"), 6)
+        self.assertEqual(self.release.count("mods_artifact: synced-mods"), 4)
+        self.assertIn("inputs.mods_artifact", self.linux_build)
+        self.assertIn("inputs.mods_artifact", self.macos_build)
+        self.assertIn("Download synced mods", self.linux_build)
+        self.assertIn("Download synced mods", self.macos_build)
+        self.assertIn("Apply synced mods", self.release)
+
     def test_release_passes_resolved_channel_to_all_platform_builds(self) -> None:
         self.assertEqual(
             self.release.count("build_channel: ${{ needs.prepare.outputs.channel }}"),

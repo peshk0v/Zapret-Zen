@@ -38,6 +38,11 @@ on:
         required: false
         type: boolean
         default: false
+      mods_artifact:
+        description: "Optional synced-mods artifact produced by the release workflow"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   linux:
@@ -49,6 +54,23 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 1
+
+      - name: Download synced mods
+        if: inputs.mods_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.mods_artifact }}
+          path: .synced-mods
+
+      - name: Apply synced mods
+        if: inputs.mods_artifact != ''
+        run: |
+          set -euo pipefail
+          rm -rf sample_data/default_mods
+          mkdir -p sample_data/default_mods
+          cp -a .synced-mods/sample_data/default_mods/. sample_data/default_mods/
+          cp .synced-mods/core-rs/data/mods_catalog.json core-rs/data/mods_catalog.json
+          rm -rf .synced-mods
 
       - name: Verify native Linux runner architecture
         env:
