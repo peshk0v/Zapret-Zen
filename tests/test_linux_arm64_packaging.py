@@ -147,7 +147,8 @@ class LinuxArm64PackagingTests(unittest.TestCase):
             target, out / self.package.artifact_name("1.0", arch, "appimage")
         )
         self.assertEqual(target.read_bytes(), b"fake-appimage")
-        self.assertTrue(target.stat().st_mode & 0o111)
+        if os.name != "nt":
+            self.assertTrue(target.stat().st_mode & 0o111)
 
     def test_appimage_system_library_regex_accepts_aarch64_loader(self) -> None:
         pattern = self.package._APPIMAGE_SYSTEM_LIBRARY_RE

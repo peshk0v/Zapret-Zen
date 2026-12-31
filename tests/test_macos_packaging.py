@@ -327,7 +327,7 @@ class BundleValidationTests(unittest.TestCase):
         def runner(command, **kwargs):
             if len(command) >= 2 and command[1] == "-L":
                 path = command[2]
-                if path.endswith("/zapret-zen"):
+                if str(path).replace("\\", "/").endswith("/zapret-zen"):
                     out = f"{path}:\n\t/opt/homebrew/lib/libunexpected.dylib (compatibility version 1.0.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
                 else:
                     out = f"{path}:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"

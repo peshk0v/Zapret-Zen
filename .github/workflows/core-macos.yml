@@ -106,9 +106,21 @@ jobs:
           test -x "$SIDECAR"
           "$SIDECAR" --self-test
           MODULE="$(python - <<'PY'
+          import importlib.machinery
           import pathlib
           import zapret_zen_core
-          print(pathlib.Path(zapret_zen_core.__file__).resolve())
+
+          module = pathlib.Path(zapret_zen_core.__file__).resolve()
+          candidates = []
+          if module.suffix in {".so", ".pyd", ".dylib"}:
+              candidates.append(module)
+          else:
+              suffixes = (*importlib.machinery.EXTENSION_SUFFIXES, ".so", ".pyd")
+              for suffix in suffixes:
+                  candidates.extend(sorted(module.parent.glob(f"*{suffix}")))
+          if not candidates:
+              raise SystemExit(f"no compiled extension found for zapret_zen_core ({module})")
+          print(candidates[0])
           PY
           )"
           test -f "$MODULE"
