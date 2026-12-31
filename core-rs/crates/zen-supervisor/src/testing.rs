@@ -34,6 +34,8 @@ pub struct FakeState {
     pub spawn_log: Mutex<Option<(PathBuf, String)>>,
     /// VPN context returned by `PlatformSystem::vpn_priority_context`.
     pub vpn_context: Mutex<(Vec<i64>, Vec<String>)>,
+    /// `(pid, engine path)` pairs requested through `reload_engine`.
+    pub reloads: Mutex<Vec<(u32, PathBuf)>>,
 }
 
 #[derive(Clone, Default)]
@@ -100,6 +102,15 @@ impl ProcessControl for FakePlatform {
             .unwrap()
             .push(image.to_string());
         self.state.image_running.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn reload_engine(&self, child: &ChildHandle, engine: &std::path::Path) -> Result<()> {
+        self.state
+            .reloads
+            .lock()
+            .unwrap()
+            .push((child.pid, engine.to_path_buf()));
         Ok(())
     }
 }

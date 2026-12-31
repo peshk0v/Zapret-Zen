@@ -522,6 +522,72 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Rebuild the merged lists and ask a running engine to reload them in
+    /// place: `SIGHUP` for `nfqws2`, `--wn-signal=hup:<pid>` for `winws2`.
+    ///
+    /// The engine keeps running; only the list files in its active runtime
+    /// directory are replaced and the engine re-reads them. Returns `Ok(false)`
+    /// when Zapret is not running (the caller then only refreshes the visible
+    /// runtime for the next start).
+    pub fn reload_running_engine_lists(&mut self) -> Result<bool, ActionError> {
+        if !self.state(ZAPRET).is_running() {
+            return Ok(false);
+        }
+        let Some(active_root) = self.current_zapret_runtime.clone() else {
+            return Ok(false);
+        };
+        if !active_root.is_dir() {
+            return Ok(false);
+        }
+        let capabilities = self.platform.capabilities();
+        let runtime_pack = capabilities.runtime_pack;
+        let Some(option) = self.resolve_selected_general() else {
+            return Ok(false);
+        };
+        let selection = PrepareSelection {
+            bundle_root: option
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.paths.zapret_runtime(runtime_pack)),
+            bundle_id: option.bundle_id.clone(),
+            script_name: option.name.clone(),
+            service_ids: self.settings.get().selected_service_ids.clone(),
+        };
+        let cache_root = self.platform.runtime_cache_root()?;
+        let plan = runtime::prepare_runtime_with_layout_protected(
+            &self.paths,
+            &selection,
+            runtime_pack,
+            cache_root.as_deref(),
+            Some(active_root.as_path()),
+        )
+        .map_err(|error| ActionError::new(error.to_string()))?;
+        // Replace the list files of the running runtime. The engine binary,
+        // scripts and Lua files stay untouched.
+        runtime::copy_tree_filtered(&plan.active_root.join("lists"), &active_root.join("lists"))
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        if plan.active_root != active_root {
+            let _ = std::fs::remove_dir_all(&plan.active_root);
+        }
+        let pid = self
+            .children
+            .get(ZAPRET)
+            .map(|handle| handle.pid)
+            .or_else(|| self.state(ZAPRET).pid)
+            .ok_or_else(|| ActionError::new("running engine has no pid"))?;
+        let engine = active_root.join("bin").join(capabilities.engine);
+        self.platform
+            .reload_engine(&ChildHandle { pid }, &engine)
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        self.log_lifecycle(format!(
+            "engine lists reloaded pid={} active_root={}",
+            pid,
+            active_root.display()
+        ));
+        Ok(true)
+    }
+
     /// `StorageManager._detect_tgws_version`.
     pub fn detect_tgws_version(&self) -> String {
         let root = self.paths.runtime_dir.join("tg-ws-proxy");

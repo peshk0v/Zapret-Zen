@@ -700,6 +700,28 @@ pub fn collect_service_hosts(paths: &AppPaths, selected: &[String]) -> Vec<Strin
     service_hosts(&catalog, &ids)
 }
 
+/// Merge the analyzed external blocked-address lists into the runtime ipset
+/// files. The whitelist is merged first so `ipset-exclude.txt` wins over
+/// `ipset-all.txt` when the two overlap.
+fn apply_blocked_lists(paths: &AppPaths, lists_dir: &Path) -> Result<()> {
+    let source_dir = paths.data_dir.join("blocked_lists").join("lists");
+    if !source_dir.is_dir() {
+        return Ok(());
+    }
+    for filename in ["ipset-exclude.txt", "ipset-all.txt"] {
+        let source = source_dir.join(filename);
+        if !source.is_file() {
+            continue;
+        }
+        let incoming = lists::read_list_lines(&source)?;
+        if incoming.is_empty() {
+            continue;
+        }
+        merge_list_file(lists_dir, filename, &incoming)?;
+    }
+    Ok(())
+}
+
 fn apply_user_collection_overrides(paths: &AppPaths, lists_dir: &Path) -> Result<()> {
     let raw = read_json_value(
         &paths.overrides_path(),
@@ -964,6 +986,7 @@ fn build_runtime_into(
     }
 
     apply_selected_service_rules(paths, active_root, &selection.service_ids)?;
+    apply_blocked_lists(paths, &lists_target)?;
 
     let selected_script = selection.bundle_root.join(&selection.script_name);
     let selected_script_copied = if selected_script.is_file() {
@@ -1249,6 +1272,63 @@ mod tests {
             general.lines().any(|line| line == "rutracker.org"),
             "catalog service domain was not applied: {general}"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn blocked_lists_are_merged_into_ipset_runtime_lists() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "zen-runtime-blocked-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = AppPaths::portable(&root);
+        let base = paths.zapret_runtime(crate::paths::WINDOWS_RUNTIME_PACK);
+        for folder in ["bin", "lists", "lua", "utils", "windivert.filter"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        std::fs::write(
+            base.join("general.bat"),
+            "\"%BIN%winws2.exe\" --wf-tcp-out=80 --new\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("bin").join("winws2.exe"), b"").unwrap();
+        std::fs::write(
+            base.join("lists").join("ipset-all.txt"),
+            "203.0.113.113/32\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("lists").join("ipset-exclude.txt"), "10.0.0.0/8\n").unwrap();
+
+        let source = paths.data_dir.join("blocked_lists").join("lists");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("ipset-all.txt"), "1.2.3.4/32\n5.6.7.8/32\n").unwrap();
+        // Whitelist overlaps a blocked entry: the exclude list must win.
+        std::fs::write(source.join("ipset-exclude.txt"), "5.6.7.8/32\n").unwrap();
+
+        let selection = PrepareSelection {
+            bundle_root: base,
+            bundle_id: "base".into(),
+            script_name: "general.bat".into(),
+            service_ids: Vec::new(),
+        };
+        let plan = prepare_runtime(&paths, &selection).expect("runtime");
+        let all =
+            std::fs::read_to_string(plan.active_root.join("lists").join("ipset-all.txt")).unwrap();
+        let all_lines: Vec<&str> = all.lines().collect();
+        assert!(all_lines.contains(&"1.2.3.4/32"));
+        assert!(
+            !all_lines.contains(&"5.6.7.8/32"),
+            "whitelist entry must win over blocked: {all}"
+        );
+        let exclude =
+            std::fs::read_to_string(plan.active_root.join("lists").join("ipset-exclude.txt"))
+                .unwrap();
+        assert!(exclude.lines().any(|line| line == "5.6.7.8/32"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

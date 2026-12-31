@@ -67,6 +67,15 @@ pub trait ProcessControl: Send + Sync {
     /// True when a process with this image name exists anywhere on the host.
     fn image_running(&self, image: &str) -> Result<bool>;
     fn kill_image(&self, image: &str) -> Result<()>;
+
+    /// Ask a running engine to reload its hostlists/ipsets in place.
+    ///
+    /// Unix sends `SIGHUP` to the engine process; Windows runs
+    /// `<engine> --wn-signal=hup:<pid>` (the winws2 IPC signal).
+    fn reload_engine(&self, child: &ChildHandle, engine: &Path) -> Result<()> {
+        let _ = (child, engine);
+        Err(PlatformError::unsupported("engine list reload"))
+    }
 }
 
 pub trait ServiceControl: Send + Sync {

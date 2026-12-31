@@ -827,6 +827,13 @@ impl Registry {
             result["mods"] = json!(mods);
             Ok(result)
         });
+        handlers.insert("refresh_blocked_lists", |supervisor, payload, _| {
+            let force = payload
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            supervisor.refresh_blocked_lists(force)
+        });
         handlers.insert("set_selected_services", |supervisor, payload, _| {
             let service_ids: Vec<String> = payload
                 .get("service_ids")

@@ -7530,6 +7530,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # launches: silent staging downloads in the background without UI.
         QTimer.singleShot(4800, self._check_updates_on_start)
         QTimer.singleShot(5200, self._auto_update_mods_on_start)
+        QTimer.singleShot(5400, self._auto_update_blocked_lists_on_start)
         _startup_trace("MainWindow: __init__ complete")
 
     def _t(self, first: str, second: str | None = None) -> str:
@@ -18926,6 +18927,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     QTimer.singleShot(0, self._sync_local_system_hosts)
                 self._mark_dirty("dashboard", "services", "mods", "components", "files", "logs", "tray")
             return
+        if action == "refresh_blocked_lists":
+            if isinstance(payload, dict) and bool(payload.get("updated")):
+                self.context.logging.log(
+                    "info",
+                    "Blocked lists updated",
+                    blocked=payload.get("blocked_count", 0),
+                    whitelist=payload.get("whitelist_count", 0),
+                    removed_by_whitelist=payload.get("blocked_removed_by_whitelist", 0),
+                )
+            return
         if action == "load_startup_snapshot":
             self._startup_snapshot_ready = True
             self._page_payload_cache["components"] = {
@@ -19169,6 +19180,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     backend_call[1](error_text)
                 except Exception as error:  # noqa: BLE001
                     self.context.logging.log("warning", "Backend error callback failed", error=str(error))
+            return
+        if action == "refresh_blocked_lists":
+            # Background list refresh must never surface a startup error dialog.
+            self.context.logging.log(
+                "warning",
+                "Blocked lists refresh failed",
+                error=str(message.get("error", "") or "Unknown error."),
+            )
             return
         if action_id == "__mod_strategy_benchmark__":
             self._mod_strategy_benchmark = None
@@ -21624,6 +21643,31 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.context.logging.log(
                 "warning",
                 "Mod auto-update check could not start",
+                error=str(error),
+            )
+
+    def _auto_update_blocked_lists_on_start(self, attempt: int = 0) -> None:
+        """Ask the Rust core to refresh the blocked-address lists in the background."""
+        _startup_trace("MainWindow: _auto_update_blocked_lists_on_start")
+        if getattr(self, "_blocked_lists_update_started", False):
+            return
+        backend = getattr(self.context, "backend", None)
+        if backend is None:
+            if attempt < 20:
+                QTimer.singleShot(300, lambda: self._auto_update_blocked_lists_on_start(attempt + 1))
+            return
+        self._blocked_lists_update_started = True
+        try:
+            self._submit_backend_task(
+                "refresh_blocked_lists",
+                {},
+                action_id="__blocked_lists_refresh__",
+            )
+        except Exception as error:  # noqa: BLE001 - startup refresh must not fail UI
+            self._blocked_lists_update_started = False
+            self.context.logging.log(
+                "warning",
+                "Blocked lists refresh could not start",
                 error=str(error),
             )
 
