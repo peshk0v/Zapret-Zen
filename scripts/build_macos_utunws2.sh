@@ -87,7 +87,8 @@ luajit_lib="$luajit_src/src/libluajit.a"
 say "building utunws2 for $ARCH"
 sdk_root="$(xcrun --sdk macosx --show-sdk-path)"
 clang_bin="$(xcrun -f clang)"
-make -C "$src_dir/nfq2" clean
+# The source tree is cloned fresh above, so it is already clean. Running
+# `make clean` here would parse Makefile's Lua checks without LUA_LIB and fail.
 make -C "$src_dir/nfq2" -j"$jobs" macos \
     CC="$clang_bin" \
     MACOS_SDK="$sdk_root" \

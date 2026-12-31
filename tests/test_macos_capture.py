@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -90,10 +91,10 @@ class PureHelperTests(unittest.TestCase):
 class PayloadValidationTests(unittest.TestCase):
     def _payload(self, **overrides):
         payload = {
-            "program": "/tmp/bin/utunws2",
+            "program": str(REPO_ROOT / "bin" / "utunws2"),
             "args": ["--filter-tcp=443"],
-            "cwd": "/tmp/bin",
-            "log_path": "/tmp/logs/zapret.log",
+            "cwd": str(REPO_ROOT / "bin"),
+            "log_path": str(REPO_ROOT / "logs" / "zapret.log"),
             "user": "alice",
             "parent_pid": 1234,
             "tcp_ports": [[443, 443]],
@@ -240,7 +241,8 @@ class StartCaptureTests(unittest.TestCase):
             )
         )
         self.assertTrue(self.watchdog_script.is_file())
-        self.assertEqual(self.watchdog_script.stat().st_mode & 0o777, 0o700)
+        if os.name != "nt":
+            self.assertEqual(self.watchdog_script.stat().st_mode & 0o777, 0o700)
         watchdog_argv = self.popen_calls[1][0]
         self.assertEqual(watchdog_argv[:2], ["/bin/sh", str(self.watchdog_script)])
         self.assertEqual(watchdog_argv[2:], ["777", "4242"])
