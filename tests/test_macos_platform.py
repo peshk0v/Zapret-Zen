@@ -83,7 +83,11 @@ class PlatformDetectionTests(unittest.TestCase):
         self.assertTrue(info.supported)
 
     def test_unsupported_architecture_is_not_supported(self) -> None:
-        info = platform_compat.detect_platform_info(sys_platform="darwin", machine="ppc64")
+        info = platform_compat.detect_platform_info(
+            sys_platform="darwin",
+            machine="ppc64",
+            sysctl_reader=self._reader({}),
+        )
         self.assertFalse(info.supported)
 
 
