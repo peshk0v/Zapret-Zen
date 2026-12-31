@@ -379,6 +379,46 @@ def validate_architectures(
         report.warning("lipo", "lipo is unavailable; pure-Python Mach-O checks were used")
 
 
+def _is_bundle_internal_dependency(
+    app: Path,
+    path: Path,
+    dependency: str,
+    *,
+    executable_dir: Path,
+) -> bool:
+    """Whether an otool dependency points at code inside this bundle.
+
+    Nuitka copies libraries into Contents/MacOS but may keep a bare sibling
+    name (``QtCore``, ``libcrypto.3.dylib``) or the library's original
+    absolute install name (``LC_ID_DYLIB`` reported by ``otool -L``). Accept
+    those only when they refer to the current file itself or to a file that
+    actually exists in the bundle. Genuine external paths (Homebrew, system
+    Python framework, user paths) still fail validation.
+    """
+    dependency_name = Path(dependency).name
+    if not dependency_name:
+        return False
+    # otool -L lists the library's own LC_ID_DYLIB as the first dependency
+    # line for dylibs; it is a self-reference, not an external load.
+    if dependency_name == path.name and path.is_file():
+        return True
+    if "/" not in dependency and "\\" not in dependency:
+        for candidate in (
+            path.parent / dependency,
+            executable_dir / dependency,
+            app / "Contents" / "Frameworks" / dependency,
+        ):
+            if candidate.exists():
+                return True
+        return False
+    # An absolute path inside the bundle (rare but valid) is internal.
+    try:
+        Path(dependency).resolve().relative_to(app.resolve())
+        return Path(dependency).exists()
+    except (OSError, ValueError):
+        return False
+
+
 def _parse_otool_dependencies(output: str) -> list[str]:
     deps: list[str] = []
     lines = output.splitlines()[1:]
@@ -463,6 +503,10 @@ def validate_dependencies(
             if dependency.startswith(("@executable_path/", "@loader_path/", "@rpath/")):
                 continue
             if _is_system_dependency(dependency):
+                continue
+            if _is_bundle_internal_dependency(
+                app, path, dependency, executable_dir=executable_dir
+            ):
                 continue
             report.error(
                 "dependencies",

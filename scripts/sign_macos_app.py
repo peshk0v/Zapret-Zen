@@ -35,6 +35,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from package_macos import (  # noqa: E402
     ENTITLEMENTS_PATH,
+    EXECUTABLE_NAME,
     macos_build_version,
     macho_architectures,
     normalize_arch,
@@ -149,10 +150,19 @@ def sign_nested_bundle(
     macho_files = macho_paths_in_bundle(app)
     if not macho_files:
         raise RuntimeError(f"no Mach-O files found in bundle: {app}")
+    main_executable = app / "Contents" / "MacOS" / EXECUTABLE_NAME
+    main_is_macho = main_executable in macho_files
     for path in macho_files:
+        if main_is_macho and path == main_executable:
+            continue
         _run(["codesign", *base_flags, str(path)], runner=runner, check=True)
     for framework in _iter_framework_dirs(app):
         _run(["codesign", *base_flags, str(framework)], runner=runner, check=True)
+    if main_is_macho:
+        # Sign the main executable after all nested Mach-O code it embeds or
+        # references (notably zapret-zen-core); otherwise codesign rejects the
+        # executable with "In subcomponent: ... is not signed at all".
+        _run(["codesign", *base_flags, str(main_executable)], runner=runner, check=True)
     app_flags = [*base_flags]
     if hardened_runtime and not adhoc:
         app_flags += ["--entitlements", str(entitlements_path)]

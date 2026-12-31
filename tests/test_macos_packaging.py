@@ -322,6 +322,60 @@ class BundleValidationTests(unittest.TestCase):
             self.assertIn("sidecar is not executable", joined)
         self.assertIn("CFBundleIdentifier", joined)
 
+    def test_internal_bare_and_self_install_names_are_accepted(self) -> None:
+        app = _make_app(self.root)
+        self._write_fake_bundle_libraries(app)
+
+        def runner(command, **kwargs):
+            if len(command) >= 2 and command[1] == "-L":
+                path = command[2]
+                if str(path).replace("\\", "/").endswith("/zapret-zen"):
+                    out = (
+                        f"{path}:\n"
+                        "\tQtCore (compatibility version 1.0.0, current version 1.0.0)\n"
+                        "\t@loader_path/QtGui (compatibility version 1.0.0, current version 1.0.0)\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+                    )
+                elif str(path).replace("\\", "/").endswith("/libcrypto.3.dylib"):
+                    out = (
+                        f"{path}:\n"
+                        "\t/Library/Frameworks/Python.framework/Versions/3.11/lib/libcrypto.3.dylib "
+                        "(compatibility version 3.0.0, current version 3.0.0)\n"
+                        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+                    )
+                else:
+                    out = f"{path}:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+                return SimpleNamespace(returncode=0, stdout=out, stderr="")
+            if len(command) >= 2 and command[1] == "-l":
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(
+            validate.shutil,
+            "which",
+            side_effect=lambda name: "/usr/bin/otool" if name == "otool" else None,
+        ):
+            result = validate.validate_app_bundle(
+                app,
+                arch="arm64",
+                version="3.3b2",
+                strict_native_tools=False,
+                runner=runner,
+            )
+        self.assertTrue(result["ok"], result["errors"])
+
+    def _write_fake_bundle_libraries(self, app: Path) -> None:
+        macos = app / "Contents" / "MacOS"
+        for name, arch in (
+            ("QtCore", "arm64"),
+            ("QtGui", "arm64"),
+            ("libcrypto.3.dylib", "arm64"),
+        ):
+            path = macos / name
+            if not path.exists():
+                path.write_bytes(_thin_macho(arch))
+            path.chmod(0o755)
+
     def test_external_dylib_dependency_is_rejected(self) -> None:
         app = _make_app(self.root)
 
@@ -659,6 +713,21 @@ class SigningTests(unittest.TestCase):
         # The app bundle is signed last.
         app_index = next(i for i, call in enumerate(calls) if call[-1] == str(app))
         self.assertEqual(app_index, len(calls) - 1)
+
+    def test_adhoc_signing_signs_main_executable_after_nested_code(self) -> None:
+        app = _make_app(self.root)
+        calls: list[list[str]] = []
+
+        def runner(command, **kwargs):
+            calls.append(list(command))
+            return self._result()
+
+        sign.sign_nested_bundle(app, identity="-", hardened_runtime=False, runner=runner)
+        paths = [call[-1] for call in calls]
+        main = str(app / "Contents" / "MacOS" / "zapret-zen")
+        sidecar = str(app / "Contents" / "MacOS" / "zapret-zen-core")
+        self.assertLess(paths.index(sidecar), paths.index(main))
+        self.assertEqual(paths[-1], str(app))
 
     def test_adhoc_signing_does_not_request_runtime_or_timestamp(self) -> None:
         app = _make_app(self.root)
