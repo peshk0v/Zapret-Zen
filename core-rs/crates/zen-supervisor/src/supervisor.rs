@@ -1868,6 +1868,11 @@ impl Supervisor {
             settings.enabled_component_ids = enabled_list.clone();
             settings.autostart_component_ids = autostart_list.clone();
         })?;
+        // Service hosts (for example Roblox's tr.rbxcdn.com entries) must be
+        // applied as soon as the service selection changes, not only after the
+        // engine starts. This keeps Windows, Linux and macOS consistent.
+        let hosts_entries = self.collect_mod_hosts_entries();
+        let _ = self.apply_system_hosts_entries(&hosts_entries);
         let mut restarted = false;
         if was_running {
             self.rebuild_merge()?;
@@ -4801,6 +4806,27 @@ mod tests {
         let hosts = fake.state.hosts.lock().unwrap().clone();
         assert!(hosts.contains("# === Zapret Zen START ==="));
         assert!(hosts.contains("tr.rbxcdn.com"));
+    }
+
+    #[test]
+    fn selecting_roblox_applies_hosts_without_starting_zapret() {
+        let (mut supervisor, fake) = supervisor("apply-hosts-selection");
+        *fake.state.hosts.lock().unwrap() = "127.0.0.1 localhost\n".to_string();
+        supervisor
+            .set_selected_services(&["roblox".into()])
+            .expect("select roblox");
+        let hosts = fake.state.hosts.lock().unwrap().clone();
+        assert!(hosts.contains("# === Zapret Zen START ==="));
+        assert!(hosts.contains("23.47.124.101 tr.rbxcdn.com"));
+        assert!(hosts.contains("23.47.124.78 tr.rbxcdn.com"));
+        assert!(!fake.state.image_running.load(Ordering::SeqCst));
+
+        supervisor
+            .set_selected_services(&[])
+            .expect("clear selection");
+        let hosts = fake.state.hosts.lock().unwrap().clone();
+        assert!(!hosts.contains("# === Zapret Zen START ==="));
+        assert!(hosts.contains("127.0.0.1 localhost"));
     }
 
     #[test]

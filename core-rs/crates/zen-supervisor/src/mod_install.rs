@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use zen_core::autotune::compare_versions;
 use zen_core::jsonio::{python_str, python_truthy, read_json_value, write_json_pretty};
 use zen_core::mods;
 use zen_core::updates;
@@ -15,7 +16,7 @@ use zen_platform::archive::extract_zip;
 use zen_platform::http::HttpClient;
 
 use crate::protocol::ActionError;
-use crate::supervisor::Supervisor;
+use crate::supervisor::{Supervisor, copy_directory};
 
 const METADATA_FILENAME: &str = "mod.json";
 const UNKNOWN_AUTHOR: &str = "неизвестен";
@@ -503,6 +504,77 @@ impl Supervisor {
         }
     }
 
+    /// Pick the catalog entry and pinned commit for a repo mod download: the
+    /// embedded catalog wins while it is at least as new as the cached index,
+    /// otherwise the refreshed index entry is fetched from the repository head.
+    fn repo_catalog_source(&self, mod_id: &str, item: &Value) -> (Value, String) {
+        let embedded = mods::embedded_mod_entry(mod_id);
+        if !embedded.is_null() {
+            let embedded_version = string_field(&embedded, "version");
+            let item_version = string_field(item, "version");
+            if item_version.trim().is_empty()
+                || compare_versions(&embedded_version, &item_version) != std::cmp::Ordering::Less
+            {
+                return (embedded, mods::embedded_source_commit());
+            }
+        }
+        (self.repo_catalog_entry(mod_id), String::new())
+    }
+
+    /// Best known catalog row for `mod_id`: the newer of the embedded pinned
+    /// catalog and the cached index (which may come from a custom catalog URL).
+    fn catalog_index_item(&self, mod_id: &str) -> Option<Value> {
+        let embedded = mods::embedded_mod_entry(mod_id);
+        let cached = self
+            .mods_index_payload()
+            .into_iter()
+            .find(|item| string_field(item, "id") == mod_id);
+        match (embedded.is_null(), cached) {
+            (false, None) => Some(embedded),
+            (false, Some(cached)) => {
+                let embedded_version = string_field(&embedded, "version");
+                let cached_version = string_field(&cached, "version");
+                if compare_versions(&cached_version, &embedded_version)
+                    == std::cmp::Ordering::Greater
+                {
+                    Some(cached)
+                } else {
+                    Some(embedded)
+                }
+            }
+            (true, Some(cached)) => Some(cached),
+            (true, None) => None,
+        }
+    }
+
+    fn installed_mod_manifest(entry: &Value) -> Option<Value> {
+        let root = PathBuf::from(string_field(entry, "path"));
+        let text = read_text(&root.join(METADATA_FILENAME))?;
+        let value = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok()?;
+        value.is_object().then_some(value)
+    }
+
+    fn repo_general_scripts(root: &Path) -> Vec<String> {
+        let mut scripts: Vec<String> = std::fs::read_dir(root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        let name = path.file_name()?.to_str()?.to_string();
+                        let lowered = name.to_ascii_lowercase();
+                        (path.is_file()
+                            && lowered.ends_with(".bat")
+                            && !lowered.starts_with("service"))
+                        .then_some(name)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        scripts.sort();
+        scripts
+    }
+
     fn repo_file_base(client: &HttpClient, commit: &str) -> Option<String> {
         let bases: Vec<String> = if commit.trim().is_empty() {
             vec![RAW_BASE.to_string(), MIRROR_BASE.to_string()]
@@ -546,20 +618,31 @@ impl Supervisor {
 
     /// `_install_repo_mod`: download the folder's files from Zapret-Mods.
     fn install_repo_mod(&mut self, item: &Value) -> Result<Value, ActionError> {
-        let mod_id = string_field(item, "id");
-        let embedded = mods::embedded_mod_entry(&mod_id);
-        let catalog = if embedded.is_null() {
-            self.repo_catalog_entry(&mod_id)
-        } else {
-            embedded.clone()
+        self.install_repo_mod_with_existing(item, None)
+    }
+
+    /// Install or update a Zapret-Mods catalog bundle. With `existing` the
+    /// enabled flag, emoji and user-facing metadata are preserved and the merge
+    /// runtime is rebuilt after the files are swapped in.
+    fn install_repo_mod_with_existing(
+        &mut self,
+        item: &Value,
+        existing: Option<&Value>,
+    ) -> Result<Value, ActionError> {
+        let mod_id = {
+            let value = string_field(item, "id");
+            if value.trim().is_empty() {
+                existing
+                    .map(|entry| string_field(entry, "id"))
+                    .unwrap_or_default()
+            } else {
+                value
+            }
         };
-        if mods::is_excluded_mod(
-            &string_field(&catalog, "dir"),
-            &mod_id,
-            &string_field(item, "name"),
-        ) {
-            return Err(ActionError::new("Shizapret is not supported"));
+        if mod_id.trim().is_empty() {
+            return Err(ActionError::new("Modification id is empty"));
         }
+        let (catalog, commit) = self.repo_catalog_source(&mod_id, item);
         let folder = {
             let from_embedded = string_field(&catalog, "folder");
             let from_catalog = string_field(&catalog, "dir");
@@ -570,12 +653,10 @@ impl Supervisor {
             };
             if dir.is_empty() { mod_id.clone() } else { dir }
         };
+        if mods::is_excluded_mod(&folder, &mod_id, &string_field(item, "name")) {
+            return Err(ActionError::new("Shizapret is not supported"));
+        }
         let expected_hashes = mods::embedded_file_hashes(&catalog);
-        let commit = if embedded.is_null() {
-            String::new()
-        } else {
-            mods::embedded_source_commit()
-        };
         let client = HttpClient::system().map_err(|error| ActionError::new(error.to_string()))?;
         let base = Self::repo_file_base(&client, &commit).ok_or_else(|| {
             ActionError::new(format!("Zapret-Mods sources are unreachable ({mod_id})"))
@@ -597,133 +678,165 @@ impl Supervisor {
                 .filter(|file| file != METADATA_FILENAME)
                 .collect()
         };
-        let target = self.paths.mods_dir.join(&mod_id);
-        if target.exists() {
-            let _ = std::fs::remove_dir_all(&target);
-        }
-        std::fs::create_dir_all(&target)?;
-        let mut downloaded = 0usize;
-        for relative in &files {
-            let destination = target.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if let Some(parent) = destination.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            match client.download(&format!("{base}/{folder}/{relative}"), &destination) {
-                Ok(()) => {
-                    if let Some(expected) = expected_hashes.get(relative) {
-                        let verified =
-                            zen_core::install::verify_sha256_file(&destination, expected)
-                                .unwrap_or(false);
-                        if !verified {
-                            let _ = std::fs::remove_file(&destination);
-                            let _ = std::fs::remove_dir_all(&target);
-                            return Err(ActionError::new(format!(
-                                "SHA-256 mismatch for mod file {relative}"
-                            )));
+        let temp_root = self
+            .paths
+            .cache_dir
+            .join(format!("mod-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        let staged = temp_root.join("staged");
+        std::fs::create_dir_all(&staged)?;
+        let result = (|| -> Result<Value, ActionError> {
+            let mut downloaded = 0usize;
+            for relative in &files {
+                let destination = staged.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+                if let Some(parent) = destination.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match client.download(&format!("{base}/{folder}/{relative}"), &destination) {
+                    Ok(()) => {
+                        if let Some(expected) = expected_hashes.get(relative) {
+                            let verified =
+                                zen_core::install::verify_sha256_file(&destination, expected)
+                                    .unwrap_or(false);
+                            if !verified {
+                                let _ = std::fs::remove_file(&destination);
+                                return Err(ActionError::new(format!(
+                                    "SHA-256 mismatch for mod file {relative}"
+                                )));
+                            }
                         }
+                        downloaded += 1;
                     }
-                    downloaded += 1;
-                }
-                Err(_) => {
-                    let _ = std::fs::remove_file(&destination);
-                }
-            }
-        }
-        if downloaded == 0 {
-            let _ = std::fs::remove_dir_all(&target);
-            return Err(ActionError::new("No mod files could be downloaded"));
-        }
-        let meta_path = target.join(METADATA_FILENAME);
-        if !meta_path.is_file() {
-            if let Ok(metadata) = client.get_json(&format!("{base}/{folder}/{METADATA_FILENAME}")) {
-                if metadata.is_object() {
-                    let _ = std::fs::write(
-                        &meta_path,
-                        serde_json::to_string_pretty(&metadata).unwrap_or_default(),
-                    );
+                    Err(_) => {
+                        let _ = std::fs::remove_file(&destination);
+                    }
                 }
             }
-        }
-        let mut general_scripts: Vec<String> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&target) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("");
-                if path.is_file()
-                    && name.to_ascii_lowercase().ends_with(".bat")
-                    && !name.to_ascii_lowercase().starts_with("service")
+            if downloaded == 0 {
+                return Err(ActionError::new("No mod files could be downloaded"));
+            }
+            let meta_path = staged.join(METADATA_FILENAME);
+            if !meta_path.is_file() {
+                if let Ok(metadata) =
+                    client.get_json(&format!("{base}/{folder}/{METADATA_FILENAME}"))
                 {
-                    general_scripts.push(name.to_string());
+                    if metadata.is_object() {
+                        let _ = std::fs::write(
+                            &meta_path,
+                            serde_json::to_string_pretty(&metadata).unwrap_or_default(),
+                        );
+                    }
                 }
             }
-        }
-        general_scripts.sort();
-        let lists_present = std::fs::read_dir(target.join("lists"))
-            .map(|mut entries| entries.next().is_some())
-            .unwrap_or(false);
-        if general_scripts.is_empty() && !lists_present {
-            return Err(ActionError::new(
-                "Downloaded mod bundle has no compatible files",
-            ));
-        }
+            let general_scripts = Self::repo_general_scripts(&staged);
+            let lists_present = std::fs::read_dir(staged.join("lists"))
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(false);
+            if general_scripts.is_empty() && !lists_present {
+                return Err(ActionError::new(
+                    "Downloaded mod bundle has no compatible files",
+                ));
+            }
 
-        let now = zen_core::time::utc_now();
-        let mut items = self.installed_mods_raw();
-        let existing = items
-            .iter()
-            .position(|entry| string_field(entry, "id") == mod_id);
-        let emoji = {
-            let value = string_field(&catalog, "emoji").trim().to_string();
-            if value.is_empty() {
-                crate::mods::emoji_for(&mod_id)
-            } else {
-                value
+            let target = self.paths.mods_dir.join(&mod_id);
+            if target.exists() {
+                if existing.is_some() {
+                    self.backup_directory(&target, "pre-update-mod")?;
+                }
+                let _ = std::fs::remove_dir_all(&target);
             }
-        };
-        let version = {
-            let value = string_field(item, "version");
-            if value.is_empty() { now.date() } else { value }
-        };
-        let name = {
-            let value = string_field(item, "name");
-            if value.is_empty() {
-                mod_id.clone()
+            std::fs::create_dir_all(&target)?;
+            copy_directory(&staged, &target)?;
+
+            let now = zen_core::time::utc_now();
+            let mut items = self.installed_mods_raw();
+            let existing_index = items
+                .iter()
+                .position(|entry| string_field(entry, "id") == mod_id);
+            let emoji = {
+                let current = existing
+                    .map(|entry| string_field(entry, "emoji"))
+                    .unwrap_or_default();
+                if !current.trim().is_empty() {
+                    current.trim().to_string()
+                } else {
+                    let value = string_field(&catalog, "emoji").trim().to_string();
+                    if value.is_empty() {
+                        crate::mods::emoji_for(&mod_id)
+                    } else {
+                        value
+                    }
+                }
+            };
+            let version = {
+                let catalog_version = string_field(&catalog, "version");
+                let item_version = string_field(item, "version");
+                if !catalog_version.trim().is_empty()
+                    && (item_version.trim().is_empty()
+                        || compare_versions(&catalog_version, &item_version)
+                            == std::cmp::Ordering::Greater)
+                {
+                    catalog_version
+                } else if !item_version.trim().is_empty() {
+                    item_version
+                } else if !catalog_version.trim().is_empty() {
+                    catalog_version
+                } else {
+                    now.date()
+                }
+            };
+            let pick_text = |key: &str, fallback: String| -> String {
+                let value = string_field(item, key);
+                if !value.trim().is_empty() {
+                    return value;
+                }
+                let current = existing
+                    .map(|entry| string_field(entry, key))
+                    .unwrap_or_default();
+                if !current.trim().is_empty() {
+                    current
+                } else {
+                    fallback
+                }
+            };
+            let name = pick_text("name", mod_id.clone());
+            let author = pick_text("author", UNKNOWN_AUTHOR.to_string());
+            let description = pick_text("description", String::new());
+            let source_url = pick_text("source_url", mods::MODS_REPO_URL.to_string());
+            let enabled = existing
+                .and_then(|entry| entry.get("enabled"))
+                .is_some_and(python_truthy);
+            let entry = json!({
+                "id": mod_id,
+                "version": version,
+                "path": path_string(&target),
+                "name": name,
+                "author": author,
+                "description": description,
+                "source_url": source_url,
+                "enabled": enabled,
+                "source_type": "zapret_bundle",
+                "general_scripts": general_scripts,
+                "emoji": emoji,
+                "installed_at": now.isoformat(),
+            });
+            if let Some(index) = existing_index {
+                items[index] = entry.clone();
             } else {
-                value
+                items.push(entry.clone());
             }
-        };
-        let author = {
-            let value = string_field(item, "author");
-            if value.is_empty() {
-                UNKNOWN_AUTHOR.to_string()
-            } else {
-                value
+            self.write_installed_mods(&items)?;
+            if existing.is_some() {
+                let enabled_ids = mods::sorted_enabled_ids(&items);
+                self.settings
+                    .update(|settings| settings.enabled_mod_ids = enabled_ids)?;
+                self.rebuild_merge()?;
+                self.apply_declared_settings(&mod_id)?;
             }
-        };
-        let entry = json!({
-            "id": mod_id,
-            "version": version,
-            "path": path_string(&target),
-            "name": name,
-            "author": author,
-            "description": string_field(item, "description"),
-            "source_url": if string_field(item, "source_url").is_empty() { mods::MODS_REPO_URL.to_string() } else { string_field(item, "source_url") },
-            "enabled": false,
-            "source_type": "zapret_bundle",
-            "general_scripts": general_scripts,
-            "emoji": emoji,
-            "installed_at": now.isoformat(),
-        });
-        if let Some(index) = existing {
-            items[index] = entry.clone();
-        } else {
-            items.push(entry.clone());
-        }
-        self.write_installed_mods(&items)?;
-        Ok(entry)
+            Ok(entry)
+        })();
+        let _ = std::fs::remove_dir_all(&temp_root);
+        result
     }
 
     /// `install_mod`: install (downloading repo bundles) and enable the mod.
@@ -780,8 +893,8 @@ impl Supervisor {
         Ok(items.first().filter(|item| item.is_object()).cloned())
     }
 
-    /// `check_mod_updates`: compare each mod's `installed_at` with the newest
-    /// GitHub release of its independent repository.
+    /// `check_mod_updates`: compare GitHub releases of independent repositories
+    /// and catalog versions of Zapret-Mods bundles with the installed state.
     pub fn check_mod_updates(&self) -> Vec<Value> {
         let mut results = Vec::new();
         for item in self.installed_mods_raw() {
@@ -795,6 +908,25 @@ impl Supervisor {
                 "latest_published_at": Value::Null,
                 "has_update": false,
             });
+            let is_catalog_source = mods::is_repo_mod_source(&source_url)
+                || (source_url.trim().is_empty() && !mods::embedded_mod_entry(&id).is_null());
+            if is_catalog_source {
+                match self.catalog_index_item(&id) {
+                    Some(candidate) => {
+                        let latest_version = string_field(&candidate, "version");
+                        entry["catalog_version"] = json!(latest_version);
+                        let has_update = !latest_version.trim().is_empty()
+                            && compare_versions(&latest_version, &string_field(&item, "version"))
+                                == std::cmp::Ordering::Greater;
+                        entry["has_update"] = json!(has_update);
+                    }
+                    None => {
+                        entry["skip_reason"] = json!("catalog-entry-missing");
+                    }
+                }
+                results.push(entry);
+                continue;
+            }
             let Some((owner, repo)) = mods::independent_github_repo(&source_url) else {
                 entry["skip_reason"] = json!("no-independent-github-source");
                 results.push(entry);
@@ -961,7 +1093,151 @@ impl Supervisor {
         Ok(updated)
     }
 
-    /// `update_mod`: update one installed mod from its GitHub repository.
+    fn sync_catalog_mod_metadata(
+        &mut self,
+        entry: &Value,
+        candidate: &Value,
+        manifest: Option<&Value>,
+    ) -> Result<Value, ActionError> {
+        let mod_id = string_field(entry, "id");
+        let root = PathBuf::from(string_field(entry, "path"));
+        let now = zen_core::time::utc_now();
+        let pick = |key: &str| -> String {
+            let from_manifest = manifest
+                .map(|value| string_field(value, key))
+                .unwrap_or_default();
+            if !from_manifest.trim().is_empty() {
+                return from_manifest;
+            }
+            let from_candidate = string_field(candidate, key);
+            if !from_candidate.trim().is_empty() {
+                return from_candidate;
+            }
+            string_field(entry, key)
+        };
+        let version = {
+            let value = string_field(candidate, "version");
+            if value.trim().is_empty() {
+                string_field(entry, "version")
+            } else {
+                value
+            }
+        };
+        let emoji = {
+            let current = string_field(entry, "emoji");
+            if !current.trim().is_empty() {
+                current
+            } else {
+                let value = string_field(candidate, "emoji");
+                if value.is_empty() {
+                    crate::mods::emoji_for(&mod_id)
+                } else {
+                    value
+                }
+            }
+        };
+        let source_url = {
+            let current = string_field(entry, "source_url");
+            if !current.trim().is_empty() {
+                current
+            } else {
+                let value = string_field(candidate, "source_url");
+                if value.trim().is_empty() {
+                    mods::MODS_REPO_URL.to_string()
+                } else {
+                    value
+                }
+            }
+        };
+        let source_type = {
+            let current = string_field(entry, "source_type");
+            if current.trim().is_empty() {
+                "zapret_bundle".to_string()
+            } else {
+                current
+            }
+        };
+        let updated = json!({
+            "id": mod_id,
+            "version": version,
+            "path": string_field(entry, "path"),
+            "name": pick("name"),
+            "author": pick("author"),
+            "description": pick("description"),
+            "source_url": source_url,
+            "enabled": entry.get("enabled").is_some_and(python_truthy),
+            "source_type": source_type,
+            "general_scripts": Self::repo_general_scripts(&root),
+            "emoji": emoji,
+            "installed_at": now.isoformat(),
+        });
+        let mut items = self.installed_mods_raw();
+        if let Some(index) = items
+            .iter()
+            .position(|item| string_field(item, "id") == mod_id)
+        {
+            items[index] = updated.clone();
+        } else {
+            items.push(updated.clone());
+        }
+        self.write_installed_mods(&items)?;
+        let enabled = mods::sorted_enabled_ids(&items);
+        self.settings
+            .update(|settings| settings.enabled_mod_ids = enabled)?;
+        self.rebuild_merge()?;
+        self.apply_declared_settings(&mod_id)?;
+        Ok(updated)
+    }
+
+    fn update_catalog_mod(&mut self, entry: &Value, mod_id: &str) -> Result<Value, ActionError> {
+        let old_version = string_field(entry, "version");
+        let Some(candidate) = self.catalog_index_item(mod_id) else {
+            return Ok(json!({
+                "id": mod_id, "old_version": old_version, "new_version": "",
+                "updated": false, "error": "catalog-entry-missing",
+            }));
+        };
+        let new_version = string_field(&candidate, "version");
+        if compare_versions(&new_version, &old_version) != std::cmp::Ordering::Greater {
+            return Ok(json!({
+                "id": mod_id, "old_version": old_version, "new_version": new_version,
+                "updated": false, "error": "already-current",
+            }));
+        }
+        let manifest = Self::installed_mod_manifest(entry);
+        let manifest_version = manifest
+            .as_ref()
+            .map(|value| string_field(value, "version"))
+            .unwrap_or_default();
+        if !new_version.trim().is_empty()
+            && !manifest_version.trim().is_empty()
+            && compare_versions(&manifest_version, &new_version) != std::cmp::Ordering::Less
+        {
+            return match self.sync_catalog_mod_metadata(entry, &candidate, manifest.as_ref()) {
+                Ok(_) => Ok(json!({
+                    "id": mod_id, "old_version": old_version, "new_version": new_version,
+                    "updated": true,
+                })),
+                Err(_) => Ok(json!({
+                    "id": mod_id, "old_version": old_version, "new_version": new_version,
+                    "updated": false, "error": "update-failed",
+                })),
+            };
+        }
+        match self.install_repo_mod_with_existing(&candidate, Some(entry)) {
+            Ok(_) => Ok(json!({
+                "id": mod_id, "old_version": old_version, "new_version": new_version,
+                "updated": true,
+            })),
+            Err(_) => Ok(json!({
+                "id": mod_id, "old_version": old_version, "new_version": new_version,
+                "updated": false, "error": "update-failed",
+            })),
+        }
+    }
+
+    /// `update_mod`: update one installed mod from its GitHub repository or
+    /// from the Zapret-Mods catalog.
     pub fn update_mod(&mut self, mod_id: &str) -> Result<Value, ActionError> {
         let Some(entry) = self.find_installed_mod(mod_id) else {
             return Ok(json!({
@@ -970,9 +1246,13 @@ impl Supervisor {
             }));
         };
         let old_version = string_field(&entry, "version");
-        let Some((owner, repo)) =
-            mods::independent_github_repo(&string_field(&entry, "source_url"))
-        else {
+        let source_url = string_field(&entry, "source_url");
+        let is_catalog_source = mods::is_repo_mod_source(&source_url)
+            || (source_url.trim().is_empty() && !mods::embedded_mod_entry(mod_id).is_null());
+        if is_catalog_source {
+            return self.update_catalog_mod(&entry, mod_id);
+        }
+        let Some((owner, repo)) = mods::independent_github_repo(&source_url) else {
             return Ok(json!({
                 "id": mod_id, "old_version": old_version, "new_version": "",
                 "updated": false, "error": "no-independent-github-source",
@@ -1204,6 +1484,108 @@ mod tests {
             .find(|item| string_field(item, "id") == id)
             .unwrap();
         assert!(outcome["update"].is_null());
+    }
+
+    fn catalog_entry(mod_id: &str, version: &str, mod_dir: &Path) -> Value {
+        json!({
+            "id": mod_id,
+            "version": version,
+            "path": mod_dir.to_string_lossy(),
+            "name": "Canva Fix",
+            "author": "peshk0v",
+            "description": "",
+            "source_url": zen_core::mods::MODS_REPO_URL,
+            "enabled": false,
+            "source_type": "zapret_bundle",
+            "general_scripts": [],
+            "emoji": "🎨",
+            "installed_at": "2026-01-01T00:00:00",
+        })
+    }
+
+    #[test]
+    fn check_mod_updates_reports_catalog_mod_versions() {
+        let supervisor = supervisor("catalog-checks");
+        let mod_id = "canva_hub-20260818130000";
+        let mod_dir = supervisor.paths.mods_dir.join(mod_id);
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.json"),
+            r#"{"id":"canva_hub-20260818130000","name":"Canva Fix","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        supervisor
+            .write_installed_mods(&[catalog_entry(mod_id, "1.0.0", &mod_dir)])
+            .unwrap();
+
+        let checks = supervisor.check_mod_updates();
+        let check = checks
+            .iter()
+            .find(|item| string_field(item, "id") == mod_id)
+            .unwrap();
+        assert_eq!(check["has_update"], true);
+        assert_eq!(check["catalog_version"], "1.1.0");
+        assert!(check.get("skip_reason").is_none());
+
+        supervisor
+            .write_installed_mods(&[catalog_entry(mod_id, "1.1.0", &mod_dir)])
+            .unwrap();
+        let checks = supervisor.check_mod_updates();
+        let check = checks
+            .iter()
+            .find(|item| string_field(item, "id") == mod_id)
+            .unwrap();
+        assert_eq!(check["has_update"], false);
+        assert_eq!(check["catalog_version"], "1.1.0");
+    }
+
+    #[test]
+    fn check_mod_updates_skips_unknown_catalog_mod() {
+        let supervisor = supervisor("catalog-unknown");
+        let mod_dir = supervisor.paths.mods_dir.join("unknown-catalog-mod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        supervisor
+            .write_installed_mods(&[catalog_entry("unknown-catalog-mod", "1.0.0", &mod_dir)])
+            .unwrap();
+        let checks = supervisor.check_mod_updates();
+        let check = checks
+            .iter()
+            .find(|item| string_field(item, "id") == "unknown-catalog-mod")
+            .unwrap();
+        assert_eq!(check["has_update"], false);
+        assert_eq!(check["skip_reason"], "catalog-entry-missing");
+    }
+
+    #[test]
+    fn update_mod_syncs_catalog_metadata_when_files_are_current() {
+        let mut supervisor = supervisor("catalog-sync");
+        let mod_id = "canva_hub-20260818130000";
+        let mod_dir = supervisor.paths.mods_dir.join(mod_id);
+        std::fs::create_dir_all(mod_dir.join("lists")).unwrap();
+        std::fs::write(mod_dir.join("lists/list-general.txt"), "a.example\n").unwrap();
+        std::fs::write(
+            mod_dir.join("mod.json"),
+            r#"{"id":"canva_hub-20260818130000","name":"Canva Fix","author":"peshk0v","description":"updated","version":"1.1.0","settings":{"ipset_mode":"none"}}"#,
+        )
+        .unwrap();
+        let mut entry = catalog_entry(mod_id, "1.0.0", &mod_dir);
+        entry["enabled"] = json!(true);
+        supervisor.write_installed_mods(&[entry]).unwrap();
+
+        let result = supervisor.update_mod(mod_id).unwrap();
+        assert_eq!(result["updated"], true);
+        assert_eq!(result["old_version"], "1.0.0");
+        assert_eq!(result["new_version"], "1.1.0");
+
+        let stored = supervisor.installed_mods_raw();
+        let updated = stored
+            .iter()
+            .find(|item| string_field(item, "id") == mod_id)
+            .unwrap();
+        assert_eq!(updated["version"], "1.1.0");
+        assert_eq!(updated["enabled"], true);
+        assert_eq!(updated["name"], "Canva Fix");
+        assert_eq!(updated["description"], "updated");
     }
 
     #[test]

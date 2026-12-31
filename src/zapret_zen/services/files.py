@@ -681,6 +681,8 @@ class FilesManager:
             if not result.endswith("\n"):
                 result += "\n"
 
+            if result == content:
+                return True, ""
             ok, message = platform.write_system_hosts(result)
             return ok, message
         except PermissionError:

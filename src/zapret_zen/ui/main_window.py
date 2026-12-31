@@ -7365,6 +7365,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._mods_index_cache: list[object] = []
         self._mods_installed_cache: dict[str, object] = {}
         self._mods_catalog_loading = True
+        self._mods_auto_update_started = False
         self._pending_mod_add_ids: set[str] = set()
         self._pending_mod_strategy_mods: set[str] = set()
         self._mod_strategy_benchmark: dict[str, object] | None = None
@@ -7528,6 +7529,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # The start-up update check must also run for hidden autostart/tray
         # launches: silent staging downloads in the background without UI.
         QTimer.singleShot(4800, self._check_updates_on_start)
+        QTimer.singleShot(5200, self._auto_update_mods_on_start)
         _startup_trace("MainWindow: __init__ complete")
 
     def _t(self, first: str, second: str | None = None) -> str:
@@ -18895,6 +18897,35 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                         "index": raw_index if isinstance(raw_index, list) else list(self._mods_index_cache),
                         "installed": raw_installed if raw_installed is not None else dict(self._mods_installed_cache),
                     }
+        if action == "silent_update_mods":
+            outcomes = payload.get("mods") if isinstance(payload, dict) else None
+            updated_mods: list[str] = []
+            if isinstance(outcomes, list):
+                for outcome in outcomes:
+                    if not isinstance(outcome, dict):
+                        continue
+                    update = outcome.get("update")
+                    if isinstance(update, dict) and bool(update.get("updated")):
+                        updated_mods.append(
+                            f"{outcome.get('id', '')}:{update.get('old_version', '')}->{update.get('new_version', '')}"
+                        )
+            if updated_mods:
+                self.context.logging.log(
+                    "info",
+                    "Installed mods auto-updated at startup",
+                    mods=updated_mods,
+                )
+                if isinstance(payload, dict):
+                    self._page_payload_cache["mods"] = {
+                        "index": payload.get("index", []),
+                        "installed": payload.get("installed", []),
+                    }
+                self._sync_mod_services_from_mods()
+                self.refresh_mods()
+                if not platform_compat.IS_WINDOWS:
+                    QTimer.singleShot(0, self._sync_local_system_hosts)
+                self._mark_dirty("dashboard", "services", "mods", "components", "files", "logs", "tray")
+            return
         if action == "load_startup_snapshot":
             self._startup_snapshot_ready = True
             self._page_payload_cache["components"] = {
@@ -18907,6 +18938,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "index": payload.get("index", []),
                 "installed": payload.get("installed", []),
             }
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("dashboard", "services", "components", "mods", "files", "tray")
             return
         if action == "apply_settings":
@@ -18948,6 +18981,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._mark_dirty("dashboard", "components", "tray")
             return
         if action == "apply_settings":
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._ui_signals.component_action_done.emit("__settings__")
             return
         if action == "toggle_component_enabled":
@@ -18965,6 +19000,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     service_response_revision,
                 )
                 self._optimistic_selected_service_ids = None
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("dashboard", "services", "components", "files", "tray")
             return
         if action == "toggle_mod":
@@ -18980,6 +19017,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._sync_mod_services_from_mods()
             self.refresh_services()
             self.refresh_mods()
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("dashboard", "services", "mods", "files", "logs", "tray")
             if isinstance(payload, dict):
                 toggled_id = str(payload.get("mod_id", "") or "")
@@ -19007,10 +19046,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._sync_mod_services_from_mods()
             self.refresh_services()
             self.refresh_mods()
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("dashboard", "services", "mods", "components", "files", "logs", "tray")
             return
         if action in {"move_mod", "set_mod_emoji", "update_mod_config"}:
             self.refresh_mods()
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("mods", "components", "files")
             return
         if action == "restart_zapret_if_running":
@@ -21559,6 +21602,31 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         _startup_trace("MainWindow: _check_updates_on_start launching update check")
         self._start_update_check(manual=False)
 
+    def _auto_update_mods_on_start(self, attempt: int = 0) -> None:
+        """Silently update installed catalog mods at startup when newer versions exist."""
+        _startup_trace("MainWindow: _auto_update_mods_on_start")
+        if getattr(self, "_mods_auto_update_started", False):
+            return
+        backend = getattr(self.context, "backend", None)
+        if backend is None:
+            if attempt < 20:
+                QTimer.singleShot(300, lambda: self._auto_update_mods_on_start(attempt + 1))
+            return
+        self._mods_auto_update_started = True
+        try:
+            self._submit_backend_task(
+                "silent_update_mods",
+                {},
+                action_id="__silent_mod_updates__",
+            )
+        except Exception as error:  # noqa: BLE001 - startup check must not fail UI
+            self._mods_auto_update_started = False
+            self.context.logging.log(
+                "warning",
+                "Mod auto-update check could not start",
+                error=str(error),
+            )
+
     def _start_silent_update_stage(self, release: dict[str, str]) -> None:
         """Тихая фоновая загрузка обновления в staging (без диалогов и прогресса)."""
         if not getattr(self.context.updates, "supports_silent_staging", False):
@@ -22735,10 +22803,81 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             action_id="__file_saved__",
         )
 
+    def _sync_local_system_hosts(
+        self, *, revert: bool = False, notify: bool = False
+    ) -> bool:
+        """Apply service/mod hosts on Linux/macOS via the platform helper.
+
+        Windows writes the hosts managed block from the Rust sidecar. On
+        Linux (polkit helper) and macOS (osascript privileged helper), keep
+        the same behavior whenever services or mods change.
+        """
+        if platform_compat.IS_WINDOWS:
+            return False
+        context = getattr(self, "context", None)
+        files = getattr(context, "files", None) if context is not None else None
+        if files is None:
+            return False
+        try:
+            entries = [] if revert else list(files.collect_mod_hosts_entries())
+            ok, message = files.apply_system_hosts(entries)
+        except Exception as error:  # noqa: BLE001
+            entries = []
+            ok, message = False, str(error)
+        if ok:
+            try:
+                logging = getattr(context, "logging", None)
+                if logging is not None:
+                    logging.log(
+                        "info",
+                        "System hosts updated locally",
+                        entries=len(entries),
+                        reverted=bool(revert),
+                    )
+            except Exception:
+                pass
+            if notify:
+                self._toast_notification(
+                    "success",
+                    "Hosts",
+                    self._t("Системный hosts обновлён.", "System hosts updated."),
+                )
+                if getattr(self, "_current_file_list_filter", "") == "system_hosts":
+                    try:
+                        self._submit_backend_task(
+                            "load_system_hosts", action_id="__system_hosts__"
+                        )
+                    except Exception:
+                        pass
+            return True
+        try:
+            logging = getattr(context, "logging", None)
+            if logging is not None:
+                logging.log("warning", "System hosts update failed", error=str(message))
+        except Exception:
+            pass
+        if notify:
+            self._toast_notification(
+                "error",
+                "Hosts",
+                str(message) or self._t("Не удалось обновить hosts.", "Could not update hosts."),
+            )
+        return False
+
     def _apply_system_hosts(self) -> None:
+        if not platform_compat.IS_WINDOWS and getattr(
+            getattr(self, "context", None), "files", None
+        ) is not None:
+            self._sync_local_system_hosts(notify=True)
+            return
         self._submit_backend_task("apply_system_hosts", {"action": "apply"})
 
     def _revert_system_hosts(self) -> None:
+        if not platform_compat.IS_WINDOWS and getattr(
+            getattr(self, "context", None), "files", None
+        ) is not None:
+            self._sync_local_system_hosts(revert=True, notify=True)
+            return
         self._submit_backend_task("apply_system_hosts", {"action": "revert"})
 
     def _toggle_file_search(self, expanded: bool | None = None) -> None:

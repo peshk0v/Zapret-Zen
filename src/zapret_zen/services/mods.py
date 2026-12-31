@@ -817,9 +817,173 @@ class ModsManager:
         self.logging.log("info", "Mod installed", mod_id=mod_id, version=item.version)
         return result
 
+    @staticmethod
+    def _is_repo_mod_source_url(source_url: object) -> bool:
+        source = str(source_url or "").strip().rstrip("/")
+        root = _MODS_REPO_URL.rstrip("/")
+        return bool(source) and (source == root or source.startswith(root + "/"))
+
     def _is_repo_mod_item(self, item: ModIndexItem) -> bool:
-        source = str(item.source_url or "").strip().rstrip("/")
-        return bool(source) and (source == _MODS_REPO_URL.rstrip("/") or source.startswith(_MODS_REPO_URL.rstrip("/") + "/"))
+        return self._is_repo_mod_source_url(item.source_url)
+
+    def _embedded_catalog_entries(self) -> dict[str, dict]:
+        cached = getattr(self, "_embedded_catalog_cache", None)
+        if isinstance(cached, dict):
+            return cached
+        entries: dict[str, dict] = {}
+        try:
+            from zapret_zen.services import core_bridge
+
+            payload = core_bridge.mods_catalog_json()
+            data = json.loads(payload) if isinstance(payload, str) and payload.strip() else payload
+            if isinstance(data, dict) and isinstance(data.get("mods"), list):
+                for mod in data.get("mods") or []:
+                    if not isinstance(mod, dict):
+                        continue
+                    mod_id = str(mod.get("id") or "").strip()
+                    if mod_id:
+                        entries[mod_id] = dict(mod)
+        except Exception:
+            entries = {}
+        self._embedded_catalog_cache = entries
+        return entries
+
+    def _cached_mods_index_entries(self) -> dict[str, dict]:
+        try:
+            raw = self.storage.read_json(self.storage.paths.cache_dir / "mods_index.json", default=[]) or []
+        except Exception:
+            raw = []
+        entries: dict[str, dict] = {}
+        if isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                mod_id = str(item.get("id") or "").strip()
+                if mod_id:
+                    entries[mod_id] = item
+        return entries
+
+    @staticmethod
+    def _version_tuple(value: object) -> tuple[int, ...]:
+        numbers = [int(item) for item in re.findall(r"\d+", str(value or ""))]
+        if not numbers:
+            return ()
+        padded = numbers[:4] + [0] * max(0, 4 - len(numbers[:4]))
+        return tuple(padded)
+
+    def _catalog_version_newer(self, latest: object, installed: object) -> bool:
+        latest_text = str(latest or "").strip()
+        if not latest_text:
+            return False
+        return self._version_tuple(latest_text) > self._version_tuple(installed)
+
+    def _catalog_candidate_item(self, mod_id: str) -> ModIndexItem | None:
+        embedded = self._embedded_catalog_entries().get(mod_id)
+        cached = self._cached_mods_index_entries().get(mod_id)
+        candidate: dict | None = None
+        if embedded is not None and cached is not None:
+            if self._catalog_version_newer(cached.get("version"), embedded.get("version")):
+                candidate = dict(cached)
+            else:
+                candidate = dict(embedded)
+        elif embedded is not None:
+            candidate = dict(embedded)
+        elif cached is not None:
+            candidate = dict(cached)
+        if candidate is None:
+            return None
+        source_url = str(candidate.get("source_url") or "").strip() or _MODS_REPO_URL
+        return ModIndexItem(
+            id=str(candidate.get("id") or mod_id).strip() or mod_id,
+            name=str(candidate.get("name") or mod_id),
+            description=str(candidate.get("description") or ""),
+            author=str(candidate.get("author") or self.UNKNOWN_AUTHOR),
+            version=str(candidate.get("version") or ""),
+            source_url=source_url,
+            category=str(candidate.get("category") or "general"),
+            changelog=str(candidate.get("changelog") or ""),
+        )
+
+    def _installed_manifest_version(self, entry: InstalledMod) -> str:
+        try:
+            meta_path = Path(entry.path) / self.METADATA_FILENAME
+            meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return ""
+        if not isinstance(meta, dict):
+            return ""
+        return str(meta.get("version") or "").strip()
+
+    def _sync_catalog_mod_metadata(
+        self,
+        entry: InstalledMod,
+        candidate: ModIndexItem,
+    ) -> InstalledMod | None:
+        target_dir = Path(entry.path)
+        if not target_dir.is_dir():
+            return None
+        try:
+            meta_path = target_dir / self.METADATA_FILENAME
+            meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        general_scripts = sorted(script.name for script in _general_scripts(target_dir))
+        updated = InstalledMod(
+            id=entry.id,
+            version=str(candidate.version or entry.version),
+            path=str(target_dir),
+            name=str(meta.get("name") or candidate.name or entry.name or entry.id),
+            author=str(meta.get("author") or candidate.author or entry.author or self.UNKNOWN_AUTHOR),
+            description=str(meta.get("description") or candidate.description or entry.description),
+            source_url=str(meta.get("source_url") or entry.source_url or candidate.source_url or _MODS_REPO_URL),
+            enabled=entry.enabled,
+            source_type=entry.source_type or "zapret_bundle",
+            general_scripts=general_scripts,
+            emoji=entry.emoji,
+            installed_at=datetime.utcnow().isoformat(),
+        )
+        installed = self.list_installed()
+        new_list: list[InstalledMod] = []
+        replaced = False
+        for item in installed:
+            if item.id == entry.id:
+                new_list.append(updated)
+                replaced = True
+            else:
+                new_list.append(item)
+        if not replaced:
+            new_list.insert(0, updated)
+        self.storage.write_json(self._installed_path, [asdict(item) for item in new_list])
+        enabled_ids = {item.id for item in new_list if item.enabled}
+        self.settings.update(enabled_mod_ids=sorted(enabled_ids))
+        self.merge.rebuild()
+        self.apply_declared_settings(updated.id)
+        return updated
+
+    def _update_catalog_mod(self, entry: InstalledMod) -> dict[str, object]:
+        old_version = str(entry.version or "")
+        candidate = self._catalog_candidate_item(entry.id)
+        if candidate is None:
+            return {"id": entry.id, "old_version": old_version, "new_version": "", "updated": False, "error": "catalog-entry-missing"}
+        new_version = str(candidate.version or "")
+        if not self._catalog_version_newer(new_version, old_version):
+            return {"id": entry.id, "old_version": old_version, "new_version": new_version, "updated": False, "error": "already-current"}
+        manifest_version = self._installed_manifest_version(entry)
+        if manifest_version and not self._catalog_version_newer(new_version, manifest_version):
+            updated = self._sync_catalog_mod_metadata(entry, candidate)
+            if updated is None:
+                return {"id": entry.id, "old_version": old_version, "new_version": new_version, "updated": False, "error": "update-failed"}
+            return {"id": entry.id, "old_version": old_version, "new_version": new_version, "updated": True}
+        try:
+            updated = self._install_repo_mod(candidate)
+            self.merge.rebuild()
+            self.apply_declared_settings(updated.id)
+        except Exception as error:
+            self.logging.log("warning", "Catalog mod update failed", mod_id=entry.id, error=str(error))
+            return {"id": entry.id, "old_version": old_version, "new_version": new_version, "updated": False, "error": "update-failed"}
+        return {"id": entry.id, "old_version": old_version, "new_version": str(updated.version or new_version), "updated": True}
 
     def _install_repo_mod(self, item: ModIndexItem) -> InstalledMod:
         data = self._repo_catalog_entry(item.id)
@@ -872,6 +1036,7 @@ class ModsManager:
             existing.source_url = item.source_url or existing.source_url or _MODS_REPO_URL
             existing.general_scripts = general_scripts
             existing.emoji = emoji or existing.emoji
+            existing.installed_at = datetime.utcnow().isoformat()
             result = existing
         else:
             result = InstalledMod(
@@ -1100,6 +1265,15 @@ class ModsManager:
                 "latest_published_at": None,
                 "has_update": False,
             }
+            if self._is_repo_mod_source_url(mod.source_url):
+                candidate = self._catalog_candidate_item(mod.id)
+                if candidate is None:
+                    entry["skip_reason"] = "catalog-entry-missing"
+                else:
+                    entry["catalog_version"] = candidate.version
+                    entry["has_update"] = self._catalog_version_newer(candidate.version, mod.version)
+                results.append(entry)
+                continue
             source = self._github_repo_for_mod(mod)
             if source is None:
                 entry["skip_reason"] = "no-independent-github-source"
@@ -1257,6 +1431,8 @@ class ModsManager:
         entry = installed.get(mod_id)
         if entry is None:
             return {"id": mod_id, "old_version": "", "new_version": "", "updated": False, "error": "mod-not-found"}
+        if self._is_repo_mod_source_url(entry.source_url):
+            return self._update_catalog_mod(entry)
         source = self._github_repo_for_mod(entry)
         if source is None:
             return {"id": mod_id, "old_version": entry.version, "new_version": "", "updated": False, "error": "no-independent-github-source"}
