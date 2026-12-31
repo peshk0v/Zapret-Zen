@@ -11,6 +11,7 @@ import base64
 import importlib.util
 import os
 import plistlib
+import shutil
 import struct
 import sys
 import tempfile
@@ -490,6 +491,43 @@ class StagingTests(unittest.TestCase):
             app,
             arch="arm64",
             version="3.3b2",
+            expected_channel="beta",
+            strict_native_tools=False,
+        )
+        self.assertTrue(validation["ok"], validation["errors"])
+
+    def test_stage_app_creates_default_configs_and_packs_in_clean_checkout(self) -> None:
+        repo = self._fake_repo()
+        shutil.rmtree(repo / "configs")
+        shutil.rmtree(repo / "default_packs")
+        app = self.root / "Zapret-Zen.app"
+        macos = app / "Contents" / "MacOS"
+        macos.mkdir(parents=True)
+        (macos / "zapret-zen").write_bytes(_thin_macho("arm64"))
+        sidecar = self.root / "zapret-zen-core"
+        sidecar.write_bytes(_thin_macho("arm64"))
+        module = self.root / "zapret_zen_core.abi3.so"
+        module.write_bytes(_thin_macho("arm64"))
+        proxy = self.root / "tg-ws-proxy-rs"
+        proxy.write_bytes(_thin_macho("arm64"))
+        package.stage_app(
+            app,
+            version="3.3b3",
+            arch="arm64",
+            sidecar=sidecar,
+            native_module=module,
+            tg_ws_proxy_rs=proxy,
+            repo_root=repo,
+            build_channel="beta",
+        )
+        resources = app / "Contents" / "Resources"
+        self.assertTrue((resources / "configs" / "README.txt").is_file())
+        self.assertTrue((resources / "configs" / "list-general-user.txt").is_file())
+        self.assertTrue((resources / "default_packs" / "base_config.json").is_file())
+        validation = validate.validate_app_bundle(
+            app,
+            arch="arm64",
+            version="3.3b3",
             expected_channel="beta",
             strict_native_tools=False,
         )

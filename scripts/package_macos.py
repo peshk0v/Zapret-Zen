@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -379,6 +380,55 @@ def _clean_tree(root: Path) -> None:
             path.unlink(missing_ok=True)
 
 
+def _ensure_config_and_pack_defaults(repo: Path, resources: Path) -> None:
+    """Stage configs/default_packs, creating runtime defaults if absent.
+
+    These directories are generated user data on a developer checkout and are
+    intentionally gitignored. A clean CI/release checkout therefore has no
+    ``configs/`` or ``default_packs/`` tree; the bundle still needs the
+    documented defaults so first-run hydration works identically.
+    """
+    configs_source = repo / "configs"
+    configs_target = resources / "configs"
+    if configs_source.is_dir():
+        _copy_dir(configs_source, configs_target)
+    else:
+        configs_target.mkdir(parents=True, exist_ok=True)
+    for name, content in (
+        (
+            "README.txt",
+            "This folder contains editable user configuration files for Zapret-Zen.\n",
+        ),
+        ("list-general-user.txt", ""),
+        ("list-exclude-user.txt", ""),
+        ("ipset-all-user.txt", ""),
+        ("ipset-exclude-user.txt", ""),
+    ):
+        target = configs_target / name
+        if not target.exists():
+            target.write_text(content, encoding="utf-8")
+
+    packs_source = repo / "default_packs"
+    packs_target = resources / "default_packs"
+    if packs_source.is_dir():
+        _copy_dir(packs_source, packs_target)
+    else:
+        packs_target.mkdir(parents=True, exist_ok=True)
+    base_config = packs_target / "base_config.json"
+    if not base_config.exists():
+        base_config.write_text(
+            json.dumps(
+                {
+                    "rules": ["base-rule-1", "base-rule-2"],
+                    "dns": {"primary": "1.1.1.1", "secondary": "8.8.8.8"},
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+
 def _stage_runtime_pack(source_root: Path, resources: Path) -> None:
     """Stage text-only config/lists/lua for the macOS runtime profile.
 
@@ -466,8 +516,7 @@ def stage_app(
     _copy_dir(repo / "ui_assets", resources / "ui_assets")
     _copy_dir(repo / "themes", resources / "themes")
     _copy_dir(repo / "sample_data", resources / "sample_data")
-    _copy_dir(repo / "configs", resources / "configs")
-    _copy_dir(repo / "default_packs", resources / "default_packs")
+    _ensure_config_and_pack_defaults(repo, resources)
     _copy_dir(repo / "src" / "zapret_zen" / "translations", resources / "translations")
     _copy_dir(repo / "strategies" / "zapret", resources / "strategies" / "zapret")
     _copy_dir(
