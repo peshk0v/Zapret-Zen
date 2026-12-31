@@ -881,6 +881,11 @@ class ScriptAndWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/build_macos_app.sh", workflow)
         self.assertIn("validate_macos_bundle.py", workflow)
         self.assertIn("--diagnose-window", workflow)
+        # macOS runners ship Bash 3.2, where an empty array expansion is
+        # treated as unbound under `set -u`.
+        self.assertIn('${EXTRA[@]+"${EXTRA[@]}"}', workflow)
+        self.assertNotIn('report "dist_macos/zip-validation-report.json" "${EXTRA[@]}"', workflow)
+        self.assertNotIn('report "dist_macos/dmg-validation-report.json" "${EXTRA[@]}"', workflow)
         self.assertIn("MACOS_CERTIFICATE_P12_BASE64", workflow)
         self.assertIn("MACOS_NOTARY_KEY_ID", workflow)
         for text in (ci, release):

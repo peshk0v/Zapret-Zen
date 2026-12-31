@@ -292,10 +292,10 @@ jobs:
           fi
           python scripts/validate_macos_bundle.py \
             --zip "$ZIP" --arch "$ARCH" --version "$VERSION" --channel "$BUILD_CHANNEL" \
-            --strict-native-tools --report "dist_macos/zip-validation-report.json" "${EXTRA[@]}"
+            --strict-native-tools --report "dist_macos/zip-validation-report.json" ${EXTRA[@]+"${EXTRA[@]}"}
           python scripts/validate_macos_bundle.py \
             --dmg "$DMG" --arch "$ARCH" --version "$VERSION" --channel "$BUILD_CHANNEL" \
-            --strict-native-tools --report "dist_macos/dmg-validation-report.json" "${EXTRA[@]}"
+            --strict-native-tools --report "dist_macos/dmg-validation-report.json" ${EXTRA[@]+"${EXTRA[@]}"}
 
       - name: Smoke test packaged app (isolated HOME, offscreen Qt)
         env:
