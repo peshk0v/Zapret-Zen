@@ -13,10 +13,13 @@ procedure.
 - The packaging implementation, entitlement/metadata templates, signing and
   notarization script, validation script and GitHub Actions jobs are in this
   repository and are covered by automated static/unit tests.
-- No macOS artifact has been produced or launched on physical Apple Silicon or
-  Intel hardware in the development environment used for this step (Linux, no
-  macOS toolchain). Do not treat the bundle as verified on macOS hardware until
-  the CI/release workflow or a local Mac run has actually completed.
+- Automated jobs build, validate and smoke-test ad-hoc bundles on native
+  GitHub-hosted macOS runners (`macos-15` for ARM64, `macos-15-intel` for
+  x86_64). The local development environment (Linux, no macOS toolchain) cannot
+  build or launch the bundle.
+- No macOS artifact has been launched on physical Apple Silicon or Intel
+  hardware, and no physical Touch Bar or external beta validation has been
+  completed. Do not treat a green automated CI run as physical-hardware proof.
 - Signing and notarization are conditional on Apple Developer credentials.
   Without them the pipeline produces an explicitly marked **ad-hoc signed**
   bundle (not Developer ID signed, not notarized). The pipeline never claims a
@@ -381,9 +384,10 @@ app with an isolated `HOME`/`TMPDIR` and `QT_QPA_PLATFORM=offscreen`.
 
 ## 10. Remaining limitations
 
-- No macOS artifact has been built on a physical Mac in this environment; the
-  first real Apple Silicon/Intel CI or local build is still required to prove
-  Nuitka/PySide6/runtime layout and the smoke launch.
+- Automated CI builds and smoke tests run on native macOS runners, but the
+  Nuitka/PySide6/runtime layout still needs confirmation on physical Apple
+  Silicon and Intel Macs by external testers; the local Linux environment
+  cannot run the bundle.
 - Developer ID signing and Apple notarization are not verified yet; they need
   the repository secrets/certificate and a real notary submission.
 - `MACOSX_DEPLOYMENT_TARGET=12.0`/`LSMinimumSystemVersion=12.0` should be

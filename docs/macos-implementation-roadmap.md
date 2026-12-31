@@ -2,9 +2,17 @@
 
 Companion to `docs/macos-audit.md`. Branch: `feat/macos-support`.
 This is the roadmap; see each step's status note and the companion documents
-for implemented work (Steps 1–5 have landed on this branch; the multi-platform
+for implemented work (Steps 1–8 have landed on this branch; the multi-platform
 CI/CD/testing infrastructure is documented in `docs/ci-testing-matrix.md` and
 `docs/macos-beta-testing.md`).
+
+Status update (3.3b3): macOS ARM64/x86_64 native backend, application
+integration, optional Touch Bar (Intel MacBook Pro), app bundle packaging and
+beta/stable channel branding are implemented; the CI matrix covers Windows
+x86_64/ARM64, Linux x86_64/ARM64 and macOS ARM64/x86_64. Physical macOS
+hardware validation, physical Touch Bar testing, Developer ID/notarization
+confirmation and the external Intel beta remain open gates and are reported as
+pending, not passed.
 
 Each step must keep Linux x86_64/ARM64 and Windows x86_64 green, stay on the
 single `feat/macos-support` branch, and commit completed units separately.

@@ -1,4 +1,4 @@
-# Multi-Platform CI/CD and Testing Matrix (STEP 6)
+# Multi-Platform CI/CD and Testing Matrix
 
 Branch: `feat/macos-support`. Companion to `docs/macos-packaging.md`,
 `docs/macos-touchbar.md` and `docs/macos-beta-testing.md`.
@@ -14,6 +14,7 @@ or external beta testing passed.
 | Platform | Architecture | Primary native runner | Build/test jobs |
 | --- | --- | --- | --- |
 | Windows | x86_64 | `windows-latest` (Windows Server x64) | `core-windows`, `build-windows-x64` |
+| Windows | ARM64 | `windows-11-arm` (Windows 11 ARM64) | `core-windows-arm64`, `build-windows-arm64` |
 | Linux | x86_64 | `ubuntu-latest` for core tests; `ubuntu-22.04` for package build (glibc 2.35 baseline) | `core-linux`, `build-linux-x64` |
 | Linux | ARM64 | `ubuntu-24.04-arm` (native aarch64) | `core-linux-arm64`, `build-linux-arm64` |
 | macOS | ARM64 | `macos-15` (Apple Silicon arm64) | `core-macos-arm64`, `build-macos-arm64` |
@@ -28,9 +29,12 @@ hosted-runner documentation and `actions/runner-images`):
   `macos-15-intel` rather than `macos-latest`, because `-latest` migrates
   between macOS versions.
 - Standard Linux ARM64 runners (`ubuntu-24.04-arm`, `ubuntu-22.04-arm`) and
-  Windows ARM64 (`windows-11-arm`) exist, but this 3.3 matrix only requires
-  Windows x86_64, Linux x86_64/ARM64 and macOS ARM64/x86_64. The existing
-  Windows ARM64 release job is preserved in `release.yml`.
+  Windows ARM64 (`windows-11-arm`) are part of the six-target matrix. Windows
+  ARM64 runs the same Rust/Python checks and Nuitka build as x86_64 on the
+  native `windows-11-arm` runner; the release workflow also builds Windows
+  ARM64 portable/installer payloads. Physical Windows ARM64 hardware is still
+  not tested, and `tg-ws-proxy-rs` has no upstream Windows ARM64 binary yet
+  (the Python worker fallback is used).
 - No runner is assumed to be available on every plan or repository. Standard
   runners are free/unlimited on public repositories; on private repositories
   they consume the account's included Actions minutes and macOS runner usage
@@ -46,8 +50,10 @@ hosted-runner documentation and `actions/runner-images`):
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | Push to main/beta/feat/fix/codex, PRs, `workflow_dispatch` | Full five-platform automated CI; no write permissions; final `ci-status` report job |
+| `.github/workflows/ci.yml` | Push to main/beta/feat/fix/codex, PRs, `workflow_dispatch` | Full six-target automated CI; no write permissions; final `ci-status` report job |
 | `.github/workflows/core-linux.yml` | Reusable (`workflow_call`) | Native Linux Rust fmt/clippy/test, PyO3 build, nfqws2 runtime build |
+| `.github/workflows/core-windows.yml` | Reusable (`workflow_call`) | Native Windows Rust fmt/clippy/test, PyO3 build and full Python suite for x86_64 and ARM64 |
+| `.github/workflows/windows-build.yml` | Reusable (`workflow_call`) | Native Windows Nuitka build, PE architecture/channel checks and artifact upload for x86_64 and ARM64 |
 | `.github/workflows/core-macos.yml` | Reusable (`workflow_call`) | Native macOS Rust fmt/clippy/test, PyO3 + sidecar build, Mach-O/dependency checks, macOS tests, mocked Touch Bar tests, full Python suite |
 | `.github/workflows/linux-build.yml` | Reusable | Native Linux bundle/AppImage/deb/rpm build, packaging verification and full Python tests |
 | `.github/workflows/macos-build.yml` | Reusable | Native macOS `.app` build, signing/ad-hoc status, Mach-O/dependency/channel checks, ZIP/DMG validation, packaged smoke test, optional pre-release publication |
@@ -75,12 +81,15 @@ Job dependencies and failure propagation:
 Automated tests passed / failed are reported by GitHub Actions and summarized
 by the `ci-status` job:
 
-- **Rust core (all five architectures):** `cargo fmt --all --check`,
+- **Rust core (all six targets):** `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace`, native PyO3 extension build and sidecar
   `--self-test` where the job builds it.
-- **Windows x86_64:** Rust checks, PyO3 + Nuitka build, Python suite including
-  routing UI tests, Rust core presence in the dist, SignPath placeholder.
+- **Windows x86_64 and ARM64:** Rust checks, PyO3 + Nuitka build, Python suite
+  including routing UI tests, Rust core presence in the dist, PE machine type
+  verification (x64/ARM64), ProductName/channel metadata and SignPath
+  placeholder. Windows ARM64 uses the Python `tg-ws-proxy` worker fallback
+  because no upstream Windows ARM64 `tg-ws-proxy-rs` binary exists yet.
 - **Linux x86_64 and ARM64:** Rust core checks via `core-linux.yml`;
   `linux-build.yml` builds the bundle and packages, lints scripts (`bash -n`,
   `shellcheck`), checks Python syntax, runs the full Python suite with
@@ -126,6 +135,8 @@ the workflow run.
 
 - **Windows x86_64:** `zapret-zen-ci-windows` artifact (Nuitka standalone
   `dist_nuitka/main.dist/**`).
+- **Windows ARM64:** `zapret-zen-ci-windows-arm64` artifact (Nuitka ARM64
+  standalone `dist_nuitka/main.dist/**`).
 - **Linux x86_64:** `zapret-zen-linux-x64` artifact (`.tar.gz`, `.deb`, `.rpm`,
   AppImage).
 - **Linux ARM64:** `zapret-zen-linux-arm64` artifact (native aarch64
@@ -158,3 +169,7 @@ the workflow run.
   visibility/plan; private forks may consume macOS minute multipliers.
 - Hosted runners cannot validate Gatekeeper UX on a real user account or real
   network conditions; those are manual checklist items.
+- Windows ARM64 CI runs on a hosted ARM64 VM, not physical ARM64 hardware.
+  `tg-ws-proxy-rs` is not available for Windows ARM64 upstream, so the package
+  uses the Python worker fallback; the native winws2/WinDivert path on ARM64
+  still needs physical-device confirmation.

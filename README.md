@@ -1,8 +1,9 @@
 # Zapret-Zen
 
-Десктопный менеджер обхода замедлений и блокировок для Windows и Linux.
-Управляет движком zapret2 (`winws2` / `nfqws2`), Telegram WS-прокси и наборами
-стратегий через интерфейс PySide6; вычислительная часть вынесена в Rust-ядро.
+Десктопный менеджер обхода замедлений и блокировок для Windows, Linux и macOS
+(macOS — бета). Управляет движком zapret2 (`winws2` / `nfqws2`), Telegram
+WS-прокси и наборами стратегий через интерфейс PySide6; вычислительная часть
+вынесена в Rust-ядро.
 
 [![Version](https://img.shields.io/github/v/release/peshk0v/Zapret-Zen?style=for-the-badge&logo=github&color=5865F2&label=Версия)](https://github.com/peshk0v/Zapret-Zen/releases)
 [![Views](https://img.shields.io/endpoint?url=https://hits.dwyl.com/peshk0v/Zapret-Zen.json&style=for-the-badge&color=42a5f5&label=Просмотров)](https://github.com/peshk0v/Zapret-Zen)
@@ -28,13 +29,16 @@
 ## Возможности
 
 - Запуск, остановка и мониторинг статуса движка zapret2: `winws2` на Windows,
-  `nfqws2` на Linux.
-- Telegram WS-прокси на `tg-ws-proxy-rs`.
-- Блокировка QUIC через системный firewall на Windows и nftables на Linux.
+  `nfqws2` на Linux. На macOS движок перехвата пакетов пока не поддерживается.
+- Telegram WS-прокси на `tg-ws-proxy-rs` (на Windows ARM64 пока используется
+  Python-фолбэк).
+- Блокировка QUIC через системный firewall на Windows и nftables на Linux; на
+  macOS — правила PF через запрос прав администратора.
 - Управление записями системного `hosts`, в том числе записями из модов.
-- Менеджер DNS-пресетов и DoH (Windows).
+- Менеджер DNS-пресетов и DoH (Windows; на macOS — системные DNS-серверы через
+  запрос прав администратора).
 - Автозапуск с системой: задача планировщика с повышением прав на Windows,
-  XDG-автозапуск на Linux.
+  XDG-автозапуск на Linux, LaunchAgent на macOS.
 - Работа в системном трее, скрытый старт и уведомления.
 - Профили настроек и пресеты сервисов по категориям.
 - Доменная маршрутизация внутри одного процесса движка: правила для доменов,
@@ -67,17 +71,23 @@
 
 | Платформа | Архитектуры | Статус | Движок |
 | --- | --- | --- | --- |
-| Windows 10/11 | x64, arm64 | x64 — поддерживается; arm64 — CI-сборка (`windows-11-arm`), нативное подтверждение не выполнено | `winws2` + WinDivert |
+| Windows 10/11 | x64, arm64 | x64 — поддерживается; arm64 — сборка и CI-проверки на `windows-11-arm`, проверка на физическом ARM64-оборудовании не выполнялась | `winws2` + WinDivert |
 | Linux | x86_64, aarch64 (ARM64) | поддерживается | `nfqws2` + nftables (iptables fallback), NFQUEUE |
-| macOS | — | не выпускается | движок не поддерживается; интерфейс и `tg-ws-proxy-rs` доступны |
+| macOS 12+ | arm64, x86_64 | бета: автоматическая сборка и smoke-проверка в CI; проверка на физическом Mac ожидается | движок перехвата не поддерживается (нет `nfqws2`/`winws2`/Network Extension) |
 
 Linux-сборки x86_64 собраны на Ubuntu 22.04 (glibc 2.35), ARM64 — нативных
 aarch64-сборках на Ubuntu 24.04 (glibc 2.39, требование колёс PySide6 6.12).
 Для ARM64 нужны дистрибутивы с glibc ≥ 2.39 (Ubuntu 24.04+, Debian 13+,
 Fedora 40+); AUR-пакеты пока публикуются только для x86_64.
 
-Ограничения: менеджер DNS и профиль YouTube WS доступны только на Windows;
-macOS не входит в релизы. Подробности — в
+Ограничения: менеджер DNS и профиль YouTube WS на Windows доступны полностью,
+на macOS DNS/hosts/маршруты/PF работают через разовый запрос прав
+администратора. На macOS самообновление отключено: новую `.app` устанавливают
+вручную или через Homebrew Cask; Touch Bar доступен только на Intel MacBook Pro
+из списка поддерживаемых моделей и требует проверки на физическом устройстве.
+Windows ARM64 собирается, но нативная проверка на ARM64-оборудовании не
+выполнялась, а `tg-ws-proxy-rs` для ARM64 пока отсутствует (используется
+Python-фолбэк). Подробности — в
 [Wiki: Возможности и совместимость](https://github.com/peshk0v/Zapret-Zen/wiki/Возможности-и-совместимость).
 
 ## Установка и запуск
@@ -114,6 +124,35 @@ Codeberg. Если антивирус удалил файл, восстанов�
 [VirusTotal](https://www.virustotal.com/).
 
 </details>
+
+### macOS (бета)
+
+Скачайте `zapret-zen-v<version>-macos-arm64.dmg` (Apple Silicon) или
+`zapret-zen-v<version>-macos-x86_64.dmg` (Intel) со страницы
+[Releases](https://github.com/peshk0v/Zapret-Zen/releases), откройте DMG и
+перетащите `Zapret-Zen.app` в `Applications`. ZIP-архив содержит тот же
+бандл. Требуется macOS 12 Monterey или новее.
+
+Homebrew Cask:
+
+```bash
+brew tap peshk0v/zapret-zen
+brew trust --tap peshk0v/zapret-zen
+brew install --cask zapret-zen
+```
+
+Бета-сборки устанавливаются вручную из предрелизов или через отдельный Cask
+`brew install --cask zapret-zen-beta`. Если релиз собран без секретов
+подписи, бандл подписан ad-hoc: для первого запуска может потребоваться
+Finder → Control-click → Open. Встроенное самообновление на macOS отключено;
+обновляйте приложение заменой `.app` или через `brew upgrade --cask`.
+
+Ограничения macOS-беты: нет перехвата пакетов (движок `nfqws2`/`winws2` и
+Network Extension не входят в 3.3); DNS, hosts, маршруты и PF требуют
+подтверждения прав администратора; Touch Bar поддерживается только на Intel
+MacBook Pro из списка моделей и пока не проверен на физическом устройстве.
+Подробности — в [`docs/macos-packaging.md`](docs/macos-packaging.md) и
+[`docs/macos-networking-backend.md`](docs/macos-networking-backend.md).
 
 ### Linux
 
@@ -203,6 +242,9 @@ macOS также `ZapretZenBuildChannel` в `Info.plist`) и не зависит
 Beta-сборки не могут молча получить stable-релиз. Точное имя используется в
 заголовке окна, «О программе», меню, трее, уведомлениях, метаданных бандла и
 пакетах; beta дополнительно показывает небольшой бейдж `BETA` в заголовке.
+На macOS встроенное обновление отключено для обоих каналов: stable и beta
+обновляются только вручную (DMG/ZIP) или через Homebrew Cask, канал при этом
+не переключается.
 
 Stable и beta могут устанавливаться рядом: stable сохраняет прежние каталоги
 данных и идентификаторы, beta использует отдельные профили и идентификаторы
@@ -312,12 +354,21 @@ Rust-ядра/helper и headless-запуск AppImage).
 
 ### CI/CD
 
+Матрица шести целей (Windows x86_64/ARM64, Linux x86_64/ARM64, macOS
+ARM64/x86_64) описана в [`docs/ci-testing-matrix.md`](docs/ci-testing-matrix.md).
+Каждая цель собирается и тестируется на нативном GitHub-hosted runner;
+физическое оборудование, Touch Bar и внешняя бета-проверка macOS учитываются
+отдельно и не считаются автоматически пройденными.
+
 Linux-сборки в `.github/workflows/ci.yml` и `.github/workflows/release.yml`
 вызывают общий переиспользуемый workflow `.github/workflows/linux-build.yml`
 для обеих архитектур (x86_64 и aarch64), а проверки Rust-ядра — общий
-`.github/workflows/core-linux.yml`. В вызывающих workflow задаются только
-архитектура, нативный runner, GLIBC-baseline и имя артефакта; шаги сборки и
-проверки не дублируются.
+`.github/workflows/core-linux.yml`. Windows использует общие
+`.github/workflows/core-windows.yml` и `.github/workflows/windows-build.yml`
+для x86_64 и ARM64, macOS — `.github/workflows/core-macos.yml` и
+`.github/workflows/macos-build.yml`. В вызывающих workflow задаются только
+архитектура, нативный runner, GLIBC-baseline (для Linux) и имя артефакта;
+шаги сборки и проверки не дублируются.
 
 - `core-linux` (`ubuntu-latest`) и `core-linux-arm64` (`ubuntu-24.04-arm`):
   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
