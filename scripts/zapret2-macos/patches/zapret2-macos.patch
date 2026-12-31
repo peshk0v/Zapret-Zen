@@ -355,3 +355,50 @@
  clean:
 -	rm -f nfqws2 dvtws2 winws2.exe
 +	rm -f nfqws2 dvtws2 utunws2 winws2.exe
+--- a/nfq2/helpers.c
++++ b/nfq2/helpers.c
+@@ -16,6 +16,9 @@
+ #ifdef __CYGWIN__
+ #include <sys/cygwin.h>
+ #endif
++#ifdef __APPLE__
++#include <sys/random.h>
++#endif
+ 
+ 
+ #define UNIQ_SORT \
+@@ -434,7 +437,7 @@ bool file_mod_signature(const char *filename, file_mod_sig *ms)
+ 		FILE_MOD_RESET(ms);
+ 		return false;
+ 	}
+-	ms->mod_time = st.st_mtim;
++	ms->mod_time = ST_MTIM(st);
+ 	ms->size = st.st_size;
+ 	return true;
+ }
+--- a/nfq2/helpers.h
++++ b/nfq2/helpers.h
+@@ -11,6 +11,12 @@
+ #include <time.h>
+ #include <fcntl.h>
+ 
++#ifdef __APPLE__
++#define ST_MTIM(st) ((st).st_mtimespec)
++#else
++#define ST_MTIM(st) ((st).st_mtim)
++#endif
++
+ #define UNARY_PLUS(v) (v>0 ? "+" : "")
+ //#define	MIN(v1,v2) ((v1)<(v2) ? (v1) : (v2))
+ //#define	MAX(v1,v2) ((v1)<(v2) ? (v2) : (v1))
+--- a/nfq2/lua.c
++++ b/nfq2/lua.c
+@@ -3781,7 +3781,7 @@ static int luacall_stat(lua_State *L)
+ 		lua_pushf_lint(L,"dev", st.st_dev);
+ 		lua_pushf_lint(L,"inode", st.st_ino);
+ 		lua_pushf_lint(L,"size", st.st_size);
+-		lua_pushf_number(L,"mtime", st.st_mtim.tv_sec + st.st_mtim.tv_nsec/1000000000.);
++		lua_pushf_number(L,"mtime", ST_MTIM(st).tv_sec + ST_MTIM(st).tv_nsec/1000000000.);
+ 
+ 		const char *ftype;
+ 		switch(st.st_mode & S_IFMT)
