@@ -393,7 +393,31 @@
  //#define	MAX(v1,v2) ((v1)<(v2) ? (v2) : (v1))
 --- a/nfq2/lua.c
 +++ b/nfq2/lua.c
-@@ -3781,7 +3781,7 @@ static int luacall_stat(lua_State *L)
+@@ -21,6 +21,10 @@
+ 
+ #include <sys/syscall.h>
+ 
++#elif defined(__APPLE__)
++
++#include <pthread.h>
++
+ #elif defined(__CYGWIN__)
+ 
+ #include <processthreadsapi.h>
+@@ -794,6 +798,12 @@ static int luacall_gettid(lua_State *L)
+ 		lua_pushinteger(L, tid);
+ #elif defined(__linux__)
+ 	lua_pushinteger(L, syscall(SYS_gettid));
++#elif defined(__APPLE__)
++	uint64_t tid = 0;
++	if (pthread_threadid_np(NULL, &tid))
++		lua_pushnil(L);
++	else
++		lua_pushinteger(L, (lua_Integer)tid);
+ #elif defined(__CYGWIN__)
+ 	lua_pushinteger(L, GetCurrentThreadId());
+ #else
+@@ -3781,7 +3791,7 @@ static int luacall_stat(lua_State *L)
  		lua_pushf_lint(L,"dev", st.st_dev);
  		lua_pushf_lint(L,"inode", st.st_ino);
  		lua_pushf_lint(L,"size", st.st_size);
