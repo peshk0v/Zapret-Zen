@@ -371,6 +371,15 @@ class LinuxArm64PackagingTests(unittest.TestCase):
         self.assertIn("libnetfilter_queue.so.1", linux)
         # Tests, linting and formatting checks run on both native runners.
         self.assertIn("python -m unittest discover", linux)
+        self.assertIn("ZAPRET_ZEN_BUILD_CHANNEL: development", linux)
+        self.assertLess(
+            linux.index("      - name: Python tests"),
+            linux.index("      - name: Sync project version"),
+        )
+        self.assertLess(
+            linux.index("      - name: Python tests"),
+            linux.index("      - name: Build Linux bundle and packages"),
+        )
         self.assertIn("shellcheck -S warning", linux)
         self.assertIn("python -m compileall", linux)
         self.assertIn("cargo fmt --all --check", core)

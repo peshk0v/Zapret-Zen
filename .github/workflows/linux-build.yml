@@ -84,30 +84,6 @@ jobs:
             exit 1
           fi
 
-      - name: Sync project version
-        if: inputs.version != ''
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os, re, pathlib
-          version = os.environ["VERSION"]
-          init = pathlib.Path("src/zapret_zen/__init__.py")
-          init.write_text(
-              re.sub(r'(__version__\s*=\s*")[^"]*(")', lambda m: m.group(1) + version + m.group(2),
-                     init.read_text(encoding="utf-8")),
-              encoding="utf-8",
-          )
-          project = pathlib.Path("pyproject.toml")
-          project.write_text(
-              re.sub(r'(?m)^version\s*=\s*".*?"', f'version = "{version}"',
-                     project.read_text(encoding="utf-8")),
-              encoding="utf-8",
-          )
-          print(f"Synced project version to {version}")
-          PY
-
       - name: Install system libraries
         run: |
           sudo apt-get update
@@ -176,20 +152,12 @@ jobs:
           # Syntax check only (formatting/linting of Rust runs in core-linux).
           python -m compileall -q -f src tests scripts
 
-      - name: Build Linux bundle and packages
-        env:
-          PYTHON: python
-          ARCH: ${{ inputs.arch }}
-          PACKAGE_FORMATS: all
-          VERSION: ${{ inputs.version }}
-          BUILD_CHANNEL: ${{ inputs.build_channel }}
-          ZAPRET2_REF: v1.0.9
-          APPIMAGE_GLIBC_BASELINE: ${{ inputs.glibc_baseline }}
-        run: bash scripts/build_linux_bundle.sh
-
       - name: Python tests
         env:
           QT_QPA_PLATFORM: offscreen
+          # Run source tests before release metadata/version embedding changes
+          # the tree's channel from development to stable/beta.
+          ZAPRET_ZEN_BUILD_CHANNEL: development
         run: |
           set -o pipefail
           python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee "$RUNNER_TEMP/python-tests.log"
@@ -211,6 +179,41 @@ jobs:
           name: python-tests-log-${{ inputs.arch }}
           path: ${{ runner.temp }}/python-tests.log
           if-no-files-found: ignore
+
+      - name: Sync project version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, pathlib
+          version = os.environ["VERSION"]
+          init = pathlib.Path("src/zapret_zen/__init__.py")
+          init.write_text(
+              re.sub(r'(__version__\s*=\s*")[^"]*(")', lambda m: m.group(1) + version + m.group(2),
+                     init.read_text(encoding="utf-8")),
+              encoding="utf-8",
+          )
+          project = pathlib.Path("pyproject.toml")
+          project.write_text(
+              re.sub(r'(?m)^version\s*=\s*".*?"', f'version = "{version}"',
+                     project.read_text(encoding="utf-8")),
+              encoding="utf-8",
+          )
+          print(f"Synced project version to {version}")
+          PY
+
+      - name: Build Linux bundle and packages
+        env:
+          PYTHON: python
+          ARCH: ${{ inputs.arch }}
+          PACKAGE_FORMATS: all
+          VERSION: ${{ inputs.version }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
+          ZAPRET2_REF: v1.0.9
+          APPIMAGE_GLIBC_BASELINE: ${{ inputs.glibc_baseline }}
+        run: bash scripts/build_linux_bundle.sh
 
       - name: Verify Linux artifacts
         env:
