@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import pwd
 import signal
 import subprocess
 import sys
@@ -172,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
     if user == "root":
         user = ""
     if user:
+        import pwd
+
         try:
             pwd.getpwnam(user)
         except KeyError:
