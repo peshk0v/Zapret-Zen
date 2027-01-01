@@ -152,34 +152,6 @@ jobs:
           # Syntax check only (formatting/linting of Rust runs in core-linux).
           python -m compileall -q -f src tests scripts
 
-      - name: Python tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-          # Run source tests before release metadata/version embedding changes
-          # the tree's channel from development to stable/beta.
-          ZAPRET_ZEN_BUILD_CHANNEL: development
-        run: |
-          set -o pipefail
-          python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee "$RUNNER_TEMP/python-tests.log"
-
-      - name: Report Python test failures
-        if: failure()
-        run: |
-          LOG="$RUNNER_TEMP/python-tests.log"
-          [ -f "$LOG" ] || exit 0
-          grep -E '^(FAIL|ERROR):' "$LOG" | while IFS= read -r line; do
-            echo "::error::$line"
-          done
-          tail -120 "$LOG"
-
-      - name: Upload Python test log
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: python-tests-log-${{ inputs.arch }}
-          path: ${{ runner.temp }}/python-tests.log
-          if-no-files-found: ignore
-
       - name: Sync project version
         if: inputs.version != ''
         env:
@@ -214,6 +186,39 @@ jobs:
           ZAPRET2_REF: v1.0.9
           APPIMAGE_GLIBC_BASELINE: ${{ inputs.glibc_baseline }}
         run: bash scripts/build_linux_bundle.sh
+
+      - name: Reset source build metadata for Python tests
+        # build_linux_bundle.sh embeds the release channel into the source
+        # tree and installs the native extension; tests run after that build
+        # need a clean development source tree so channel/update assertions do
+        # not see the release metadata.
+        run: python scripts/set_build_channel.py --channel development
+
+      - name: Python tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ZAPRET_ZEN_BUILD_CHANNEL: development
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee "$RUNNER_TEMP/python-tests.log"
+
+      - name: Report Python test failures
+        if: failure()
+        run: |
+          LOG="$RUNNER_TEMP/python-tests.log"
+          [ -f "$LOG" ] || exit 0
+          grep -E '^(FAIL|ERROR):' "$LOG" | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          tail -120 "$LOG"
+
+      - name: Upload Python test log
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: python-tests-log-${{ inputs.arch }}
+          path: ${{ runner.temp }}/python-tests.log
+          if-no-files-found: ignore
 
       - name: Verify Linux artifacts
         env:
@@ -281,7 +286,6 @@ jobs:
           test "$(dpkg-deb -f "$DEB" Package)" = "$PACKAGE_NAME"
           test "$(rpm -qp --qf '%{ARCH}' "$RPM")" = "$RPM_ARCH"
           test "$(rpm -qp --qf '%{NAME}' "$RPM")" = "$PACKAGE_NAME"
-          grep -q "BUILD_CHANNEL = '$BUILD_CHANNEL'" src/zapret_zen/build_info.py
 
           # Every bundled binary must be native to $ARCH (no cross-built or
           # foreign ELF left in the bundle).

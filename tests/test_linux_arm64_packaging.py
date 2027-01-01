@@ -372,13 +372,18 @@ class LinuxArm64PackagingTests(unittest.TestCase):
         # Tests, linting and formatting checks run on both native runners.
         self.assertIn("python -m unittest discover", linux)
         self.assertIn("ZAPRET_ZEN_BUILD_CHANNEL: development", linux)
+        self.assertIn("python scripts/set_build_channel.py --channel development", linux)
         self.assertLess(
-            linux.index("      - name: Python tests"),
             linux.index("      - name: Sync project version"),
+            linux.index("      - name: Build Linux bundle and packages"),
         )
         self.assertLess(
-            linux.index("      - name: Python tests"),
             linux.index("      - name: Build Linux bundle and packages"),
+            linux.index("      - name: Reset source build metadata for Python tests"),
+        )
+        self.assertLess(
+            linux.index("      - name: Reset source build metadata for Python tests"),
+            linux.index("      - name: Python tests"),
         )
         self.assertIn("shellcheck -S warning", linux)
         self.assertIn("python -m compileall", linux)
