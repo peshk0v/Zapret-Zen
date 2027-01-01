@@ -84,30 +84,6 @@ jobs:
             exit 1
           fi
 
-      - name: Sync project version
-        if: inputs.version != ''
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os, re, pathlib
-          version = os.environ["VERSION"]
-          init = pathlib.Path("src/zapret_zen/__init__.py")
-          init.write_text(
-              re.sub(r'(__version__\s*=\s*")[^"]*(")', lambda m: m.group(1) + version + m.group(2),
-                     init.read_text(encoding="utf-8")),
-              encoding="utf-8",
-          )
-          project = pathlib.Path("pyproject.toml")
-          project.write_text(
-              re.sub(r'(?m)^version\s*=\s*".*?"', f'version = "{version}"',
-                     project.read_text(encoding="utf-8")),
-              encoding="utf-8",
-          )
-          print(f"Synced project version to {version}")
-          PY
-
       - name: Install system libraries
         run: |
           sudo apt-get update
@@ -176,6 +152,30 @@ jobs:
           # Syntax check only (formatting/linting of Rust runs in core-linux).
           python -m compileall -q -f src tests scripts
 
+      - name: Sync project version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, pathlib
+          version = os.environ["VERSION"]
+          init = pathlib.Path("src/zapret_zen/__init__.py")
+          init.write_text(
+              re.sub(r'(__version__\s*=\s*")[^"]*(")', lambda m: m.group(1) + version + m.group(2),
+                     init.read_text(encoding="utf-8")),
+              encoding="utf-8",
+          )
+          project = pathlib.Path("pyproject.toml")
+          project.write_text(
+              re.sub(r'(?m)^version\s*=\s*".*?"', f'version = "{version}"',
+                     project.read_text(encoding="utf-8")),
+              encoding="utf-8",
+          )
+          print(f"Synced project version to {version}")
+          PY
+
       - name: Build Linux bundle and packages
         env:
           PYTHON: python
@@ -187,9 +187,17 @@ jobs:
           APPIMAGE_GLIBC_BASELINE: ${{ inputs.glibc_baseline }}
         run: bash scripts/build_linux_bundle.sh
 
+      - name: Reset source build metadata for Python tests
+        # build_linux_bundle.sh embeds the release channel into the source
+        # tree and installs the native extension; tests run after that build
+        # need a clean development source tree so channel/update assertions do
+        # not see the release metadata.
+        run: python scripts/set_build_channel.py --channel development
+
       - name: Python tests
         env:
           QT_QPA_PLATFORM: offscreen
+          ZAPRET_ZEN_BUILD_CHANNEL: development
         run: |
           set -o pipefail
           python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee "$RUNNER_TEMP/python-tests.log"
@@ -278,7 +286,6 @@ jobs:
           test "$(dpkg-deb -f "$DEB" Package)" = "$PACKAGE_NAME"
           test "$(rpm -qp --qf '%{ARCH}' "$RPM")" = "$RPM_ARCH"
           test "$(rpm -qp --qf '%{NAME}' "$RPM")" = "$PACKAGE_NAME"
-          grep -q "BUILD_CHANNEL = '$BUILD_CHANNEL'" src/zapret_zen/build_info.py
 
           # Every bundled binary must be native to $ARCH (no cross-built or
           # foreign ELF left in the bundle).
