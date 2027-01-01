@@ -1088,21 +1088,6 @@ class ScriptAndWorkflowTests(unittest.TestCase):
         self.assertIn("sign_mode: auto", release)
         self.assertIn("secrets: inherit", release)
 
-    def test_packaging_docs_cover_required_sections(self) -> None:
-        text = (REPO_ROOT / "docs" / "macos-packaging.md").read_text(encoding="utf-8")
-        for heading in (
-            "Packaging approach",
-            "Build commands",
-            "Signing and notarization",
-            "Installation, first launch, permissions",
-            "Updating",
-            "Uninstalling",
-            "Troubleshooting",
-            "Automated validation",
-            "Remaining limitations",
-        ):
-            self.assertIn(heading, text)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

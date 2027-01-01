@@ -127,7 +127,8 @@ yay -S zapret-zen-bin
 
 Требования: `nftables` (или iptables как fallback) и `polkit` с `pkexec`.
 Установка через Homebrew возможна на Linux и macOS — команды и детали в
-[`docs/homebrew.md`](docs/homebrew.md). Подробности установки, прав и запуска — в
+[Wiki: Homebrew](https://github.com/peshk0v/Zapret-Zen/wiki/homebrew).
+Подробности установки, прав и запуска — в
 [Wiki: Установка](https://github.com/peshk0v/Zapret-Zen/wiki/Установка) и
 [Wiki: Linux](https://github.com/peshk0v/Zapret-Zen/wiki/Linux).
 
@@ -141,8 +142,10 @@ yay -S zapret-zen-bin
   функции и платформы.
 - [Wiki: Частые проблемы](https://github.com/peshk0v/Zapret-Zen/wiki/Частые-проблемы) —
   типовые ошибки и решения.
-- [`docs/macos-packaging.md`](docs/macos-packaging.md) и
-  [`docs/macos-networking-backend.md`](docs/macos-networking-backend.md) —
+- [Wiki: Homebrew](https://github.com/peshk0v/Zapret-Zen/wiki/homebrew) —
+  установка через Homebrew на Linux и macOS.
+- [Wiki: macOS packaging](https://github.com/peshk0v/Zapret-Zen/wiki/macos-packaging) и
+  [Wiki: macOS networking backend](https://github.com/peshk0v/Zapret-Zen/wiki/macos-networking-backend) —
   подробности macOS-версии.
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) и
   [`third-party-licenses/NOTICE.md`](third-party-licenses/NOTICE.md) — сторонние

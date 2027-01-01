@@ -8,7 +8,7 @@ Rust core initialization.
 Tests in ``NativeArm64RuntimeTests`` exercise real AArch64 binaries/artifacts.
 On non-ARM64 hosts they are skipped with an explicit ``UNVERIFIED`` reason; they
 run and are verified on the native ``ubuntu-24.04-arm`` CI runner. The current
-verification status is tracked in ``docs/linux-arm64-audit.md``.
+verification status is tracked in the project wiki page ``linux-arm64-audit``.
 """
 
 from __future__ import annotations

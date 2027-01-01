@@ -356,59 +356,23 @@ class BetaVersionResolutionTests(unittest.TestCase):
 
 
 class BetaDocumentationAndToolingTests(unittest.TestCase):
-    def test_beta_guide_covers_install_checklist_troubleshooting_logs_reporting(self) -> None:
-        guide = (REPO_ROOT / "docs" / "macos-beta-testing.md").read_text(encoding="utf-8")
-        for heading in (
-            "Installation instructions",
-            "Testing checklist",
-            "Troubleshooting",
-            "Collecting application logs",
-            "Reporting issues",
-            "Update channel policy",
-            "Hardware and results tracking",
+    def test_readme_links_moved_docs_to_wiki(self) -> None:
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        for page in (
+            "homebrew",
+            "macos-packaging",
+            "macos-networking-backend",
         ):
-            self.assertIn(heading, guide)
-        for needle in (
-            "macOS Intel (x86_64)",
-            "macOS ARM64 (Apple Silicon)",
-            "Intel MacBook Pro",
-            "Touch Bar",
-            "AWAITING EXTERNAL BETA FEEDBACK",
-            "NOT RUN",
-            "GitHub Actions artifacts",
-            "GitHub Releases",
-            "xattr -dr com.apple.quarantine",
-            "collect_macos_beta_logs.sh",
-            "ZAPRET_ZEN_TOUCHBAR=0",
+            self.assertIn(
+                f"https://github.com/peshk0v/Zapret-Zen/wiki/{page}",
+                readme,
+            )
+        for stale in (
+            "docs/homebrew.md",
+            "docs/macos-packaging.md",
+            "docs/macos-networking-backend.md",
         ):
-            self.assertIn(needle, guide)
-
-    def test_ci_matrix_doc_documents_runners_limits_and_test_categories(self) -> None:
-        doc = (REPO_ROOT / "docs" / "ci-testing-matrix.md").read_text(encoding="utf-8")
-        for needle in (
-            "Windows | x86_64",
-            "Windows | ARM64",
-            "Linux | x86_64",
-            "Linux | ARM64",
-            "macOS | ARM64",
-            "macOS | x86_64",
-            "macos-15-intel",
-            "macos-15",
-            "ubuntu-24.04-arm",
-            "windows-latest",
-            "public repositories",
-            "private",
-            "Automated tests passed",
-            "Automated tests failed",
-            "Tests skipped because of runner limitations",
-            "Tests requiring physical hardware",
-            "Tests awaiting external beta feedback",
-            "AUTOMATED CI PASSED",
-            "physical hardware",
-            "scripts/smoke_macos_capture.py",
-            "PF `route-to` anchor",
-        ):
-            self.assertIn(needle, doc)
+            self.assertNotIn(stale, readme)
 
     def test_log_collector_and_issue_template_exist(self) -> None:
         script = (REPO_ROOT / "scripts" / "collect_macos_beta_logs.sh").read_text(

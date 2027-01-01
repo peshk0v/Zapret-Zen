@@ -430,7 +430,9 @@ jobs:
             echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } > "$NOTES_FILE"
           (cd release && shasum -a 256 zapret-zen-v*-macos-${ARCH}.zip zapret-zen-v*-macos-${ARCH}.dmg > "SHA256SUMS-macos-${ARCH}.txt")
-          cp docs/macos-beta-testing.md MACOS-BETA-TESTING.md
+          curl -fsSL --retry 3 \
+            "https://raw.githubusercontent.com/wiki/${GITHUB_REPOSITORY}/macos-beta-testing.md" \
+            -o MACOS-BETA-TESTING.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "$TITLE" --notes-file "$NOTES_FILE" --prerelease
