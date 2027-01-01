@@ -213,7 +213,9 @@ class HomebrewMetadataTests(unittest.TestCase):
             formula,
         )
         self.assertIn('bin/"zapret-zen-beta"', formula)
-        self.assertIn('libexec/"zapret-zen-beta.desktop"', formula)
+        self.assertIn('desktop_path = libexec/"zapret-zen-beta.desktop"', formula)
+        self.assertIn('desktop_path = libexec/"zapret-zen.desktop" unless desktop_path.exist?', formula)
+        self.assertIn('share/"applications/zapret-zen-beta.desktop"', formula)
         self.assertIn("depends_on :linux", formula)
 
         self.assertIn('cask "zapret-zen-beta" do', cask)
@@ -231,6 +233,98 @@ class HomebrewMetadataTests(unittest.TestCase):
         self.assertIn('launchctl: "com.peshkov.zapret-zen.beta"', cask)
         self.assertIn('"~/Library/Application Support/Zapret-Zen Beta"', cask)
         self.assertNotIn("@@", formula + cask)
+
+    def test_beta_channel_allows_linux_only_prerelease(self) -> None:
+        release_path, sums_path = _fixture(
+            self.root,
+            version="3.3b2",
+            tag="3.3b2",
+            prerelease=True,
+            missing={"macos_arm64", "macos_x86_64"},
+        )
+        result = _run_generator(
+            self.root,
+            release_path,
+            sums_path,
+            version="3.3b2",
+            tag="3.3b2",
+            channel="beta",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        formula = (self.root / "out" / "Formula" / "zapret-zen-beta.rb").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('version "3.3b2"', formula)
+        self.assertIn("linux-x86_64.tar.gz", formula)
+        self.assertIn("linux-aarch64.tar.gz", formula)
+        self.assertNotIn("@@", formula)
+        self.assertFalse((self.root / "out" / "Casks" / "zapret-zen-beta.rb").exists())
+
+    def test_beta_channel_allows_macos_only_prerelease(self) -> None:
+        release_path, sums_path = _fixture(
+            self.root,
+            version="3.3b2",
+            tag="3.3b2",
+            prerelease=True,
+            missing={"linux_arm64", "linux_x86_64"},
+        )
+        result = _run_generator(
+            self.root,
+            release_path,
+            sums_path,
+            version="3.3b2",
+            tag="3.3b2",
+            channel="beta",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        cask = (self.root / "out" / "Casks" / "zapret-zen-beta.rb").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('version "3.3b2"', cask)
+        self.assertIn("macos-arm64.zip", cask)
+        self.assertIn("macos-x86_64.zip", cask)
+        self.assertNotIn("@@", cask)
+        self.assertFalse((self.root / "out" / "Formula" / "zapret-zen-beta.rb").exists())
+
+    def test_beta_channel_rejects_partial_platform_pair(self) -> None:
+        release_path, sums_path = _fixture(
+            self.root,
+            version="3.3b2",
+            tag="3.3b2",
+            prerelease=True,
+            missing={"macos_x86_64"},
+        )
+        result = _run_generator(
+            self.root,
+            release_path,
+            sums_path,
+            version="3.3b2",
+            tag="3.3b2",
+            channel="beta",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("macos-x86_64.zip", result.stderr)
+        self.assertFalse((self.root / "out").exists())
+
+    def test_beta_channel_rejects_incomplete_release(self) -> None:
+        release_path, sums_path = _fixture(
+            self.root,
+            version="3.3b2",
+            tag="3.3b2",
+            prerelease=True,
+            missing={"linux_arm64", "linux_x86_64", "macos_arm64", "macos_x86_64"},
+        )
+        result = _run_generator(
+            self.root,
+            release_path,
+            sums_path,
+            version="3.3b2",
+            tag="3.3b2",
+            channel="beta",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing required artifacts", result.stderr)
+        self.assertFalse((self.root / "out").exists())
 
     def test_beta_channel_rejects_stable_release_or_version(self) -> None:
         release_path, sums_path = _fixture(self.root, version="3.3b1", tag="3.3b1", prerelease=False)
@@ -305,19 +399,31 @@ class HomebrewMetadataTests(unittest.TestCase):
         self.assertIn("version mismatch", result.stderr)
 
     def test_templates_are_valid_ruby_when_rendered(self) -> None:
-        release_path, sums_path = _fixture(self.root)
-        result = _run_generator(self.root, release_path, sums_path)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        ruby = Path("/var/home/linuxbrew/.linuxbrew/Homebrew/Library/Homebrew/vendor/portable-ruby/4.0.10/bin/ruby")
-        if ruby.is_file():
-            for path in (
-                self.root / "out" / "Formula" / "zapret-zen.rb",
-                self.root / "out" / "Casks" / "zapret-zen.rb",
-            ):
-                checked = subprocess.run(
-                    [str(ruby), "-c", str(path)], text=True, capture_output=True, check=False
-                )
-                self.assertEqual(checked.returncode, 0, checked.stderr)
+        for channel, version, tag, prerelease in (
+            ("stable", "3.3", "3.3", False),
+            ("beta", "3.3b1", "3.3b1", True),
+        ):
+            root = self.root / channel
+            root.mkdir()
+            release_path, sums_path = _fixture(
+                root, version=version, tag=tag, prerelease=prerelease
+            )
+            extra = {"version": version, "tag": tag}
+            if channel == "beta":
+                extra["channel"] = "beta"
+            result = _run_generator(root, release_path, sums_path, **extra)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            package = "zapret-zen-beta" if channel == "beta" else "zapret-zen"
+            ruby = Path("/var/home/linuxbrew/.linuxbrew/Homebrew/Library/Homebrew/vendor/portable-ruby/4.0.10/bin/ruby")
+            if ruby.is_file():
+                for path in (
+                    root / "out" / "Formula" / f"{package}.rb",
+                    root / "out" / "Casks" / f"{package}.rb",
+                ):
+                    checked = subprocess.run(
+                        [str(ruby), "-c", str(path)], text=True, capture_output=True, check=False
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stderr)
 
     def test_release_workflow_publishes_channel_specific_homebrew_files(self) -> None:
         workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")

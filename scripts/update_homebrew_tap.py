@@ -4,17 +4,22 @@
 The generator consumes the GitHub Releases API JSON and the release's
 ``SHA256SUMS.txt`` file. It refuses to emit files unless:
 
-* the release is published and stable (not a draft or prerelease);
-* all four supported platform artifacts are present on the release:
-  Linux x86_64 + aarch64 tarballs and macOS arm64 + x86_64 zips;
+* the release matches the requested channel (stable releases cannot be beta,
+  and beta prereleases must use a beta version such as ``3.3b1``);
+* each generated package has its complete platform set: Linux x86_64 + aarch64
+  tarballs for the Formula and macOS arm64 + x86_64 zips for the Cask. Stable
+  releases must provide all four; beta prereleases may provide either platform
+  pair, but never a partial pair;
 * every artifact URL is the canonical release asset URL in this repository;
 * the SHA-256 in ``SHA256SUMS.txt`` is valid and matches the asset digest
   reported by GitHub (when available, which is enforced by default);
 * the downloaded ``SHA256SUMS.txt`` matches its release asset digest.
 
-Output is written to ``<output>/Formula/zapret-zen.rb`` and
-``<output>/Casks/zapret-zen.rb``. The release workflow validates the generated
-Ruby before committing it to the separate Homebrew tap repository.
+Output is written to ``<output>/Formula/<package>.rb`` and
+``<output>/Casks/<package>.rb`` (``zapret-zen`` for stable,
+``zapret-zen-beta`` for beta), omitting a package whose platform artifacts are
+not available for a partial beta release. The release workflow validates the
+generated Ruby before committing it to the separate Homebrew tap repository.
 """
 
 from __future__ import annotations
@@ -50,6 +55,10 @@ PLATFORMS: Mapping[str, tuple[str, str]] = {
     "linux_x86_64": ("linux-x86_64.tar.gz", "LINUX_X86_64"),
     "macos_arm64": ("macos-arm64.zip", "MACOS_ARM64"),
     "macos_x86_64": ("macos-x86_64.zip", "MACOS_X86_64"),
+}
+PACKAGE_PLATFORMS: Mapping[str, tuple[str, ...]] = {
+    "formula": ("linux_arm64", "linux_x86_64"),
+    "cask": ("macos_arm64", "macos_x86_64"),
 }
 
 
@@ -229,6 +238,7 @@ def validate_release_and_assets(
     version: str,
     sums: Mapping[str, str],
     sums_file_bytes: bytes,
+    allow_partial_platforms: bool = False,
 ) -> dict[str, dict[str, str]]:
     assets = _asset_map(release)
     sums_asset = assets.get(SUMS_ASSET_NAME)
@@ -250,28 +260,44 @@ def validate_release_and_assets(
 
     resolved: dict[str, dict[str, str]] = {}
     missing: list[str] = []
-    for platform in PLATFORMS:
-        name = asset_name(version, platform)
-        asset = assets.get(name)
-        if asset is None:
-            missing.append(name)
+    for platforms in PACKAGE_PLATFORMS.values():
+        present = {
+            platform: assets.get(asset_name(version, platform))
+            for platform in platforms
+        }
+        available = {p: a for p, a in present.items() if a is not None}
+        if not available:
+            if not allow_partial_platforms:
+                missing.extend(asset_name(version, platform) for platform in platforms)
             continue
-        url = str(asset.get("browser_download_url") or "")
-        expected_url = _expected_url(repository, tag, name)
-        if url != expected_url:
-            raise UpdateError(
-                f"asset {name} URL is {url!r}, expected {expected_url!r}"
+        if len(available) != len(platforms):
+            # A half-populated platform pair cannot produce a working package.
+            missing.extend(
+                asset_name(version, platform)
+                for platform, asset in present.items()
+                if asset is None
             )
-        digest = _asset_digest(asset, name)
-        checksum = sums.get(name)
-        if checksum is None:
-            raise UpdateError(f"{SUMS_ASSET_NAME} has no entry for {name}")
-        if checksum != digest:
-            raise UpdateError(
-                f"checksum mismatch for {name}: {SUMS_ASSET_NAME} has {checksum}, "
-                f"release asset digest is {digest}"
-            )
-        resolved[platform] = {"url": url, "sha256": checksum}
+            continue
+        for platform, asset in available.items():
+            name = asset_name(version, platform)
+            url = str(asset.get("browser_download_url") or "")
+            expected_url = _expected_url(repository, tag, name)
+            if url != expected_url:
+                raise UpdateError(
+                    f"asset {name} URL is {url!r}, expected {expected_url!r}"
+                )
+            digest = _asset_digest(asset, name)
+            checksum = sums.get(name)
+            if checksum is None:
+                raise UpdateError(f"{SUMS_ASSET_NAME} has no entry for {name}")
+            if checksum != digest:
+                raise UpdateError(
+                    f"checksum mismatch for {name}: {SUMS_ASSET_NAME} has {checksum}, "
+                    f"release asset digest is {digest}"
+                )
+            resolved[platform] = {"url": url, "sha256": checksum}
+    if not resolved and not missing:
+        missing = [asset_name(version, platform) for platform in PLATFORMS]
     if missing:
         raise UpdateError(
             "release is missing required artifacts for Homebrew: " + ", ".join(missing)
@@ -332,36 +358,44 @@ def render_files(
     if channel not in CHANNELS:
         raise UpdateError(f"invalid Homebrew channel: {channel!r}")
     formula_name, cask_name = CHANNEL_FILES[channel]
-    formula_template_path = template_dir / "Formula" / f"{formula_name}.rb.in"
-    cask_template_path = template_dir / "Casks" / f"{cask_name}.rb.in"
-    try:
-        formula_template = formula_template_path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise UpdateError(f"cannot read formula template: {error}") from error
-    try:
-        cask_template = cask_template_path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise UpdateError(f"cannot read cask template: {error}") from error
+    files: dict[str, str] = {}
 
-    formula_replacements = {"VERSION": version}
-    for platform, (_suffix, token) in PLATFORMS.items():
-        if not platform.startswith("linux_"):
-            continue
-        formula_replacements[f"URL_{token}"] = resolved[platform]["url"]
-        formula_replacements[f"SHA256_{token}"] = resolved[platform]["sha256"]
-
-    cask_replacements = {"VERSION": version, "TAG": tag}
-    for platform, (_suffix, token) in PLATFORMS.items():
-        if not platform.startswith("macos_"):
-            continue
-        cask_replacements[f"SHA256_{token}"] = resolved[platform]["sha256"]
-
-    return {
-        f"Formula/{formula_name}.rb": render_template(
+    formula_platforms = PACKAGE_PLATFORMS["formula"]
+    if all(platform in resolved for platform in formula_platforms):
+        formula_template_path = template_dir / "Formula" / f"{formula_name}.rb.in"
+        try:
+            formula_template = formula_template_path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise UpdateError(f"cannot read formula template: {error}") from error
+        formula_replacements = {"VERSION": version}
+        for platform in formula_platforms:
+            _suffix, token = PLATFORMS[platform]
+            formula_replacements[f"URL_{token}"] = resolved[platform]["url"]
+            formula_replacements[f"SHA256_{token}"] = resolved[platform]["sha256"]
+        files[f"Formula/{formula_name}.rb"] = render_template(
             formula_template, formula_replacements
-        ),
-        f"Casks/{cask_name}.rb": render_template(cask_template, cask_replacements),
-    }
+        )
+
+    cask_platforms = PACKAGE_PLATFORMS["cask"]
+    if all(platform in resolved for platform in cask_platforms):
+        cask_template_path = template_dir / "Casks" / f"{cask_name}.rb.in"
+        try:
+            cask_template = cask_template_path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise UpdateError(f"cannot read cask template: {error}") from error
+        cask_replacements = {"VERSION": version, "TAG": tag}
+        for platform in cask_platforms:
+            _suffix, token = PLATFORMS[platform]
+            cask_replacements[f"SHA256_{token}"] = resolved[platform]["sha256"]
+        files[f"Casks/{cask_name}.rb"] = render_template(
+            cask_template, cask_replacements
+        )
+
+    if not files:
+        raise UpdateError(
+            "release has no complete platform package (Linux formula or macOS cask)"
+        )
+    return files
 
 
 def write_outputs(output_dir: Path, files: Mapping[str, str]) -> list[Path]:
@@ -407,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         required=True,
-        help="Output directory (Formula/zapret-zen.rb and Casks/zapret-zen.rb)",
+        help="Output directory (Formula/<package>.rb and Casks/<package>.rb)",
     )
     parser.add_argument(
         "--verify-downloads",
@@ -439,6 +473,7 @@ def main(argv: list[str] | None = None) -> int:
             version=version,
             sums=sums,
             sums_file_bytes=sums_bytes,
+            allow_partial_platforms=args.channel == "beta",
         )
         if args.verify_downloads:
             verify_downloads(resolved)

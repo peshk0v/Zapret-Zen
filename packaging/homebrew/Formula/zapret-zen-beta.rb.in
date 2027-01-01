@@ -92,10 +92,16 @@ class ZapretZenBeta < Formula
     # Use a theme icon name resolved from the user's hicolor directory (copied
     # by the launcher above). Absolute Icon= paths to symlinked Cellar files
     # are not reliably shown by GNOME Shell's application menu.
-    desktop = (libexec/"zapret-zen-beta.desktop").read
-    desktop = desktop.gsub(/^Exec=.*$/, "Exec=#{HOMEBREW_PREFIX}/bin/zapret-zen-beta")
+    # Older beta archives ship only zapret-zen.desktop; newer ones include the
+    # channel-specific beta desktop entry. Support both layouts.
+    desktop_path = libexec/"zapret-zen-beta.desktop"
+    desktop_path = libexec/"zapret-zen.desktop" unless desktop_path.exist?
+    desktop = desktop_path.read
+    desktop = desktop.gsub(/^Name=.*$/, "Name=Zapret-Zen Beta")
+                     .gsub(/^Exec=.*$/, "Exec=#{HOMEBREW_PREFIX}/bin/zapret-zen-beta")
                      .gsub(/^TryExec=.*$/, "TryExec=#{HOMEBREW_PREFIX}/bin/zapret-zen-beta")
                      .gsub(/^Icon=.*$/, "Icon=zapret-zen")
+                     .gsub(/^StartupWMClass=.*$/, "StartupWMClass=zapret-zen-beta")
     (share/"applications").mkpath
     (share/"applications/zapret-zen-beta.desktop").write(desktop)
     chmod 0644, share/"applications/zapret-zen-beta.desktop"
@@ -118,6 +124,7 @@ class ZapretZenBeta < Formula
     assert_predicate libexec/"zapret-zen-core", :executable?
     assert_predicate libexec/"libexec/zapret-zen-privileged", :executable?
     assert_predicate libexec/"runtime/zapret2-linux/bin/nfqws2", :executable?
+    assert_path_exists share/"icons/hicolor"
     assert_path_exists share/"applications/zapret-zen-beta.desktop"
   end
 end

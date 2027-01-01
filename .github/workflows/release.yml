@@ -987,21 +987,32 @@ jobs:
           if [ "$CHANNEL" = "beta" ]; then PACKAGE="zapret-zen-beta"; else PACKAGE="zapret-zen"; fi
           FORMULA="$RUNNER_TEMP/homebrew-output/Formula/${PACKAGE}.rb"
           CASK="$RUNNER_TEMP/homebrew-output/Casks/${PACKAGE}.rb"
-          test -s "$FORMULA"
-          test -s "$CASK"
+          FOUND=0
           VALIDATED=0
-          if command -v ruby >/dev/null 2>&1; then
-            ruby -c "$FORMULA"
-            ruby -c "$CASK"
-            VALIDATED=1
+          if [ "$CHANNEL" != "beta" ]; then
+            test -s "$FORMULA"
+            test -s "$CASK"
           fi
-          BREW_BIN="$(command -v brew || true)"
-          if [ -z "$BREW_BIN" ] && [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
-            BREW_BIN=/home/linuxbrew/.linuxbrew/bin/brew
-          fi
-          if [ -n "$BREW_BIN" ]; then
-            "$BREW_BIN" style "$FORMULA" "$CASK"
-            VALIDATED=1
+          for FILE in "$FORMULA" "$CASK"; do
+            [ -f "$FILE" ] || continue
+            test -s "$FILE"
+            FOUND=$((FOUND + 1))
+            if command -v ruby >/dev/null 2>&1; then
+              ruby -c "$FILE"
+              VALIDATED=1
+            fi
+            BREW_BIN="$(command -v brew || true)"
+            if [ -z "$BREW_BIN" ] && [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
+              BREW_BIN=/home/linuxbrew/.linuxbrew/bin/brew
+            fi
+            if [ -n "$BREW_BIN" ]; then
+              "$BREW_BIN" style "$FILE"
+              VALIDATED=1
+            fi
+          done
+          if [ "$FOUND" -eq 0 ]; then
+            echo "::error::no Homebrew files were generated for ${PACKAGE}"
+            exit 1
           fi
           if [ "$VALIDATED" -ne 1 ]; then
             echo "::error::neither ruby nor Homebrew is available to validate generated files"
@@ -1025,14 +1036,22 @@ jobs:
             "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPOSITORY}.git" \
             "$TAP_DIR"
           install -d "$TAP_DIR/Formula" "$TAP_DIR/Casks"
-          cp "$RUNNER_TEMP/homebrew-output/Formula/${PACKAGE}.rb" \
-            "$TAP_DIR/Formula/${PACKAGE}.rb"
-          cp "$RUNNER_TEMP/homebrew-output/Casks/${PACKAGE}.rb" \
-            "$TAP_DIR/Casks/${PACKAGE}.rb"
           cd "$TAP_DIR"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "Formula/${PACKAGE}.rb" "Casks/${PACKAGE}.rb"
+          UPDATED=()
+          if [ -f "$RUNNER_TEMP/homebrew-output/Formula/${PACKAGE}.rb" ]; then
+            cp "$RUNNER_TEMP/homebrew-output/Formula/${PACKAGE}.rb" \
+              "$TAP_DIR/Formula/${PACKAGE}.rb"
+            git add "Formula/${PACKAGE}.rb"
+            UPDATED+=("Formula/${PACKAGE}.rb")
+          fi
+          if [ -f "$RUNNER_TEMP/homebrew-output/Casks/${PACKAGE}.rb" ]; then
+            cp "$RUNNER_TEMP/homebrew-output/Casks/${PACKAGE}.rb" \
+              "$TAP_DIR/Casks/${PACKAGE}.rb"
+            git add "Casks/${PACKAGE}.rb"
+            UPDATED+=("Casks/${PACKAGE}.rb")
+          fi
           if git diff --cached --quiet; then
             echo "Homebrew tap is already up to date"
             exit 0
@@ -1042,5 +1061,5 @@ jobs:
           {
             echo "### Homebrew tap"
             echo ""
-            echo "Updated \`${TAP_REPOSITORY}\` (${LABEL}) to ${RELEASE_VERSION}."
+            echo "Updated \`${TAP_REPOSITORY}\` (${LABEL}) to ${RELEASE_VERSION}: ${UPDATED[*]}."
           } >> "$GITHUB_STEP_SUMMARY"
