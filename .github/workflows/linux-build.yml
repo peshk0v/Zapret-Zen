@@ -187,17 +187,24 @@ jobs:
           APPIMAGE_GLIBC_BASELINE: ${{ inputs.glibc_baseline }}
         run: bash scripts/build_linux_bundle.sh
 
-      - name: Reset source build metadata for Python tests
-        # build_linux_bundle.sh embeds the release channel into the source
-        # tree and installs the native extension; tests run after that build
-        # need a clean development source tree so channel/update assertions do
-        # not see the release metadata.
-        run: python scripts/set_build_channel.py --channel development
+      - name: Restore clean source metadata for Python tests
+        # Sync project version and build_linux_bundle.sh mutate tracked source
+        # metadata (and the build installs a release-channel wheel). Tests must
+        # see the clean development checkout, so restore those files.
+        run: |
+          git checkout -- \
+            src/zapret_zen/build_info.py \
+            src/zapret_zen/__init__.py \
+            pyproject.toml
 
       - name: Python tests
         env:
           QT_QPA_PLATFORM: offscreen
           ZAPRET_ZEN_BUILD_CHANNEL: development
+          # The build step installs a wheel containing the release-channel
+          # build_info.py; import the reset source package and the native
+          # extension from site-packages.
+          PYTHONPATH: ${{ github.workspace }}/src
         run: |
           set -o pipefail
           python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee "$RUNNER_TEMP/python-tests.log"
