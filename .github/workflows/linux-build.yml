@@ -28,21 +28,61 @@ on:
         required: false
         type: string
         default: ""
+      build_channel:
+        description: "Embedded release channel (stable, beta or development)"
+        required: false
+        type: string
+        default: "development"
       publish_prerelease:
         description: "Publish the CI build as a pre-release (manual workflow_dispatch runs)"
         required: false
         type: boolean
         default: false
+      mods_artifact:
+        description: "Optional synced-mods artifact produced by the release workflow"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   linux:
     name: Build and validate Linux ${{ inputs.arch }}
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
           fetch-depth: 1
+
+      - name: Download synced mods
+        if: inputs.mods_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.mods_artifact }}
+          path: .synced-mods
+
+      - name: Apply synced mods
+        if: inputs.mods_artifact != ''
+        run: |
+          set -euo pipefail
+          rm -rf sample_data/default_mods
+          mkdir -p sample_data/default_mods
+          cp -a .synced-mods/sample_data/default_mods/. sample_data/default_mods/
+          cp .synced-mods/core-rs/data/mods_catalog.json core-rs/data/mods_catalog.json
+          rm -rf .synced-mods
+
+      - name: Verify native Linux runner architecture
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          HOST="$(uname -m)"
+          echo "Linux builder: host=$HOST target=$ARCH"
+          if [ "$HOST" != "$ARCH" ]; then
+            echo "::error::Linux $ARCH build requires a native $ARCH runner (got $HOST)"
+            exit 1
+          fi
 
       - name: Sync project version
         if: inputs.version != ''
@@ -106,6 +146,8 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Install Python dependencies
         env:
@@ -116,6 +158,11 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
 
       - name: Lint shell scripts and Python syntax
         run: |
@@ -135,6 +182,7 @@ jobs:
           ARCH: ${{ inputs.arch }}
           PACKAGE_FORMATS: all
           VERSION: ${{ inputs.version }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
           ZAPRET2_REF: v1.0.9
           APPIMAGE_GLIBC_BASELINE: ${{ inputs.glibc_baseline }}
         run: bash scripts/build_linux_bundle.sh
@@ -167,8 +215,28 @@ jobs:
       - name: Verify Linux artifacts
         env:
           ARCH: ${{ inputs.arch }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
         run: |
           set -euo pipefail
+          if [ "$BUILD_CHANNEL" = "beta" ]; then
+            INSTALL_DIR="zapret-zen-beta"
+            DESKTOP_ID="zapret-zen-beta"
+            PACKAGE_NAME="zapret-zen-beta"
+            DESKTOP_BRAND_NAME="Zapret-Zen Beta by peshk0v"
+          else
+            INSTALL_DIR="zapret-zen"
+            DESKTOP_ID="zapret-zen"
+            PACKAGE_NAME="zapret-zen"
+            DESKTOP_BRAND_NAME="Zapret-Zen by peshk0v"
+          fi
+          APP_BRAND_NAME="$(python - "$BUILD_CHANNEL" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("src").resolve()))
+          from zapret_zen import branding
+          print(branding.application_name(branding.normalize_channel(sys.argv[1])))
+          PY
+          )"
           BUNDLE="$(cat dist_linux/bundle-path.txt)"
           echo "bundle: $BUNDLE"
           ls -la "$BUNDLE" > "$RUNNER_TEMP/bundle-list.txt"
@@ -207,7 +275,10 @@ jobs:
               ;;
           esac
           test "$(dpkg-deb -f "$DEB" Architecture)" = "$DEB_ARCH"
+          test "$(dpkg-deb -f "$DEB" Package)" = "$PACKAGE_NAME"
           test "$(rpm -qp --qf '%{ARCH}' "$RPM")" = "$RPM_ARCH"
+          test "$(rpm -qp --qf '%{NAME}' "$RPM")" = "$PACKAGE_NAME"
+          grep -q "BUILD_CHANNEL = '$BUILD_CHANNEL'" src/zapret_zen/build_info.py
 
           # Every bundled binary must be native to $ARCH (no cross-built or
           # foreign ELF left in the bundle).
@@ -228,6 +299,7 @@ jobs:
           grep -q '/LICENSE$' "$RUNNER_TEMP/tar-list.txt"
           grep -q '/zapret-zen$' "$RUNNER_TEMP/tar-list.txt"
           grep -q '/zapret-zen-core$' "$RUNNER_TEMP/tar-list.txt"
+          grep -q "/$DESKTOP_ID.desktop$" "$RUNNER_TEMP/tar-list.txt"
           grep -q 'zapret_zen_core.*\.so$' "$RUNNER_TEMP/tar-list.txt"
           grep -q '/runtime/tg-ws-proxy-rs$' "$RUNNER_TEMP/tar-list.txt"
           grep -q '/runtime/dns_manager.py$' "$RUNNER_TEMP/tar-list.txt"
@@ -237,13 +309,13 @@ jobs:
 
           # RPM metadata and file list.
           rpm -qpl "$RPM" > "$RUNNER_TEMP/rpm-list.txt"
-          grep -q '/usr/lib/zapret-zen/zapret-zen-core$' "$RUNNER_TEMP/rpm-list.txt"
+          grep -q "/usr/lib/$INSTALL_DIR/zapret-zen-core$" "$RUNNER_TEMP/rpm-list.txt"
           grep -q '/usr/libexec/zapret-zen/zapret-zen-privileged$' "$RUNNER_TEMP/rpm-list.txt"
-          grep -q '/usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2$' "$RUNNER_TEMP/rpm-list.txt"
-          grep -q '/usr/lib/zapret-zen/runtime/tg-ws-proxy-rs$' "$RUNNER_TEMP/rpm-list.txt"
+          grep -q "/usr/lib/$INSTALL_DIR/runtime/zapret2-linux/bin/nfqws2$" "$RUNNER_TEMP/rpm-list.txt"
+          grep -q "/usr/lib/$INSTALL_DIR/runtime/tg-ws-proxy-rs$" "$RUNNER_TEMP/rpm-list.txt"
           grep -q 'zapret_zen_core.*\.so$' "$RUNNER_TEMP/rpm-list.txt"
           bsdtar -tf "$RPM" > "$RUNNER_TEMP/rpm-libarchive.txt"
-          grep -q 'usr/lib/zapret-zen/zapret-zen-core$' "$RUNNER_TEMP/rpm-libarchive.txt"
+          grep -q "usr/lib/$INSTALL_DIR/zapret-zen-core$" "$RUNNER_TEMP/rpm-libarchive.txt"
           grep -q '^PAYLOADFORMAT=cpio$' <(rpm -qp --qf 'PAYLOADFORMAT=%{PAYLOADFORMAT}\n' "$RPM")
           grep -q '^PAYLOADCOMPRESSOR=gzip$' <(rpm -qp --qf 'PAYLOADCOMPRESSOR=%{PAYLOADCOMPRESSOR}\n' "$RPM")
           grep -q '^SIZE=[0-9]' <(rpm -qp --qf 'SIZE=%{SIZE}\n' "$RPM")
@@ -256,12 +328,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/appimage-extract"
           (cd "$RUNNER_TEMP/appimage-extract" && "$GITHUB_WORKSPACE/$APPIMAGE" --appimage-extract >/dev/null)
           test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/AppRun"
-          test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/zapret-zen/zapret-zen-core"
-          test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/zapret-zen/libexec/zapret-zen-privileged"
-          test -f "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/zapret-zen/runtime/zapret2-linux/bin/nfqws2"
-          test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/zapret-zen/runtime/tg-ws-proxy-rs"
-          find "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/zapret-zen" -name 'zapret_zen_core*.so' -type f | grep -q .
-          grep -q '^Exec=AppRun' "$RUNNER_TEMP/appimage-extract/squashfs-root/zapret-zen.desktop"
+          test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/$INSTALL_DIR/zapret-zen-core"
+          test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/$INSTALL_DIR/libexec/zapret-zen-privileged"
+          test -f "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/$INSTALL_DIR/runtime/zapret2-linux/bin/nfqws2"
+          test -x "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/$INSTALL_DIR/runtime/tg-ws-proxy-rs"
+          find "$RUNNER_TEMP/appimage-extract/squashfs-root/usr/lib/$INSTALL_DIR" -name 'zapret_zen_core*.so' -type f | grep -q .
+          grep -q '^Exec=AppRun' "$RUNNER_TEMP/appimage-extract/squashfs-root/$DESKTOP_ID.desktop"
+          grep -q "Name=$DESKTOP_BRAND_NAME" "$RUNNER_TEMP/appimage-extract/squashfs-root/$DESKTOP_ID.desktop"
 
           # Real headless startup smoke test of the packaged AppImage runtime
           # (native execution, not cross-compilation verification).
@@ -273,6 +346,8 @@ jobs:
             "$GITHUB_WORKSPACE/$APPIMAGE" --diagnose-window > "$SMOKE/app.log" 2>&1
           test -f "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
           grep -q 'packaged (is_packaged_runtime): yes' "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
+          grep -q "channel: $BUILD_CHANNEL" "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
+          grep -q "$APP_BRAND_NAME" "$SMOKE/tmp/zapret_zen_window_diagnose.txt"
           grep -q 'MainWindow: __init__ complete' "$SMOKE/tmp/zapret_zen_startup_trace.log"
           if [ -s "$SMOKE/tmp/zapret_zen_startup_error.log" ]; then
             cat "$SMOKE/tmp/zapret_zen_startup_error.log" >&2
@@ -289,6 +364,7 @@ jobs:
             release/zapret-zen-v*-linux-${{ inputs.arch }}.rpm
             release/Zapret-Zen-${{ inputs.arch }}.AppImage
           if-no-files-found: error
+          retention-days: 14
 
       # Artifact storage can be very slow to download; the same files on a
       # release go through the fast asset CDN. Manual CI runs only, to avoid

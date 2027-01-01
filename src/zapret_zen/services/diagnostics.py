@@ -5,6 +5,7 @@ import time
 from dataclasses import fields
 from pathlib import Path
 
+from zapret_zen import __version__, branding
 from zapret_zen.domain import DiagnosticResult
 from zapret_zen.services.components import ProcessManager
 from zapret_zen.services import platform_compat as platform
@@ -31,6 +32,7 @@ class DiagnosticsManager:
 
     def run_all(self) -> list[DiagnosticResult]:
         results = [
+            self._check_release_channel(),
             self._check_required_directories(),
             self._check_components(),
             self._check_mods(),
@@ -38,6 +40,28 @@ class DiagnosticsManager:
         ]
         self.logging.log("info", "Diagnostics executed", passed=sum(item.status == "ok" for item in results))
         return results
+
+    def _check_release_channel(self) -> DiagnosticResult:
+        channel = branding.current_channel()
+        details = {
+            "application": branding.application_name(),
+            "version": __version__,
+            "build_channel": channel,
+            "update_channel": branding.update_channel(),
+        }
+        if branding.is_unknown_channel(channel):
+            return DiagnosticResult(
+                "Release channel",
+                "warning",
+                "Build channel metadata is missing or invalid; stable channel is not assumed.",
+                details,
+            )
+        return DiagnosticResult(
+            "Release channel",
+            "ok",
+            f"{branding.application_name()} ({channel})",
+            details,
+        )
 
     def _check_required_directories(self) -> DiagnosticResult:
         missing = []
@@ -120,6 +144,13 @@ class DiagnosticsManager:
     def _check_zapret_runtime_tree(self, root: Path, *, visible: bool) -> DiagnosticResult | None:
         if not root.exists():
             return None
+        if not platform.CAPTURE_ENGINE_AVAILABLE:
+            return DiagnosticResult(
+                "Merged runtime",
+                "warning",
+                "Packet capture engine is unavailable on this platform.",
+                {"path": str(root)},
+            )
 
         missing = []
         if not (root / "bin" / platform.ENGINE_EXE).exists():

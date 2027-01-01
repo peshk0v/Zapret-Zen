@@ -2,7 +2,7 @@
 chcp 65001 > nul
 :: 65001 - UTF-8
 ::
-:: Minecraft Fix - simple fake with separate TLS and HTTP payloads
+:: Minecraft Fix - simple fake for unknown Minecraft handshake payload
 
 cd /d "%~dp0"
 call service.bat status_zapret
@@ -32,14 +32,14 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --import=i ^
 --new ^
 
-%YoutubeWSProfile% ^
 --name="Minecraft" ^
 --filter-tcp=25565 ^
 --import=i ^
+--out-range=-n4 ^
 --payload=all ^
---lua-desync=multisplit:pos=1:seqovl=582:seqovl_pattern=tls_4pda ^
---out-range=-n5 ^
+--lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=8:payload=all ^
 --new ^
+%YoutubeWSProfile% ^
 --name="Domain Quic" ^
 --filter-udp=443 ^
 --hostlist="%LISTS%list-general.txt" ^

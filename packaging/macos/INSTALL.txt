@@ -1,0 +1,81 @@
+Zapret-Zen for macOS — installation and first launch
+====================================================
+
+Supported systems
+-----------------
+- macOS 12 Monterey or newer.
+- Apple Silicon (arm64) or Intel (x86_64) build matching your Mac.
+
+Installation
+------------
+1. Open the downloaded .dmg, then drag "Zapret-Zen.app" onto the
+   "Applications" folder shortcut. (The .zip archive contains the same app
+   bundle; unzip it and move the app to /Applications.)
+2. Eject the disk image.
+3. Launch Zapret-Zen from /Applications.
+
+First launch and Gatekeeper
+---------------------------
+- Signed and notarized builds open normally on first launch.
+- Ad-hoc/unsigned CI or beta builds are not notarized. If macOS blocks the
+  first launch, open Finder, Control-click the app, choose "Open", and confirm.
+  If macOS still refuses, run once:
+      xattr -dr com.apple.quarantine /Applications/Zapret-Zen.app
+  Never disable Gatekeeper globally.
+
+Permissions
+-----------
+- Normal browsing of settings, strategies, diagnostics, updates and the
+  Telegram WS proxy works without administrator rights.
+- DNS changes, /etc/hosts changes and routing/PF changes request macOS
+  administrator authorization (one system password prompt per action).
+- Packet capture uses the bundled utunws2 engine (utun + PF route-to + BPF)
+  and requests the same one-shot administrator authorization when Zapret starts.
+  Capture routing is IPv4-only; a signed Network Extension transparent proxy is
+  not part of this release. Native macOS traffic validation remains pending.
+- Autostart writes a LaunchAgent to ~/Library/LaunchAgents. No Accessibility,
+  Screen Recording or Full Disk Access permission is required.
+
+State locations
+---------------
+- Application data: ~/Library/Application Support/Zapret-Zen
+- Caches:           ~/Library/Caches/Zapret-Zen
+- Logs:             ~/Library/Logs/Zapret-Zen
+- Autostart:        ~/Library/LaunchAgents/com.peshkov.zapret-zen.plist
+
+Updating
+--------
+Replace /Applications/Zapret-Zen.app with the new signed/notarized app bundle
+(for example by dragging the new copy over the old one in Finder). Do not copy
+individual files into the bundle: that invalidates its code signature. User
+data under ~/Library is preserved.
+
+Uninstalling
+------------
+1. Quit Zapret-Zen.
+2. Disable Autostart in the app first, or remove the LaunchAgent manually:
+      launchctl bootout gui/$(id -u)/com.peshkov.zapret-zen 2>/dev/null || true
+      rm -f ~/Library/LaunchAgents/com.peshkov.zapret-zen.plist
+3. Move /Applications/Zapret-Zen.app to the Trash.
+4. Remove user state:
+      rm -rf ~/Library/Application\ Support/Zapret-Zen
+      rm -rf ~/Library/Caches/Zapret-Zen
+      rm -rf ~/Library/Logs/Zapret-Zen
+5. If DNS/routing/PF changes are still active, restore them from the app
+   (DNS Manager reset / stop) before removing the app. The backend journal is
+   stored in ~/Library/Application Support/Zapret-Zen/networking-state.json;
+   privileged PF files are /etc/pf.anchors/zapret-zen.rules and
+   /etc/pf.anchors/zapret-zen.state.json (removed/restored by the backend).
+   Stop Zapret before deleting the app so the capture watchdog flushes the
+   `com.apple/zapret-zen` PF anchor and stops `utunws2`; after a force-kill
+   check `pfctl -a com.apple/zapret-zen -sr` and `pgrep -x utunws2`.
+
+Troubleshooting
+---------------
+- "cannot be opened because the developer cannot be verified": use the
+  Control-click > Open flow above; this is expected for ad-hoc builds.
+- "Zapret-Zen is damaged": re-download the correct architecture (arm64 for
+  Apple Silicon, x86_64 for Intel) and verify SHA256SUMS.txt.
+- If capture does not start, approve the administrator prompt and check
+  ~/Library/Logs/Zapret-Zen/zapret.log plus `pfctl -a com.apple/zapret-zen -sr`.
+- Check ~/Library/Logs/Zapret-Zen and the Diagnostics window for details.

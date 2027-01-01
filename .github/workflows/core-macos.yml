@@ -1,0 +1,205 @@
+name: macOS core checks (reusable)
+
+# Shared native macOS checks for arm64 (macos-15) and x86_64 (macos-15-intel).
+# Called from ci.yml so both architectures run Rust formatting, clippy, tests,
+# native PyO3 build, sidecar architecture/dependency checks, macOS platform
+# tests, mocked Touch Bar tests and the full Python suite on native runners.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: "Native macOS runner label (macos-15 / macos-15-intel)"
+        required: true
+        type: string
+      arch:
+        description: "Host architecture: arm64 or x86_64"
+        required: true
+        type: string
+
+jobs:
+  core:
+    name: macOS ${{ inputs.arch }} core and Python tests
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Verify native macOS runner architecture
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = "Darwin"
+          HOST="$(uname -m)"
+          echo "macOS runner: host=$HOST target=$ARCH"
+          sw_vers || true
+          if [ "$HOST" != "$ARCH" ]; then
+            echo "::error::macOS $ARCH checks require a native $ARCH runner (got $HOST)"
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Python dependencies
+        env:
+          PIP_PREFER_BINARY: "1"
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,macos-touchbar]" maturin
+          python -c "import PySide6, nuitka, PIL; print('PySide6', PySide6.__version__)"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
+
+      - name: Verify runtime fixtures are tracked
+        run: |
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/data/installed_mods.json
+          git ls-files --error-unmatch core-rs/crates/zen-core/tests/fixtures/runtime/mods/bundle-one/general.bat
+
+      - name: cargo fmt
+        working-directory: core-rs
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: core-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: core-rs
+        env:
+          PYO3_PYTHON: python
+        run: cargo test --workspace
+
+      - name: Build native PyO3 extension module
+        run: |
+          set -euo pipefail
+          rm -rf dist-macos-wheels
+          python -m maturin build --release \
+            --manifest-path core-rs/crates/zen-py/Cargo.toml \
+            --out dist-macos-wheels
+          WHEEL="$(ls dist-macos-wheels/*.whl | head -n 1)"
+          python -m pip install --force-reinstall --no-deps "$WHEEL"
+
+      - name: Build Rust sidecar and verify binary architectures and dependencies
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          cargo build --release -p zen-core-cli --manifest-path core-rs/Cargo.toml
+          SIDECAR="core-rs/target/release/zapret-zen-core"
+          test -x "$SIDECAR"
+          "$SIDECAR" --self-test
+          MODULE="$(python - <<'PY'
+          import importlib.machinery
+          import pathlib
+          import zapret_zen_core
+
+          module = pathlib.Path(zapret_zen_core.__file__).resolve()
+          candidates = []
+          if module.suffix in {".so", ".pyd", ".dylib"}:
+              candidates.append(module)
+          else:
+              suffixes = (*importlib.machinery.EXTENSION_SUFFIXES, ".so", ".pyd")
+              for suffix in suffixes:
+                  candidates.extend(sorted(module.parent.glob(f"*{suffix}")))
+          if not candidates:
+              raise SystemExit(f"no compiled extension found for zapret_zen_core ({module})")
+          print(candidates[0])
+          PY
+          )"
+          test -f "$MODULE"
+          for binary in "$SIDECAR" "$MODULE"; do
+            echo "== ${binary}"
+            file "$binary"
+            lipo -archs "$binary" | tee "$RUNNER_TEMP/lipo-archs.txt"
+            grep -qw "$ARCH" "$RUNNER_TEMP/lipo-archs.txt"
+            if otool -L "$binary" | grep -E '(/opt/homebrew/|/usr/local/(opt|Cellar)/)'; then
+              echo "::error::binary links a Homebrew library: ${binary}"
+              exit 1
+            fi
+          done
+
+      - name: Python syntax check
+        run: python -m compileall -q -f src tests scripts
+
+      - name: macOS platform and packaging tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ZAPRET_ZEN_TOUCHBAR: "0"
+        run: |
+          set -o pipefail
+          python -m unittest \
+            tests.test_macos_platform \
+            tests.test_macos_integration \
+            tests.test_macos_components \
+            tests.test_macos_permissions \
+            tests.test_dns_manager_macos \
+            tests.test_macos_packaging \
+            tests.test_macos_touchbar -v 2>&1 | tee "$RUNNER_TEMP/macos-platform-tests-${{ inputs.arch }}.log"
+
+      - name: Touch Bar automated tests (mocked AppKit; physical hardware NOT tested)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          python -m unittest tests.test_macos_touchbar -v \
+            2>&1 | tee "$RUNNER_TEMP/touchbar-tests-${{ inputs.arch }}.log"
+          {
+            echo "### Touch Bar automated tests (macOS ${{ inputs.arch }})"
+            echo ""
+            echo "- Capability detection, mocked interactions, state synchronization and fallback: **PASSED (mocked)**"
+            echo "- Physical Touch Bar validation: **NOT RUN — requires an Intel MacBook Pro with physical Touch Bar hardware (external beta pending)**"
+            echo ""
+            echo "These tests run on both macOS architectures, but only Intel hardware can prove real Touch Bar rendering and input."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Full Python test suite (native macOS ${{ inputs.arch }})
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ZAPRET_ZEN_TOUCHBAR: "0"
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p "test_*.py" -v \
+            2>&1 | tee "$RUNNER_TEMP/python-tests-macos-${{ inputs.arch }}.log"
+
+      - name: Record macOS test status
+        if: always()
+        env:
+          ARCH: ${{ inputs.arch }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### macOS ${ARCH} automated checks"
+            echo ""
+            echo "| Check | Status |"
+            echo "| --- | --- |"
+            echo "| Rust fmt/clippy/tests + PyO3 + sidecar + Python suite (${{ inputs.arch }}) | ${JOB_STATUS} |"
+            echo "| Automated Touch Bar tests (mocked) | ${JOB_STATUS} |"
+            echo "| Physical hardware validation (${{ inputs.arch }}) | **NOT RUN** |"
+            echo "| Physical Touch Bar validation (Intel) | **NOT RUN — Intel MacBook Pro with Touch Bar required** |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-${{ inputs.arch }}-test-logs
+          path: ${{ runner.temp }}/*.log
+          if-no-files-found: ignore
+          retention-days: 7

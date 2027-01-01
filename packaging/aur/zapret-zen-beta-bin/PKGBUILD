@@ -51,30 +51,30 @@ package() {
     "$_bundle/libexec/zapret-zen-privileged" \
     "$_bundle/org.zapretzen.policy" \
     "$_bundle/49-zapret-zen.rules" \
-    "$_bundle/zapret-zen.desktop" \
+    "$_bundle/zapret-zen-beta.desktop" \
     "$_bundle/ui_assets/icons/hicolor/256x256/apps/zapret-zen.png" \
     "$_bundle/ui_assets/icons/hicolor/scalable/apps/zapret-zen.svg"; do
     [[ -e "$required" ]] || { error "missing file in the release archive: $required"; return 1; }
   done
 
-  install -d "$pkgdir/usr/lib/zapret-zen"
-  cp -a "$_bundle/." "$pkgdir/usr/lib/zapret-zen/"
+  install -d "$pkgdir/usr/lib/zapret-zen-beta"
+  cp -a "$_bundle/." "$pkgdir/usr/lib/zapret-zen-beta/"
 
   # Обёртка повторяет раскладку .deb: бинарник запускается из /usr/lib,
   # поэтому sys.executable указывает на каталог с runtime/ и lib/.
   install -d "$pkgdir/usr/bin"
-  cat > "$pkgdir/usr/bin/zapret-zen" <<EOF
+  cat > "$pkgdir/usr/bin/zapret-zen-beta" <<EOF
 #!/bin/sh
 export ZAPRET_ZEN_AUR_INSTALL=1
 export ZAPRET_ZEN_AUR_PACKAGE="$pkgname"
-exec /usr/lib/zapret-zen/zapret-zen "\$@"
+exec /usr/lib/zapret-zen-beta/zapret-zen "\$@"
 EOF
-  chmod 0755 "$pkgdir/usr/bin/zapret-zen"
+  chmod 0755 "$pkgdir/usr/bin/zapret-zen-beta"
 
   # Explicit AUR marker: the built-in updater must not replace package files.
-  install -d "$pkgdir/usr/share/zapret-zen"
+  install -d "$pkgdir/usr/share/zapret-zen-beta"
   printf 'pkgname=%s\nversion=%s\n' "$pkgname" "$pkgver" \
-    > "$pkgdir/usr/share/zapret-zen/.aur-install"
+    > "$pkgdir/usr/share/zapret-zen-beta/.aur-install"
 
   install -Dm755 "$_bundle/libexec/zapret-zen-privileged" \
     "$pkgdir/usr/libexec/zapret-zen/zapret-zen-privileged"
@@ -82,8 +82,8 @@ EOF
     "$pkgdir/usr/share/polkit-1/actions/org.zapretzen.policy"
   install -Dm644 "$_bundle/49-zapret-zen.rules" \
     "$pkgdir/usr/share/polkit-1/rules.d/49-zapret-zen.rules"
-  install -Dm644 "$_bundle/zapret-zen.desktop" \
-    "$pkgdir/usr/share/applications/zapret-zen.desktop"
+  install -Dm644 "$_bundle/zapret-zen-beta.desktop" \
+    "$pkgdir/usr/share/applications/zapret-zen-beta.desktop"
   for size in 16 24 32 48 64 128 256 512; do
     install -Dm644 "$_bundle/ui_assets/icons/hicolor/${size}x${size}/apps/zapret-zen.png" \
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/zapret-zen.png"

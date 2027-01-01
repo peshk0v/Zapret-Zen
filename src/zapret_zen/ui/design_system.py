@@ -641,6 +641,16 @@ QLabel[class="groupTitle"] {
 QLabel[class="muted"] {
     color: __TEXT_MUTED__;
 }
+QLabel[class="betaBadge"] {
+    background: __ACCENT_SOFT__;
+    border: 1px solid __ACCENT_BORDER__;
+    color: __ACCENT_TEXT__;
+    border-radius: 8px;
+    padding: 1px 7px;
+    font-family: __FONT_HEADING__;
+    font-size: 7.5pt;
+    font-weight: 700;
+}
 QLabel[class="modHint"] {
     color: __TEXT_MUTED__;
 }

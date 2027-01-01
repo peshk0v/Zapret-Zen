@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	Hardened Runtime entitlements for Developer ID distribution.
+
+	The application does not use the App Sandbox. It runs system command-line
+	tools (networksetup, pfctl, route, launchctl) and invokes /usr/bin/osascript
+	for one-shot administrator authorization; sending Apple Events requires this
+	entitlement under the Hardened Runtime. No get-task-allow, JIT or unsigned
+	executable memory entitlement is requested. Every nested Mach-O file is
+	signed with the same Developer ID identity, so library validation stays on.
+	-->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+</dict>
+</plist>

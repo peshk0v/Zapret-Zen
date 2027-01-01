@@ -232,7 +232,7 @@ class SettingsManager:
         # флаги. auto_update_enabled — источник истины для silent-download и ручного
         # apply; check_updates_on_start гейтит только стартовую проверку. Они не
         # коллапсируются друг в друга; отсутствующий ключ получает дефолт модели
-        # (check_updates_on_start=False).
+        # (check_updates_on_start=True).
 
         # Зажим количества сохраняемых бэкапов в допустимый диапазон слайдера.
         try:

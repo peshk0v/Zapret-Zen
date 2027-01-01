@@ -24,6 +24,7 @@ use zen_core::settings;
 use zen_core::smart_select;
 use zen_core::strategy;
 use zen_core::{autotune, diagnostics, mods, tg_proxy, updates};
+use zen_platform::PlatformSystem;
 use zen_platform::probe;
 use zen_supervisor::action_error_source;
 
@@ -367,6 +368,92 @@ fn dns_presets_json(paths_json: &str) -> PyResult<String> {
     let paths: zen_core::paths::AppPaths = serde_json::from_value(value)
         .map_err(|error| PyValueError::new_err(format!("invalid paths object: {error}")))?;
     serde_json::to_string(&zen_core::dns::presets(&paths))
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Host networking backend for the current platform.
+#[cfg(target_os = "macos")]
+fn platform_for_networking() -> PyResult<Box<dyn PlatformSystem>> {
+    Ok(zen_platform::system())
+}
+
+/// The macOS networking backend only exists in a macOS build; other host
+/// builds fail clearly instead of routing DNS commands through Linux code.
+#[cfg(not(target_os = "macos"))]
+fn platform_for_networking() -> PyResult<Box<dyn PlatformSystem>> {
+    Err(PyValueError::new_err(
+        "macOS networking backend is only available in a macOS build",
+    ))
+}
+
+fn parse_network_json(label: &str, text: &str) -> PyResult<Value> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid {label} JSON: {error}")))
+}
+
+fn parse_network_string_list(label: &str, text: &str) -> PyResult<Vec<String>> {
+    serde_json::from_str::<Vec<String>>(text.trim_start_matches('\u{feff}'))
+        .map_err(|error| PyValueError::new_err(format!("invalid {label} JSON: {error}")))
+}
+
+/// macOS host networking status (services, privileges, Network Extension
+/// requirements and honest capture-engine capability state).
+#[pyfunction]
+fn macos_network_status_json() -> PyResult<String> {
+    let platform = platform_for_networking()?;
+    let value = platform
+        .network_status()
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    serde_json::to_string(&value).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Snapshot macOS per-service DNS settings via the Rust backend.
+#[pyfunction]
+fn macos_dns_snapshot_json() -> PyResult<String> {
+    let platform = platform_for_networking()?;
+    let value = platform
+        .dns_snapshot()
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    serde_json::to_string(&value).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Apply macOS DNS servers using a snapshot from [`macos_dns_snapshot_json`].
+#[pyfunction]
+fn macos_dns_apply_json(snapshot_json: &str, ipv4_json: &str, ipv6_json: &str) -> PyResult<()> {
+    let platform = platform_for_networking()?;
+    let snapshot = parse_network_json("snapshot", snapshot_json)?;
+    let ipv4 = parse_network_string_list("ipv4", ipv4_json)?;
+    let ipv6 = parse_network_string_list("ipv6", ipv6_json)?;
+    platform
+        .dns_apply(&snapshot, &ipv4, &ipv6)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Restore macOS DNS settings from a snapshot.
+#[pyfunction]
+fn macos_dns_restore_json(snapshot_json: &str) -> PyResult<()> {
+    let platform = platform_for_networking()?;
+    let snapshot = parse_network_json("snapshot", snapshot_json)?;
+    platform
+        .dns_restore(&snapshot)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Reset macOS DNS settings to DHCP/default.
+#[pyfunction]
+fn macos_dns_reset() -> PyResult<()> {
+    let platform = platform_for_networking()?;
+    platform
+        .dns_reset()
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Flush the macOS DNS resolver cache.
+#[pyfunction]
+fn macos_dns_flush_cache() -> PyResult<()> {
+    let platform = platform_for_networking()?;
+    platform
+        .dns_flush_cache()
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
@@ -1086,6 +1173,12 @@ fn zapret_zen_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(collections_is_managed, module)?)?;
     module.add_function(wrap_pyfunction!(general_options_json, module)?)?;
     module.add_function(wrap_pyfunction!(dns_presets_json, module)?)?;
+    module.add_function(wrap_pyfunction!(macos_network_status_json, module)?)?;
+    module.add_function(wrap_pyfunction!(macos_dns_snapshot_json, module)?)?;
+    module.add_function(wrap_pyfunction!(macos_dns_apply_json, module)?)?;
+    module.add_function(wrap_pyfunction!(macos_dns_restore_json, module)?)?;
+    module.add_function(wrap_pyfunction!(macos_dns_reset, module)?)?;
+    module.add_function(wrap_pyfunction!(macos_dns_flush_cache, module)?)?;
     module.add_function(wrap_pyfunction!(compare_versions, module)?)?;
     module.add_function(wrap_pyfunction!(autotune_decide_json, module)?)?;
     module.add_function(wrap_pyfunction!(mods_normalize_index_json, module)?)?;

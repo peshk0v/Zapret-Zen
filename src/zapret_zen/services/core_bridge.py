@@ -1073,3 +1073,64 @@ def restore_update_backup(
         (str(paths_json), bool(packaged), str(backup_id)),
         None,
     )
+
+
+# ---------------------------------------------------------------------------
+# macOS host networking backend (Step 2)
+# ---------------------------------------------------------------------------
+
+
+def _macos_network_call(name: str, *args: Any) -> Any:
+    if not enabled():
+        raise RuntimeError("Нативное ядро zapret_zen_core не найдено.")
+    module = _native_module()
+    function = getattr(module, name, None)
+    if function is None:
+        raise RuntimeError(
+            f"Нативное ядро не экспортирует `{name}`. Пересоберите модуль."
+        )
+    try:
+        return function(*args)
+    except Exception as error:  # noqa: BLE001 - normalize native error for UI
+        raise RuntimeError(str(error)) from error
+
+
+def macos_network_status() -> tuple[dict[str, Any] | None, str]:
+    """macOS host networking status; returns ``(payload, error)``.
+
+    Never raises: startup and diagnostics need to surface a missing native
+    core or a backend failure as a clear error instead of crashing.
+    """
+    try:
+        raw = _macos_network_call("macos_network_status_json")
+        if isinstance(raw, str):
+            value = json.loads(raw)
+        elif isinstance(raw, Mapping):
+            value = dict(raw)
+        else:
+            value = None
+        if isinstance(value, dict):
+            return value, ""
+        return None, "macOS network status returned an invalid payload"
+    except Exception as error:  # noqa: BLE001
+        return None, str(error)
+
+
+def macos_dns_snapshot_json() -> str:
+    return str(_macos_network_call("macos_dns_snapshot_json"))
+
+
+def macos_dns_apply_json(snapshot_json: str, ipv4_json: str, ipv6_json: str) -> None:
+    _macos_network_call("macos_dns_apply_json", str(snapshot_json), str(ipv4_json), str(ipv6_json))
+
+
+def macos_dns_restore_json(snapshot_json: str) -> None:
+    _macos_network_call("macos_dns_restore_json", str(snapshot_json))
+
+
+def macos_dns_reset() -> None:
+    _macos_network_call("macos_dns_reset")
+
+
+def macos_dns_flush_cache() -> None:
+    _macos_network_call("macos_dns_flush_cache")

@@ -20,6 +20,9 @@ dev = [
     "nuitka>=4.4.1",
     "Pillow>=13.0.0",
 ]
+macos-touchbar = [
+    "pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 
 [project.scripts]
 zapret-zen = "zapret_zen.main:main"

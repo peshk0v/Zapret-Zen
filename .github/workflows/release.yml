@@ -100,9 +100,54 @@ jobs:
             echo "| Previous tag | \`${{ steps.meta.outputs.prev_tag }}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  sync-mods:
+    name: Sync mods from Zapret-Mods
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Zapret-Zen
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Checkout official Zapret-Mods
+        uses: actions/checkout@v4
+        with:
+          repository: peshk0v/Zapret-Mods
+          ref: main
+          path: .zapret-mods-source
+          fetch-depth: 1
+
+      - name: Sync bundled mods and refresh embedded catalog
+        run: |
+          set -euo pipefail
+          python3 scripts/sync_zapret_mods.py \
+            --source .zapret-mods-source \
+            --target sample_data/default_mods
+          python3 scripts/import_zapret_mods.py \
+            --source .zapret-mods-source \
+            --allow-other-commit \
+            --report
+          python3 scripts/import_zapret_mods.py \
+            --source .zapret-mods-source \
+            --allow-other-commit \
+            --check
+
+      - name: Upload synced mods artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: synced-mods
+          path: |
+            sample_data/default_mods
+            core-rs/data/mods_catalog.json
+          if-no-files-found: error
+          retention-days: 14
+
   build-windows-x64:
     name: Build Windows x64
-    needs: prepare
+    needs:
+      - prepare
+      - sync-mods
     runs-on: windows-latest
     steps:
       # Build jobs only need the current working tree; release metadata comes
@@ -112,6 +157,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: Download synced mods
+        uses: actions/download-artifact@v4
+        with:
+          name: synced-mods
+          path: .synced-mods
+
+      - name: Apply synced mods
+        shell: pwsh
+        run: |
+          Remove-Item .\sample_data\default_mods -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path .\sample_data -Force | Out-Null
+          Copy-Item .\.synced-mods\sample_data\default_mods .\sample_data\ -Recurse -Force
+          Copy-Item .\.synced-mods\core-rs\data\mods_catalog.json .\core-rs\data\mods_catalog.json -Force
+          Remove-Item .\.synced-mods -Recurse -Force -ErrorAction SilentlyContinue
 
       - name: Clean workspace
         shell: pwsh
@@ -123,6 +183,8 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Install dependencies
         shell: pwsh
@@ -135,6 +197,11 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
+
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -144,14 +211,22 @@ jobs:
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
-        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $env:APP_VERSION
+          BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}
+        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $env:APP_VERSION -Channel $env:BUILD_CHANNEL
 
-      - name: Verify Rust core in the Windows dist
+      - name: Verify Rust core and channel metadata in the Windows dist
         shell: pwsh
+        env:
+          BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           $dist = ".\dist_nuitka\main.dist"
           if (-not (Test-Path "$dist\zapret_zen_core.pyd")) { throw "zapret_zen_core.pyd is missing from $dist" }
           if (-not (Test-Path "$dist\zapret-zen-core.exe")) { throw "zapret-zen-core.exe is missing from $dist" }
+          $brand = & python -c "import sys; sys.path.insert(0,'src'); from zapret_zen import branding; print(branding.application_name(branding.normalize_channel(sys.argv[1])))" $env:BUILD_CHANNEL
+          $brand = "$brand".Trim()
+          $vi = (Get-Item "$dist\zapret_zen.exe").VersionInfo
+          if ($vi.ProductName.Trim() -ne $brand) { throw "unexpected ProductName: $($vi.ProductName) (expected $brand)" }
+          if (-not (Select-String -Path "src\zapret_zen\build_info.py" -Pattern "BUILD_CHANNEL = '$($env:BUILD_CHANNEL)'" -Quiet)) { throw "build_info.py does not embed channel $($env:BUILD_CHANNEL)" }
 
       - name: Upload x64 artifact
         uses: actions/upload-artifact@v4
@@ -162,13 +237,30 @@ jobs:
 
   build-windows-arm64:
     name: Build Windows arm64
-    needs: prepare
+    needs:
+      - prepare
+      - sync-mods
     runs-on: windows-11-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: Download synced mods
+        uses: actions/download-artifact@v4
+        with:
+          name: synced-mods
+          path: .synced-mods
+
+      - name: Apply synced mods
+        shell: pwsh
+        run: |
+          Remove-Item .\sample_data\default_mods -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path .\sample_data -Force | Out-Null
+          Copy-Item .\.synced-mods\sample_data\default_mods .\sample_data\ -Recurse -Force
+          Copy-Item .\.synced-mods\core-rs\data\mods_catalog.json .\core-rs\data\mods_catalog.json -Force
+          Remove-Item .\.synced-mods -Recurse -Force -ErrorAction SilentlyContinue
 
       - name: Clean workspace
         shell: pwsh
@@ -180,9 +272,16 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
 
       - name: Install dependencies
         shell: pwsh
@@ -201,14 +300,22 @@ jobs:
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
-        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $env:APP_VERSION
+          BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}
+        run: .\scripts\build_nuitka.ps1 -Python python -OutputDir dist_nuitka -Compiler msvc -Version $env:APP_VERSION -Channel $env:BUILD_CHANNEL
 
-      - name: Verify Rust core in the Windows dist
+      - name: Verify Rust core and channel metadata in the Windows dist
         shell: pwsh
+        env:
+          BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           $dist = ".\dist_nuitka\main.dist"
           if (-not (Test-Path "$dist\zapret_zen_core.pyd")) { throw "zapret_zen_core.pyd is missing from $dist" }
           if (-not (Test-Path "$dist\zapret-zen-core.exe")) { throw "zapret-zen-core.exe is missing from $dist" }
+          $brand = & python -c "import sys; sys.path.insert(0,'src'); from zapret_zen import branding; print(branding.application_name(branding.normalize_channel(sys.argv[1])))" $env:BUILD_CHANNEL
+          $brand = "$brand".Trim()
+          $vi = (Get-Item "$dist\zapret_zen.exe").VersionInfo
+          if ($vi.ProductName.Trim() -ne $brand) { throw "unexpected ProductName: $($vi.ProductName) (expected $brand)" }
+          if (-not (Select-String -Path "src\zapret_zen\build_info.py" -Pattern "BUILD_CHANNEL = '$($env:BUILD_CHANNEL)'" -Quiet)) { throw "build_info.py does not embed channel $($env:BUILD_CHANNEL)" }
 
       - name: Upload arm64 artifact
         uses: actions/upload-artifact@v4
@@ -219,7 +326,9 @@ jobs:
 
   build-linux-x64:
     name: Build Linux x86_64
-    needs: prepare
+    needs:
+      - prepare
+      - sync-mods
     # Build on the oldest still-supported Ubuntu LTS (22.04, glibc 2.35).
     # Building on ubuntu-latest made the AppImage require glibc 2.38/2.43,
     # which older distributions and the AppImage catalog tester cannot load.
@@ -230,10 +339,14 @@ jobs:
       glibc_baseline: "2.35"
       artifact_name: zapret-zen-linux-x64
       version: ${{ needs.prepare.outputs.version }}
+      build_channel: ${{ needs.prepare.outputs.channel }}
+      mods_artifact: synced-mods
 
   build-linux-arm64:
     name: Build Linux ARM64
-    needs: prepare
+    needs:
+      - prepare
+      - sync-mods
     # Native AArch64 runner. PySide6 6.12 publishes aarch64 wheels built
     # against manylinux_2_39, so the ARM64 baseline is Ubuntu 24.04
     # (glibc 2.39); x86_64 keeps the older Ubuntu 22.04 (glibc 2.35) baseline.
@@ -244,6 +357,45 @@ jobs:
       glibc_baseline: "2.39"
       artifact_name: zapret-zen-linux-arm64
       version: ${{ needs.prepare.outputs.version }}
+      build_channel: ${{ needs.prepare.outputs.channel }}
+      mods_artifact: synced-mods
+
+  build-macos-x64:
+    name: Build macOS x86_64
+    needs:
+      - prepare
+      - sync-mods
+    # Native Intel runner; signed/notarized when the macOS release secrets are
+    # configured, otherwise an explicitly marked ad-hoc build is produced.
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      arch: x86_64
+      runner: macos-15-intel
+      artifact_name: zapret-zen-macos-x64
+      version: ${{ needs.prepare.outputs.version }}
+      build_channel: ${{ needs.prepare.outputs.channel }}
+      mods_artifact: synced-mods
+      sign_mode: auto
+      notarize: auto
+    secrets: inherit
+
+  build-macos-arm64:
+    name: Build macOS ARM64
+    needs:
+      - prepare
+      - sync-mods
+    # Native Apple Silicon runner.
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      arch: arm64
+      runner: macos-15
+      artifact_name: zapret-zen-macos-arm64
+      version: ${{ needs.prepare.outputs.version }}
+      build_channel: ${{ needs.prepare.outputs.channel }}
+      mods_artifact: synced-mods
+      sign_mode: auto
+      notarize: auto
+    secrets: inherit
 
   package-windows:
     name: Package Windows release
@@ -279,13 +431,15 @@ jobs:
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           python .\scripts\prepare_nuitka_release.py `
             --x64-source .\.artifacts\win_x64 `
             --arm64-source .\.artifacts\win_arm64 `
             --payload-dir .\installer_payload `
             --release-dir ".\release_$env:APP_VERSION" `
-            --version $env:APP_VERSION
+            --version $env:APP_VERSION `
+            --channel $env:BUILD_CHANNEL
 
       - name: Install Inno Setup
         shell: pwsh
@@ -295,9 +449,10 @@ jobs:
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           .\scripts\build_inno_installer.ps1 -Python python `
-            -ReleaseDir ".\release_$env:APP_VERSION" -OutputDir dist_installer -Version $env:APP_VERSION
+            -ReleaseDir ".\release_$env:APP_VERSION" -OutputDir dist_installer -Version $env:APP_VERSION -Channel $env:BUILD_CHANNEL
           $installer = Get-ChildItem ".\dist_installer\install_zapretzen_*_universal.exe" | Select-Object -First 1
           if (-not $installer) { throw "Inno Setup produced no installer" }
           Copy-Item $installer.FullName ".\release_$env:APP_VERSION\" -Force
@@ -363,6 +518,8 @@ jobs:
       - package-windows
       - build-linux-x64
       - build-linux-arm64
+      - build-macos-x64
+      - build-macos-arm64
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -395,6 +552,53 @@ jobs:
           name: zapret-zen-linux-arm64
           path: dist
 
+      - name: Download macOS x86_64 packages
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-macos-x64
+          path: dist
+
+      - name: Download macOS ARM64 packages
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-macos-arm64
+          path: dist
+
+      - name: Download macOS validation reports
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-macos-x64-reports
+          path: macos-reports/x64
+
+      - name: Download macOS ARM64 validation reports
+        uses: actions/download-artifact@v4
+        with:
+          name: zapret-zen-macos-arm64-reports
+          path: macos-reports/arm64
+
+      - name: Report macOS signing status
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for arch in ("x64", "arm64"):
+              matches = sorted((Path("macos-reports") / arch).rglob("signing-status.json"))
+              if not matches:
+                  print(f"::warning::missing macOS {arch} signing-status.json")
+                  continue
+              status = json.loads(matches[0].read_text(encoding="utf-8"))
+              line = (
+                  f"macOS {arch}: signing_mode={status.get('signing_mode')} "
+                  f"verified={status.get('codesign_verified')} "
+                  f"notarized={status.get('notarized')} stapled={status.get('stapled')} "
+                  f"gatekeeper_accepted={status.get('gatekeeper_accepted')}"
+              )
+              print(line)
+              if not status.get("notarized"):
+                  print(f"::warning::{line} (artifact is not notarized)")
+          PY
+
       - name: Stage the Linux installer
         run: |
           set -euo pipefail
@@ -405,8 +609,16 @@ jobs:
       - name: Verify every asset is present
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           set -euo pipefail
+          if [ "$CHANNEL" = "beta" ]; then
+            PACKAGE_NAME="zapret-zen-beta"
+            BRAND_NAME="Zapret-Zen Beta by peshk0v"
+          else
+            PACKAGE_NAME="zapret-zen"
+            BRAND_NAME="Zapret-Zen by peshk0v"
+          fi
           ls -l dist
           for arch in x86_64 aarch64; do
             for suffix in tar.gz deb rpm; do
@@ -416,6 +628,8 @@ jobs:
           done
           test "$(dpkg-deb -f "dist/zapret-zen-v${VERSION}-linux-x86_64.deb" Architecture)" = "amd64"
           test "$(dpkg-deb -f "dist/zapret-zen-v${VERSION}-linux-aarch64.deb" Architecture)" = "arm64"
+          test "$(dpkg-deb -f "dist/zapret-zen-v${VERSION}-linux-x86_64.deb" Package)" = "$PACKAGE_NAME"
+          test "$(dpkg-deb -f "dist/zapret-zen-v${VERSION}-linux-aarch64.deb" Package)" = "$PACKAGE_NAME"
           VERSION="$VERSION" python3 - <<'PY'
           import importlib.util
           import os
@@ -439,6 +653,13 @@ jobs:
           test -f "dist/zapret_zen_${VERSION}_portable_win_arm64.zip"
           test -f "dist/install_zapretzen_${VERSION}_universal.exe"
           test -x "dist/install.sh"
+          for arch in x86_64 arm64; do
+            test -s "dist/zapret-zen-v${VERSION}-macos-${arch}.zip"
+            test -s "dist/zapret-zen-v${VERSION}-macos-${arch}.dmg"
+            python3 scripts/validate_macos_bundle.py \
+              --zip "dist/zapret-zen-v${VERSION}-macos-${arch}.zip" \
+              --arch "$arch" --version "$VERSION" --channel "$CHANNEL"
+          done
 
       - name: Generate SHA256SUMS.txt
         run: |
@@ -458,9 +679,11 @@ jobs:
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-x86_64.rpm
             dist/Zapret-Zen-x86_64.AppImage
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.tar.gz
-            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.deb
-            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.rpm
             dist/Zapret-Zen-aarch64.AppImage
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.zip
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.dmg
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.zip
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.dmg
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_x64.zip
             dist/zapret_zen_${{ needs.prepare.outputs.version }}_portable_win_arm64.zip
             dist/install_zapretzen_${{ needs.prepare.outputs.version }}_universal.exe
@@ -527,6 +750,10 @@ jobs:
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.rpm
             dist/zapret-zen-v${{ needs.prepare.outputs.version }}-linux-aarch64.tar.gz
             dist/Zapret-Zen-aarch64.AppImage
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.zip
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-x86_64.dmg
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.zip
+            dist/zapret-zen-v${{ needs.prepare.outputs.version }}-macos-arm64.dmg
             dist/SHA256SUMS.txt
             dist/README_RELEASE.txt
 
@@ -694,3 +921,145 @@ jobs:
           fi
           git commit -m "Update to ${RELEASE_VERSION}"
           git push origin master
+
+  publish-homebrew:
+    name: Publish Homebrew tap
+    needs:
+      - prepare
+      - release
+    # Stable releases update the stable formula/cask; beta prereleases update
+    # the separate beta formula/cask (zapret-zen-beta) without touching stable.
+    if: needs.prepare.outputs.draft != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      TAP_REPOSITORY: peshk0v/homebrew-zapret-zen
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Skip when Homebrew tap token is not configured
+        if: env.HOMEBREW_TAP_TOKEN == ''
+        run: |
+          echo "::warning::HOMEBREW_TAP_TOKEN is not configured; Homebrew tap was not updated."
+          {
+            echo "### Homebrew tap"
+            echo ""
+            echo "Skipped: \`HOMEBREW_TAP_TOKEN\` is not configured in repository secrets."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch release metadata and checksums
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/homebrew-input"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+            > "$RUNNER_TEMP/homebrew-input/release.json"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/homebrew-input" --clobber
+
+      - name: Generate Homebrew formula and cask
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          set -euo pipefail
+          python3 scripts/update_homebrew_tap.py \
+            --version "$RELEASE_VERSION" \
+            --tag "$RELEASE_TAG" \
+            --channel "$CHANNEL" \
+            --repository "$GITHUB_REPOSITORY" \
+            --release-json "$RUNNER_TEMP/homebrew-input/release.json" \
+            --sums-file "$RUNNER_TEMP/homebrew-input/SHA256SUMS.txt" \
+            --output "$RUNNER_TEMP/homebrew-output"
+
+      - name: Validate generated Homebrew files
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "beta" ]; then PACKAGE="zapret-zen-beta"; else PACKAGE="zapret-zen"; fi
+          FORMULA="$RUNNER_TEMP/homebrew-output/Formula/${PACKAGE}.rb"
+          CASK="$RUNNER_TEMP/homebrew-output/Casks/${PACKAGE}.rb"
+          FOUND=0
+          VALIDATED=0
+          if [ "$CHANNEL" != "beta" ]; then
+            test -s "$FORMULA"
+            test -s "$CASK"
+          fi
+          for FILE in "$FORMULA" "$CASK"; do
+            [ -f "$FILE" ] || continue
+            test -s "$FILE"
+            FOUND=$((FOUND + 1))
+            if command -v ruby >/dev/null 2>&1; then
+              ruby -c "$FILE"
+              VALIDATED=1
+            fi
+            BREW_BIN="$(command -v brew || true)"
+            if [ -z "$BREW_BIN" ] && [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
+              BREW_BIN=/home/linuxbrew/.linuxbrew/bin/brew
+            fi
+            if [ -n "$BREW_BIN" ]; then
+              "$BREW_BIN" style "$FILE"
+              VALIDATED=1
+            fi
+          done
+          if [ "$FOUND" -eq 0 ]; then
+            echo "::error::no Homebrew files were generated for ${PACKAGE}"
+            exit 1
+          fi
+          if [ "$VALIDATED" -ne 1 ]; then
+            echo "::error::neither ruby nor Homebrew is available to validate generated files"
+            exit 1
+          fi
+
+      - name: Update Homebrew tap repository
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          set -euo pipefail
+          TAP_DIR="$RUNNER_TEMP/homebrew-zapret-zen"
+          if [ "$CHANNEL" = "beta" ]; then
+            PACKAGE="zapret-zen-beta"
+            LABEL="Zapret-Zen Beta"
+          else
+            PACKAGE="zapret-zen"
+            LABEL="Zapret-Zen"
+          fi
+          rm -rf "$TAP_DIR"
+          git clone --depth 1 \
+            "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPOSITORY}.git" \
+            "$TAP_DIR"
+          install -d "$TAP_DIR/Formula" "$TAP_DIR/Casks"
+          cd "$TAP_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          UPDATED=()
+          if [ -f "$RUNNER_TEMP/homebrew-output/Formula/${PACKAGE}.rb" ]; then
+            cp "$RUNNER_TEMP/homebrew-output/Formula/${PACKAGE}.rb" \
+              "$TAP_DIR/Formula/${PACKAGE}.rb"
+            git add "Formula/${PACKAGE}.rb"
+            UPDATED+=("Formula/${PACKAGE}.rb")
+          fi
+          if [ -f "$RUNNER_TEMP/homebrew-output/Casks/${PACKAGE}.rb" ]; then
+            cp "$RUNNER_TEMP/homebrew-output/Casks/${PACKAGE}.rb" \
+              "$TAP_DIR/Casks/${PACKAGE}.rb"
+            git add "Casks/${PACKAGE}.rb"
+            UPDATED+=("Casks/${PACKAGE}.rb")
+          fi
+          if git diff --cached --quiet; then
+            echo "Homebrew tap is already up to date"
+            exit 0
+          fi
+          git commit -m "Update ${PACKAGE} to ${RELEASE_VERSION}"
+          git push origin HEAD:main
+          {
+            echo "### Homebrew tap"
+            echo ""
+            echo "Updated \`${TAP_REPOSITORY}\` (${LABEL}) to ${RELEASE_VERSION}: ${UPDATED[*]}."
+          } >> "$GITHUB_STEP_SUMMARY"

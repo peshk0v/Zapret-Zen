@@ -7,8 +7,9 @@ import secrets
 import sys
 from typing import Any
 
+from zapret_zen import branding
 from zapret_zen.domain import AppPaths
-from zapret_zen.runtime_env import development_install_root, is_appimage, is_homebrew_path, is_packaged_runtime, packaged_install_root, packaged_resource_root
+from zapret_zen.runtime_env import build_channel, development_install_root, is_appimage, is_homebrew_path, is_packaged_runtime, packaged_install_root, packaged_resource_root
 from zapret_zen.services import core_bridge
 from zapret_zen.services import platform_compat as platform
 from zapret_zen.ui.theme import load_theme_registry
@@ -33,6 +34,20 @@ logger = logging.getLogger(__name__)
 
 def _is_system_install(install_root: Path) -> bool:
     """Системная установка (deb/rpm/AUR/AppImage/Homebrew) в отличие от распакованного tar.gz."""
+    if platform.IS_MACOS:
+        from zapret_zen.runtime_env import is_macos_app_bundle
+
+        if is_homebrew_path(install_root) or is_homebrew_path(sys.executable):
+            return True
+        if is_macos_app_bundle(sys.executable) or is_macos_app_bundle(install_root):
+            return True
+        try:
+            resolved = str(install_root.resolve())
+        except OSError:
+            resolved = str(install_root)
+        return resolved.startswith("/Applications/") or resolved.startswith(
+            "/System/Applications/"
+        )
     if not platform.IS_LINUX:
         return False
     if is_appimage():
@@ -176,11 +191,22 @@ def bootstrap_application() -> ApplicationContext:
     if is_packaged_runtime():
         install_root = packaged_install_root()
         resource_root = packaged_resource_root()
+        if platform.IS_MACOS:
+            # Static assets (strategies/, sample_data/, strategies/zapret2-linux)
+            # live in Contents/Resources inside a signed .app bundle. The
+            # executable helper lives in Contents/MacOS; paths.install_root must
+            # point at the read-only resource root so strategy lookup works.
+            install_root = resource_root
     else:
         install_root = development_install_root(__file__)
         resource_root = install_root
 
     portable_flag = install_root / "portable.flag"
+    channel = branding.normalize_channel(build_channel())
+    isolated_beta_profile = channel in {
+        branding.CHANNEL_BETA,
+        branding.CHANNEL_UNKNOWN,
+    }
     is_portable = (
         not is_packaged_runtime()
         or portable_flag.exists()
@@ -191,23 +217,41 @@ def bootstrap_application() -> ApplicationContext:
         writable_root = install_root
         config_root = install_root
     elif platform.IS_WINDOWS:
-        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        data_root = Path(appdata) / "Zapret-Zen"
+        # Per-channel profile: stable keeps %APPDATA%\Zapret-Zen; beta/unknown
+        # use %APPDATA%\Zapret-Zen Beta so installations coexist safely.
+        data_root = platform.user_data_root()
         # Windows-раскладка исторически держит configs/runtime рядом с exe.
         writable_root = install_root
         config_root = install_root
-        _migrate_legacy_portable_data(install_root, data_root)
-    else:
-        # Linux: состояние в ~/.zapret-zen, установочный каталог (/usr/lib)
-        # только для чтения. runtime/configs/mods обязаны быть записываемыми.
+        if not isolated_beta_profile:
+            _migrate_legacy_portable_data(install_root, data_root)
+    elif platform.IS_MACOS:
+        # macOS: состояние в ~/Library/Application Support/<profile>,
+        # кэш/логи — в ~/Library/Caches и ~/Library/Logs. .app-бандл только
+        # для чтения; runtime/configs/mods живут в профиле пользователя.
         data_root = platform.user_data_root()
         writable_root = data_root
         config_root = platform.user_config_root()
-        _migrate_linux_legacy_xdg(data_root)
-        _migrate_legacy_portable_data(install_root, data_root)
+        if not isolated_beta_profile:
+            _migrate_legacy_portable_data(install_root, data_root)
+    else:
+        # Linux: состояние в профиле канала (~/.zapret-zen stable,
+        # ~/.zapret-zen-beta beta), установочный каталог (/usr/lib) только для
+        # чтения. runtime/configs/mods обязаны быть записываемыми.
+        data_root = platform.user_data_root()
+        writable_root = data_root
+        config_root = platform.user_config_root()
+        if not isolated_beta_profile:
+            _migrate_linux_legacy_xdg(data_root)
+            _migrate_legacy_portable_data(install_root, data_root)
 
     runtime_dir = writable_root / "runtime"
     ui_assets_dir = install_root / "ui_assets"
+    if platform.IS_MACOS:
+        # In a Nuitka .app bundle resources live in Contents/Resources.
+        bundled_ui_assets = resource_root / "ui_assets"
+        if bundled_ui_assets.is_dir():
+            ui_assets_dir = bundled_ui_assets
     sample_data_dir = writable_root / "sample_data"
     themes_dir = config_root / "themes"
     _hydrate_bundled_assets(
@@ -217,8 +261,16 @@ def bootstrap_application() -> ApplicationContext:
         ui_assets_dir=ui_assets_dir,
         sample_data_dir=sample_data_dir,
         themes_dir=themes_dir,
+        configs_dir=config_root / "configs",
+        default_packs_dir=writable_root / "default_packs",
     )
 
+    if platform.IS_MACOS:
+        cache_dir = platform.user_cache_root()
+        logs_dir = platform.user_logs_root()
+    else:
+        cache_dir = data_root / "cache"
+        logs_dir = data_root / "logs"
     paths = AppPaths(
         install_root=install_root,
         core_dir=install_root / "core",
@@ -228,8 +280,8 @@ def bootstrap_application() -> ApplicationContext:
         mods_dir=writable_root / "mods",
         merged_runtime_dir=writable_root / "merged_runtime",
         backups_dir=data_root / "backups",
-        cache_dir=data_root / "cache",
-        logs_dir=data_root / "logs",
+        cache_dir=cache_dir,
+        logs_dir=logs_dir,
         data_dir=data_root / "data",
         ui_assets_dir=ui_assets_dir,
         themes_dir=themes_dir,
@@ -255,7 +307,29 @@ def bootstrap_application() -> ApplicationContext:
     discord_rpc = DiscordRPCService()
     _prime_first_run_state(settings, processes)
 
+    try:
+        from zapret_zen import __version__ as app_version
+
+        logging.log(
+            "info",
+            "Application started",
+            app=branding.application_name(),
+            version=app_version,
+            build_channel=branding.current_channel(),
+            update_channel=branding.update_channel(),
+            install_root=str(install_root),
+            data_root=str(data_root),
+        )
+    except Exception as error:  # noqa: BLE001 - startup logging must not break bootstrap
+        logger.warning("application start logging failed: %s", error)
+
     _tr.set_language(settings.get().language)
+    try:
+        from zapret_zen.services import macos_integration
+
+        macos_integration.log_platform_context(logging, paths)
+    except Exception as error:  # noqa: BLE001 - startup logging must not break bootstrap
+        logger.warning("platform context logging failed: %s", error)
 
     return ApplicationContext(
         paths=paths,
@@ -316,11 +390,15 @@ def _hydrate_bundled_assets(
     ui_assets_dir: Path,
     sample_data_dir: Path,
     themes_dir: Path,
+    configs_dir: Path | None = None,
+    default_packs_dir: Path | None = None,
 ) -> None:
     bundled_runtime = resource_root / "runtime"
     bundled_ui_assets = resource_root / "ui_assets"
     bundled_sample_data = resource_root / "sample_data"
     bundled_themes = resource_root / "themes"
+    bundled_configs = resource_root / "configs"
+    bundled_default_packs = resource_root / "default_packs"
 
     def _merge_missing(source: Path, target: Path) -> None:
         target.mkdir(parents=True, exist_ok=True)
@@ -331,15 +409,22 @@ def _hydrate_bundled_assets(
             elif not destination.exists():
                 shutil.copy2(entry, destination)
 
-    for source, target in (
+    pairs = [
         (bundled_runtime, runtime_dir),
         (bundled_ui_assets, ui_assets_dir),
         (bundled_sample_data, sample_data_dir),
         (bundled_themes, themes_dir),
-    ):
+    ]
+    if configs_dir is not None:
+        pairs.append((bundled_configs, configs_dir))
+    if default_packs_dir is not None:
+        pairs.append((bundled_default_packs, default_packs_dir))
+    for source, target in pairs:
         if not source.exists():
             continue
         try:
+            if source.resolve() == target.resolve():
+                continue
             # Докладываем отсутствующие файлы, не перетирая пользовательские.
             _merge_missing(source, target)
         except OSError as error:

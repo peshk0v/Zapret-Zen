@@ -1,0 +1,130 @@
+class ZapretZenBeta < Formula
+  desc "DPI bypass tool and proxy manager (beta channel)"
+  homepage "https://github.com/peshk0v/Zapret-Zen"
+  version "@@VERSION@@"
+  license "MIT"
+
+  # Zapret-Zen Beta ships separate native prebuilt bundles for Linux ARM64 and
+  # x86_64. Homebrew evaluates the formula on the target host, so the
+  # architecture-specific archive is selected here without the user having to
+  # choose a package name.
+  if Hardware::CPU.arm?
+    url "@@URL_LINUX_ARM64@@"
+    sha256 "@@SHA256_LINUX_ARM64@@"
+  else
+    url "@@URL_LINUX_X86_64@@"
+    sha256 "@@SHA256_LINUX_X86_64@@"
+  end
+
+  # The macOS application is distributed as a Cask. Keep this formula
+  # Linux-only and point macOS users at `brew install --cask zapret-zen-beta`.
+  depends_on :linux
+
+  def install
+    # The archive has one top-level directory
+    # (zapret-zen-<version>-linux-<arch>/). Homebrew enters it while staging,
+    # so Dir["*"] is the application root: zapret-zen, zapret-zen-core,
+    # libexec/zapret-zen-privileged, runtime/, Qt/Python libraries and assets.
+    libexec.install Dir["*"]
+
+    # Everything must stay together: zapret-zen uses $ORIGIN RPATH and looks
+    # for runtime/ and ui_assets/ next to itself. The wrapper also points the
+    # app and its Rust core at the bundled privileged helper. Stable and beta
+    # formulae use distinct launcher and desktop identifiers so they can
+    # coexist.
+    helper = libexec/"libexec/zapret-zen-privileged"
+    desktop_id = "zapret-zen-beta"
+    (bin/"zapret-zen-beta").write <<~SH
+      #!/bin/sh
+      export ZAPRET_ZEN_APP_ROOT="#{libexec}"
+      export ZAPRET_ZEN_PACKAGE_FORMAT=tar.gz
+      export ZAPRET_ZEN_HELPER="#{helper}"
+      export ZAPRET_ZEN_PRIVILEGED="#{helper}"
+
+      data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+      apps_dir="$data_home/applications"
+      icons_dir="$data_home/icons/hicolor"
+      if mkdir -p "$apps_dir" "$icons_dir" 2>/dev/null; then
+        icons_stamp="$icons_dir/.zapret-zen-beta-stamp"
+        icons_want="#{desktop_id}:#{version}"
+        if [ "$(cat "$icons_stamp" 2>/dev/null || true)" != "$icons_want" ]; then
+          if [ -d "#{share}/icons/hicolor" ]; then
+            cp -R "#{share}/icons/hicolor/." "$icons_dir/" 2>/dev/null || true
+          elif [ -d "#{libexec}/ui_assets/icons/hicolor" ]; then
+            cp -R "#{libexec}/ui_assets/icons/hicolor/." "$icons_dir/" 2>/dev/null || true
+          fi
+          printf '%s\n' "$icons_want" > "$icons_stamp" 2>/dev/null || true
+        fi
+        desktop_src="#{share}/applications/#{desktop_id}.desktop"
+        desktop_dst="$apps_dir/#{desktop_id}.desktop"
+        if [ -f "$desktop_src" ]; then
+          if [ ! -f "$desktop_dst" ] || ! cmp -s "$desktop_src" "$desktop_dst"; then
+            cp "$desktop_src" "$desktop_dst" 2>/dev/null || true
+            chmod 0644 "$desktop_dst" 2>/dev/null || true
+          fi
+        fi
+        # Remove a stale sibling Homebrew shortcut whose launcher is gone.
+        for other in zapret-zen zapret-zen-beta; do
+          [ "$other" = "#{desktop_id}" ] && continue
+          stale="$apps_dir/$other.desktop"
+          [ -f "$stale" ] || continue
+          target="$(sed -n 's/^Exec=//p' "$stale" | head -n 1 | sed 's/^"//; s/".*$//')"
+          case "$target" in
+            "#{HOMEBREW_PREFIX}/bin/"*)
+              [ -e "$target" ] || rm -f "$stale" 2>/dev/null || true
+              ;;
+          esac
+        done
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+          gtk-update-icon-cache -q -t "$icons_dir" >/dev/null 2>&1 || true
+        fi
+        if command -v update-desktop-database >/dev/null 2>&1; then
+          update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+        fi
+      fi
+
+      exec "#{libexec}/zapret-zen" "$@"
+    SH
+    chmod 0755, bin/"zapret-zen-beta"
+
+    (share/"icons").install libexec/"ui_assets/icons/hicolor"
+
+    # Use a theme icon name resolved from the user's hicolor directory (copied
+    # by the launcher above). Absolute Icon= paths to symlinked Cellar files
+    # are not reliably shown by GNOME Shell's application menu.
+    # Older beta archives ship only zapret-zen.desktop; newer ones include the
+    # channel-specific beta desktop entry. Support both layouts.
+    desktop_path = libexec/"zapret-zen-beta.desktop"
+    desktop_path = libexec/"zapret-zen.desktop" unless desktop_path.exist?
+    desktop = desktop_path.read
+    desktop = desktop.gsub(/^Name=.*$/, "Name=Zapret-Zen Beta")
+                     .gsub(/^Exec=.*$/, "Exec=#{HOMEBREW_PREFIX}/bin/zapret-zen-beta")
+                     .gsub(/^TryExec=.*$/, "TryExec=#{HOMEBREW_PREFIX}/bin/zapret-zen-beta")
+                     .gsub(/^Icon=.*$/, "Icon=zapret-zen")
+                     .gsub(/^StartupWMClass=.*$/, "StartupWMClass=zapret-zen-beta")
+    (share/"applications").mkpath
+    (share/"applications/zapret-zen-beta.desktop").write(desktop)
+    chmod 0644, share/"applications/zapret-zen-beta.desktop"
+  end
+
+  def caveats
+    <<~EOS
+      The application menu entry and icons are registered on first launch:
+      run `zapret-zen-beta` once if the shortcut is not visible yet.
+
+      Runtime requirements (not installed automatically):
+        nftables (or iptables as fallback) and polkit with `pkexec`.
+      The first privileged start asks for polkit authentication.
+    EOS
+  end
+
+  test do
+    assert_path_exists bin/"zapret-zen-beta"
+    assert_predicate libexec/"zapret-zen", :executable?
+    assert_predicate libexec/"zapret-zen-core", :executable?
+    assert_predicate libexec/"libexec/zapret-zen-privileged", :executable?
+    assert_predicate libexec/"runtime/zapret2-linux/bin/nfqws2", :executable?
+    assert_path_exists share/"icons/hicolor"
+    assert_path_exists share/"applications/zapret-zen-beta.desktop"
+  end
+end

@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from zapret_zen import __version__
+from zapret_zen import __version__, branding
 from zapret_zen.domain import ComponentDefinition, ComponentState, ConfigProfile
 from zapret_zen.domain.routing import (
     RoutingRule,
@@ -90,6 +90,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMenuBar,
     QPushButton,
     QListWidget,
     QListWidgetItem,
@@ -343,6 +344,7 @@ class _UiSignals(QObject):
     update_install_progress = Signal(object)
     update_stage_done = Signal(object)
     page_payload_ready = Signal(str, object)
+    macos_permission_result = Signal(object)
 
 
 class _WrappingPageCanvas(QWidget):
@@ -4481,7 +4483,7 @@ class AppDialog(QDialog):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 42:
-            if sys.platform.startswith("linux"):
+            if sys.platform.startswith("linux") or sys.platform == "darwin":
                 handle = self.windowHandle()
                 if handle is not None:
                     try:
@@ -5530,6 +5532,19 @@ class _RoutingSettingsMixin:
                 normalized_services = [str(item) for item in selected_services if str(item)]
                 if normalized_services != list(getattr(settings.get(), "selected_service_ids", []) or []):
                     changes["selected_service_ids"] = normalized_services
+            # Keep the mirrored revision equal to the authoritative API config.
+            # Without this, a routing_rules mirror update bumps the Python
+            # routing_revision on its own and the next API mutation fails with
+            # `routing configuration revision changed` even though nobody else
+            # changed the route.
+            api_revision = config.get("revision")
+            if isinstance(api_revision, int):
+                try:
+                    current_revision = int(getattr(settings.get(), "routing_revision", 0) or 0)
+                except (TypeError, ValueError):
+                    current_revision = 0
+                if current_revision != api_revision:
+                    changes["routing_revision"] = api_revision
             if changes:
                 settings.update(**changes)
         refresh_favorites = getattr(self, "_refresh_dashboard_favorites", None)
@@ -7035,6 +7050,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._ui_signals.update_install_progress.connect(self._on_update_install_progress)
         self._ui_signals.update_stage_done.connect(self._on_update_stage_done)
         self._ui_signals.page_payload_ready.connect(self._on_page_payload_ready)
+        self._ui_signals.macos_permission_result.connect(self._on_macos_permission_result)
+        self._macos_permission_dialog: AppDialog | None = None
+        self._macos_permission_status_label: QLabel | None = None
+        self._macos_permission_requirement_id = ""
+        self._macos_permission_pending_action: tuple[str, str] | None = None
+        self._macos_menu_bar: QMenuBar | None = None
+        self._macos_touchbar: object | None = None
+        self._macos_touchbar_attempted = False
+        self._macos_touchbar_last_error = ""
+        self._macos_touchbar_last_error_action = ""
         self._updating_general_combo = False
         self._pending_info_message: tuple[str, str] | None = None
         self._components_cards_root: QWidget | None = None
@@ -7340,6 +7365,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._mods_index_cache: list[object] = []
         self._mods_installed_cache: dict[str, object] = {}
         self._mods_catalog_loading = True
+        self._mods_auto_update_started = False
         self._pending_mod_add_ids: set[str] = set()
         self._pending_mod_strategy_mods: set[str] = set()
         self._mod_strategy_benchmark: dict[str, object] | None = None
@@ -7458,7 +7484,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # получается компактным.
         self.setMinimumSize(720, 440)
         self.resize(*self._DEFAULT_WINDOW_SIZE)
-        self.setWindowTitle("Zapret-Zen")
+        self.setWindowTitle(branding.application_name())
         self.setWindowIcon(self._runtime_window_icon())
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
@@ -7477,6 +7503,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._install_linux_titlebar_drag_filter()
         self._attach_button_animations_recursive(self.centralWidget())
         self._setup_tray()
+        self._setup_macos_menu_bar()
         self._quit_shortcut = QShortcut(QKeySequence.StandardKey.Quit, self)
         self._quit_shortcut.activated.connect(self._exit_application)
         self._prepare_onboarding_services_stage()
@@ -7499,6 +7526,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             QTimer.singleShot(0, lambda: _bring_widget_to_front(self))
         self._sidebar_small = self.width() < self._SIDEBAR_AUTO_COLLAPSE_WIDTH
         self._sync_sidebar_state(animated=False)
+        # The start-up update check must also run for hidden autostart/tray
+        # launches: silent staging downloads in the background without UI.
+        QTimer.singleShot(4800, self._check_updates_on_start)
+        QTimer.singleShot(5200, self._auto_update_mods_on_start)
+        QTimer.singleShot(5400, self._auto_update_blocked_lists_on_start)
         _startup_trace("MainWindow: __init__ complete")
 
     def _t(self, first: str, second: str | None = None) -> str:
@@ -7533,6 +7565,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not self._startup_snapshot_ready:
             QTimer.singleShot(0, lambda: self._submit_backend_task("load_startup_snapshot", action_id="__startup_snapshot__"))
         self._load_routing_api_snapshot()
+        if platform_compat.IS_MACOS:
+            QTimer.singleShot(0, self._setup_macos_touchbar)
 
     def _themed_icon_color(self, filename: str) -> QColor | None:
         if filename not in {"power.svg", "share.svg", "trash.svg", "search.svg"}:
@@ -8008,6 +8042,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         super().showEvent(event)
         _startup_trace("MainWindow: showEvent")
         self._sync_window_icon()
+        if platform_compat.IS_MACOS and not self._macos_touchbar_attempted:
+            QTimer.singleShot(0, self._setup_macos_touchbar)
         if sys.platform.startswith("win"):
             # Windows may drop the DWM corner-preference attribute (and, in
             # some cases, re-add WS_EX_LAYERED) once the window is hidden.
@@ -8174,7 +8210,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._startup_deferred_refresh_scheduled or self._launch_hidden:
             return
         self._startup_deferred_refresh_scheduled = True
-        _startup_trace("MainWindow: startup refresh scheduled (900/1800/3600/4800ms)")
+        _startup_trace("MainWindow: startup refresh scheduled (900/1800/3600ms)")
 
         def _refresh_current() -> None:
             _startup_trace("MainWindow: startup refresh current")
@@ -8197,7 +8233,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         QTimer.singleShot(1800, _refresh_rest)
         if not self._onboarding_active:
             QTimer.singleShot(3600, self._maybe_run_first_general_autotest)
-        QTimer.singleShot(4800, self._check_updates_on_start)
         # tg-ws-proxy включён, Telegram не найден -> окно с копируемой ссылкой (однократно).
         QTimer.singleShot(6500, self._maybe_show_tg_proxy_connect_dialog)
 
@@ -8978,14 +9013,23 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         row.setContentsMargins(12, 0, 12, 0)
         row.setSpacing(8)
 
-        title = QLabel("Zapret-Zen")
+        title = QLabel(branding.short_application_name())
         title.setProperty("class", "title")
         row.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        author = QLabel("by peshk0v")
+        author = QLabel(f"by {branding.PUBLISHER}")
         author.setProperty("class", "muted")
         author.setContentsMargins(0, 2, 0, 0)
         row.addWidget(author, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._beta_badge: QLabel | None = None
+        if branding.shows_beta_badge():
+            badge = QLabel(branding.BETA_BADGE_TEXT)
+            badge.setObjectName("BetaBadge")
+            badge.setProperty("class", "betaBadge")
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setToolTip(branding.application_name())
+            self._beta_badge = badge
+            row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addStretch(1)
 
         # Капсула «Перезапуск Zapret…» — стилизована под капсулу статуса на
@@ -9184,6 +9228,19 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 )
             except Exception:
                 pass
+            if platform_compat.IS_MACOS:
+                try:
+                    from zapret_zen.services import macos_permissions
+
+                    if macos_permissions.is_permission_error(state.last_error):
+                        requirement = macos_permissions.permission_requirement_for_action(
+                            state.component_id
+                        )
+                        self._show_macos_permission_dialog(
+                            requirement, error=state.last_error
+                        )
+                except Exception:
+                    pass
             self._toast_notification(
                 "error",
                 self._t("Component failed to start"),
@@ -9335,6 +9392,20 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
         if "no general script found" in lowered:
             return self._t("Zapret configuration was not found.")
+        if "packet capture engine is not supported on macos" in lowered:
+            return self._t(
+                "На macOS нет движка захвата пакетов (nfqws2/WinDivert) и подписанного "
+                "Network Extension, поэтому Zapret на macOS не запускается.",
+                "macOS has no packet capture engine (nfqws2/WinDivert) or signed Network "
+                "Extension, so Zapret cannot be started on macOS.",
+            )
+        if platform_compat.IS_MACOS and "permission denied" in lowered:
+            return self._t(
+                "macOS отклонила операцию: нужны права администратора. "
+                "Откройте окно разрешений macOS и подтвердите авторизацию.",
+                "macOS denied the operation: administrator privileges are required. "
+                "Open the macOS permission dialog and authorize the action.",
+            )
         return text
 
     def _build_tools_menu(self) -> QMenu:
@@ -11149,6 +11220,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._update_service_selection_summary()
 
     def _service_mode_for(self, service_id: str) -> str:
+        service_id = str(service_id or "")
+        mod_id = self._mod_id_from_service(service_id) if service_id.startswith("mod:") else ""
+        # A mod without its own strategies cannot use `own`; falling back to
+        # the global option list used to display/save an unrelated strategy
+        # (for example Dota for an empty Linux Fix mod).
+        if mod_id and not self._mod_strategy_options(mod_id):
+            return "general"
         config = getattr(self, "_routing_api_config", None)
         if isinstance(config, dict):
             modes = config.get("service_modes")
@@ -11158,7 +11236,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             for rule in rules:
                 if isinstance(rule, dict) and str(rule.get("service_id") or "") == service_id:
                     return "own"
-        if str(service_id or "").startswith("mod:"):
+        if mod_id:
             return "own"
         return "auto"
 
@@ -11729,7 +11807,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         mod_id = str(mod_id or "").strip()
         if not mod_id:
             return []
-        entry = self._mods_installed_cache.get(mod_id)
+        installed_cache = getattr(self, "_mods_installed_cache", None)
+        entry = installed_cache.get(mod_id) if isinstance(installed_cache, dict) else None
         mod_path: Path | None = None
         raw_path = self._obj_field(entry, "path", "") if entry is not None else ""
         if raw_path:
@@ -11755,8 +11834,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     return True
                 except Exception:
                     pass
-            bundle = str(option.get("bundle", "") or "").strip()
-            return bool(mod_name and bundle == mod_name)
+            return False
 
         merged: dict[str, dict[str, object]] = {}
         for source in ("_general_options_cache", "_routing_strategy_options"):
@@ -12132,18 +12210,44 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
             self._pump_mod_strategy_selection()
 
-        try:
-            client.set_service_mode(
-                service_id,
-                "own",
-                strategy_id=chosen_id,
-                sections=[],
-                expected_revision=getattr(self, "_routing_api_revision", None),
-                on_done=_done,
-                on_error=_error,
-            )
-        except Exception as error:
-            _error(error)
+        def _save(attempt: int = 0) -> None:
+            def _retry_or_fail(error: object) -> None:
+                code = str(getattr(error, "code", "") or "").strip().lower()
+                details = getattr(error, "details", None)
+                current_revision = (
+                    details.get("current_revision") if isinstance(details, dict) else None
+                )
+                if (
+                    attempt == 0
+                    and code == "revision_conflict"
+                    and isinstance(current_revision, int)
+                ):
+                    self._routing_api_revision = current_revision
+                    self.context.logging.log(
+                        "info",
+                        "Mod strategy route save retrying after revision conflict",
+                        mod_id=mod_id,
+                        strategy=chosen_id,
+                        revision=current_revision,
+                    )
+                    _save(attempt + 1)
+                    return
+                _error(error)
+
+            try:
+                client.set_service_mode(
+                    service_id,
+                    "own",
+                    strategy_id=chosen_id,
+                    sections=[],
+                    expected_revision=getattr(self, "_routing_api_revision", None),
+                    on_done=_done,
+                    on_error=_retry_or_fail,
+                )
+            except Exception as error:
+                _retry_or_fail(error)
+
+        _save()
 
     def _show_mod_details(self, mod_id: str) -> None:
         mod_id = str(mod_id or "").strip()
@@ -12451,7 +12555,10 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if not current_strategy and isinstance(current_rule, dict):
             strategy_obj = current_rule.get("strategy") if isinstance(current_rule.get("strategy"), dict) else {}
             current_strategy = str(strategy_obj.get("strategy_id") or "")
-        if not current_strategy:
+        if not mod_strategy_options:
+            current_mode = "general"
+            current_strategy = ""
+        elif not current_strategy:
             try:
                 current_strategy = str(self._service_effective_strategy(service_id) or "")
             except Exception:
@@ -12501,11 +12608,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         mode_row.setSpacing(8)
         mode_group = QButtonGroup(dialog)
         mode_buttons: dict[str, QPushButton] = {}
-        for label, value in (
+        mode_choices = [
             (self._t("Авто", "Auto"), "auto"),
             (self._t("Общий маршрут", "General Route"), "general"),
-            (self._t("Свой маршрут", "Own Route"), "own"),
-        ):
+        ]
+        if mod_strategy_options:
+            mode_choices.append((self._t("Свой маршрут", "Own Route"), "own"))
+        for label, value in mode_choices:
             btn = QPushButton(label, routing_section)
             btn.setProperty("class", "routingModeButton")
             btn.setCheckable(True)
@@ -12525,10 +12634,6 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         routing_layout.addWidget(strategy_label)
         strategy_combo = QComboBox(routing_section)
         options = list(mod_strategy_options)
-        if not options:
-            options = list(getattr(self, "_routing_strategy_options", None) or [])
-        if not options:
-            options = list(getattr(self, "_general_options_cache", None) or [])
         for option in options:
             if isinstance(option, dict):
                 sid = str(option.get("id") or "")
@@ -12610,24 +12715,32 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
         def _update_mode_hint() -> None:
             mode = _current_mode()
-            hints = {
-                "auto": self._t(
-                    "Автоматический маршрут: приложение само выбирает правило для мода.",
-                    "Automatic route: the app chooses the route for this mod itself.",
-                ),
-                "general": self._t(
-                    "Общий маршрут: мод использует общую стратегию приложения.",
-                    "General route: the mod uses the shared application strategy.",
-                ),
-                "own": self._t(
-                    "Свой маршрут: для мода используется отдельная стратегия.",
-                    "Own route: this mod uses its own independent strategy.",
-                ),
-            }
-            mode_hint.setText(hints.get(mode, ""))
-            strategy_combo.setEnabled(controls_enabled and mode == "own")
-            strategy_label.setVisible(mode == "own")
-            strategy_combo.setVisible(mode == "own")
+            if not mod_strategy_options:
+                mode_hint.setText(
+                    self._t(
+                        "У этого мода нет собственных стратегий — используется общий маршрут приложения.",
+                        "This mod has no own strategies — the shared application route is used.",
+                    )
+                )
+            else:
+                hints = {
+                    "auto": self._t(
+                        "Автоматический маршрут: приложение само выбирает правило для мода.",
+                        "Automatic route: the app chooses the route for this mod itself.",
+                    ),
+                    "general": self._t(
+                        "Общий маршрут: мод использует общую стратегию приложения.",
+                        "General route: the mod uses the shared application strategy.",
+                    ),
+                    "own": self._t(
+                        "Свой маршрут: для мода используется отдельная стратегия.",
+                        "Own route: this mod uses its own independent strategy.",
+                    ),
+                }
+                mode_hint.setText(hints.get(mode, ""))
+            strategy_combo.setEnabled(controls_enabled and mode == "own" and bool(mod_strategy_options))
+            strategy_label.setVisible(mode == "own" and bool(mod_strategy_options))
+            strategy_combo.setVisible(mode == "own" and bool(mod_strategy_options))
             _refresh_sections()
 
         mode_group.buttonClicked.connect(lambda _button=None: _update_mode_hint())
@@ -14670,6 +14783,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         # --- Updates section: авто-обновление, ветка, слайдер бэкапов ---
         updates_section = _section(self._t("Обновления", "Updates"))
         install_context = self.context.updates.install_context
+        manual_only = bool(getattr(install_context, "manual_update_only", False))
+        updates_disabled = bool(install_context.managed_by_package_manager or manual_only)
         if install_context.managed_by_package_manager:
             package = install_context.aur_package
             aur_label = QLabel(
@@ -14689,14 +14804,41 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             aur_label.setWordWrap(True)
             aur_label.setProperty("class", "infoBanner")
             updates_section.addWidget(aur_label)
+        elif manual_only:
+            channel = branding.normalize_channel(
+                getattr(install_context, "build_channel", "")
+                or branding.current_channel()
+            )
+            if branding.is_beta_channel(channel):
+                manual_text = self._t(
+                    f"Это бета-сборка для macOS (канал {channel}). "
+                    "Встроенное обновление отключено: сборка не переключается на "
+                    "стабильный канал. Обновляйтесь вручную через GitHub Releases.",
+                    f"This is a macOS beta build (channel {channel}). The in-app "
+                    "updater is disabled: this build never switches to the stable "
+                    "update channel. Update manually from GitHub Releases.",
+                )
+            else:
+                manual_text = self._t(
+                    "Сборка для macOS обновляется вручную: встроенное обновление "
+                    "отключено. Скачайте новый DMG/ZIP из GitHub Releases.",
+                    "macOS builds use manual updates: the in-app updater is "
+                    "disabled. Download the new DMG/ZIP from GitHub Releases.",
+                )
+            manual_label = QLabel(manual_text)
+            manual_label.setWordWrap(True)
+            manual_label.setProperty("class", "infoBanner")
+            updates_section.addWidget(manual_label)
         check_upd_cb = QCheckBox(self._t("Auto-update"))
-        check_upd_cb.setChecked(bool(settings.auto_update_enabled) and not install_context.managed_by_package_manager)
-        check_upd_cb.setEnabled(not install_context.managed_by_package_manager)
+        check_upd_cb.setChecked(bool(settings.auto_update_enabled) and not updates_disabled)
+        check_upd_cb.setEnabled(not updates_disabled)
         ctrl["check_updates"] = check_upd_cb
         updates_section.addWidget(check_upd_cb)
 
         check_startup_cb = QCheckBox(self._t("Check for updates"))
         check_startup_cb.setChecked(settings.check_updates_on_start)
+        if manual_only:
+            check_startup_cb.setEnabled(False)
         ctrl["check_updates_on_start"] = check_startup_cb
         updates_section.addWidget(check_startup_cb)
 
@@ -14704,10 +14846,32 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             (self._t("Stable"), "release"),
             (self._t("Beta"), "prerelease"),
         ]
-        branch_value = "prerelease" if str(settings.update_branch).lower() in {"prerelease", "beta", "pre-release"} else "release"
+        embedded_channel = branding.normalize_channel(
+            getattr(install_context, "build_channel", "")
+            or branding.current_channel()
+        )
+        branch_value = branding.update_branch(embedded_channel)
         branch_w, _ = _segment(branch_items, branch_value, "update_branch")
+        # The embedded build channel owns the update channel; switching
+        # branches in the UI can never move a stable build to beta or back.
+        branch_w.setEnabled(False)
+        branch_w.setToolTip(
+            self._t(
+                "Канал обновлений зафиксирован встройкой приложения.",
+                "The update channel is fixed by the embedded build metadata.",
+            )
+        )
         updates_section.addWidget(QLabel(self._t("Update branch")))
         updates_section.addWidget(branch_w)
+        locked_channel = self._t("Stable", "Stable") if branch_value == "release" else self._t("Beta", "Beta")
+        updates_section.addWidget(
+            QLabel(
+                self._t(
+                    f"Ветка обновлений зафиксирована: {locked_channel}",
+                    f"Update branch is locked: {locked_channel}",
+                )
+            )
+        )
 
         slider_row = QWidget()
         slider_row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
@@ -16131,8 +16295,19 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
         info.addWidget(
             self._about_rich_label(
-                f"<b>{tp.APP_NAME}</b> · {self._t('Версия', 'Version')} {html.escape(__version__)}",
+                f"<b>{html.escape(branding.application_name())}</b> · "
+                f"{self._t('Версия', 'Version')} {html.escape(__version__)}",
                 "settingsComponentTitle",
+            )
+        )
+        channel_label = branding.update_channel().capitalize()
+        info.addWidget(
+            self._about_rich_label(
+                self._t(
+                    f"Канал обновлений: {channel_label}",
+                    f"Release channel: {channel_label}",
+                ),
+                "settingsMeta",
             )
         )
         description = (
@@ -16563,7 +16738,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         cb = ctrl.get("tray_notifications")
         if isinstance(cb, QCheckBox):
             cb.setChecked(settings.tray_notifications_enabled)
-        _set_seg("update_branch", settings.update_branch)
+        effective_branch = getattr(
+            getattr(self.context, "updates", None),
+            "effective_update_branch",
+            branding.update_branch(),
+        )
+        _set_seg("update_branch", effective_branch)
 
         tab_bar = page.findChild(_SettingsTabBar, "SettingsTabBar")
         if tab_bar is not None:
@@ -16721,7 +16901,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             payload["tray_notifications_enabled"] = cb.isChecked()
         val = _read_seg("update_branch")
         if val:
-            payload["update_branch"] = val
+            # Always persist the branch dictated by the embedded channel.
+            payload["update_branch"] = getattr(
+                getattr(self.context, "updates", None),
+                "effective_update_branch",
+                branding.update_branch(),
+            )
 
         val = _read_seg("ipset_mode")
         if val:
@@ -16811,14 +16996,501 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         before = self.context.settings.get()
         QTimer.singleShot(0, lambda p=payload, b=before: self._apply_settings_payload(b, p))
 
+    def _setup_macos_menu_bar(self) -> None:
+        if not platform_compat.IS_MACOS:
+            return
+        if getattr(self, "_macos_menu_bar", None) is not None:
+            return
+        try:
+            menu_bar = QMenuBar(None)
+            short_name = branding.short_application_name()
+            app_menu = menu_bar.addMenu(branding.application_name())
+
+            show_action = QAction(
+                self._t(f"Открыть {short_name}", f"Open {short_name}"), self
+            )
+            show_action.triggered.connect(self._restore_from_tray)
+            app_menu.addAction(show_action)
+
+            toggle_action = QAction(self._t("Компоненты", "Components"), self)
+            toggle_action.triggered.connect(self._tray_toggle_master_runtime)
+            app_menu.addAction(toggle_action)
+
+            settings_action = QAction(self._t("Настройки…", "Settings…"), self)
+            settings_action.setMenuRole(QAction.MenuRole.PreferencesRole)
+            settings_action.triggered.connect(lambda: self._switch_page(3))
+            app_menu.addAction(settings_action)
+
+            permissions_action = QAction(
+                self._t("Разрешения macOS…", "macOS permissions…"), self
+            )
+            permissions_action.triggered.connect(
+                lambda: self._show_macos_permission_dialog(None, force=True)
+            )
+            app_menu.addAction(permissions_action)
+            app_menu.addSeparator()
+
+            quit_action = QAction(
+                self._t(f"Завершить {short_name}", f"Quit {short_name}"), self
+            )
+            quit_action.setMenuRole(QAction.MenuRole.QuitRole)
+            quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+            quit_action.triggered.connect(self._exit_application)
+            app_menu.addAction(quit_action)
+
+            window_menu = menu_bar.addMenu(self._t("Окно", "Window"))
+            hide_action = QAction(self._t("Скрыть окно", "Hide window"), self)
+            hide_action.setShortcut(QKeySequence.StandardKey.Close)
+            hide_action.triggered.connect(self.hide)
+            window_menu.addAction(hide_action)
+            minimize_action = QAction(self._t("Свернуть окно", "Minimize window"), self)
+            minimize_action.triggered.connect(self.showMinimized)
+            window_menu.addAction(minimize_action)
+
+            self._macos_menu_bar = menu_bar
+        except Exception as error:
+            try:
+                self.context.logging.log(
+                    "warning", "Failed to build macOS menu bar", error=str(error)
+                )
+            except Exception:
+                pass
+
+    def _setup_macos_touchbar(self) -> None:
+        if not platform_compat.IS_MACOS:
+            return
+        if self._macos_touchbar_attempted:
+            return
+        self._macos_touchbar_attempted = True
+        try:
+            from zapret_zen.services import macos_touchbar
+
+            capability = macos_touchbar.detect_touchbar_capability()
+            if not capability.available:
+                self.context.logging.log(
+                    "info",
+                    "Touch Bar integration unavailable",
+                    code=capability.code,
+                    reason=capability.reason,
+                    hardware_model=capability.hardware_model,
+                )
+                return
+            controller = macos_touchbar.TouchBarController(
+                capability,
+                on_toggle=self._tray_toggle_master_runtime,
+                on_show=self._restore_from_tray,
+                logger=self.context.logging,
+            )
+            started = controller.start(window_provider=lambda: int(self.winId()))
+            self._macos_touchbar = controller
+            if started:
+                self.context.logging.log(
+                    "info",
+                    "Touch Bar initialized",
+                    hardware_model=capability.hardware_model,
+                )
+            self._sync_macos_touchbar_state()
+        except Exception as error:  # noqa: BLE001 - optional UI feature
+            self._macos_touchbar = None
+            try:
+                self.context.logging.log(
+                    "info", "Touch Bar setup skipped", error=str(error)
+                )
+            except Exception:
+                pass
+
+    def _build_macos_touchbar_state(self):
+        from zapret_zen.services import macos_touchbar
+
+        settings = self.context.settings.get()
+        states = self._component_states()
+        active_ids = self._master_active_components() if self._startup_snapshot_ready else []
+        running_ids = [
+            cid
+            for cid in active_ids
+            if states.get(cid) and states.get(cid).status == "running"
+        ]
+        error_ids = [
+            cid
+            for cid in active_ids
+            if states.get(cid)
+            and (
+                str(states.get(cid).status or "").lower() == "error"
+                or str(states.get(cid).last_error or "").strip()
+            )
+        ]
+        error_names = [self._component_display_name(cid) for cid in error_ids]
+        return macos_touchbar.build_touchbar_state(
+            ready=bool(self._startup_snapshot_ready),
+            toggle_in_progress=bool(
+                self._toggle_in_progress or self._autostart_in_progress
+            ),
+            loading_action=str(getattr(self, "_loading_action", "") or ""),
+            running_ids=running_ids,
+            active_ids=active_ids,
+            error_names=error_names,
+            last_error=str(self._macos_touchbar_last_error or ""),
+            backend_attached=self.context.backend is not None,
+            language=str(getattr(settings, "language", "en") or "en"),
+        )
+
+    def _sync_macos_touchbar_state(self) -> None:
+        controller = self._macos_touchbar
+        if controller is None:
+            return
+        try:
+            controller.update(self._build_macos_touchbar_state())
+        except Exception as error:  # noqa: BLE001 - never break the main UI
+            try:
+                self.context.logging.log(
+                    "info", "Touch Bar state sync skipped", error=str(error)
+                )
+            except Exception:
+                pass
+
+    def _shutdown_macos_touchbar(self) -> None:
+        controller = self._macos_touchbar
+        self._macos_touchbar = None
+        if controller is not None:
+            try:
+                controller.shutdown()
+            except Exception:
+                pass
+
+    def _macos_permission_tracker(self):
+        from zapret_zen.services.macos_permissions import PermissionPromptTracker
+
+        return PermissionPromptTracker(self.context.paths.data_dir / "macos_permissions.json")
+
+    def _macos_permission_status_text(self, status: str) -> str:
+        mapping = {
+            "granted": self._t("Разрешено", "Granted"),
+            "authorization_required": self._t(
+                "Требуется авторизация администратора",
+                "Administrator authorization required",
+            ),
+            "denied": self._t("Доступ запрещён", "Denied"),
+            "unavailable": self._t("Недоступно", "Unavailable"),
+            "unsupported": self._t("Не поддерживается", "Unsupported"),
+        }
+        return mapping.get(str(status or ""), str(status or "unknown"))
+
+    def _show_macos_permission_dialog(
+        self,
+        requirement_id: str | None = None,
+        error: str = "",
+        *,
+        force: bool = False,
+    ) -> None:
+        if not platform_compat.IS_MACOS:
+            return
+        try:
+            from zapret_zen.services import macos_integration, macos_permissions
+        except Exception:
+            return
+        requirement = macos_permissions.permission_requirement_for_action(
+            requirement_id or "admin_privileges"
+        )
+        tracker = self._macos_permission_tracker()
+        reason = (str(error or requirement or "")[:300]).strip()
+        if not tracker.should_prompt(requirement, reason=reason, force=force):
+            try:
+                self.context.logging.log(
+                    "info",
+                    "macOS permission prompt suppressed",
+                    requirement=requirement,
+                )
+            except Exception:
+                pass
+            return
+        tracker.mark_prompted(requirement, reason=reason)
+        snapshot = macos_permissions.permission_snapshot()
+        language = "en" if getattr(self.context.settings.get(), "language", "ru") == "en" else "ru"
+        issue = snapshot.get("issue") if isinstance(snapshot.get("issue"), dict) else None
+        if issue:
+            message = issue.get("message_en" if language == "en" else "message_ru") or ""
+            self._show_error(branding.application_name(), str(message))
+            return
+        info = macos_integration.permission_requirement_message(
+            requirement, language=language, snapshot=snapshot
+        )
+        current = self._macos_permission_dialog
+        if current is not None:
+            try:
+                current.accept()
+                current.deleteLater()
+            except Exception:
+                pass
+            self._macos_permission_dialog = None
+        dialog = AppDialog(self, self.context, info.get("title") or self._t("Разрешения macOS", "macOS permissions"))
+        status_label = QLabel(
+            f"{self._macos_permission_status_text(info.get('status', ''))} "
+            f"— {info.get('details', '')}".strip()
+        )
+        status_label.setWordWrap(True)
+        status_label.setProperty("class", "subtitle")
+        dialog.body_layout.addWidget(status_label)
+        body = QLabel(
+            f"{self._t('Что требуется', 'What is required')}: {info.get('what', '')}\n\n"
+            f"{self._t('Зачем это нужно', 'Why it is needed')}: {info.get('why', '')}\n\n"
+            f"{self._t('Как предоставить доступ', 'How to grant access')}: {info.get('how', '')}"
+            + (f"\n\n{error}" if error else "")
+        )
+        body.setWordWrap(True)
+        dialog.body_layout.addWidget(body)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        can_request_admin = (
+            requirement in {"admin_privileges", "system_dns", "routing_firewall"}
+            and not bool(snapshot.get("is_root"))
+            and bool(snapshot.get("osascript_available"))
+        )
+        if can_request_admin:
+            request_btn = QPushButton(
+                self._t("Запросить права администратора", "Request administrator privileges")
+            )
+            request_btn.setObjectName("DialogPrimaryButton")
+            request_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            request_btn.setMinimumHeight(36)
+            request_btn.clicked.connect(
+                lambda: self._request_macos_admin_authorization(dialog, requirement)
+            )
+            buttons.addWidget(request_btn)
+        settings_btn = QPushButton(
+            self._t("Открыть системные настройки", "Open System Settings")
+        )
+        settings_btn.setObjectName("DialogSecondaryButton")
+        settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        settings_btn.setMinimumHeight(36)
+        pane = {
+            "system_dns": "network",
+            "routing_firewall": "network",
+            "autostart": "login_items",
+            "admin_privileges": "users",
+        }.get(requirement, "privacy")
+        settings_btn.clicked.connect(lambda: macos_permissions.open_system_settings(pane))
+        buttons.addWidget(settings_btn)
+        refresh_btn = QPushButton(self._t("Проверить снова", "Check again"))
+        refresh_btn.setObjectName("DialogSecondaryButton")
+        refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_btn.setMinimumHeight(36)
+        refresh_btn.clicked.connect(self._refresh_macos_permission_dialog)
+        buttons.addWidget(refresh_btn)
+        close_btn = QPushButton(self._t("Закрыть", "Close"))
+        close_btn.setObjectName("DialogSecondaryButton")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setMinimumHeight(36)
+        close_btn.clicked.connect(dialog.accept)
+        buttons.addWidget(close_btn)
+        dialog.body_layout.addLayout(buttons)
+        self._macos_permission_dialog = dialog
+        self._macos_permission_status_label = status_label
+        self._macos_permission_requirement_id = requirement
+        dialog.prepare_and_center()
+        dialog.show()
+        dialog.raise_()
+
+    def _refresh_macos_permission_dialog(self) -> None:
+        from zapret_zen.services import macos_integration, macos_permissions
+
+        requirement = getattr(self, "_macos_permission_requirement_id", "") or "admin_privileges"
+        snapshot = macos_permissions.permission_snapshot()
+        language = "en" if getattr(self.context.settings.get(), "language", "ru") == "en" else "ru"
+        info = macos_integration.permission_requirement_message(
+            requirement, language=language, snapshot=snapshot
+        )
+        status = str(info.get("status", ""))
+        if self._macos_permission_status_label is not None:
+            try:
+                self._macos_permission_status_label.setText(
+                    f"{self._macos_permission_status_text(status)} — {info.get('details', '')}".strip()
+                )
+            except Exception:
+                pass
+        try:
+            self.context.logging.log(
+                "info",
+                "macOS permission re-checked",
+                requirement=requirement,
+                status=status,
+            )
+        except Exception:
+            pass
+        if status == "granted":
+            self._macos_permission_tracker().clear(requirement)
+            try:
+                self.context.notifications.add(
+                    "info",
+                    branding.application_name(),
+                    self._t(
+                        "Разрешение macOS предоставлено: действие снова доступно.",
+                        "macOS permission granted: the action is available again.",
+                    ),
+                    source="macos",
+                    details={"dedupe_key": f"macos_permission_granted:{requirement}"},
+                )
+            except Exception:
+                pass
+
+    def _request_macos_admin_authorization(self, dialog: AppDialog | None, requirement: str) -> None:
+        from zapret_zen.services import macos_integration, macos_permissions, macos_privileged
+
+        if self._macos_permission_status_label is not None:
+            self._macos_permission_status_label.setText(
+                self._t(
+                    "Ожидание подтверждения macOS в системном диалоге…",
+                    "Waiting for macOS confirmation in the system dialog…",
+                )
+            )
+        pending = getattr(self, "_macos_permission_pending_action", None)
+
+        def worker() -> None:
+            followup: dict[str, object] | None = None
+            try:
+                if (
+                    requirement == "system_dns"
+                    and pending is not None
+                    and pending[1] == "dns-manager"
+                ):
+                    action_name = str(pending[0])
+                    if action_name in {"stop_component"}:
+                        result = macos_privileged.run_dns_action("dns_reset")
+                        followup = {
+                            "action": "stop_component",
+                            "payload": {"component_id": "dns-manager"},
+                        }
+                    else:
+                        result = macos_integration.apply_dns_manager_privileged(
+                            self.context.paths, self.context.settings.get()
+                        )
+                        followup = {
+                            "action": "start_component",
+                            "payload": {"component_id": "dns-manager"},
+                        }
+                else:
+                    result = macos_permissions.request_admin_permission()
+                payload = {
+                    "ok": bool(result.ok),
+                    "status": result.status,
+                    "message": result.message,
+                    "requirement": requirement,
+                    "followup": followup,
+                }
+            except Exception as error:  # noqa: BLE001
+                payload = {
+                    "ok": False,
+                    "status": "failed",
+                    "message": str(error),
+                    "requirement": requirement,
+                    "followup": None,
+                }
+            self._ui_signals.macos_permission_result.emit(payload)
+
+        threading.Thread(
+            target=worker,
+            name="zapret-zen-macos-permission",
+            daemon=True,
+        ).start()
+
+    def _on_macos_permission_result(self, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        requirement = str(payload.get("requirement", "") or "admin_privileges")
+        ok = bool(payload.get("ok"))
+        status = str(payload.get("status", "") or "")
+        message = str(payload.get("message", "") or "")
+        try:
+            self.context.logging.log(
+                "info" if ok else "warning",
+                "macOS admin authorization result",
+                requirement=requirement,
+                status=status,
+                ok=ok,
+            )
+        except Exception:
+            pass
+        if self._macos_permission_status_label is not None:
+            text = (
+                self._t(
+                    "Авторизация администратора подтверждена. Привилегированное действие "
+                    "будет запрашивать подтверждение macOS при необходимости.",
+                    "Administrator authorization succeeded. A privileged action will ask "
+                    "macOS for confirmation when needed.",
+                )
+                if ok
+                else message
+                or self._t(
+                    f"Авторизация не предоставлена ({status}).",
+                    f"Authorization was not granted ({status}).",
+                )
+            )
+            try:
+                self._macos_permission_status_label.setText(text)
+            except Exception:
+                pass
+        if ok:
+            followup = payload.get("followup")
+            if isinstance(followup, dict):
+                action = str(followup.get("action", "") or "")
+                action_payload = followup.get("payload")
+                if action:
+                    try:
+                        self._submit_backend_task(
+                            action,
+                            dict(action_payload) if isinstance(action_payload, dict) else {},
+                            action_id="dns-manager",
+                        )
+                        self._mark_dirty("dashboard", "components", "tray")
+                    except Exception as error:
+                        try:
+                            self.context.logging.log(
+                                "warning",
+                                "Failed to refresh DNS manager after authorization",
+                                error=str(error),
+                            )
+                        except Exception:
+                            pass
+                    try:
+                        self._toast_notification(
+                            "success",
+                            self._t("DNS Manager", "DNS Manager"),
+                            self._t(
+                                "DNS применён с правами администратора macOS.",
+                                "DNS was applied with macOS administrator privileges.",
+                            ),
+                        )
+                    except Exception:
+                        pass
+            self._refresh_macos_permission_dialog()
+        elif status in {"cancelled", "denied", "unavailable", "timeout", "failed"}:
+            try:
+                self.context.notifications.add(
+                    "warning",
+                    branding.application_name(),
+                    message
+                    or self._t(
+                        "Авторизация администратора macOS не предоставлена.",
+                        "macOS administrator authorization was not granted.",
+                    ),
+                    source="macos",
+                    details={"dedupe_key": f"macos_permission_result:{requirement}:{status}"},
+                )
+            except Exception:
+                pass
+
     def _setup_tray(self) -> None:
         tray_color = self._tray_icon_color()
         self.tray_icon = QSystemTrayIcon(self._runtime_tray_icon(tray_color), self)
         self._tray_icon_signature = self._tray_icon_signature_for(tray_color)
         menu = QMenu(self)
-        show_action = QAction(self._t("Open"), self)
+        short_name = branding.short_application_name()
+        show_action = QAction(
+            self._t(f"Открыть {short_name}", f"Open {short_name}"), self
+        )
         toggle_action = QAction(self._t("Components"), self)
-        quit_action = QAction(self._t("Exit"), self)
+        quit_action = QAction(
+            self._t(f"Завершить {short_name}", f"Quit {short_name}"), self
+        )
         show_action.triggered.connect(self._restore_from_tray)
         toggle_action.triggered.connect(self._tray_toggle_master_runtime)
         quit_action.triggered.connect(self._exit_application)
@@ -16831,7 +17503,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         menu.addAction(quit_action)
         self.tray_icon.setContextMenu(menu)
         self.tray_icon.activated.connect(self._on_tray_activated)
-        self.tray_icon.setToolTip("Zapret-Zen")
+        self.tray_icon.setToolTip(branding.application_name())
         self.tray_icon.show()
         self._rebuild_tray_menu()
         self._install_tray_theme_watcher()
@@ -16857,7 +17529,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 return
             self._tray_icon_signature = signature
             self.tray_icon.setIcon(self._runtime_tray_icon(color))
-            self.tray_icon.setToolTip("Zapret-Zen")
+            self.tray_icon.setToolTip(branding.application_name())
             if kick:
                 self.tray_icon.hide()
             self.tray_icon.show()
@@ -16953,7 +17625,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         super().closeEvent(event)
 
     def _start_system_window_move(self) -> bool:
-        if not sys.platform.startswith("linux"):
+        if not (sys.platform.startswith("linux") or sys.platform == "darwin"):
             return False
         if self.isMaximized() or self.isFullScreen():
             return False
@@ -16966,7 +17638,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return False
 
     def _start_system_resize(self, edge: str) -> bool:
-        if not sys.platform.startswith("linux") or not edge:
+        if not (sys.platform.startswith("linux") or sys.platform == "darwin") or not edge:
             return False
         handle = self.windowHandle()
         if handle is None:
@@ -17397,6 +18069,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 QTimer.singleShot(1000, lambda a=autostart_only, n=_attempt + 1: self.start_enabled_components_async(autostart_only=a, _attempt=n))
             return
         self.context.logging.log("info", "start_enabled_components_requested", autostart_only=autostart_only, attempt=_attempt)
+        self._macos_touchbar_last_error = ""
+        self._macos_touchbar_last_error_action = ""
         self._loading_action = "connect"
         self._toggle_in_progress = True
         if autostart_only:
@@ -17406,6 +18080,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._advance_loading_caption()
         self._state_generation += 1
         self._submit_backend_task("start_enabled_components", {"autostart_only": autostart_only})
+        self._sync_macos_touchbar_state()
 
     def _tray_select_general(self, general_id: str) -> None:
         if not general_id:
@@ -17464,6 +18139,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._shutdown_started:
             return
         self._shutdown_started = True
+        self._shutdown_macos_touchbar()
         self._loading_timer.stop()
         self._component_loading_timer.stop()
         self._general_test_eta_timer.stop()
@@ -17542,16 +18218,30 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         if self._background_notice_shown:
             return
         self._background_notice_shown = True
+        short_name = branding.short_application_name()
+        app_name = branding.application_name()
         message = self._t(
-            "Zapret-Zen работает в фоне, обход остаётся включённым. "
+            f"{short_name} работает в фоне, обход остаётся включённым. "
             "Запустите приложение снова, чтобы открыть окно.",
-            "Zapret-Zen keeps running in the background with the bypass on. "
+            f"{short_name} keeps running in the background with the bypass on. "
             "Launch it again to open the window.",
         )
         try:
-            if shutil.which("notify-send"):
+            if sys.platform == "darwin":
+                escaped = message.replace("\\", "\\\\").replace('"', '\\"')
+                osa_title = app_name.replace("\\", "\\\\").replace('"', '\\"')
                 subprocess.Popen(
-                    ["notify-send", "-a", "Zapret-Zen", "Zapret-Zen", message],
+                    [
+                        "osascript",
+                        "-e",
+                        f'display notification "{escaped}" with title "{osa_title}"',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            elif shutil.which("notify-send"):
+                subprocess.Popen(
+                    ["notify-send", "-a", app_name, app_name, message],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -18117,6 +18807,12 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         action_id = self._backend_tasks.pop(task_id, action)
         self._set_zapret_restart_active(False, task_id=task_id)
         task_gen = self._task_generation.pop(task_id, 0)
+        if action in {"toggle_master_runtime", "start_enabled_components"}:
+            self._macos_touchbar_last_error = ""
+            self._macos_touchbar_last_error_action = ""
+        elif action in {"start_component", "stop_component"} and self._macos_touchbar_last_error_action == action:
+            self._macos_touchbar_last_error = ""
+            self._macos_touchbar_last_error_action = ""
         payload = message.get("payload", {})
         backend_call = self._backend_callbacks.pop(action_id, None)
         if backend_call is not None:
@@ -18177,6 +18873,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._update_runtime_snapshot_from_payload(payload)
         self._update_mods_cache_from_payload(payload)
         self._update_general_options_from_payload(payload)
+        if action in {"start_component", "stop_component"} and platform_compat.IS_MACOS:
+            state_payload = payload.get("state") if isinstance(payload, dict) else None
+            if (
+                isinstance(state_payload, dict)
+                and str(state_payload.get("status", "")) == "error"
+                and platform_compat.IS_MACOS
+            ):
+                self._macos_permission_pending_action = (
+                    action,
+                    str(state_payload.get("component_id", action_id) or action_id),
+                )
         if action in {"toggle_master_runtime", "start_enabled_components", "start_component", "select_general", "apply_settings", "load_startup_snapshot", "load_components_payload", "select_runtime_mode"}:
             self._notify_component_errors_from_payload(payload)
         self._notify_telegram_proxy_status_from_payload(payload)
@@ -18191,6 +18898,45 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                         "index": raw_index if isinstance(raw_index, list) else list(self._mods_index_cache),
                         "installed": raw_installed if raw_installed is not None else dict(self._mods_installed_cache),
                     }
+        if action == "silent_update_mods":
+            outcomes = payload.get("mods") if isinstance(payload, dict) else None
+            updated_mods: list[str] = []
+            if isinstance(outcomes, list):
+                for outcome in outcomes:
+                    if not isinstance(outcome, dict):
+                        continue
+                    update = outcome.get("update")
+                    if isinstance(update, dict) and bool(update.get("updated")):
+                        updated_mods.append(
+                            f"{outcome.get('id', '')}:{update.get('old_version', '')}->{update.get('new_version', '')}"
+                        )
+            if updated_mods:
+                self.context.logging.log(
+                    "info",
+                    "Installed mods auto-updated at startup",
+                    mods=updated_mods,
+                )
+                if isinstance(payload, dict):
+                    self._page_payload_cache["mods"] = {
+                        "index": payload.get("index", []),
+                        "installed": payload.get("installed", []),
+                    }
+                self._sync_mod_services_from_mods()
+                self.refresh_mods()
+                if not platform_compat.IS_WINDOWS:
+                    QTimer.singleShot(0, self._sync_local_system_hosts)
+                self._mark_dirty("dashboard", "services", "mods", "components", "files", "logs", "tray")
+            return
+        if action == "refresh_blocked_lists":
+            if isinstance(payload, dict) and bool(payload.get("updated")):
+                self.context.logging.log(
+                    "info",
+                    "Blocked lists updated",
+                    blocked=payload.get("blocked_count", 0),
+                    whitelist=payload.get("whitelist_count", 0),
+                    removed_by_whitelist=payload.get("blocked_removed_by_whitelist", 0),
+                )
+            return
         if action == "load_startup_snapshot":
             self._startup_snapshot_ready = True
             self._page_payload_cache["components"] = {
@@ -18203,6 +18949,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 "index": payload.get("index", []),
                 "installed": payload.get("installed", []),
             }
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("dashboard", "services", "components", "mods", "files", "tray")
             return
         if action == "apply_settings":
@@ -18244,6 +18992,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._mark_dirty("dashboard", "components", "tray")
             return
         if action == "apply_settings":
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._ui_signals.component_action_done.emit("__settings__")
             return
         if action == "toggle_component_enabled":
@@ -18261,6 +19011,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                     service_response_revision,
                 )
                 self._optimistic_selected_service_ids = None
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("dashboard", "services", "components", "files", "tray")
             return
         if action == "toggle_mod":
@@ -18276,6 +19028,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._sync_mod_services_from_mods()
             self.refresh_services()
             self.refresh_mods()
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("dashboard", "services", "mods", "files", "logs", "tray")
             if isinstance(payload, dict):
                 toggled_id = str(payload.get("mod_id", "") or "")
@@ -18303,10 +19057,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self._sync_mod_services_from_mods()
             self.refresh_services()
             self.refresh_mods()
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("dashboard", "services", "mods", "components", "files", "logs", "tray")
             return
         if action in {"move_mod", "set_mod_emoji", "update_mod_config"}:
             self.refresh_mods()
+            if not platform_compat.IS_WINDOWS:
+                QTimer.singleShot(0, self._sync_local_system_hosts)
             self._mark_dirty("mods", "components", "files")
             return
         if action == "restart_zapret_if_running":
@@ -18423,6 +19181,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 except Exception as error:  # noqa: BLE001
                     self.context.logging.log("warning", "Backend error callback failed", error=str(error))
             return
+        if action == "refresh_blocked_lists":
+            # Background list refresh must never surface a startup error dialog.
+            self.context.logging.log(
+                "warning",
+                "Blocked lists refresh failed",
+                error=str(message.get("error", "") or "Unknown error."),
+            )
+            return
         if action_id == "__mod_strategy_benchmark__":
             self._mod_strategy_benchmark = None
             self._mod_strategy_benchmark_task_id = None
@@ -18445,6 +19211,43 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         source = self._backend_error_source(action, str(message.get("source", "") or ""))
         raw_error = str(message.get("error", self._t("Unknown error.")))
         error = self._friendly_backend_error(raw_error, source=source, action=action)
+        if action in {
+            "toggle_master_runtime",
+            "start_enabled_components",
+            "start_component",
+            "stop_component",
+        }:
+            self._macos_touchbar_last_error = error
+            self._macos_touchbar_last_error_action = action
+            if action in {"start_component", "stop_component"}:
+                self._sync_macos_touchbar_state()
+        if platform_compat.IS_MACOS:
+            try:
+                from zapret_zen.services import macos_permissions
+
+                if macos_permissions.is_permission_error(raw_error):
+                    target_action = (
+                        action_id
+                        if action in {"start_component", "stop_component", "toggle_component_enabled"}
+                        else action
+                    )
+                    requirement = macos_permissions.permission_requirement_for_action(
+                        str(target_action or action)
+                    )
+                    self._macos_permission_pending_action = (
+                        action,
+                        str(target_action or action),
+                    )
+                    self._show_macos_permission_dialog(requirement, error=raw_error)
+            except Exception as permission_error:
+                try:
+                    self.context.logging.log(
+                        "warning",
+                        "macOS permission workflow failed",
+                        error=str(permission_error),
+                    )
+                except Exception:
+                    pass
         if action == "load_startup_snapshot":
             self.context.logging.log("error", "startup_snapshot_failed", error=error)
             self._ensure_local_runtime_snapshot()
@@ -19293,12 +20096,17 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 badge.title_label.setText(titles[key])
         self._mark_dirty("dashboard")
 
+        short_name = branding.short_application_name()
         if self._tray_show_action is not None:
-            self._tray_show_action.setText(self._t("Open"))
+            self._tray_show_action.setText(
+                self._t(f"Открыть {short_name}", f"Open {short_name}")
+            )
         if self._tray_toggle_action is not None:
             self._tray_toggle_action.setText(self._t("Components"))
         if self._tray_quit_action is not None:
-            self._tray_quit_action.setText(self._t("Exit"))
+            self._tray_quit_action.setText(
+                self._t(f"Завершить {short_name}", f"Quit {short_name}")
+            )
 
         if hasattr(self, "files_list") and self.files_list.currentItem() is None:
             self.file_path_label.setText(self._t("Select a file"))
@@ -20066,6 +20874,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
     def _toggle_master_runtime(self) -> None:
         if self._toggle_in_progress or not self._startup_snapshot_ready:
             return
+        self._macos_touchbar_last_error = ""
+        self._macos_touchbar_last_error_action = ""
         self._sync_power_aura_geometry()
         states = self._component_states()
         active_ids = self._master_active_components()
@@ -20085,6 +20895,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._advance_loading_caption()
         self._state_generation += 1
         self._submit_backend_task("toggle_master_runtime")
+        self._sync_macos_touchbar_state()
 
     def _auto_restart_partial(self) -> None:
         if self._toggle_in_progress or not self._startup_snapshot_ready:
@@ -20113,6 +20924,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._toggle_status_card.setVisible(False)
         self._toggle_status_label.setText("")
         self._stop_toggle_pulse()
+        self._sync_macos_touchbar_state()
         if self._pending_info_message is not None:
             title, text = self._pending_info_message
             self._pending_info_message = None
@@ -20143,11 +20955,16 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             self.power_button.set_spinner_active(False)
         self._component_states_cache = {}
         self._ensure_local_runtime_snapshot()
+        self._macos_touchbar_last_error = self._t(
+            "Ожидание запуска истекло", "Startup timed out"
+        )
+        self._macos_touchbar_last_error_action = "autostart_watchdog"
         self._mark_dirty("dashboard", "components", "tray")
         self.refresh_all()
         self._toggle_status_card.setVisible(False)
         self._toggle_status_label.setText("")
         self._stop_toggle_pulse()
+        self._sync_macos_touchbar_state()
 
     def _advance_loading_caption(self) -> None:
         if not self._toggle_in_progress:
@@ -20724,7 +21541,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _update_from_file(self) -> None:
         context = self.context.updates.install_context
-        if context.managed_by_package_manager:
+        if context.managed_by_package_manager or getattr(context, "manual_update_only", False):
             self._show_info(
                 self._t("Обновление", "Update"),
                 context.block_reason,
@@ -20779,20 +21596,80 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
 
     def _check_updates_on_start(self) -> None:
         _startup_trace("MainWindow: _check_updates_on_start")
-        if self._launch_hidden:
+        settings = self.context.settings.get()
+        supports_silent_staging = bool(
+            getattr(self.context.updates, "supports_silent_staging", False)
+        )
+        if self._launch_hidden and not (
+            settings.auto_update_enabled and supports_silent_staging
+        ):
             _startup_trace("MainWindow: _check_updates_on_start skipped (hidden)")
             return
-        if not self.context.settings.get().check_updates_on_start:
+        install_context = getattr(self.context.updates, "install_context", None)
+        if getattr(install_context, "manual_update_only", False):
+            _startup_trace("MainWindow: _check_updates_on_start skipped (manual updates only)")
+            return
+        if not settings.check_updates_on_start:
             _startup_trace("MainWindow: _check_updates_on_start skipped (check_updates_on_start=False)")
             return
         if (
-            not self.context.settings.get().auto_update_enabled
+            not settings.auto_update_enabled
             and not self.context.updates.managed_by_package_manager
         ):
             _startup_trace("MainWindow: _check_updates_on_start skipped (auto_update_enabled=False)")
             return
         _startup_trace("MainWindow: _check_updates_on_start launching update check")
         self._start_update_check(manual=False)
+
+    def _auto_update_mods_on_start(self, attempt: int = 0) -> None:
+        """Silently update installed catalog mods at startup when newer versions exist."""
+        _startup_trace("MainWindow: _auto_update_mods_on_start")
+        if getattr(self, "_mods_auto_update_started", False):
+            return
+        backend = getattr(self.context, "backend", None)
+        if backend is None:
+            if attempt < 20:
+                QTimer.singleShot(300, lambda: self._auto_update_mods_on_start(attempt + 1))
+            return
+        self._mods_auto_update_started = True
+        try:
+            self._submit_backend_task(
+                "silent_update_mods",
+                {},
+                action_id="__silent_mod_updates__",
+            )
+        except Exception as error:  # noqa: BLE001 - startup check must not fail UI
+            self._mods_auto_update_started = False
+            self.context.logging.log(
+                "warning",
+                "Mod auto-update check could not start",
+                error=str(error),
+            )
+
+    def _auto_update_blocked_lists_on_start(self, attempt: int = 0) -> None:
+        """Ask the Rust core to refresh the blocked-address lists in the background."""
+        _startup_trace("MainWindow: _auto_update_blocked_lists_on_start")
+        if getattr(self, "_blocked_lists_update_started", False):
+            return
+        backend = getattr(self.context, "backend", None)
+        if backend is None:
+            if attempt < 20:
+                QTimer.singleShot(300, lambda: self._auto_update_blocked_lists_on_start(attempt + 1))
+            return
+        self._blocked_lists_update_started = True
+        try:
+            self._submit_backend_task(
+                "refresh_blocked_lists",
+                {},
+                action_id="__blocked_lists_refresh__",
+            )
+        except Exception as error:  # noqa: BLE001 - startup refresh must not fail UI
+            self._blocked_lists_update_started = False
+            self.context.logging.log(
+                "warning",
+                "Blocked lists refresh could not start",
+                error=str(error),
+            )
 
     def _start_silent_update_stage(self, release: dict[str, str]) -> None:
         """Тихая фоновая загрузка обновления в staging (без диалогов и прогресса)."""
@@ -20839,6 +21716,14 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         )
 
     def _start_update_check(self, manual: bool) -> None:
+        install_context = getattr(self.context.updates, "install_context", None)
+        if getattr(install_context, "manual_update_only", False):
+            if manual:
+                self._show_info(
+                    self._t("Обновление", "Update"),
+                    install_context.block_reason,
+                )
+            return
         if self._update_check_in_progress:
             return
         self._update_check_in_progress = True
@@ -20854,7 +21739,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             )
 
         try:
-            branch = self.context.settings.get().update_branch
+            branch = getattr(
+                self.context.updates,
+                "effective_update_branch",
+                self.context.settings.get().update_branch,
+            )
             release = self.context.updates.fetch_latest_application_release(update_branch=branch, progress=emit_progress, force=manual)
         except Exception as error:
             release = {
@@ -20930,7 +21819,8 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             return
         if status == "error":
             message = str(release.get("error", self._t("Failed to check for updates.")))
-            self._toast_notification("error", self._t("Updates"), message)
+            if not self._launch_hidden or manual:
+                self._toast_notification("error", self._t("Updates"), message)
             if manual:
                 self._show_error(self._t("Updates"), message)
             return
@@ -21067,7 +21957,11 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             for cid, _name in components:
                 try:
                     if cid == "application":
-                        branch = self.context.settings.get().update_branch
+                        branch = getattr(
+                            self.context.updates,
+                            "effective_update_branch",
+                            self.context.settings.get().update_branch,
+                        )
                         release = self.context.updates.fetch_latest_application_release(update_branch=branch)
                         info = dict(release) if isinstance(release, dict) else {}
                         info.setdefault("current_version", __version__)
@@ -21174,18 +22068,18 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         dialog = AppDialog(self, self.context, self._t("Hotfix available") if is_hotfix else self._t("Update available"))
         if is_hotfix:
             message_text_ru = (
-                "Доступна обновленная сборка текущей версии Zapret-Zen.\n\n"
+                f"Доступна обновленная сборка текущей версии {branding.short_application_name()}.\n\n"
                 f"Версия: {release.get('current_version', '')}\n"
                 "Рекомендуется установить hotfix, даже если номер версии не изменился."
             )
             message_text_en = (
-                "An updated build of the current Zapret-Zen version is available.\n\n"
+                f"An updated build of the current {branding.short_application_name()} version is available.\n\n"
                 f"Version: {release.get('current_version', '')}\n"
                 "Installing this hotfix is recommended even though the version number did not change."
             )
         else:
-            message_text_ru = f"Вышла новая версия Zapret-Zen.\n\nТекущая версия: {release.get('current_version', '')}\nНовая версия: {release.get('latest_version', '')}"
-            message_text_en = f"A new Zapret-Zen version is available.\n\nCurrent version: {release.get('current_version', '')}\nNew version: {release.get('latest_version', '')}"
+            message_text_ru = f"Вышла новая версия {branding.short_application_name()}.\n\nТекущая версия: {release.get('current_version', '')}\nНовая версия: {release.get('latest_version', '')}"
+            message_text_en = f"A new {branding.short_application_name()} version is available.\n\nCurrent version: {release.get('current_version', '')}\nNew version: {release.get('latest_version', '')}"
         message = QLabel(
             self._t(message_text_ru, message_text_en)
         )
@@ -21910,6 +22804,13 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
                 status = str(item.get("status", "") or "")
                 message = str(item.get("message", "") or "")
                 lines.append(f"{name}: {status}" + (f" ({message})" if message else ""))
+            if platform_compat.IS_MACOS:
+                try:
+                    from zapret_zen.services import macos_integration
+
+                    lines.extend(macos_integration.diagnostics_summary())
+                except Exception as error:
+                    lines.append(f"macOS diagnostics unavailable: {error}")
             self._show_info(
                 self._t("Diagnostics"),
                 "\n".join(lines) or self._t("No diagnostics data."),
@@ -21946,10 +22847,81 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             action_id="__file_saved__",
         )
 
+    def _sync_local_system_hosts(
+        self, *, revert: bool = False, notify: bool = False
+    ) -> bool:
+        """Apply service/mod hosts on Linux/macOS via the platform helper.
+
+        Windows writes the hosts managed block from the Rust sidecar. On
+        Linux (polkit helper) and macOS (osascript privileged helper), keep
+        the same behavior whenever services or mods change.
+        """
+        if platform_compat.IS_WINDOWS:
+            return False
+        context = getattr(self, "context", None)
+        files = getattr(context, "files", None) if context is not None else None
+        if files is None:
+            return False
+        try:
+            entries = [] if revert else list(files.collect_mod_hosts_entries())
+            ok, message = files.apply_system_hosts(entries)
+        except Exception as error:  # noqa: BLE001
+            entries = []
+            ok, message = False, str(error)
+        if ok:
+            try:
+                logging = getattr(context, "logging", None)
+                if logging is not None:
+                    logging.log(
+                        "info",
+                        "System hosts updated locally",
+                        entries=len(entries),
+                        reverted=bool(revert),
+                    )
+            except Exception:
+                pass
+            if notify:
+                self._toast_notification(
+                    "success",
+                    "Hosts",
+                    self._t("Системный hosts обновлён.", "System hosts updated."),
+                )
+                if getattr(self, "_current_file_list_filter", "") == "system_hosts":
+                    try:
+                        self._submit_backend_task(
+                            "load_system_hosts", action_id="__system_hosts__"
+                        )
+                    except Exception:
+                        pass
+            return True
+        try:
+            logging = getattr(context, "logging", None)
+            if logging is not None:
+                logging.log("warning", "System hosts update failed", error=str(message))
+        except Exception:
+            pass
+        if notify:
+            self._toast_notification(
+                "error",
+                "Hosts",
+                str(message) or self._t("Не удалось обновить hosts.", "Could not update hosts."),
+            )
+        return False
+
     def _apply_system_hosts(self) -> None:
+        if not platform_compat.IS_WINDOWS and getattr(
+            getattr(self, "context", None), "files", None
+        ) is not None:
+            self._sync_local_system_hosts(notify=True)
+            return
         self._submit_backend_task("apply_system_hosts", {"action": "apply"})
 
     def _revert_system_hosts(self) -> None:
+        if not platform_compat.IS_WINDOWS and getattr(
+            getattr(self, "context", None), "files", None
+        ) is not None:
+            self._sync_local_system_hosts(revert=True, notify=True)
+            return
         self._submit_backend_task("apply_system_hosts", {"action": "revert"})
 
     def _toggle_file_search(self, expanded: bool | None = None) -> None:
@@ -22689,6 +23661,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if self.power_aura is not None:
                 self.power_aura.set_idle_pulse_enabled(False)
                 self.power_aura.set_status_glow_enabled(True)
+            self._sync_macos_touchbar_state()
             return
         if self._autostart_in_progress:
             self.power_button.setEnabled(False)
@@ -22703,6 +23676,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
             if self.power_aura is not None:
                 self.power_aura.set_idle_pulse_enabled(False)
                 self.power_aura.set_status_glow_enabled(True)
+            self._sync_macos_touchbar_state()
             return
         if self.general_combo.isVisible():
             self._refresh_general_combo(settings.selected_zapret_general)
@@ -22775,6 +23749,7 @@ class MainWindow(_RoutingSettingsMixin, QMainWindow):
         self._refresh_dashboard_status_list()
         self._refresh_dashboard_favorites()
         self._refresh_tray_icon()
+        self._sync_macos_touchbar_state()
 
     def _power_status_palette(self, state: str) -> tuple[str, str, int]:
         settings = self.context.settings.get()

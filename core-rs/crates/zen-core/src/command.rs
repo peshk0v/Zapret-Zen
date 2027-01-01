@@ -25,6 +25,7 @@ use crate::strategy;
 
 pub const WINWS2_EXE: &str = strategy::WINWS2_EXE;
 pub const NFQWS2_EXE: &str = "nfqws2";
+pub const UTUNWS2_EXE: &str = "utunws2";
 
 pub const DEFAULT_GAME_FILTER_RANGE: &str = "1024-65535";
 pub const GAME_FILTER_PLACEHOLDER: &str = "12";
@@ -236,13 +237,14 @@ fn resolve_context(
                 .map(|directory| directory.join(script_name))
         })
         .unwrap_or_else(|| {
-            let strategy = paths
-                .strategy_pack(if cfg!(target_os = "linux") {
-                    crate::paths::LINUX_RUNTIME_PACK
-                } else {
-                    crate::paths::WINDOWS_RUNTIME_PACK
-                })
-                .join(script_name);
+            let runtime_pack = if cfg!(target_os = "linux") {
+                crate::paths::LINUX_RUNTIME_PACK
+            } else if cfg!(target_os = "macos") {
+                crate::paths::MACOS_RUNTIME_PACK
+            } else {
+                crate::paths::WINDOWS_RUNTIME_PACK
+            };
+            let strategy = paths.strategy_pack(runtime_pack).join(script_name);
             if strategy.is_file() {
                 strategy
             } else {

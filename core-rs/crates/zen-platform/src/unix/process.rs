@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -177,6 +178,20 @@ impl ProcessControl for ProcessManager {
     fn kill_image(&self, image: &str) -> Result<()> {
         let _ = self.run("pkill", &["-x", image]);
         Ok(())
+    }
+
+    fn reload_engine(&self, child: &ChildHandle, _engine: &Path) -> Result<()> {
+        let pid = child.pid.to_string();
+        let output = self.run("kill", &["-HUP", "--", &pid])?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(PlatformError::CommandFailed {
+                command: format!("kill -HUP {pid}"),
+                code: output.status.code().unwrap_or(-1),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        }
     }
 }
 

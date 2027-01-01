@@ -7,6 +7,7 @@
 pub mod actions;
 pub mod api;
 pub mod app_update;
+pub mod blocked_lists;
 pub mod diagnostics;
 pub mod files;
 pub mod mod_install;

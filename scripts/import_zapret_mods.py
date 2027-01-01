@@ -24,7 +24,7 @@ DEFAULT_SOURCE = ROOT.parent / "Zapret-Mods"
 DEFAULT_OUTPUT = ROOT / "core-rs" / "data" / "mods_catalog.json"
 
 PINNED_BRANCH = "main"
-PINNED_COMMIT = "20fd073a100a55f93df9022a984bdfe0e36a072e"
+PINNED_COMMIT = "52d172bbb9b29925f6c02f7191bb37e9464ea060"
 REPO_URL = "https://github.com/peshk0v/Zapret-Mods"
 EXCLUDED_FOLDERS = {"Shizapret-Mod"}
 SCHEMA_VERSION = 1

@@ -24,6 +24,8 @@ pub enum PlatformError {
         code: i32,
         stderr: String,
     },
+    #[error("permission denied for {operation}: {detail}")]
+    PermissionDenied { operation: String, detail: String },
     #[error("not found: {0}")]
     NotFound(String),
     #[error("{0}")]
@@ -65,6 +67,15 @@ pub trait ProcessControl: Send + Sync {
     /// True when a process with this image name exists anywhere on the host.
     fn image_running(&self, image: &str) -> Result<bool>;
     fn kill_image(&self, image: &str) -> Result<()>;
+
+    /// Ask a running engine to reload its hostlists/ipsets in place.
+    ///
+    /// Unix sends `SIGHUP` to the engine process; Windows runs
+    /// `<engine> --wn-signal=hup:<pid>` (the winws2 IPC signal).
+    fn reload_engine(&self, child: &ChildHandle, engine: &Path) -> Result<()> {
+        let _ = (child, engine);
+        Err(PlatformError::unsupported("engine list reload"))
+    }
 }
 
 pub trait ServiceControl: Send + Sync {
@@ -123,7 +134,21 @@ impl CaptureConfig {
     }
 }
 
-/// Netfilter capture used by the Linux `nfqws2` backend.
+/// Everything a platform-owned privileged launcher needs to start an engine.
+///
+/// Linux uses its privileged helper for nftables/NFQUEUE; macOS uses this to
+/// run the one-shot administrator helper that opens `utun`, configures PF and
+/// starts `utunws2`. Windows keeps `--wf-*` in argv and never calls it.
+#[derive(Debug, Clone)]
+pub struct CaptureLaunchSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub log_path: PathBuf,
+    pub plan: CapturePlan,
+}
+
+/// Capture firewall/transport used by the POSIX engines.
 ///
 /// Windows keeps `--wf-*` inside `argv` and returns `Ok(())` from every method:
 /// the trait exists so the supervisor stays platform-neutral.
@@ -162,6 +187,15 @@ pub trait CaptureFirewall: Send + Sync {
     fn set_capture_pid(&self, pid: u32) -> Result<()> {
         let _ = pid;
         Ok(())
+    }
+
+    /// Start an engine that must be launched by a privileged platform helper
+    /// (macOS `utunws2`). Returns the engine pid.
+    fn launch_capture_engine(&self, spec: &CaptureLaunchSpec) -> Result<u32> {
+        let _ = spec;
+        Err(PlatformError::unsupported(
+            "privileged packet-capture launch",
+        ))
     }
 }
 
@@ -215,5 +249,88 @@ pub trait PlatformSystem:
     /// Platforms without the check return empty lists.
     fn vpn_priority_context(&self) -> Result<(Vec<i64>, Vec<String>)> {
         Ok((Vec::new(), Vec::new()))
+    }
+
+    /// Host networking status as JSON (services, privilege state, capabilities).
+    /// Platforms without a native backend report `"supported": false`.
+    fn network_status(&self) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "platform": self.name(),
+            "supported": false,
+            "capture_engine": self.capabilities().capture,
+        }))
+    }
+
+    /// Snapshot the system DNS configuration before changing it.
+    fn dns_snapshot(&self) -> Result<serde_json::Value> {
+        Err(PlatformError::unsupported("system DNS configuration"))
+    }
+
+    /// Apply DNS servers using a snapshot produced by [`Self::dns_snapshot`].
+    fn dns_apply(
+        &self,
+        snapshot: &serde_json::Value,
+        ipv4: &[String],
+        ipv6: &[String],
+    ) -> Result<()> {
+        let _ = (snapshot, ipv4, ipv6);
+        Err(PlatformError::unsupported("system DNS configuration"))
+    }
+
+    /// Restore DNS servers from a snapshot.
+    fn dns_restore(&self, snapshot: &serde_json::Value) -> Result<()> {
+        let _ = snapshot;
+        Err(PlatformError::unsupported("system DNS configuration"))
+    }
+
+    /// Return the system DNS settings to DHCP/default.
+    fn dns_reset(&self) -> Result<()> {
+        Err(PlatformError::unsupported("system DNS configuration"))
+    }
+
+    /// Flush the system DNS resolver cache.
+    fn dns_flush_cache(&self) -> Result<()> {
+        Err(PlatformError::unsupported("system DNS cache flush"))
+    }
+
+    /// Restore DNS configuration recorded in the platform state journal.
+    fn dns_restore_pending(&self) -> Result<()> {
+        Err(PlatformError::unsupported("system DNS restore"))
+    }
+
+    /// Whether DNS changes are currently recorded as applied in the journal.
+    fn dns_journal_active(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Restore any host networking state left behind by a previous run.
+    /// Returns `true` when something was restored.
+    fn restore_pending_network_state(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Best-effort cleanup of host networking configuration on shutdown.
+    fn cleanup_network_state(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Health of a managed networking component/service as JSON.
+    fn network_component_health(&self, name: &str) -> Result<serde_json::Value> {
+        let _ = name;
+        Err(PlatformError::unsupported(
+            "networking component monitoring",
+        ))
+    }
+
+    /// Start a managed networking component/service as JSON.
+    fn start_network_component(&self, name: &str) -> Result<serde_json::Value> {
+        let _ = name;
+        Err(PlatformError::unsupported("networking component control"))
+    }
+
+    /// Stop a managed networking component/service as JSON.
+    fn stop_network_component(&self, name: &str) -> Result<serde_json::Value> {
+        let _ = name;
+        Err(PlatformError::unsupported("networking component control"))
     }
 }

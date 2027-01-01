@@ -18,7 +18,7 @@ set "LISTS=%~dp0lists\"
 set "LUA=%~dp0lua\"
 cd /d %BIN%
 
-start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2096,8443,%GameFilterTCP% --wf-udp-out=443,19294-19344,50000-50100,%GameFilterUDP% %YoutubeWSOptions% ^
+start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2096,8443,%GameFilterTCP% --wf-udp-out=443,19294-19344,50000-50100,5222,5795,6250,9000-10000,15000-15999,%GameFilterUDP% %YoutubeWSOptions% ^
 
 --lua-init=@"%LUA%blobs.lua" ^
 --lua-init=@"%LUA%zapret-lib.lua" ^
@@ -89,6 +89,14 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --import=i ^
 --payload=all ^
 --lua-desync=fake:blob=ACTIVE_GAME:repeats=6:ip_autottl=2,3-20 ^
+--new ^
+--name="Fortnite UDP" ^
+--filter-udp=5222,5795,6250,9000-10000,15000-15999 ^
+--ipset="%LISTS%ipset-all.txt" ^
+--import=i ^
+--payload=all ^
+--lua-desync=fake:blob=ACTIVE_GAME:repeats=12:payload=all ^
+--out-range=-n2 ^
 --new ^
 --name="GameFilter UDP" ^
 --filter-udp=%GameFilter% ^

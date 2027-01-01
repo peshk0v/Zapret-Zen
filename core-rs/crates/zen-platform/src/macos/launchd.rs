@@ -10,9 +10,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::traits::{PlatformError, Result, ServiceControl};
 
-use super::commands::{CommandOutput, CommandRunner, SystemCommandRunner};
+use super::commands::{
+    CommandOutput, CommandRunner, SystemCommandRunner, classify_failure, is_permission_failure,
+};
 
 pub const AGENT_LABEL: &str = "zapret-zen";
 
@@ -98,7 +102,23 @@ fn plist_escape(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Health of one launchd job. `loaded` means launchd knows the job; `running`
+/// reports its current state/pid. Used by the networking component monitor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ServiceHealth {
+    pub name: String,
+    pub loaded: bool,
+    pub running: bool,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub plist_exists: bool,
+}
+
 /// A `launchctl` controller for one domain (user agent or system daemon).
+#[derive(Clone)]
 pub struct LaunchdService {
     runner: Arc<dyn CommandRunner>,
     /// Base directory holding the `.plist` files (injectable in tests).
@@ -110,9 +130,14 @@ pub struct LaunchdService {
 impl LaunchdService {
     /// A user-mode LaunchAgent controller.
     pub fn new_user() -> Self {
+        Self::with_runner_user(Arc::new(SystemCommandRunner))
+    }
+
+    /// A user-mode LaunchAgent controller using an injected command runner.
+    pub fn with_runner_user(runner: Arc<dyn CommandRunner>) -> Self {
         let domain = default_user_domain();
         Self {
-            runner: Arc::new(SystemCommandRunner),
+            runner,
             plists_dir: user_agents_dir().unwrap_or_else(|| PathBuf::from("Library/LaunchAgents")),
             domain,
         }
@@ -120,11 +145,21 @@ impl LaunchdService {
 
     /// A root-mode LaunchDaemon controller.
     pub fn new_system() -> Self {
+        Self::with_runner_system(Arc::new(SystemCommandRunner))
+    }
+
+    /// A root-mode LaunchDaemon controller using an injected command runner.
+    pub fn with_runner_system(runner: Arc<dyn CommandRunner>) -> Self {
         Self {
-            runner: Arc::new(SystemCommandRunner),
+            runner,
             plists_dir: PathBuf::from("/Library/LaunchDaemons"),
             domain: "system".to_string(),
         }
+    }
+
+    /// Alias kept for the networking backend constructor.
+    pub fn new_system_with_runner(runner: Arc<dyn CommandRunner>) -> Self {
+        Self::with_runner_system(runner)
     }
 
     /// Pick the controller matching the current privileges.
@@ -195,15 +230,135 @@ impl LaunchdService {
         self.run_ok(&["load", plist.as_str()])
     }
 
-    /// Remove a job with `launchctl bootout`, `unload` as fallback.
+    /// Remove a job with `launchctl bootout`, with the legacy domain/plist and
+    /// `unload` fallbacks for older macOS releases.
     fn bootout(&self, name: &str) -> Result<()> {
         let target = self.target(name);
-        let bootout_args = ["bootout", self.domain.as_str(), target.as_str()];
-        if self.run_ok(&bootout_args).is_ok() {
+        if self.run_ok(&["bootout", target.as_str()]).is_ok() {
             return Ok(());
         }
         let plist = self.plist_path(name).to_string_lossy().into_owned();
+        if self
+            .run_ok(&["bootout", self.domain.as_str(), plist.as_str()])
+            .is_ok()
+        {
+            return Ok(());
+        }
         self.run_ok(&["unload", plist.as_str()])
+    }
+
+    /// Parse `launchctl print <target>` into `(state, pid, running)`.
+    pub fn parse_health(stdout: &str) -> (String, Option<u32>, bool) {
+        let mut state = String::new();
+        let mut pid = None;
+        for raw in stdout.lines() {
+            let line = raw.trim();
+            if let Some(value) = line.strip_prefix("state =") {
+                state = value.trim().to_string();
+            } else if let Some(value) = line.strip_prefix("pid =") {
+                pid = value.trim().parse::<u32>().ok();
+            }
+        }
+        let lowered = state.to_ascii_lowercase();
+        let running = lowered == "running" || (lowered.is_empty() && pid.is_some());
+        (state, pid, running)
+    }
+
+    /// Live launchd health for a job. A query failure caused by permissions is
+    /// returned as an error; an unknown job is reported as `loaded == false`.
+    pub fn service_health(&self, name: &str) -> Result<ServiceHealth> {
+        let label = Self::label_of(name);
+        let target = self.target(name);
+        let output = self.run("launchctl", &["print", target.as_str()])?;
+        if !output.success {
+            if is_permission_failure(&output) {
+                return Err(classify_failure(
+                    &format!("launchctl print {target}"),
+                    &output,
+                ));
+            }
+            return Ok(ServiceHealth {
+                name: label,
+                loaded: false,
+                running: false,
+                pid: None,
+                state: String::new(),
+                plist_exists: self.plist_path(name).is_file(),
+            });
+        }
+        let (state, pid, running) = Self::parse_health(&output.stdout);
+        Ok(ServiceHealth {
+            name: label,
+            loaded: true,
+            running,
+            pid,
+            state,
+            plist_exists: self.plist_path(name).is_file(),
+        })
+    }
+
+    pub fn is_loaded(&self, name: &str) -> Result<bool> {
+        Ok(self.service_health(name)?.loaded)
+    }
+
+    /// Bootstrap (if needed) and kickstart a plist, then verify it is running.
+    pub fn start_service(&self, name: &str) -> Result<ServiceHealth> {
+        let plist = self.plist_path(name);
+        if !plist.is_file() {
+            return Err(PlatformError::NotFound(format!(
+                "launchd plist for {name}: {}",
+                plist.display()
+            )));
+        }
+        let current = self.service_health(name)?;
+        if !current.loaded {
+            self.bootstrap(&plist)?;
+        }
+        let after_bootstrap = self.service_health(name)?;
+        if !after_bootstrap.running {
+            let target = self.target(name);
+            if let Err(error) = self.run_ok(&["kickstart", target.as_str()]) {
+                let after = self.service_health(name)?;
+                if !after.running {
+                    return Err(error);
+                }
+            }
+        }
+        let health = self.service_health(name)?;
+        if !health.running {
+            return Err(PlatformError::Other(format!(
+                "launchd service {} did not reach the running state",
+                Self::label_of(name)
+            )));
+        }
+        Ok(health)
+    }
+
+    /// Restart an already installed job with `launchctl kickstart -k`.
+    pub fn restart_service(&self, name: &str) -> Result<ServiceHealth> {
+        let target = self.target(name);
+        self.run_ok(&["kickstart", "-k", target.as_str()])?;
+        let health = self.service_health(name)?;
+        if !health.running {
+            return Err(PlatformError::Other(format!(
+                "launchd service {} is not running after restart",
+                Self::label_of(name)
+            )));
+        }
+        Ok(health)
+    }
+
+    /// Stop a job and verify it is no longer running.
+    pub fn stop_service_checked(&self, name: &str) -> Result<ServiceHealth> {
+        self.stop_service(name)?;
+        let health = self.service_health(name)?;
+        if health.running {
+            return Err(PlatformError::Other(format!(
+                "launchd service {} is still running after stop",
+                Self::label_of(name)
+            )));
+        }
+        Ok(health)
     }
 }
 
@@ -420,7 +575,7 @@ mod tests {
         assert!(
             calls
                 .iter()
-                .any(|args| args.join(" ") == "bootout system system/zapret-zen")
+                .any(|args| args.join(" ") == "bootout system/zapret-zen")
         );
         let _ = std::fs::remove_dir_all(dir);
     }

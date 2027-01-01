@@ -167,8 +167,15 @@ pub fn check_app_update(
                     };
                     match fetch_release_json(&client, &mirror.api) {
                         Ok(payload) => {
-                            let parsed =
+                            let mut parsed =
                                 updates::parse_release_payload(&payload, include_prerelease);
+                            if include_prerelease {
+                                // Beta channel receives beta releases only and
+                                // never silently switches to a stable version.
+                                parsed.retain(|release| {
+                                    updates::is_prerelease_version(&release.entry.version)
+                                });
+                            }
                             if parsed.is_empty() {
                                 errors.push(format!("{}: no releases", mirror.id));
                                 continue;
@@ -220,10 +227,14 @@ pub fn check_app_update(
             MAX_ATOM_BYTES,
         ) {
             let mut entries = updates::normalize_atom_entries(&text);
-            if !include_prerelease {
-                entries
-                    .retain(|entry: &ReleaseEntry| !updates::is_prerelease_version(&entry.version));
-            }
+            entries.retain(|entry: &ReleaseEntry| {
+                let prerelease = updates::is_prerelease_version(&entry.version);
+                if include_prerelease {
+                    prerelease
+                } else {
+                    !prerelease
+                }
+            });
             if !entries.is_empty() {
                 let result = updates::compose_atom_result(
                     &entries,

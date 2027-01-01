@@ -1,0 +1,30 @@
+cask "zapret-zen" do
+  version "@@VERSION@@"
+  sha256 arm:   "@@SHA256_MACOS_ARM64@@",
+         intel: "@@SHA256_MACOS_X86_64@@"
+
+  on_arm do
+    url "https://github.com/peshk0v/Zapret-Zen/releases/download/@@TAG@@/zapret-zen-v#{version}-macos-arm64.zip"
+  end
+  on_intel do
+    url "https://github.com/peshk0v/Zapret-Zen/releases/download/@@TAG@@/zapret-zen-v#{version}-macos-x86_64.zip"
+  end
+
+  name "Zapret-Zen"
+  desc "Desktop manager for zapret2/nfqws2 DPI bypass strategies and Telegram WS proxy"
+  homepage "https://github.com/peshk0v/Zapret-Zen"
+
+  depends_on macos: :monterey
+
+  app "Zapret-Zen.app"
+
+  uninstall launchctl: "com.peshkov.zapret-zen",
+            quit:      "com.peshkov.zapret-zen"
+
+  zap trash: [
+    "~/Library/Application Support/Zapret-Zen",
+    "~/Library/Caches/Zapret-Zen",
+    "~/Library/LaunchAgents/com.peshkov.zapret-zen.plist",
+    "~/Library/Logs/Zapret-Zen",
+  ]
+end

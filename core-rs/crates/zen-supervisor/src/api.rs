@@ -3305,6 +3305,7 @@ mod tests {
     fn scheduler_runs_startup_and_periodic_checks() {
         let mut h = harness("scheduler");
         configure_routing(&mut h);
+        h.service.pending_recheck.store(false, Ordering::Relaxed);
         let first = h
             .service
             .run_scheduled_checks(1_000)

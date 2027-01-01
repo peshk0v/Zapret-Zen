@@ -8,7 +8,7 @@ Rust core initialization.
 Tests in ``NativeArm64RuntimeTests`` exercise real AArch64 binaries/artifacts.
 On non-ARM64 hosts they are skipped with an explicit ``UNVERIFIED`` reason; they
 run and are verified on the native ``ubuntu-24.04-arm`` CI runner. The current
-verification status is tracked in ``docs/linux-arm64-audit.md``.
+verification status is tracked in the project wiki page ``linux-arm64-audit``.
 """
 
 from __future__ import annotations
@@ -572,7 +572,14 @@ class RustCoreInitializationRegressionTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertTrue(payload["ok"])
         self.assertTrue(payload["core"])
-        self.assertEqual(payload["platform"].lower(), "linux")
+        expected_platform = (
+            "macos"
+            if sys.platform == "darwin"
+            else "windows"
+            if sys.platform.startswith("win")
+            else "linux"
+        )
+        self.assertEqual(payload["platform"].lower(), expected_platform)
 
 
 @requires_native_arm64_runtime

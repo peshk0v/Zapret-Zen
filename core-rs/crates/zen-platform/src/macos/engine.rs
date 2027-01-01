@@ -1,26 +1,23 @@
 //! Engine-feasibility gate for macOS.
 //!
-//! Upstream `bol-van/zapret2` ships `winws2` (Windows/WinDivert) and `nfqws2`
-//! (Linux/netfilter) binaries, but no macOS build — there is no packet engine to
-//! drive `pfctl` capture rules from. Everything that needs an engine
-//! (`apply_capture`, capture privilege checks) stays `Unsupported`, while the
-//! parts that are purely host administration (`pfctl` firewall rules, `launchd`
-//! service/autostart control, the `~/Library/Caches/Zapret-Zen` directory) are
-//! implemented here.
+//! Zapret-Zen ships `utunws2`, a zapret2 `nfqws2` build with the Flowseal
+//! macOS transport (utun control socket + PF `route-to` + BPF raw Ethernet
+//! sender). Capture is therefore supported on macOS; only a missing runtime
+//! pack or a refused administrator authorization makes it unavailable at
+//! runtime.
 
 use crate::traits::PlatformError;
 
-/// Whether a packet-capture engine is available on this host. Always `false`
-/// for macOS until a `zapret2` build that targets macOS exists.
+/// Whether the macOS packet-capture engine is available on this host.
 pub fn engine_supported() -> bool {
-    false
+    true
 }
 
-/// The `Unsupported` error used by every capture path so the gate is enforced
-/// in one place.
+/// Error used when a capture path is invoked without an engine build.
+/// Kept public for diagnostics and tests that assert the old gate is gone.
 pub fn capture_unsupported() -> PlatformError {
     PlatformError::Unsupported {
         platform: "macos",
-        feature: "pfctl capture engine (no zapret2 macOS build)",
+        feature: "macOS utunws2 capture engine",
     }
 }

@@ -32,11 +32,11 @@ start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,2053,2083,2087,2
 --import=i ^
 --new ^
 
-%YoutubeWSProfile% ^
 --name="Minecraft" ^
 --filter-tcp=25565 ^
 --import=i ^
+--out-range=-n4 ^
 --payload=all ^
---lua-desync=multisplit:pos=1:seqovl=582:seqovl_pattern=tls_4pda ^
---out-range=-n5 ^
---new
+--lua-desync=multisplit:pos=1:seqovl=582:seqovl_pattern=tls_4pda:payload=all ^
+--new ^
+%YoutubeWSProfile%

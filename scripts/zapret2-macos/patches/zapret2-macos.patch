@@ -1,0 +1,428 @@
+--- a/nfq2/nfqws.c
++++ b/nfq2/nfqws.c
+@@ -15,6 +15,9 @@
+ #include "lua.h"
+ #include "applist.h"
+ #include "crypto/aes.h"
++#ifdef __APPLE__
++#include "macos_utun.h"
++#endif
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -623,6 +626,205 @@
+ 	return res;
+ }
+ 
++#elif defined(__APPLE__)
++
++static int utun_main(void)
++{
++	uint8_t frame[65540] __attribute__((aligned));
++	uint8_t mod[RECONSTRUCT_MAX_SIZE] __attribute__((aligned));
++	char ifname[64] = {0};
++	const char *physical_iface = getenv("ZAPRET_IFACE");
++	unsigned int id = 0;
++	FILE *Fpid = NULL;
++	int fd = -1;
++	int res = 1;
++	fd_set fdset;
++	struct timeval tv;
++	uint64_t bt, bt_next, dbt;
++
++	if (*params.pidfile && !(Fpid = fopen(params.pidfile, "w")))
++	{
++		DLOG_PERROR("create pidfile");
++		return 1;
++	}
++
++	if (params.intercept)
++	{
++		DLOG_CONDUP("opening macOS utun interface\n");
++		fd = macos_utun_open(ifname, sizeof(ifname));
++		if (fd < 0)
++		{
++			DLOG_PERROR("open utun");
++			goto exiterr;
++		}
++		DLOG_CONDUP("utun interface: %s\n", ifname);
++	}
++
++	if (!params.no_sandbox)
++	{
++		DLOG_CONDUP("initializing BPF sender\n");
++		if (!rawsend_preinit(false, false))
++		{
++			DLOG_PERROR("initialize BPF sender");
++			goto exiterr;
++		}
++	}
++
++	if (params.droproot && !droproot(params.uid, params.user, params.gid, params.gid_count))
++		goto exiterr;
++	print_id();
++	if (params.droproot && !test_list_files())
++		goto exiterr;
++	if (!lua_test_init_script_files())
++		goto exiterr;
++
++	catch_signals();
++
++	if (!params.intercept)
++	{
++		if (params.daemon) daemonize();
++		if (!write_pidfile(&Fpid)) goto exiterr;
++	}
++
++	if (!lua_init())
++		goto exiterr;
++
++	do_fuzz();
++
++	if (!params.intercept)
++	{
++		NoInterceptLoop();
++		DLOG("no intercept quit\n");
++		goto exitok;
++	} else if (params.no_sandbox) // safety check
++		goto exitok;
++
++	if (params.daemon) daemonize();
++	if (!write_pidfile(&Fpid)) goto exiterr;
++
++	for (bt=bt_next=0;;)
++	{
++		if (bQuit)
++		{
++			DLOG_CONDUP("quit requested\n");
++			goto exitok;
++		}
++
++		FD_ZERO(&fdset);
++		FD_SET(fd, &fdset);
++
++		if (params.timers)
++		{
++			if (!bt_next) bt_next = TimerPoolNext(params.timers, &params.timers_dirty);
++			bt = boottime_ms();
++			dbt = bt_next>bt ? bt_next-bt : 0;
++			tv.tv_sec = (time_t)(dbt/1000);
++			tv.tv_usec = (suseconds_t)(dbt%1000*1000);
++			int r = select(fd+1, &fdset, NULL, NULL, &tv);
++			if (r == -1)
++			{
++				if (errno == EINTR) continue;
++				DLOG_PERROR("select");
++				goto exiterr;
++			}
++		}
++		else
++		{
++			int r = select(fd+1, &fdset, NULL, NULL, NULL);
++			if (r == -1)
++			{
++				if (errno == EINTR) continue;
++				DLOG_PERROR("select");
++				goto exiterr;
++			}
++		}
++
++		if (bQuit)
++		{
++			DLOG_CONDUP("quit requested\n");
++			goto exitok;
++		}
++
++		ReloadCheck();
++		lua_do_gc();
++
++		if (FD_ISSET(fd, &fdset))
++		{
++			ssize_t rd;
++			while ((rd = read(fd, frame, sizeof(frame))) < 0 && errno == EINTR);
++			if (rd < 0)
++			{
++				DLOG_PERROR("read utun");
++				goto exiterr;
++			}
++			if (rd > 4)
++			{
++				uint8_t *packet = frame + 4;
++				size_t len = (size_t)rd - 4;
++				uint8_t version = packet[0] >> 4;
++				if (version == 4 || version == 6)
++				{
++					uint32_t mark = 0;
++					size_t modlen = sizeof(mod);
++					DLOG("\npacket: id=%u len=%zu outbound utun\n", id, len);
++					uint8_t verdict = processPacketData(&mark, ifname, physical_iface, packet, len, mod, &modlen);
++					const uint8_t *out_packet = packet;
++					size_t out_len = len;
++					switch (verdict & VERDICT_MASK)
++					{
++					case VERDICT_PASS:
++						break;
++					case VERDICT_MODIFY:
++						out_packet = mod;
++						out_len = modlen;
++						break;
++					default:
++						DLOG("packet: id=%u drop\n", id);
++						id++;
++						goto next_packet;
++					}
++					version = out_packet[0] >> 4;
++					struct sockaddr_storage dst;
++					memset(&dst, 0, sizeof(dst));
++					if (version == 4)
++						dst.ss_family = AF_INET;
++					else if (version == 6)
++						dst.ss_family = AF_INET6;
++					else
++					{
++						id++;
++						goto next_packet;
++					}
++					if (!rawsend((const struct sockaddr *)&dst, mark, physical_iface, out_packet, out_len))
++					{
++						DLOG_PERROR("BPF reinject");
++						goto exiterr;
++					}
++					id++;
++				}
++			}
++		}
++next_packet:
++		if (params.timers)
++		{
++			bt = boottime_ms();
++			if (bt>=bt_next)
++				bt_next = TimerPoolRun(&params.timers, &params.timers_dirty, bt);
++			else if (params.timers_dirty)
++				bt_next = 0;
++		}
++	}
++
++exitok:
++	res = 0;
++exiterr:
++	if (Fpid) fclose(Fpid);
++	if (fd != -1) close(fd);
++	lua_shutdown();
++	rawsend_cleanup();
++	return res;
++}
++
+ #elif defined(BSD)
+ 
+ static int dvt_main(void)
+@@ -1836,7 +2038,7 @@
+ 		" --interpreter\t\t\t\t\t\t; Lua interpreter mode. disable sandbox and uid change. implies --intercept=0\n"
+ #ifdef __linux__
+ 		" --qnum=<nfqueue_number>\n"
+-#elif defined(BSD)
++#elif defined(BSD) && !defined(__APPLE__)
+ 		" --port=<port>\t\t\t\t\t\t; divert port\n"
+ #endif
+ 		" --daemon\t\t\t\t\t\t; daemonize\n"
+@@ -2019,7 +2221,7 @@
+ 	IDX_QNUM,
+ 	IDX_BIND_FIX4,
+ 	IDX_BIND_FIX6,
+-#elif defined(BSD)
++#elif defined(BSD) && !defined(__APPLE__)
+ 	IDX_PORT,
+ #endif
+ 	IDX_DAEMON,
+@@ -2140,7 +2342,7 @@
+ 	[IDX_QNUM] = {"qnum", required_argument, 0, 0},
+ 	[IDX_BIND_FIX4] = {"bind-fix4", no_argument, 0, 0},
+ 	[IDX_BIND_FIX6] = {"bind-fix6", no_argument, 0, 0},
+-#elif defined(BSD)
++#elif defined(BSD) && !defined(__APPLE__)
+ 	[IDX_PORT] = {"port", required_argument, 0, 0},
+ #endif
+ 	[IDX_DAEMON] = {"daemon", no_argument, 0, 0},
+@@ -2459,7 +2661,7 @@
+ 		case IDX_BIND_FIX6:
+ 			params.bind_fix6 = true;
+ 			break;
+-#elif defined(BSD)
++#elif defined(BSD) && !defined(__APPLE__)
+ 		case IDX_PORT:
+ 		{
+ 			int i = atoi(optarg);
+@@ -3321,7 +3523,7 @@
+ 			DLOG_ERR("Need queue number (--qnum)\n");
+ 			exit_clean(1);
+ 		}
+-#elif defined(BSD)
++#elif defined(BSD) && !defined(__APPLE__)
+ 		if (!params.port)
+ 		{
+ 			DLOG_ERR("Need divert port (--port)\n");
+@@ -3553,6 +3755,8 @@
+ 
+ #ifdef __linux__
+ 	result = nfq_main();
++#elif defined(__APPLE__)
++	result = utun_main();
+ #elif defined(BSD)
+ 	result = dvt_main();
+ #elif defined(__CYGWIN__)
+--- a/nfq2/darkmagic.c
++++ b/nfq2/darkmagic.c
+@@ -19,6 +19,9 @@
+ #include "params.h"
+ #include "nfqws.h"
+ #include "applist.h"
++#ifdef __APPLE__
++#include "macsend.h"
++#endif
+ 
+ #ifdef __CYGWIN__
+ #include "timer.h"
+@@ -1812,8 +1815,12 @@
+ }
+ void rawsend_cleanup(void)
+ {
++#ifdef __APPLE__
++	macsend_cleanup();
++#else
+ 	rawsend_clean_sock(&rawsend_sock4);
+ 	rawsend_clean_sock(&rawsend_sock6);
++#endif
+ }
+ static int *rawsend_family_sock(sa_family_t family)
+ {
+@@ -1997,11 +2004,20 @@
+ {
+ 	b_bind_fix4 = bind_fix4;
+ 	b_bind_fix6 = bind_fix6;
++#ifdef __APPLE__
++	return macsend_preinit();
++#else
+ 	// allow ipv6 disabled systems
+ 	return rawsend_socket(AF_INET)!=-1 && (rawsend_socket(AF_INET6)!=-1 || errno==EAFNOSUPPORT);
++#endif
+ }
+ bool rawsend(const struct sockaddr* dst,uint32_t fwmark,const char *ifout,const void *data,size_t len)
+ {
++#ifdef __APPLE__
++	(void)fwmark;
++	(void)ifout;
++	return macsend_packet(dst->sa_family, data, len);
++#else
+ 	ssize_t bytes;
+ 	int sock=rawsend_socket(dst->sa_family);
+ 	if (sock==-1) return false;
+@@ -2058,6 +2074,7 @@
+ 	}
+ 	return true;
+ #endif
++#endif
+ }
+ 
+ #endif // not CYGWIN
+--- a/nfq2/params.c
++++ b/nfq2/params.c
+@@ -11,7 +11,9 @@
+ #include "lua.h"
+ #include "applist.h"
+ 
+-#ifdef BSD
++#ifdef __APPLE__
++const char *progname = "utunws2";
++#elif defined(BSD)
+ const char *progname = "dvtws2";
+ #elif defined(__CYGWIN__)
+ const char *progname = "winws2";
+--- a/nfq2/Makefile
++++ b/nfq2/Makefile
+@@ -164,6 +164,9 @@
+ bsd: $(SRC_FILES)
+ 	$(CC) $(STRIPP) $(CFLAGS) $(LUA_CFL) $(CFLAGS_BSD) -o dvtws2 $(SRC_FILES) $(LIBS) $(LUA_LIB) $(LIBS_BSD) $(LDFLAGS) $(LDFLAGS_LUAEXPORT)
+ 
++macos: $(SRC_FILES)
++	$(CC) -std=gnu99 $(OPTIMIZE) -ffunction-sections -fdata-sections -Wno-address-of-packed-member -Wno-string-plus-int -Wno-compound-token-split-by-macro -fPIE $(LUA_CFL) $(CFLAGS_MODULES) -isysroot "$(MACOS_SDK)" -o utunws2 $(SRC_FILES) $(SRC_MODULES) $(LIBS) $(LUA_LIB) -lz -lm -Wl,-dead_strip $(LDFLAGS_LUAEXPORT)
++
+ cygwin64:
+ 	$(CC) $(STRIPP) $(CFLAGS) $(LUA_CFL) $(CFLAGS_CYGWIN) $(CYGSTATIC) $(CFLAGS_CYGWIN64) -o winws2 $(SRC_FILES) $(RES_CYGWIN64) $(LIBS) $(LUA_LIB) $(LIBS_CYGWIN) $(LIBS_CYGWIN64) $(LDFLAGS) $(LDFLAGS_CYGWIN)
+ cygwin32:
+@@ -171,4 +174,4 @@
+ cygwin: cygwin64
+ 
+ clean:
+-	rm -f nfqws2 dvtws2 winws2.exe
++	rm -f nfqws2 dvtws2 utunws2 winws2.exe
+--- a/nfq2/helpers.c
++++ b/nfq2/helpers.c
+@@ -16,6 +16,9 @@
+ #ifdef __CYGWIN__
+ #include <sys/cygwin.h>
+ #endif
++#ifdef __APPLE__
++#include <sys/random.h>
++#endif
+ 
+ 
+ #define UNIQ_SORT \
+@@ -434,7 +437,7 @@ bool file_mod_signature(const char *filename, file_mod_sig *ms)
+ 		FILE_MOD_RESET(ms);
+ 		return false;
+ 	}
+-	ms->mod_time = st.st_mtim;
++	ms->mod_time = ST_MTIM(st);
+ 	ms->size = st.st_size;
+ 	return true;
+ }
+--- a/nfq2/helpers.h
++++ b/nfq2/helpers.h
+@@ -11,6 +11,12 @@
+ #include <time.h>
+ #include <fcntl.h>
+ 
++#ifdef __APPLE__
++#define ST_MTIM(st) ((st).st_mtimespec)
++#else
++#define ST_MTIM(st) ((st).st_mtim)
++#endif
++
+ #define UNARY_PLUS(v) (v>0 ? "+" : "")
+ //#define	MIN(v1,v2) ((v1)<(v2) ? (v1) : (v2))
+ //#define	MAX(v1,v2) ((v1)<(v2) ? (v2) : (v1))
+--- a/nfq2/lua.c
++++ b/nfq2/lua.c
+@@ -21,6 +21,10 @@
+ 
+ #include <sys/syscall.h>
+ 
++#elif defined(__APPLE__)
++
++#include <pthread.h>
++
+ #elif defined(__CYGWIN__)
+ 
+ #include <processthreadsapi.h>
+@@ -794,6 +798,12 @@ static int luacall_gettid(lua_State *L)
+ 		lua_pushinteger(L, tid);
+ #elif defined(__linux__)
+ 	lua_pushinteger(L, syscall(SYS_gettid));
++#elif defined(__APPLE__)
++	uint64_t tid = 0;
++	if (pthread_threadid_np(NULL, &tid))
++		lua_pushnil(L);
++	else
++		lua_pushinteger(L, (lua_Integer)tid);
+ #elif defined(__CYGWIN__)
+ 	lua_pushinteger(L, GetCurrentThreadId());
+ #else
+@@ -3781,7 +3791,7 @@ static int luacall_stat(lua_State *L)
+ 		lua_pushf_lint(L,"dev", st.st_dev);
+ 		lua_pushf_lint(L,"inode", st.st_ino);
+ 		lua_pushf_lint(L,"size", st.st_size);
+-		lua_pushf_number(L,"mtime", st.st_mtim.tv_sec + st.st_mtim.tv_nsec/1000000000.);
++		lua_pushf_number(L,"mtime", ST_MTIM(st).tv_sec + ST_MTIM(st).tv_nsec/1000000000.);
+ 
+ 		const char *ftype;
+ 		switch(st.st_mode & S_IFMT)

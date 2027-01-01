@@ -14,6 +14,18 @@ def _load_translations(lang: str) -> None:
         Path(__file__).resolve().parent.parent / "translations" / f"{lang}.json",
         Path(sys.executable).resolve().parent / "_internal" / "zapret_zen" / "translations" / f"{lang}.json",
     ]
+    try:
+        from zapret_zen.runtime_env import packaged_resource_root
+
+        resource_root = packaged_resource_root()
+        candidates.extend(
+            [
+                resource_root / "translations" / f"{lang}.json",
+                resource_root / "zapret_zen" / "translations" / f"{lang}.json",
+            ]
+        )
+    except Exception:
+        pass
     for p in candidates:
         try:
             _translations = json.loads(p.read_text("utf-8"))

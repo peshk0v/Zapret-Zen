@@ -6,7 +6,8 @@ param(
     [string]$X64Source = "",
     [string]$Arm64Source = "",
     [string]$Version = "",
-    [string]$Iscc = ""
+    [string]$Iscc = "",
+    [string]$Channel = "stable"
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,6 +18,13 @@ Set-Location $root
 if (-not $Version) {
     $Version = & $Python -c "import sys; sys.path.insert(0,'src'); from zapret_zen import __version__; print(__version__)"
 }
+$channelInfo = & $Python -c "import sys; sys.path.insert(0,'src'); from zapret_zen import branding; c=branding.normalize_channel(sys.argv[1]); assert c in ('stable','beta'), 'installer channel must be stable or beta'; print('|'.join([c, branding.application_name(c), branding.windows_app_guid(c), branding.windows_install_dir_name(c), branding.windows_autostart_name(c)]))" $Channel
+if ($LASTEXITCODE -ne 0) { throw "Invalid installer channel: $Channel (expected stable or beta)" }
+$channelParts = "$channelInfo".Trim() -split '\|'
+if ($channelParts.Count -ne 5) { throw "Unexpected channel metadata: $channelInfo" }
+$Channel, $InstallerAppName, $InstallerAppGuid, $InstallerDirName, $InstallerAutostartName = $channelParts
+Write-Host "Installer channel: $Channel, branding: $InstallerAppName"
+
 $verMatch = [regex]::Match($Version, '^(\d+\.)*\d+')
 $numericVersion = if ($verMatch.Success) { $verMatch.Value } else { '0' }
 $parts = @($numericVersion -split '\.')
@@ -80,6 +88,11 @@ try {
 
     $issArgs = @(
         "/DAppVersion=$Version",
+        "/DChannel=$Channel",
+        "/DMyAppName=$InstallerAppName",
+        "/DMyAppIdGuid=$InstallerAppGuid",
+        "/DMyAppDirName=$InstallerDirName",
+        "/DMyAppAutostartName=$InstallerAutostartName",
         "/DX64Src=$x64Abs",
         "/DArm64Src=$arm64Abs",
         "/DSetupIcon=$iconAbs",

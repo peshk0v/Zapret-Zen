@@ -332,6 +332,41 @@ impl ProcessControl for WindowsSystem {
             Err(error) => Err(error),
         }
     }
+
+    fn reload_engine(&self, child: &ChildHandle, engine: &Path) -> Result<()> {
+        // winws2 signals the running engine through a named event; invoking the
+        // binary again with `--wn-signal=hup:<pid>` is the documented IPC path.
+        let output = Command::new(engine)
+            .arg(format!("--wn-signal=hup:{}", child.pid))
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    PlatformError::NotFound(engine.display().to_string())
+                } else {
+                    PlatformError::Io(error)
+                }
+            })?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let combined = format!("{stdout}{stderr}");
+        if combined.contains("no running engine accepted the signal") {
+            return Err(PlatformError::Other(format!(
+                "winws2 rejected the reload signal for pid {}",
+                child.pid
+            )));
+        }
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(PlatformError::CommandFailed {
+                command: format!("{} --wn-signal=hup:{}", engine.display(), child.pid),
+                code: output.status.code().unwrap_or(-1),
+                stderr: stderr.trim().to_string(),
+            })
+        }
+    }
 }
 
 impl ServiceControl for WindowsSystem {

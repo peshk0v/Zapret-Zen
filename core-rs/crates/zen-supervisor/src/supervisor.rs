@@ -38,7 +38,8 @@ use zen_platform::http::HttpClient;
 use zen_platform::net::is_port_listening;
 use zen_platform::probe::{self, ProbeRunner, SystemRunner};
 use zen_platform::{
-    CaptureConfig, ChildHandle, FirewallRule, PlatformError, PlatformSystem, SpawnSpec,
+    CaptureConfig, CaptureLaunchSpec, ChildHandle, FirewallRule, PlatformError, PlatformSystem,
+    SpawnSpec,
 };
 
 #[cfg(target_os = "linux")]
@@ -50,6 +51,7 @@ pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(4);
 const WINWS2_IMAGE: &str = "winws2.exe";
 const LEGACY_WINWS2_IMAGE: &str = "winws.exe";
 const NFQWS2_IMAGE: &str = zen_core::command::NFQWS2_EXE;
+const UTUNWS2_IMAGE: &str = zen_core::command::UTUNWS2_EXE;
 const LINUX_READY_ATTEMPTS: usize = 40;
 const LINUX_READY_INTERVAL: Duration = Duration::from_millis(250);
 const DRIVER_SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
@@ -132,6 +134,17 @@ pub struct Supervisor {
     last_strategy_warning: Option<String>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     privileged_pid: Option<u32>,
+    /// Error from restoring host networking state at startup, exposed through
+    /// the `network_status` action instead of being hidden.
+    network_restore_error: Option<String>,
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        // Clean app shutdown restores DNS/routes/PF changes left by this run.
+        // Platforms without host networking configuration return Ok(()) here.
+        let _ = self.platform.cleanup_network_state();
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -196,6 +209,10 @@ impl Supervisor {
     ) -> Result<Self, ActionError> {
         paths.ensure_layout()?;
         let settings = SettingsStore::open(paths.settings_path())?;
+        let network_restore_error = platform
+            .restore_pending_network_state()
+            .err()
+            .map(|error| error.to_string());
         Ok(Self {
             paths,
             settings,
@@ -218,7 +235,13 @@ impl Supervisor {
             last_engine_warnings: Vec::new(),
             last_strategy_warning: None,
             privileged_pid: None,
+            network_restore_error,
         })
+    }
+
+    /// Startup networking restore failure, if any (surfaced by `network_status`).
+    pub fn startup_network_error(&self) -> Option<&str> {
+        self.network_restore_error.as_deref()
     }
 
     /// Re-read `settings.json` so changes made by another writer (the Python
@@ -499,6 +522,72 @@ impl Supervisor {
             self.paths.merged_runtime_dir.join("zapret").display()
         ));
         Ok(())
+    }
+
+    /// Rebuild the merged lists and ask a running engine to reload them in
+    /// place: `SIGHUP` for `nfqws2`, `--wn-signal=hup:<pid>` for `winws2`.
+    ///
+    /// The engine keeps running; only the list files in its active runtime
+    /// directory are replaced and the engine re-reads them. Returns `Ok(false)`
+    /// when Zapret is not running (the caller then only refreshes the visible
+    /// runtime for the next start).
+    pub fn reload_running_engine_lists(&mut self) -> Result<bool, ActionError> {
+        if !self.state(ZAPRET).is_running() {
+            return Ok(false);
+        }
+        let Some(active_root) = self.current_zapret_runtime.clone() else {
+            return Ok(false);
+        };
+        if !active_root.is_dir() {
+            return Ok(false);
+        }
+        let capabilities = self.platform.capabilities();
+        let runtime_pack = capabilities.runtime_pack;
+        let Some(option) = self.resolve_selected_general() else {
+            return Ok(false);
+        };
+        let selection = PrepareSelection {
+            bundle_root: option
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.paths.zapret_runtime(runtime_pack)),
+            bundle_id: option.bundle_id.clone(),
+            script_name: option.name.clone(),
+            service_ids: self.settings.get().selected_service_ids.clone(),
+        };
+        let cache_root = self.platform.runtime_cache_root()?;
+        let plan = runtime::prepare_runtime_with_layout_protected(
+            &self.paths,
+            &selection,
+            runtime_pack,
+            cache_root.as_deref(),
+            Some(active_root.as_path()),
+        )
+        .map_err(|error| ActionError::new(error.to_string()))?;
+        // Replace the list files of the running runtime. The engine binary,
+        // scripts and Lua files stay untouched.
+        runtime::copy_tree_filtered(&plan.active_root.join("lists"), &active_root.join("lists"))
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        if plan.active_root != active_root {
+            let _ = std::fs::remove_dir_all(&plan.active_root);
+        }
+        let pid = self
+            .children
+            .get(ZAPRET)
+            .map(|handle| handle.pid)
+            .or_else(|| self.state(ZAPRET).pid)
+            .ok_or_else(|| ActionError::new("running engine has no pid"))?;
+        let engine = active_root.join("bin").join(capabilities.engine);
+        self.platform
+            .reload_engine(&ChildHandle { pid }, &engine)
+            .map_err(|error| ActionError::new(error.to_string()))?;
+        self.log_lifecycle(format!(
+            "engine lists reloaded pid={} active_root={}",
+            pid,
+            active_root.display()
+        ));
+        Ok(true)
     }
 
     /// `StorageManager._detect_tgws_version`.
@@ -1847,6 +1936,11 @@ impl Supervisor {
             settings.enabled_component_ids = enabled_list.clone();
             settings.autostart_component_ids = autostart_list.clone();
         })?;
+        // Service hosts (for example Roblox's tr.rbxcdn.com entries) must be
+        // applied as soon as the service selection changes, not only after the
+        // engine starts. This keeps Windows, Linux and macOS consistent.
+        let hosts_entries = self.collect_mod_hosts_entries();
+        let _ = self.apply_system_hosts_entries(&hosts_entries);
         let mut restarted = false;
         if was_running {
             self.rebuild_merge()?;
@@ -2160,9 +2254,15 @@ impl Supervisor {
             return Ok(self.state(component_id));
         }
         match component_id {
-            DNS_MANAGER => Err(ActionError::unsupported(
-                "DNS manager; still provided by the Python runtime",
-            )),
+            DNS_MANAGER => {
+                if self.platform.name() == "macos" {
+                    self.start_dns_manager(component_id)
+                } else {
+                    Err(ActionError::unsupported(
+                        "DNS manager; still provided by the Python runtime",
+                    ))
+                }
+            }
             _ => self.start_generic(component_id),
         }
     }
@@ -2170,6 +2270,16 @@ impl Supervisor {
     pub fn stop(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
         if component_id == ZAPRET {
             return Ok(self.stop_zapret());
+        }
+        if component_id == DNS_MANAGER && self.platform.name() == "macos" {
+            if let Err(error) = self.platform.dns_restore_pending() {
+                let state = ComponentState::error(component_id, error.to_string());
+                self.states.insert(component_id.to_string(), state);
+                return Err(ActionError::new(error.to_string()));
+            }
+            let state = ComponentState::stopped(component_id);
+            self.states.insert(component_id.to_string(), state);
+            return Ok(self.states[component_id].clone());
         }
         if let Some(child) = self.children.remove(component_id) {
             self.platform.terminate(&child, DEFAULT_STOP_GRACE)?;
@@ -2183,6 +2293,140 @@ impl Supervisor {
             let _ = self.platform.kill_image("TgWsProxy_windows.exe");
         }
         let state = ComponentState::stopped(component_id);
+        self.states.insert(component_id.to_string(), state.clone());
+        Ok(state)
+    }
+
+    /// Start the macOS DNS manager: snapshot, apply and verify through the
+    /// platform backend. Never reports `running` unless the backend succeeded.
+    fn start_dns_manager(&mut self, component_id: &str) -> Result<ComponentState, ActionError> {
+        if self.platform.dns_journal_active().unwrap_or(false) {
+            let state = ComponentState {
+                component_id: component_id.to_string(),
+                status: STATUS_RUNNING.to_string(),
+                pid: None,
+                last_error: String::new(),
+            };
+            self.states.insert(component_id.to_string(), state.clone());
+            return Ok(state);
+        }
+        let settings = self.settings.get().clone();
+        let mut ipv4: Vec<String> = Vec::new();
+        let mut ipv6: Vec<String> = Vec::new();
+        if settings.dns_custom_server {
+            let doh = settings.dns_custom_doh.trim();
+            if doh.is_empty() {
+                let state =
+                    ComponentState::error(component_id, "Custom DNS-over-HTTPS address is empty.");
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+            let host = doh
+                .split("://")
+                .nth(1)
+                .unwrap_or(doh)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let mut resolved = false;
+            if !host.is_empty() {
+                use std::net::ToSocketAddrs;
+                if let Ok(addrs) = (host, 443u16).to_socket_addrs() {
+                    for addr in addrs {
+                        let ip = addr.ip();
+                        let text = ip.to_string();
+                        if ip.is_ipv4() {
+                            if !ipv4.contains(&text) {
+                                ipv4.push(text);
+                            }
+                        } else if !ipv6.contains(&text) {
+                            ipv6.push(text);
+                        }
+                        resolved = true;
+                    }
+                }
+            }
+            if !resolved || (ipv4.is_empty() && ipv6.is_empty()) {
+                let state = ComponentState::error(
+                    component_id,
+                    format!("Could not resolve DNS-over-HTTPS host: {doh}"),
+                );
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+        } else {
+            let presets = zen_core::dns::presets(&self.paths);
+            let selected = if settings.selected_dns_preset.trim().is_empty() {
+                presets
+                    .first()
+                    .and_then(|item| item.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            } else {
+                settings.selected_dns_preset.trim().to_string()
+            };
+            if selected.is_empty() {
+                let state = ComponentState::error(component_id, "No DNS preset selected.");
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+            let Some(preset) = presets
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(selected.as_str()))
+            else {
+                let state =
+                    ComponentState::error(component_id, format!("Unknown DNS preset: {selected}"));
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            };
+            let split = |key: &str| -> Vec<String> {
+                preset
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            ipv4 = split("ipv4");
+            ipv6 = split("ipv6");
+        }
+        let snapshot = match self.platform.dns_snapshot() {
+            Ok(value) => value,
+            Err(error) => {
+                let state = ComponentState::error(component_id, error.to_string());
+                self.states.insert(component_id.to_string(), state.clone());
+                return Ok(state);
+            }
+        };
+        if snapshot
+            .get("services")
+            .and_then(Value::as_array)
+            .map(|items| items.is_empty())
+            .unwrap_or(true)
+        {
+            let state = ComponentState::error(
+                component_id,
+                "No active network services found for DNS snapshot",
+            );
+            self.states.insert(component_id.to_string(), state.clone());
+            return Ok(state);
+        }
+        if let Err(error) = self.platform.dns_apply(&snapshot, &ipv4, &ipv6) {
+            let state = ComponentState::error(component_id, error.to_string());
+            self.states.insert(component_id.to_string(), state.clone());
+            return Ok(state);
+        }
+        let state = ComponentState {
+            component_id: component_id.to_string(),
+            status: STATUS_RUNNING.to_string(),
+            pid: None,
+            last_error: String::new(),
+        };
         self.states.insert(component_id.to_string(), state.clone());
         Ok(state)
     }
@@ -2408,19 +2652,35 @@ impl Supervisor {
         }
 
         let capabilities = self.platform.capabilities();
-        let runtime_pack = capabilities.runtime_pack;
-        let dialect = if capabilities.capture == "netfilter" {
-            Dialect::Linux
-        } else {
-            Dialect::Windows
-        };
-        let pack_root = self.paths.zapret_runtime(runtime_pack);
-        if capabilities.capture == "netfilter" && !pack_root.is_dir() {
+        if capabilities.capture == "none" {
             return Ok(self.fail_zapret_start(
                 component_id,
                 None,
                 format!(
-                    "Unsupported: Linux runtime pack is missing: {}. Run scripts/build_nfqws2.sh to build nfqws2 and its Lua files.",
+                    "Unsupported: packet capture engine is not supported on {}: no {} capture transport is available.",
+                    self.platform.name(),
+                    capabilities.engine
+                ),
+            ));
+        }
+        let runtime_pack = capabilities.runtime_pack;
+        let dialect = match capabilities.capture {
+            "netfilter" => Dialect::Linux,
+            "utun" => Dialect::Macos,
+            _ => Dialect::Windows,
+        };
+        let pack_root = self.paths.zapret_runtime(runtime_pack);
+        if dialect.is_posix_engine() && !pack_root.is_dir() {
+            let (label, script) = if dialect == Dialect::Macos {
+                ("macOS", "scripts/build_macos_utunws2.sh")
+            } else {
+                ("Linux", "scripts/build_nfqws2.sh")
+            };
+            return Ok(self.fail_zapret_start(
+                component_id,
+                None,
+                format!(
+                    "Unsupported: {label} runtime pack is missing: {}. Run {script} to build the engine and its Lua files.",
                     pack_root.display()
                 ),
             ));
@@ -2449,14 +2709,20 @@ impl Supervisor {
         // strategy up automatically: either switch to a clean one or refuse.
         // Diagnostics intentionally scan degraded strategies to rank them, so
         // the guard is disabled while `diagnostic_override` is set.
-        if dialect == Dialect::Linux && !self.diagnostic_override {
+        if dialect.is_posix_engine() && !self.diagnostic_override {
+            let platform_label = if dialect == Dialect::Macos {
+                "macOS"
+            } else {
+                "Linux"
+            };
             let losses = self.option_windows_only_losses(&option, dialect);
             if !losses.is_empty() {
                 if let Some(fallback) = self.find_clean_general_fallback(&option, dialect) {
                     let message = format!(
-                        "Стратегия '{}' содержит Windows-only аргументы ({}); на Linux она не запускается. Автоматически выбрана '{}'.",
+                        "Стратегия '{}' содержит Windows-only аргументы ({}); на {} она не запускается. Автоматически выбрана '{}'.",
                         option.name,
                         losses.join("; "),
+                        platform_label,
                         fallback.name
                     );
                     self.last_strategy_warning = Some(message);
@@ -2466,9 +2732,11 @@ impl Supervisor {
                     option = fallback;
                 } else {
                     let message = format!(
-                        "Стратегия '{}' содержит Windows-only аргументы ({}); на Linux она не может работать, а чистой Linux-стратегии не найдено. Запустите умный подбор.",
+                        "Стратегия '{}' содержит Windows-only аргументы ({}); на {} она не может работать, а чистой {}-стратегии не найдено. Запустите умный подбор.",
                         option.name,
-                        losses.join("; ")
+                        losses.join("; "),
+                        platform_label,
+                        platform_label
                     );
                     self.last_strategy_warning = Some(message.clone());
                     let state = ComponentState::error(component_id, message);
@@ -2545,26 +2813,40 @@ impl Supervisor {
             ));
         }
 
-        let nfqws2 = bin_dir.join(NFQWS2_IMAGE);
-        if dialect == Dialect::Linux && !nfqws2.is_file() {
+        let posix_engine = match dialect {
+            Dialect::Linux => bin_dir.join(NFQWS2_IMAGE),
+            Dialect::Macos => bin_dir.join(UTUNWS2_IMAGE),
+            Dialect::Windows => bin_dir.join(WINWS2_IMAGE),
+        };
+        if dialect == Dialect::Linux && !posix_engine.is_file() {
             return Ok(self.fail_zapret_start(
                 component_id,
                 Some(&active_root),
                 format!(
                     "Unsupported: nfqws2 was not found in {}. Run scripts/build_nfqws2.sh to build the zapret2 runtime pack.",
-                    nfqws2.display()
+                    posix_engine.display()
                 ),
             ));
         }
-        if dialect == Dialect::Windows {
-            let winws2 = bin_dir.join(WINWS2_IMAGE);
-            if !winws2.is_file() {
-                return Ok(self.fail_zapret_start(
-                    component_id,
-                    Some(&active_root),
-                    format!("winws2.exe was not materialized: {}", winws2.display()),
-                ));
-            }
+        if dialect == Dialect::Macos && !posix_engine.is_file() {
+            return Ok(self.fail_zapret_start(
+                component_id,
+                Some(&active_root),
+                format!(
+                    "Unsupported: utunws2 was not found in {}. Run scripts/build_macos_utunws2.sh to build the macOS zapret2 runtime pack.",
+                    posix_engine.display()
+                ),
+            ));
+        }
+        if dialect == Dialect::Windows && !posix_engine.is_file() {
+            return Ok(self.fail_zapret_start(
+                component_id,
+                Some(&active_root),
+                format!(
+                    "winws2.exe was not materialized: {}",
+                    posix_engine.display()
+                ),
+            ));
         }
 
         let settings_json = serde_json::to_string(self.settings.values())?;
@@ -2640,13 +2922,13 @@ impl Supervisor {
         } else {
             qnum::DEFAULT_QNUM
         };
-        let command_plan = if dialect == Dialect::Linux {
+        let mut command_plan = if dialect.is_posix_engine() {
             dialect::translate(
                 command_plan,
                 dialect,
                 &DialectOptions {
-                    qnum: Some(qnum),
-                    nfqws2_path: nfqws2.is_file().then_some(nfqws2),
+                    qnum: (dialect == Dialect::Linux).then_some(qnum),
+                    nfqws2_path: posix_engine.is_file().then_some(posix_engine.clone()),
                     base_dir: Some(bin_dir.clone()),
                     check_paths: true,
                 },
@@ -2654,6 +2936,21 @@ impl Supervisor {
         } else {
             command_plan
         };
+        // `--user` must live inside the @config file when one is generated:
+        // zapret2 ignores every other argument when it reads an option file.
+        if dialect == Dialect::Macos
+            && !command_plan
+                .argv
+                .iter()
+                .any(|arg| arg == "--user" || arg.starts_with("--user="))
+        {
+            if let Ok(user) = std::env::var("USER") {
+                let user = user.trim();
+                if !user.is_empty() && user != "root" {
+                    command_plan.argv.insert(0, format!("--user={user}"));
+                }
+            }
+        }
         self.last_engine_warnings = command_plan.warnings.clone();
         if command_plan.argv.is_empty() {
             return Ok(self.fail_zapret_start(
@@ -2664,7 +2961,7 @@ impl Supervisor {
         }
 
         let log_path = self.paths.logs_dir.join("zapret.log");
-        if dialect == Dialect::Linux {
+        if dialect.is_posix_engine() {
             append_launch_banner(
                 &log_path,
                 self.platform.capture_backend(),
@@ -2751,7 +3048,26 @@ impl Supervisor {
         let engine_pid: u32;
         #[cfg_attr(not(target_os = "linux"), allow(unused_assignments))]
         let mut handle: Option<ChildHandle> = None;
-        if use_privileged {
+        if dialect == Dialect::Macos {
+            let spec = CaptureLaunchSpec {
+                program: program.clone(),
+                args: launch_argv.clone(),
+                cwd: bin_dir.clone(),
+                log_path: log_path.clone(),
+                plan: command_plan.capture.clone(),
+            };
+            match self.platform.launch_capture_engine(&spec) {
+                Ok(pid) => {
+                    self.privileged_pid = Some(pid);
+                    engine_pid = pid;
+                }
+                Err(error) => {
+                    let message =
+                        admin_required_message(&error).unwrap_or_else(|| error.to_string());
+                    return Ok(self.fail_zapret_start(component_id, Some(&active_root), message));
+                }
+            }
+        } else if use_privileged {
             #[cfg(target_os = "linux")]
             {
                 let mut argv = vec![program.to_string_lossy().into_owned()];
@@ -2853,6 +3169,8 @@ impl Supervisor {
         } else if dialect == Dialect::Linux {
             let handle = handle.as_ref().expect("direct engine handle");
             self.wait_linux_ready(handle, &log_path, log_offset)
+        } else if dialect == Dialect::Macos {
+            self.wait_macos_ready(engine_pid)
         } else {
             let image = command_plan
                 .executable
@@ -2886,6 +3204,9 @@ impl Supervisor {
                 format!(
                     "nfqws2 did not bind NFQUEUE {qnum}. Check that nftables/iptables is available and the log for the queue error."
                 )
+            } else if dialect == Dialect::Macos {
+                "utunws2 did not stay running after utun/PF setup. Check zapret.log and the administrator authorization."
+                    .to_string()
             } else if log_contains_all(&log_path, &["windivert", "capture is started"]) {
                 "winws2 started but exited immediately. This script may not target the tested sites."
                     .to_string()
@@ -3082,11 +3403,16 @@ impl Supervisor {
         if self.privileged_pid.take().is_some() {
             let _ = privileged::stop_engine();
         }
+        if self.platform.name() == "macos" && self.privileged_pid.take().is_some() {
+            let _ = self.platform.kill_image(UTUNWS2_IMAGE);
+        }
         let _ = self.platform.teardown_capture();
         if self.platform.name() == "windows" {
             self.cleanup_zapret_driver_services(active_root);
             let _ = self.platform.kill_image(WINWS2_IMAGE);
             let _ = self.platform.kill_image(LEGACY_WINWS2_IMAGE);
+        } else if self.platform.name() == "macos" {
+            let _ = self.platform.kill_image(UTUNWS2_IMAGE);
         } else {
             let _ = self.platform.kill_image(NFQWS2_IMAGE);
         }
@@ -3113,6 +3439,9 @@ impl Supervisor {
         if self.privileged_pid.take().is_some() {
             let _ = privileged::stop_engine();
         }
+        if self.platform.name() == "macos" && self.privileged_pid.take().is_some() {
+            let _ = self.platform.kill_image(UTUNWS2_IMAGE);
+        }
         if let Some(child) = self.children.remove(ZAPRET) {
             let _ = self.platform.terminate(&child, DEFAULT_STOP_GRACE);
         }
@@ -3129,6 +3458,8 @@ impl Supervisor {
                 }
                 std::thread::sleep(Duration::from_millis(350));
             }
+        } else if self.platform.name() == "macos" {
+            let _ = self.platform.kill_image(UTUNWS2_IMAGE);
         } else {
             let _ = self.platform.kill_image(NFQWS2_IMAGE);
         }
@@ -3137,12 +3468,15 @@ impl Supervisor {
         }
 
         let running = self.platform.image_running(NFQWS2_IMAGE).unwrap_or(false)
-            || self.platform.image_running(WINWS2_IMAGE).unwrap_or(false);
+            || self.platform.image_running(WINWS2_IMAGE).unwrap_or(false)
+            || self.platform.image_running(UTUNWS2_IMAGE).unwrap_or(false);
         let mut state = ComponentState::stopped(ZAPRET);
         if running {
             state.status = STATUS_RUNNING.into();
             state.last_error = if self.platform.name() == "windows" {
                 "Failed to stop winws2.exe".to_string()
+            } else if self.platform.name() == "macos" {
+                "Failed to stop utunws2".to_string()
             } else {
                 "Failed to stop nfqws2".to_string()
             };
@@ -3181,6 +3515,19 @@ impl Supervisor {
         false
     }
 
+    /// macOS readiness: the privileged helper returned only after `utun50`
+    /// exists and the PF anchor is loaded; make sure the engine is still alive
+    /// and did not exit immediately after dropping privileges.
+    fn wait_macos_ready(&self, pid: u32) -> bool {
+        for _ in 0..8 {
+            if !pid_alive(pid) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        pid_alive(pid)
+    }
+
     /// Linux readiness: the process must still be alive and the log must show
     /// that it attached to the NFQUEUE. `nfqws2` has no `--check-listener`
     /// equivalent, so the log is the contract.
@@ -3200,9 +3547,9 @@ impl Supervisor {
     fn general_options(&self) -> Vec<GeneralOption> {
         let mut options = Vec::new();
         let runtime_pack = self.platform.capabilities().runtime_pack;
-        let linux = self.platform.capabilities().capture == "netfilter";
+        let posix = matches!(self.platform.capabilities().capture, "netfilter" | "utun");
         for bundle in runtime::get_zapret_bundles_for_pack(&self.paths, runtime_pack, true) {
-            if is_foreign_strategy_bundle(&bundle.id, linux) {
+            if is_foreign_strategy_bundle(&bundle.id, posix) {
                 continue;
             }
             let Ok(entries) = std::fs::read_dir(&bundle.path) else {
@@ -3253,7 +3600,7 @@ impl Supervisor {
     /// Windows-only arguments that get dropped when `option` is compiled for
     /// `nfqws2`. Empty means the strategy works as written on POSIX.
     fn option_windows_only_losses(&self, option: &GeneralOption, dialect: Dialect) -> Vec<String> {
-        if dialect != Dialect::Linux {
+        if !dialect.is_posix_engine() {
             return Vec::new();
         }
         let Ok(settings_json) = serde_json::to_string(self.settings.values()) else {
@@ -3299,8 +3646,12 @@ impl Supervisor {
             plan,
             dialect,
             &DialectOptions {
-                qnum: Some(qnum::DEFAULT_QNUM),
-                nfqws2_path: Some(bin_dir.join(NFQWS2_IMAGE)),
+                qnum: (dialect == Dialect::Linux).then_some(qnum::DEFAULT_QNUM),
+                nfqws2_path: Some(if dialect == Dialect::Macos {
+                    bin_dir.join(UTUNWS2_IMAGE)
+                } else {
+                    bin_dir.join(NFQWS2_IMAGE)
+                }),
                 base_dir: Some(bin_dir),
                 check_paths: false,
             },
@@ -3489,7 +3840,7 @@ fn is_foreign_strategy_bundle(bundle_id: &str, linux: bool) -> bool {
 /// Old Linux settings may still point at `netzapret|X` (the Windows bundle ID)
 /// after the platform bundle filter. Resolve it to the Linux copy when it exists.
 fn legacy_linux_strategy_alias(strategy_id: &str, dialect: Dialect) -> Option<String> {
-    if dialect != Dialect::Linux {
+    if !dialect.is_posix_engine() {
         return None;
     }
     if let Some(name) = strategy_id.strip_prefix("netzapret|") {
@@ -3696,7 +4047,19 @@ fn pid_alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn pid_alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn pid_alive(_pid: u32) -> bool {
     false
 }
@@ -3779,9 +4142,14 @@ fn append_launch_banner(path: &Path, backend: &str, qnum: u16, plan: &command::C
     else {
         return;
     };
+    let (dialect_name, queue) = if backend == "utun" {
+        ("macos", String::new())
+    } else {
+        ("linux", format!(" qnum={qnum}"))
+    };
     let _ = writeln!(
         file,
-        "[zapret-zen] launch dialect=linux capture_backend={backend} qnum={qnum}"
+        "[zapret-zen] launch dialect={dialect_name} capture_backend={backend}{queue}"
     );
     let _ = writeln!(file, "[zapret-zen] plan {}", plan.capture);
     let _ = writeln!(file, "[zapret-zen] exec {}", plan.executable.display());
@@ -4621,6 +4989,27 @@ mod tests {
         let hosts = fake.state.hosts.lock().unwrap().clone();
         assert!(hosts.contains("# === Zapret Zen START ==="));
         assert!(hosts.contains("tr.rbxcdn.com"));
+    }
+
+    #[test]
+    fn selecting_roblox_applies_hosts_without_starting_zapret() {
+        let (mut supervisor, fake) = supervisor("apply-hosts-selection");
+        *fake.state.hosts.lock().unwrap() = "127.0.0.1 localhost\n".to_string();
+        supervisor
+            .set_selected_services(&["roblox".into()])
+            .expect("select roblox");
+        let hosts = fake.state.hosts.lock().unwrap().clone();
+        assert!(hosts.contains("# === Zapret Zen START ==="));
+        assert!(hosts.contains("23.47.124.101 tr.rbxcdn.com"));
+        assert!(hosts.contains("23.47.124.78 tr.rbxcdn.com"));
+        assert!(!fake.state.image_running.load(Ordering::SeqCst));
+
+        supervisor
+            .set_selected_services(&[])
+            .expect("clear selection");
+        let hosts = fake.state.hosts.lock().unwrap().clone();
+        assert!(!hosts.contains("# === Zapret Zen START ==="));
+        assert!(hosts.contains("127.0.0.1 localhost"));
     }
 
     #[test]

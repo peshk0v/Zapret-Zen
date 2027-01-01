@@ -15,6 +15,7 @@ jobs:
   core:
     name: Rust core checks
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -30,6 +31,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs
 
       - name: Verify runtime fixtures are tracked
         run: |

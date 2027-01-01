@@ -5,6 +5,7 @@
 //! lives behind the traits in `zen-platform`.
 
 pub mod autotune;
+pub mod blocked_lists;
 pub mod collections;
 pub mod command;
 pub mod components;

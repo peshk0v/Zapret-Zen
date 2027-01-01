@@ -2536,51 +2536,6 @@
       "revision": 1
     },
     {
-      "id": "minecraft",
-      "name": "Minecraft",
-      "group": "gaming",
-      "icon": "minecraft.png",
-      "always_apply": false,
-      "parts": [
-        {
-          "id": "minecraft",
-          "name": "Minecraft",
-          "kind": "domain",
-          "domains": [
-            "minecraft.net",
-            "mojang.com",
-            "minecraftservices.com",
-            "minecraft-services.net"
-          ],
-          "google_domains": [],
-          "exclude_domains": [],
-          "ips": [],
-          "exclude_ips": [],
-          "hosts": [],
-          "extra_lists": [],
-          "extra_list_files": [],
-          "zapret2_args": [],
-          "test_targets": [],
-          "provenance": {
-            "source_file": "config/lists/minecraft.txt",
-            "sha256": "8bc08e12d25202d017599f8064df2156bcc1a1928ce3c62ad9106f0e5c41f6a6",
-            "source_version": "1.11.3",
-            "license": "MIT"
-          },
-          "default_off": false,
-          "note": "без mojang.com игра запускается только в оффлайне — похоже на слетевшую учётку",
-          "probe": ""
-        }
-      ],
-      "provenance": {
-        "source_file": "src/NetZapret.Core/Services/ServiceCatalog.cs",
-        "sha256": "58b3585df7281e5c6964f9a32c186d7fb3398e87454cf70b65fe1c17edc6b1a8",
-        "source_version": "1.11.3",
-        "license": "MIT"
-      },
-      "revision": 1
-    },
-    {
       "id": "miro",
       "name": "Miro",
       "group": "workplace",

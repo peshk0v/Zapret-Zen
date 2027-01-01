@@ -43,6 +43,8 @@ build_installer/
 *.log
 *.tmp
 README.md
+# README files of bundled sample mods are part of the repository.
+!sample_data/default_mods/**/README.md
 
 # ide
 .idea/

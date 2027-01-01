@@ -374,7 +374,12 @@ def _band_analysis(image: QImage) -> list[str]:
 
 
 def build_report(app: QApplication, window: QMainWindow, output: Path | None = None) -> str:
-    lines = [f"# Zapret-Zen window diagnostic {QApplication.platformName()}"]
+    from zapret_zen import branding
+
+    lines = [
+        f"# {branding.application_name()} window diagnostic {QApplication.platformName()}",
+        f"channel: {branding.current_channel()}",
+    ]
     try:
         lines.extend(_platform_locations())
         lines.extend(_screen_dump(app))

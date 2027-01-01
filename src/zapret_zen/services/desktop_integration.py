@@ -16,6 +16,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from zapret_zen import branding
 from zapret_zen.runtime_env import (
     homebrew_cellar_info,
     homebrew_stable_path,
@@ -39,9 +40,11 @@ def preferred_desktop_id(path: str | Path | None = None) -> str | None:
     return None
 
 
-def _desktop_template(install_root: Path) -> str:
+def _desktop_template(install_root: Path, desktop_id: str = "zapret-zen") -> str:
     for candidate in (
+        install_root / f"{desktop_id}.desktop",
         install_root / "zapret-zen.desktop",
+        install_root / "ui_assets" / f"{desktop_id}.desktop",
         install_root / "ui_assets" / "zapret-zen.desktop",
     ):
         try:
@@ -52,14 +55,14 @@ def _desktop_template(install_root: Path) -> str:
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=Zapret-Zen\n"
-        "Exec=zapret-zen\n"
-        "TryExec=zapret-zen\n"
+        f"Name={branding.application_name()}\n"
+        f"Exec={desktop_id}\n"
+        f"TryExec={desktop_id}\n"
         "Icon=zapret-zen\n"
         "Terminal=false\n"
         "Categories=Network;Utility;\n"
         "StartupNotify=true\n"
-        "StartupWMClass=zapret-zen\n"
+        f"StartupWMClass={desktop_id}\n"
     )
 
 
@@ -113,7 +116,7 @@ def sync_homebrew_desktop_entry(
     install_root: Path | None = None,
 ) -> bool:
     """Write/update the user's menu entry and icons for a Homebrew install."""
-    if platform.IS_WINDOWS:
+    if platform.IS_WINDOWS or platform.IS_MACOS:
         return False
     exe = Path(sys.executable if executable is None else executable)
     if not is_homebrew_path(exe):
@@ -122,7 +125,9 @@ def sync_homebrew_desktop_entry(
     if info is None:
         return False
     prefix, formula, version, _relative = info
-    desktop_id = formula if formula in HOMEBREW_DESKTOP_IDS else "zapret-zen"
+    desktop_id = (
+        formula if formula in HOMEBREW_DESKTOP_IDS else branding.linux_desktop_id()
+    )
     launcher = homebrew_stable_path(exe, prefer_bin=True)
     if launcher is None:
         launcher = prefix / "bin" / formula
@@ -133,12 +138,12 @@ def sync_homebrew_desktop_entry(
         return False
 
     root = install_root if install_root is not None else packaged_install_root()
-    template = _desktop_template(root)
-    name = "Zapret-Zen Beta" if desktop_id.endswith("-beta") else "Zapret-Zen"
-    text = _replace_key(template, "Name", name)
+    template = _desktop_template(root, desktop_id)
+    text = _replace_key(template, "Name", branding.application_name())
     text = _replace_key(text, "Exec", platform.desktop_exec_quote(str(launcher)))
     text = _replace_key(text, "TryExec", str(launcher))
     text = _replace_key(text, "Icon", "zapret-zen")
+    text = _replace_key(text, "StartupWMClass", desktop_id)
 
     environment = os.environ if env is None else env
     home = environment.get("HOME") or str(Path.home())

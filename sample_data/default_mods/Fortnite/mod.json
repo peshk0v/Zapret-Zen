@@ -6,16 +6,17 @@
   "name": "Fortnite",
   "description": "Обход блокировок Fortnite, Epic Games Store, лаунчера и сервисов Epic",
   "author": "goshkow",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "gaming",
   "source_url": "https://github.com/peshk0v/Zapret-Mods",
   "source_type": "zapret_bundle",
   "emoji": "🎮",
   "isolated_profile": true,
+  "changelog": "1.1.0: обновлены UDP-порты и профиль Fortnite UDP по материалам обсуждений Flowseal #19837 и #15498; добавлены домены awsglobalaccelerator.com и fortnite-storage-live.s3.amazonaws.com; добавлена стратегия ALT9.2 с QUIC-фейком и коротким TTL.",
   "settings": {
     "ipset_mode": "any",
     "game_mode": "tcpudp",
     "youtube_ws_mode": "ws-disorder"
   },
-  "welcome": "# Fortnite Mod\n\nДля работы мода создан изолированный профиль **Fortnite**.\n\nПри первом входе в профиль автоматически будет запущена проверка стратегий.\nВыберите профиль в списке профилей на главной странице."
+  "welcome": "# Fortnite Mod\n\nДля работы мода создан изолированный профиль **Fortnite**.\n\nПри первом входе в профиль автоматически будет запущена проверка стратегий.\nВыберите профиль в списке профилей на главной странице. Если античит EAC остановил обход, закройте игру, остановите службу WinDivert/EAC и запустите мод снова."
 }

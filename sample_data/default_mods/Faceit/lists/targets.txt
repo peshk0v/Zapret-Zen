@@ -1,0 +1,5 @@
+faceit.com
+www.faceit.com
+api.faceit.com
+store.steampowered.com
+steamcommunity.com

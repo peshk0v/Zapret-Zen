@@ -5,6 +5,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
+from zapret_zen import branding
 from zapret_zen.domain import NotificationEntry
 from zapret_zen.services.storage import StorageManager
 
@@ -51,7 +52,7 @@ class NotificationManager:
                 if str(existing.details.get("dedupe_key", "") or "") != dedupe_key:
                     continue
                 existing.level = (level or "info").strip().lower() or "info"
-                existing.title = title.strip() or "Zapret-Zen"
+                existing.title = title.strip() or branding.application_name()
                 existing.message = message.strip()
                 existing.source = (source or "app").strip() or "app"
                 existing.created_at = datetime.utcnow().isoformat()
@@ -63,7 +64,7 @@ class NotificationManager:
         entry = NotificationEntry(
             id=uuid.uuid4().hex,
             level=(level or "info").strip().lower() or "info",
-            title=title.strip() or "Zapret-Zen",
+            title=title.strip() or branding.application_name(),
             message=message.strip(),
             source=(source or "app").strip() or "app",
             created_at=datetime.utcnow().isoformat(),

@@ -263,9 +263,14 @@ pub fn compose_sourceforge_result(
     include_prerelease: bool,
 ) -> Option<Value> {
     let mut versions = extract_sourceforge_versions(html);
-    if !include_prerelease {
-        versions.retain(|version| !is_prerelease_version(version));
-    }
+    versions.retain(|version| {
+        let prerelease = is_prerelease_version(version);
+        if include_prerelease {
+            prerelease
+        } else {
+            !prerelease
+        }
+    });
     let latest = versions.first()?.clone();
     let mut asset_name = sourceforge_asset_name(html, method, arch);
     if asset_name.is_empty() {

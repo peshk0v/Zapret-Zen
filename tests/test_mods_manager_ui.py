@@ -704,18 +704,59 @@ class ModDetailsTests(unittest.TestCase):
         self.assertEqual(status.property("state"), "active")
 
     def test_mod_route_is_independent_and_sends_strategy_to_api(self) -> None:
+        (self.mod_dir / "Demo.bat").write_text("@echo off\n", encoding="utf-8")
+        self.harness._mods_installed_cache["demo"]["general_scripts"] = ["Demo.bat"]
+        self.harness._routing_strategy_options.append(
+            {
+                "id": "demo|Demo.bat",
+                "name": "Demo.bat",
+                "bundle": "Demo Mod",
+                "bundle_id": "demo",
+                "path": str(self.mod_dir / "Demo.bat"),
+                "sections": ["tcp:443", "udp:443"],
+                "available": True,
+            }
+        )
+        self.harness._routing_api_config = {
+            "revision": 5,
+            "global": {"strategy": {"kind": "zapret", "strategy_id": "base|general.bat"}, "manual": False},
+            "rules": [
+                {
+                    "id": "service:mod:demo",
+                    "service_id": "mod:demo",
+                    "enabled": True,
+                    "strategy": {
+                        "kind": "zapret",
+                        "strategy_id": "demo|Demo.bat",
+                        "sections": ["tcp:443"],
+                    },
+                }
+            ],
+            "service_modes": {
+                "mod:demo": {
+                    "mode": "own",
+                    "strategy_id": "demo|Demo.bat",
+                    "sections": ["tcp:443"],
+                }
+            },
+        }
         dialog = self._open()
         own_btn = next(btn for btn in dialog.findChildren(QPushButton) if btn.text() == "Own Route")
         general_btn = next(btn for btn in dialog.findChildren(QPushButton) if btn.text() == "General Route")
         self.assertTrue(own_btn.isChecked())
         combos = dialog.findChildren(QComboBox)
         strategy_combo = next(
-            (combo for combo in combos if combo.findData("netzapret|Universal V14.bat") >= 0),
+            (combo for combo in combos if combo.findData("demo|Demo.bat") >= 0),
             None,
         )
         self.assertIsNotNone(strategy_combo)
-        self.assertEqual(strategy_combo.currentData(), "netzapret|Universal V14.bat")
-        sections = [box.text() for box in dialog.findChildren(QCheckBox) if box.text() in {"tcp:443", "udp:443"}]
+        self.assertEqual(strategy_combo.currentData(), "demo|Demo.bat")
+        self.assertEqual(strategy_combo.findData("netzapret|Universal V14.bat"), -1)
+        sections = [
+            box.text()
+            for box in dialog.findChildren(QCheckBox)
+            if box.text() in {"tcp:443", "udp:443"} and box.isChecked()
+        ]
         self.assertEqual(sections, ["tcp:443"])
         save = dialog.findChild(QPushButton, "ModRoutingSaveButton")
         self.assertIsNotNone(save)
@@ -724,7 +765,7 @@ class ModDetailsTests(unittest.TestCase):
         service_id, mode, strategy_id, sent_sections, revision = self.harness.client.calls[0]
         self.assertEqual(service_id, "mod:demo")
         self.assertEqual(mode, "own")
-        self.assertEqual(strategy_id, "netzapret|Universal V14.bat")
+        self.assertEqual(strategy_id, "demo|Demo.bat")
         self.assertEqual(sent_sections, ["tcp:443"])
         self.assertEqual(revision, 5)
         self.assertTrue(self.harness.applied_configs)
@@ -736,6 +777,54 @@ class ModDetailsTests(unittest.TestCase):
         self.assertEqual(mode, "general")
         self.assertEqual(strategy_id, "")
         self.assertEqual(sent_sections, [])
+
+    def test_mod_without_own_strategies_uses_general_route_and_hides_foreign_strategies(self) -> None:
+        self.harness._mods_installed_cache["demo"]["general_scripts"] = []
+        self.harness._routing_api_config = {
+            "revision": 5,
+            "global": {"strategy": {"kind": "zapret", "strategy_id": "base|general.bat"}, "manual": False},
+            "rules": [
+                {
+                    "id": "service:mod:demo",
+                    "service_id": "mod:demo",
+                    "enabled": True,
+                    "strategy": {
+                        "kind": "zapret",
+                        "strategy_id": "dota|Dota.bat",
+                        "sections": [],
+                    },
+                }
+            ],
+            "service_modes": {
+                "mod:demo": {
+                    "mode": "own",
+                    "strategy_id": "dota|Dota.bat",
+                    "sections": [],
+                }
+            },
+        }
+        self.harness._routing_strategy_options.append(
+            {
+                "id": "dota|Dota.bat",
+                "name": "Dota.bat",
+                "bundle": "Dota 2",
+                "bundle_id": "dota",
+                "sections": ["tcp:443"],
+                "available": True,
+            }
+        )
+        self.assertEqual(self.harness._service_mode_for("mod:demo"), "general")
+        dialog = self._open()
+        self.assertEqual(
+            [btn.text() for btn in dialog.findChildren(QPushButton) if btn.text() == "Own Route"],
+            [],
+        )
+        general_btn = next(btn for btn in dialog.findChildren(QPushButton) if btn.text() == "General Route")
+        self.assertTrue(general_btn.isChecked())
+        combos = dialog.findChildren(QComboBox)
+        self.assertFalse(any(combo.findData("dota|Dota.bat") >= 0 for combo in combos))
+        labels = [label.text() for label in dialog.findChildren(QLabel)]
+        self.assertTrue(any("no own strategies" in text for text in labels))
 
     def _routing_unavailable_controls_are_disabled(self) -> None:
         self.harness.client = None
@@ -800,10 +889,15 @@ class ModDetailsTests(unittest.TestCase):
         from zapret_zen.ui.main_window import FlowLayout
 
         sections = [f"tcp:{443 + index}" for index in range(40)]
+        (self.mod_dir / "Demo.bat").write_text("@echo off\n", encoding="utf-8")
+        self.harness._mods_installed_cache["demo"]["general_scripts"] = ["Demo.bat"]
         self.harness._routing_strategy_options = [
             {
-                "id": "netzapret|Universal V14.bat",
-                "name": "Universal V14.bat",
+                "id": "demo|Demo.bat",
+                "name": "Demo.bat",
+                "bundle": "Demo Mod",
+                "bundle_id": "demo",
+                "path": str(self.mod_dir / "Demo.bat"),
                 "sections": sections,
                 "available": True,
             }
@@ -815,7 +909,7 @@ class ModDetailsTests(unittest.TestCase):
             "service_modes": {
                 "mod:demo": {
                     "mode": "own",
-                    "strategy_id": "netzapret|Universal V14.bat",
+                    "strategy_id": "demo|Demo.bat",
                     "sections": sections,
                 }
             },
@@ -893,6 +987,127 @@ class ModDetailsTests(unittest.TestCase):
         self.assertEqual(sections, [])
         self.assertEqual(revision, 5)
         self.assertTrue(self.harness.applied_configs)
+
+    def test_mod_strategy_selection_retries_after_revision_conflict(self) -> None:
+        from zapret_zen.services.routing_api import ApiError
+
+        (self.mod_dir / "Demo.bat").write_text("@echo off\n", encoding="utf-8")
+        (self.mod_dir / "lists" / "targets.txt").write_text("example.test\n", encoding="utf-8")
+        self.harness._mods_installed_cache["demo"]["general_scripts"] = ["Demo.bat"]
+        self.harness._routing_api_config = {
+            "revision": 5,
+            "global": {"strategy": {"kind": "zapret", "strategy_id": "base|general.bat"}},
+            "rules": [],
+            "service_modes": {},
+        }
+
+        class _ConflictClient(_FakeClient):
+            def __init__(self) -> None:
+                super().__init__()
+                self.conflicts = 1
+
+            def set_service_mode(
+                self,
+                service_id,
+                mode,
+                *,
+                strategy_id="",
+                sections=None,
+                expected_revision=None,
+                on_done=None,
+                on_error=None,
+            ):
+                self.calls.append(
+                    (str(service_id), str(mode), str(strategy_id), list(sections or []), expected_revision)
+                )
+                if self.conflicts:
+                    self.conflicts -= 1
+                    if on_error is not None:
+                        on_error(
+                            ApiError(
+                                "revision_conflict",
+                                "routing configuration revision changed",
+                                {"current_revision": 6},
+                            )
+                        )
+                    return "call-conflict"
+                if on_done is not None:
+                    on_done({"state": {"config": copy.deepcopy(self.next_config)}})
+                return "call-ok"
+
+        client = _ConflictClient()
+        client.next_config = {
+            "revision": 7,
+            "rules": [],
+            "service_modes": {
+                "mod:demo": {
+                    "mode": "own",
+                    "strategy_id": "demo|Demo.bat",
+                    "sections": [],
+                }
+            },
+        }
+        self.harness.client = client
+        self.harness._queue_mod_strategy_selection("demo")
+        self.harness._on_mod_strategy_benchmark_done(
+            [
+                {
+                    "id": "demo|Demo.bat",
+                    "name": "Demo.bat",
+                    "status": "ok",
+                    "passed_targets": 1,
+                    "total_targets": 1,
+                }
+            ]
+        )
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(client.calls[0][4], 5)
+        self.assertEqual(client.calls[1][4], 6)
+        self.assertEqual(client.calls[1][2], "demo|Demo.bat")
+        self.assertEqual(self.harness._routing_api_revision, 6)
+
+    def test_apply_api_routing_config_mirrors_revision_without_bumping(self) -> None:
+        class _MirrorSettings:
+            def __init__(self) -> None:
+                self.data = SimpleNamespace(
+                    routing_rules=[{"id": "legacy", "hostlist": ["old.example"], "strategy_id": "old"}],
+                    routing_revision=5,
+                    selected_zapret_general="base|general.bat",
+                    selected_service_ids=[],
+                )
+
+            def get(self):
+                return self.data
+
+            def update(self, **changes: object):
+                if (
+                    "routing_rules" in changes
+                    and changes.get("routing_rules") != self.data.routing_rules
+                    and "routing_revision" not in changes
+                ):
+                    self.data.routing_revision = int(self.data.routing_revision or 0) + 1
+                for key, value in changes.items():
+                    setattr(self.data, key, value)
+                return self.data
+
+        settings = _MirrorSettings()
+        dummy = SimpleNamespace(
+            context=SimpleNamespace(settings=settings),
+            _update_routing_status=lambda: None,
+            _refresh_routing_summary=lambda: None,
+            _refresh_services_catalog_view=lambda: None,
+        )
+        config = {
+            "revision": 6,
+            "global": {"strategy": {"kind": "zapret", "strategy_id": "base|general.bat"}, "manual": False},
+            "rules": [],
+            "service_modes": {},
+            "selected_service_ids": [],
+        }
+        MainWindow._apply_api_routing_config(dummy, config)
+        self.assertEqual(dummy._routing_api_revision, 6)
+        self.assertEqual(settings.data.routing_revision, 6)
+        self.assertEqual(settings.data.routing_rules, [])
 
     def test_unavailable_mod_details_disable_configuration(self) -> None:
         self.harness._mods_installed_cache.clear()

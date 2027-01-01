@@ -1,9 +1,11 @@
-//! Dialect translation: one `CommandPlan`, two engines.
+//! Dialect translation: one `CommandPlan`, three engines.
 //!
 //! `winws2` (Windows) takes the capture ports in `--wf-*` arguments. `nfqws2`
 //! (Linux) gets packets from netfilter, so the same ports must be returned as a
 //! `CapturePlan` for the firewall layer, `--wf-*` must leave `argv`, and the
-//! engine needs a `--qnum` queue number.
+//! engine needs a `--qnum` queue number. macOS `utunws2` shares the POSIX
+//! argument translation but receives routed packets through `utun`/PF and has
+//! no netfilter queue.
 //!
 //! The translation itself is a data table (`TRANSLATION_RULES`); adding an
 //! argument means adding a rule, not another `if`.
@@ -18,9 +20,8 @@ use crate::ports::{self, PortRange};
 pub enum Dialect {
     Windows,
     Linux,
-    /// macOS skeleton: no engine exists yet, but the capture plan and argv
-    /// translation are identical to Linux so the UI and the command compiler
-    /// stay usable when a backend is added (migration stage 12).
+    /// macOS `utunws2` (zapret2 with the utun/BPF transport). Arguments are
+    /// translated as POSIX, without `--qnum` (capture is PF route-to).
     Macos,
 }
 
@@ -324,13 +325,29 @@ fn capture_reply_direction(capture: &mut CapturePlan) {
     }
 }
 
-fn translate_linux(mut plan: CommandPlan, options: &DialectOptions) -> CommandPlan {
+fn translate_posix(
+    mut plan: CommandPlan,
+    dialect: Dialect,
+    options: &DialectOptions,
+) -> CommandPlan {
+    let macos = dialect == Dialect::Macos;
+    let engine_name = if macos {
+        crate::command::UTUNWS2_EXE
+    } else {
+        crate::command::NFQWS2_EXE
+    };
     let mut warnings = plan.warnings.clone();
     let mut capture = plan.capture.clone();
     capture.raw_parts.clear();
     let mut argv = Vec::with_capacity(plan.argv.len() + 1);
 
     for argument in &plan.argv {
+        if macos && argument.starts_with("--qnum=") {
+            warnings.push(format!(
+                "Windows/netfilter queue argument dropped for {engine_name}: {argument}"
+            ));
+            continue;
+        }
         match classify(argument) {
             Action::Capture(field) => capture_port_value(&mut capture, field, argument),
             Action::RawPart => {
@@ -346,7 +363,7 @@ fn translate_linux(mut plan: CommandPlan, options: &DialectOptions) -> CommandPl
                 argv.push(normalize_path_argument(argument, options, &mut warnings));
             }
             Action::Keep => argv.push(argument.clone()),
-            Action::DropWindowsOnly => warn_dropped(&mut warnings, argument),
+            Action::DropWindowsOnly => warn_dropped(&mut warnings, argument, engine_name),
             Action::Unknown => {
                 warnings.push(format!("unknown argument kept as is: {argument}"));
                 argv.push(argument.clone());
@@ -354,27 +371,31 @@ fn translate_linux(mut plan: CommandPlan, options: &DialectOptions) -> CommandPl
         }
     }
 
-    if !has_qnum(&argv) {
-        match options.qnum {
-            Some(qnum) => argv.insert(0, format!("--qnum={qnum}")),
-            None => warnings.push(
-                "--qnum was not provided; nfqws2 will not receive a queue number".to_string(),
-            ),
+    if macos {
+        // utunws2 receives packets through PF route-to/utun, not NFQUEUE.
+        // Reply-direction ports are not routed to utun, so do not fabricate a
+        // second firewall rule set from them.
+    } else {
+        if !has_qnum(&argv) {
+            match options.qnum {
+                Some(qnum) => argv.insert(0, format!("--qnum={qnum}")),
+                None => warnings.push(
+                    "--qnum was not provided; nfqws2 will not receive a queue number".to_string(),
+                ),
+            }
         }
+        apply_ctrack_timeouts(&mut argv);
+        capture_reply_direction(&mut capture);
     }
-
-    apply_ctrack_timeouts(&mut argv);
-
-    capture_reply_direction(&mut capture);
 
     plan.executable = options
         .nfqws2_path
         .clone()
-        .unwrap_or_else(|| PathBuf::from(crate::command::NFQWS2_EXE));
+        .unwrap_or_else(|| PathBuf::from(engine_name));
     if let Some(path) = &options.nfqws2_path {
         if !path.exists() {
             warnings.push(format!(
-                "nfqws2 executable does not exist: {}",
+                "{engine_name} executable does not exist: {}",
                 path.display()
             ));
         }
@@ -385,9 +406,9 @@ fn translate_linux(mut plan: CommandPlan, options: &DialectOptions) -> CommandPl
     plan
 }
 
-fn warn_dropped(warnings: &mut Vec<String>, argument: &str) {
+fn warn_dropped(warnings: &mut Vec<String>, argument: &str, engine_name: &str) {
     warnings.push(format!(
-        "Windows-only argument dropped for nfqws2: {argument}"
+        "Windows-only argument dropped for {engine_name}: {argument}"
     ));
 }
 
@@ -395,7 +416,7 @@ fn warn_dropped(warnings: &mut Vec<String>, argument: &str) {
 pub fn translate(plan: CommandPlan, dialect: Dialect, options: &DialectOptions) -> CommandPlan {
     match dialect {
         Dialect::Windows => plan,
-        Dialect::Linux | Dialect::Macos => translate_linux(plan, options),
+        Dialect::Linux | Dialect::Macos => translate_posix(plan, dialect, options),
     }
 }
 
@@ -475,10 +496,10 @@ mod tests {
         assert!(linux.argv.iter().any(|arg| arg == "--payload=all"));
     }
 
-    // Host-independent: the macOS translation must match the Linux one for
-    // separator, `--wf-*` dropping and `--qnum` insertion, wherever this runs.
+    // Host-independent: macOS uses utunws2 with POSIX argument translation,
+    // but without --qnum and without fabricating inbound PF ports.
     #[test]
-    fn macos_mirrors_the_linux_translation() {
+    fn macos_uses_utunws2_without_qnum_or_reply_ports() {
         let input = plan(&[
             "--wf-tcp-out=80,443",
             "--wf-udp-out=443-500",
@@ -490,10 +511,8 @@ mod tests {
         let macos = translate(input.clone(), Dialect::Macos, &options());
         let linux = translate(input, Dialect::Linux, &options());
 
-        assert_eq!(macos.argv, linux.argv);
-        assert_eq!(macos.capture, linux.capture);
-        assert_eq!(macos.executable, PathBuf::from("nfqws2"));
-        assert_eq!(macos.argv[0], "--qnum=200");
+        assert_eq!(macos.executable, PathBuf::from("utunws2"));
+        assert!(!macos.argv.iter().any(|arg| arg.starts_with("--qnum=")));
         assert!(!macos.argv.iter().any(|arg| arg.starts_with("--wf-")));
         assert!(
             macos
@@ -502,6 +521,10 @@ mod tests {
         );
         assert_eq!(macos.capture.tcp_out, vec![(80, 80), (443, 443)]);
         assert_eq!(macos.capture.udp_out, vec![(443, 500)]);
+        assert!(macos.capture.tcp_in.is_empty());
+        assert!(macos.capture.udp_in.is_empty());
+        assert_eq!(linux.argv[0], "--qnum=200");
+        assert!(!linux.capture.tcp_in.is_empty());
     }
 
     #[test]

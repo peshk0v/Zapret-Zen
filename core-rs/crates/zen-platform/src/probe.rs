@@ -249,6 +249,15 @@ fn ping_args(host: &str) -> Vec<String> {
             "1200".to_string(),
             host.to_string(),
         ]
+    } else if cfg!(target_os = "macos") {
+        // BSD/macOS ping -W takes milliseconds, not seconds.
+        vec![
+            "-c".to_string(),
+            "1".to_string(),
+            "-W".to_string(),
+            "2000".to_string(),
+            host.to_string(),
+        ]
     } else {
         vec![
             "-c".to_string(),

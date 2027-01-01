@@ -144,7 +144,7 @@ impl Default for AppSettings {
             start_in_tray: false,
             autostart_windows: false,
             auto_run_components: false,
-            check_updates_on_start: false,
+            check_updates_on_start: true,
             auto_update_enabled: true,
             update_backup_keep_count: 2,
             update_branch: "release".into(),
@@ -1155,7 +1155,7 @@ mod tests {
             settings.tg_proxy_dc_ip,
             "2:149.154.167.220\n4:149.154.167.220"
         );
-        assert!(!settings.check_updates_on_start);
+        assert!(settings.check_updates_on_start);
         assert!(settings.auto_update_enabled);
     }
 

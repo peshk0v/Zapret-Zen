@@ -11,6 +11,9 @@ pub const WINDOWS_RUNTIME_PACK: &str = "zapret-discord-youtube";
 /// Linux engine pack: `nfqws2`, Lua libraries and lists, built by
 /// `scripts/build_nfqws2.sh`.
 pub const LINUX_RUNTIME_PACK: &str = "zapret2-linux";
+/// macOS engine pack: `utunws2`, Lua libraries, lists and helper data, built by
+/// `scripts/build_macos_utunws2.sh` and staged by `scripts/package_macos.py`.
+pub const MACOS_RUNTIME_PACK: &str = "zapret2-macos";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppPaths {
@@ -60,8 +63,10 @@ impl AppPaths {
 
     /// Installed layout: state lives in the per-user data directory.
     ///
-    /// On Linux and macOS the package directory is read-only, so runtime,
-    /// configs, mods and merged state live in the profile (`~/.zapret-zen`),
+    /// On Linux the package directory is read-only, so runtime/configs/mods
+    /// and state live in `~/.zapret-zen`. On macOS state lives in
+    /// `~/Library/Application Support/Zapret-Zen`, cache in
+    /// `~/Library/Caches/Zapret-Zen` and logs in `~/Library/Logs/Zapret-Zen`,
     /// matching the Python bootstrap. Windows keeps them next to the
     /// executable and only stores state in `%APPDATA%`.
     pub fn installed(install_root: impl Into<PathBuf>) -> Self {
@@ -73,6 +78,8 @@ impl AppPaths {
         }
         #[cfg(not(target_os = "windows"))]
         {
+            let cache_dir = user_cache_root(&install_root);
+            let logs_dir = user_logs_root(&install_root);
             Self {
                 core_dir: install_root.join("core"),
                 runtime_dir: data_root.join("runtime"),
@@ -83,8 +90,8 @@ impl AppPaths {
                 ui_assets_dir: install_root.join("ui_assets"),
                 themes_dir: data_root.join("themes"),
                 backups_dir: data_root.join("backups"),
-                cache_dir: data_root.join("cache"),
-                logs_dir: data_root.join("logs"),
+                cache_dir,
+                logs_dir,
                 data_dir: data_root.join("data"),
                 is_portable: false,
                 install_root,
@@ -101,6 +108,9 @@ impl AppPaths {
     pub fn strategy_pack(&self, runtime_pack: &str) -> PathBuf {
         let name = match runtime_pack {
             LINUX_RUNTIME_PACK => "zapret2-linux",
+            // The POSIX engine pack shares the nfqws2 strategy set: the macOS
+            // pack adds utun/BPF transport and uses the same zapret2 args/Lua.
+            MACOS_RUNTIME_PACK => "zapret2-linux",
             _ => "zapret",
         };
         self.strategies_dir().join(name)
@@ -173,11 +183,22 @@ impl AppPaths {
     }
 }
 
+/// macOS profile roots `(application support, caches, logs)` for a home dir.
+pub fn macos_profile_roots(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let library = home.join("Library");
+    (
+        library.join("Application Support").join("Zapret-Zen"),
+        library.join("Caches").join("Zapret-Zen"),
+        library.join("Logs").join("Zapret-Zen"),
+    )
+}
+
 /// Per-user state directory.
 ///
 /// Windows: `%APPDATA%\Zapret-Zen` (same as the Python build).
 /// Linux: `~/.zapret-zen` — one profile per user, regardless of how the app
 /// was installed, mirroring the Windows AppData layout.
+/// macOS: `~/Library/Application Support/Zapret-Zen`.
 pub fn user_data_root(install_root: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -185,13 +206,43 @@ pub fn user_data_root(install_root: &Path) -> PathBuf {
             return PathBuf::from(appdata).join("Zapret-Zen");
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return macos_profile_roots(&PathBuf::from(home)).0;
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home).join(".zapret-zen");
         }
     }
     install_root.join("userdata")
+}
+
+/// Per-user cache directory: `~/Library/Caches/Zapret-Zen` on macOS,
+/// `<data_root>/cache` elsewhere.
+pub fn user_cache_root(install_root: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return macos_profile_roots(&PathBuf::from(home)).1;
+        }
+    }
+    user_data_root(install_root).join("cache")
+}
+
+/// Per-user log directory: `~/Library/Logs/Zapret-Zen` on macOS,
+/// `<data_root>/logs` elsewhere.
+pub fn user_logs_root(install_root: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return macos_profile_roots(&PathBuf::from(home)).2;
+        }
+    }
+    user_data_root(install_root).join("logs")
 }
 
 #[cfg(test)]
@@ -227,8 +278,25 @@ mod tests {
     fn linux_state_lives_in_home_profile() {
         if std::env::var_os("HOME").is_some() {
             let root = user_data_root(Path::new("/opt/zapret-zen"));
+            #[cfg(target_os = "macos")]
+            assert_eq!(root.file_name().unwrap(), "Zapret-Zen");
+            #[cfg(not(target_os = "macos"))]
             assert_eq!(root.file_name().unwrap(), ".zapret-zen");
         }
+    }
+
+    #[test]
+    fn macos_profile_roots_match_python_layout() {
+        let (data, cache, logs) = macos_profile_roots(Path::new("/Users/alice"));
+        assert_eq!(
+            data,
+            PathBuf::from("/Users/alice/Library/Application Support/Zapret-Zen")
+        );
+        assert_eq!(
+            cache,
+            PathBuf::from("/Users/alice/Library/Caches/Zapret-Zen")
+        );
+        assert_eq!(logs, PathBuf::from("/Users/alice/Library/Logs/Zapret-Zen"));
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -237,7 +305,14 @@ mod tests {
         let Some(home) = std::env::var_os("HOME") else {
             return;
         };
-        let profile = PathBuf::from(home).join(".zapret-zen");
+        let home_path = PathBuf::from(home);
+        #[cfg(target_os = "macos")]
+        let profile = home_path
+            .join("Library")
+            .join("Application Support")
+            .join("Zapret-Zen");
+        #[cfg(not(target_os = "macos"))]
+        let profile = home_path.join(".zapret-zen");
         let paths = AppPaths::installed("/opt/zapret-zen");
         assert_eq!(paths.runtime_dir, profile.join("runtime"));
         assert_eq!(paths.configs_dir, profile.join("configs"));
@@ -249,6 +324,22 @@ mod tests {
             paths.ui_assets_dir,
             PathBuf::from("/opt/zapret-zen/ui_assets")
         );
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                paths.cache_dir,
+                home_path.join("Library").join("Caches").join("Zapret-Zen")
+            );
+            assert_eq!(
+                paths.logs_dir,
+                home_path.join("Library").join("Logs").join("Zapret-Zen")
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(paths.cache_dir, profile.join("cache"));
+            assert_eq!(paths.logs_dir, profile.join("logs"));
+        }
         assert!(!paths.is_portable);
     }
 

@@ -39,7 +39,7 @@ SERVICE_CATEGORIES: tuple[ServiceCategory, ...] = (
             "aion-2", "albion-online", "arc-raiders", "arknights", "battle-net",
             "dead-by-daylight", "dnd", "ea-origin", "easy-anti-cheat", "epic-games",
             "gog", "goose-goose-duck", "hoyoverse", "itch-io", "league-of-legends",
-            "minecraft", "mtg-arena", "nexon", "nintendo", "photon",
+            "mtg-arena", "nexon", "nintendo", "photon",
             "playstation-network", "riot-games", "roblox", "rockstar", "steam",
             "ubisoft", "valheim", "wardogs", "xbox-live",
         ),

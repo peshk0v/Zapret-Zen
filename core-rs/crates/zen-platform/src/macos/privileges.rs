@@ -1,9 +1,8 @@
 //! Effective privileges for macOS.
 //!
 //! The core never elevates itself: the Python bootstrap owns `osascript`/
-//! LaunchDaemon elevation. Here we only detect whether the current process is
-//! already root, and keep the capture privilege check honest — packet capture
-//! is gated on the engine, which has no macOS build.
+//! LaunchDaemon elevation. Capture launch goes through the one-shot
+//! `--macos-privileged-action` helper in [`super::capture`].
 
 use crate::traits::Result;
 
@@ -29,16 +28,41 @@ pub fn is_elevated() -> bool {
     is_elevated_with(&SystemCommandRunner)
 }
 
-/// Capture requires a packet engine, and macOS has none. Fail with a message the
-/// UI can show verbatim instead of a mysterious `pfctl` permission error.
+/// Parse `id -Gn` output: macOS administrators are members of `admin`
+/// (`wheel` is also accepted on some systems). Group membership is **not**
+/// root and never grants Network Extension capabilities by itself.
+pub fn parse_admin_groups(output: &CommandOutput) -> bool {
+    output.success
+        && output
+            .stdout
+            .split_whitespace()
+            .any(|group| group == "admin" || group == "wheel")
+}
+
+/// Whether the current user is in the `admin` group (used only for honest
+/// diagnostics, never as a substitute for root or entitlements).
+pub fn is_admin_with(runner: &dyn CommandRunner) -> bool {
+    runner
+        .run("id", &["-Gn".to_string()])
+        .map(|output| parse_admin_groups(&output))
+        .unwrap_or(false)
+}
+
+/// Capture requires the `utunws2` runtime pack and an administrator helper;
+/// root elevation is requested when the engine is launched, never assumed from
+/// the current process. Keep this check a success when the engine exists so a
+/// non-elevated desktop session is not rejected before the helper runs.
 pub fn require_capture_privileges() -> Result<()> {
-    Err(super::engine::capture_unsupported())
+    if super::engine::engine_supported() {
+        Ok(())
+    } else {
+        Err(super::engine::capture_unsupported())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::PlatformError;
 
     struct StubRunner {
         output: CommandOutput,
@@ -68,9 +92,19 @@ mod tests {
     }
 
     #[test]
-    fn capture_privileges_fail_with_the_engine_gate() {
-        let error = require_capture_privileges().unwrap_err();
-        assert!(matches!(error, PlatformError::Unsupported { .. }));
-        assert!(error.to_string().contains("macOS"));
+    fn capture_privileges_are_delegated_to_the_admin_helper() {
+        // The engine runs as a non-root user; elevation is requested by the
+        // one-shot macOS helper only when launch_capture_engine is called.
+        require_capture_privileges().unwrap();
+    }
+
+    #[test]
+    fn admin_group_detection_is_separate_from_root() {
+        assert!(parse_admin_groups(&CommandOutput::ok(
+            "staff admin wheel\n"
+        )));
+        assert!(parse_admin_groups(&CommandOutput::ok("admin\n")));
+        assert!(!parse_admin_groups(&CommandOutput::ok("staff everyone\n")));
+        assert!(!parse_admin_groups(&CommandOutput::failed("id failed")));
     }
 }

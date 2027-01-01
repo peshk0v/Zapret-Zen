@@ -5,3 +5,7 @@
 # Rust and Python sources are normalised by their own tooling.
 *.rs text
 *.py text
+
+# Bundled community mods are verified against SHA-256 hashes from the
+# embedded catalog; keep their bytes identical on every checkout platform.
+sample_data/default_mods/** -text

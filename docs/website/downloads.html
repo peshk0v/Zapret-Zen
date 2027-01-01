@@ -207,15 +207,17 @@
             <article class="command-card" id="homebrew">
               <div class="command-card__head">
                 <strong>Homebrew</strong>
-                <span class="command-card__tag">tap peshk0v/tap</span>
+                <span class="command-card__tag">tap peshk0v/zapret-zen</span>
               </div>
-              <p>Установка Zapret Zen из Homebrew tap. Выполните команды по порядку в терминале.</p>
+              <p>Установка Zapret Zen из официального Homebrew tap: на Linux — формула, на macOS — Cask (.app). Архитектура определяется автоматически.</p>
               <div class="command-row">
-                <code id="homebrew-install-command">brew trust --tap peshk0v/tap
-brew install peshk0v/tap/zapret-zen</code>
+                <code id="homebrew-install-command">brew tap peshk0v/zapret-zen
+brew trust --tap peshk0v/zapret-zen
+brew install zapret-zen        # Linux
+brew install --cask zapret-zen # macOS</code>
                 <button class="copy-btn" type="button" data-copy-command data-copy-target="#homebrew-install-command" aria-label="Скопировать команды Homebrew"><span data-copy-label>Скопировать</span></button>
               </div>
-              <p class="command-card__alt">Работает с Homebrew на Linux и macOS.</p>
+              <p class="command-card__alt">На Linux выбирает x86_64 или ARM64, на macOS — ARM64 или Intel. На macOS нужен <code>--cask</code> для установки <code>.app</code>.</p>
             </article>
             <article class="command-card" id="aur">
               <div class="command-card__head">

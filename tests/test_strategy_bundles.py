@@ -109,7 +109,9 @@ class StrategyBundleTests(unittest.TestCase):
             root = Path(tmp)
             self._tree(root)
             builder = _builder(root)
-            with mock.patch.object(platform, "IS_LINUX", False):
+            with mock.patch.object(platform, "IS_WINDOWS", True), mock.patch.object(
+                platform, "IS_LINUX", False
+            ), mock.patch.object(platform, "IS_MACOS", False):
                 bundles = builder.get_zapret_bundles(enabled_only=True)
             paths = {str(bundle["id"]): Path(bundle["path"]) for bundle in bundles}
             self.assertEqual(paths["base"], root / "strategies" / "zapret")

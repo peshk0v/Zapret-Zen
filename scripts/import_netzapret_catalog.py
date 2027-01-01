@@ -47,6 +47,9 @@ MAX_DOMAINS_PER_PART = 10000
 MAX_IPS_PER_PART = 10000
 MAX_LIST_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_ENTRIES = 50000
+# Minecraft is handled by the Minecraft Fix mod; keep the built-in service
+# out of the catalog so it cannot double-apply domains or conflict with the mod.
+EXCLUDED_SERVICE_IDS = {"minecraft"}
 
 SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 SAFE_LIST_NAME = re.compile(r"^[A-Za-z0-9_.+-]+\.txt$")
@@ -719,6 +722,8 @@ def build_catalog(source: Path, version: str, commit: str) -> tuple[dict, list[s
         if total_entries > MAX_TOTAL_ENTRIES:
             fail(f"catalog exceeds the total entry limit ({total_entries} > {MAX_TOTAL_ENTRIES})")
         service_id = service_id_for(service_name)
+        if service_id in EXCLUDED_SERVICE_IDS:
+            return
         service = services_by_id.setdefault(
             service_id,
             {
