@@ -49,6 +49,28 @@ def _log_tail(path: Path, limit: int = 6000) -> str:
     return data.decode("utf-8", errors="replace").strip()
 
 
+def _scan_engine_log(path: Path) -> tuple[bool, bool]:
+    """Scan the full engine log for startup and fatal capture markers.
+
+    Real traffic routed through utun50 can produce many packet debug lines, so
+    the startup line may not be present in ``_log_tail``.
+    """
+    saw_utun = False
+    fatal = False
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if "utun interface:" in line:
+                    saw_utun = True
+                if "BPF reinject" in line or "open utun" in line:
+                    fatal = True
+                if saw_utun and fatal:
+                    break
+    except OSError:
+        pass
+    return saw_utun, fatal
+
+
 def _reap(pid: int, timeout: float) -> bool:
     """Wait for a direct child engine to exit and reap its zombie."""
     deadline = time.monotonic() + timeout
@@ -219,14 +241,14 @@ def main(argv: list[str] | None = None) -> int:
             print("PF anchor rules:", flush=True)
             print(pf_text.strip(), flush=True)
 
-        log_text = _log_tail(log_path)
-        if "utun interface:" not in log_text:
+        saw_utun, fatal_log = _scan_engine_log(log_path)
+        if not saw_utun:
             failures.append("utunws2 log does not mention opening the utun interface")
-        if "BPF reinject" in log_text or "open utun" in log_text:
+        if fatal_log:
             failures.append("utunws2 log contains a capture fatal error")
 
         if failures:
-            print("engine log tail:\n" + log_text, file=sys.stderr)
+            print("engine log tail:\n" + _log_tail(log_path), file=sys.stderr)
     except Exception as error:  # noqa: BLE001 - report structured smoke failure
         failures.append(f"start_capture raised: {error}")
         print("engine log tail:\n" + _log_tail(log_path), file=sys.stderr)

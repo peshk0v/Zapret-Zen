@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sys
@@ -133,6 +134,31 @@ class _FakeProcess:
 
     def terminate(self) -> None:
         self.terminated = True
+
+
+class SmokeEngineLogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        path = REPO_ROOT / "scripts" / "smoke_macos_capture.py"
+        spec = importlib.util.spec_from_file_location("smoke_macos_capture", path)
+        assert spec is not None and spec.loader is not None
+        cls.smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.smoke)
+
+    def test_scan_engine_log_reads_past_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "engine.log"
+            log.write_text(
+                "utun interface: utun50\n" + ("packet: packet debug line\n" * 1000),
+                encoding="utf-8",
+            )
+            self.assertEqual(self.smoke._scan_engine_log(log), (True, False))
+
+            log.write_text(
+                "opening macOS utun interface\nBPF reinject: failed\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(self.smoke._scan_engine_log(log), (False, True))
 
 
 class StartCaptureTests(unittest.TestCase):
