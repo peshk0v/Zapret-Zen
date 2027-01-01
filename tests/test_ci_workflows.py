@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -172,6 +178,85 @@ class CiMatrixTests(unittest.TestCase):
         self.assertIn("contents: read", self.ci)
         self.assertNotIn("contents: write", self.ci)
 
+    def test_ci_report_generator_maps_jobs_to_their_own_platform(self) -> None:
+        marker = "          python3 - <<'PY'\n"
+        start = self.ci.index(marker) + len(marker)
+        end = self.ci.index("\n          PY", start)
+        script = textwrap.dedent(self.ci[start:end])
+        job_names = [
+            "core-windows",
+            "build-windows-x64",
+            "core-windows-arm64",
+            "build-windows-arm64",
+            "core-linux",
+            "build-linux-x64",
+            "core-linux-arm64",
+            "build-linux-arm64",
+            "core-macos-arm64",
+            "build-macos-arm64",
+            "core-macos-x64",
+            "build-macos-x64",
+        ]
+        needs = {name: {"result": "success"} for name in job_names}
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env.update(
+                {
+                    "NEEDS_JSON": json.dumps(needs),
+                    "RUN_URL": "https://example.invalid/run",
+                    "COMMIT_SHA": "abc123",
+                    "EVENT_NAME": "push",
+                    "REF_NAME": "feat/macos-support",
+                    "GITHUB_STEP_SUMMARY": str(Path(tmp) / "summary.md"),
+                }
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads(
+                (Path(tmp) / "ci-status-report.json").read_text(encoding="utf-8")
+            )
+
+        actual = {
+            (row["platform"], row["arch"]): row["jobs"]
+            for row in report["platforms"]
+        }
+        expected = {
+            ("Windows", "x86_64"): {
+                "core-windows": "success",
+                "build-windows-x64": "success",
+            },
+            ("Windows", "ARM64"): {
+                "core-windows-arm64": "success",
+                "build-windows-arm64": "success",
+            },
+            ("Linux", "x86_64"): {
+                "core-linux": "success",
+                "build-linux-x64": "success",
+            },
+            ("Linux", "ARM64"): {
+                "core-linux-arm64": "success",
+                "build-linux-arm64": "success",
+            },
+            ("macOS", "ARM64"): {
+                "core-macos-arm64": "success",
+                "build-macos-arm64": "success",
+            },
+            ("macOS", "x86_64"): {
+                "core-macos-x64": "success",
+                "build-macos-x64": "success",
+            },
+        }
+        self.assertEqual(actual, expected)
+        self.assertEqual(report["overall"], "automated_passed")
+        self.assertEqual(report["all_jobs"], {name: "success" for name in job_names})
+
     def test_beta_workflow_is_intel_only_prerelease_and_beta_versioned(self) -> None:
         for needle in (
             "workflow_dispatch:",
@@ -320,6 +405,8 @@ class BetaDocumentationAndToolingTests(unittest.TestCase):
             "Tests awaiting external beta feedback",
             "AUTOMATED CI PASSED",
             "physical hardware",
+            "scripts/smoke_macos_capture.py",
+            "PF `route-to` anchor",
         ):
             self.assertIn(needle, doc)
 

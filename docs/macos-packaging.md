@@ -427,11 +427,13 @@ anchor and the watchdog teardown. This exercises root setup without an
   `route-to`/utun/BPF; real traffic behavior still needs physical Mac
   validation, and the Flowseal zapret1 first-TCP-gap workaround has not been
   ported to zapret2 reassembly.
-- Intel hosted `macos-15-intel` runners can be slower to allocate than ARM64;
-  both `core-macos-x64` and `core-macos-arm64` (via `.github/workflows/core-macos.yml`)
-  and both macOS build jobs are blocking, and the `ci-status` report fails if a
-  job is skipped/cancelled. Release secrets/runner capacity must be confirmed
-  by maintainers before a production release; see `docs/ci-testing-matrix.md`.
+- Hosted macOS runner capacity varies; during final validation GitHub
+  cancelled ARM64 jobs before runner acquisition (`not acquired by Runner of
+  type hosted`) and they passed on rerun. Both `core-macos-x64` and
+  `core-macos-arm64` (via `.github/workflows/core-macos.yml`) and both macOS
+  build jobs are blocking, and the `ci-status` report fails if a job is
+  skipped/cancelled. Release secrets/runner capacity must be confirmed by
+  maintainers before a production release; see `docs/ci-testing-matrix.md`.
 - Homebrew/install-method alignment and a full in-app macOS self-update remain
   future roadmap work. macOS 3.3 ships manual-update policy only (in-app
   updates disabled, beta channel isolated; see `docs/macos-beta-testing.md`).

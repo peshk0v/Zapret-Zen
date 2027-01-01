@@ -298,18 +298,20 @@ Python:
   `compileall` and `bash -n` passed.
 
 CI: `.github/workflows/macos-build.yml` builds `utunws2` before packaging,
-checks its Mach-O architecture and dependencies, and validates the staged
-bundle. Native macOS runner builds and physical Mac traffic tests remain the
-verification gate; the local Linux environment cannot compile or execute
-Mach-O/PF/BPF code.
+checks its Mach-O architecture and dependencies, validates the staged bundle,
+and runs the root capture smoke test on native macOS runners. Physical Mac
+traffic tests remain the verification gate; the local Linux environment cannot
+compile or execute Mach-O/PF/BPF code.
 
 ## 7. Known limitations / blockers
 
-1. **macOS capture requires native validation.** `utunws2` is implemented and
-   built from pinned zapret2 sources, but the Mach-O build, PF route-to, utun
-   and BPF injection have not been exercised on a real macOS host/Mac yet.
-   Capture routing is currently IPv4-only (`inet`); a Network Extension
-   transparent proxy is not implemented or signed.
+1. **macOS capture still requires physical hardware validation.** `utunws2` is
+   implemented and built from pinned zapret2 sources. Native macOS CI runners
+   now exercise the Mach-O build, `utun50` creation, PF `route-to` anchor setup,
+   BPF initialization and watchdog teardown; actual packet reinjection, DPI
+   traffic and routing behavior on physical Apple Silicon/Intel Macs remain
+   unverified. Capture routing is currently IPv4-only (`inet`); a Network
+   Extension transparent proxy is not implemented or signed.
 2. **No persistent privileged helper**. DNS/routes/PF and capture setup use
    one-shot `osascript` authorization; unprivileged calls fail clearly. The
    root capture watchdog exits when the app or engine stops.
@@ -319,8 +321,8 @@ Mach-O/PF/BPF code.
    restore. The managed block avoids touching other rules during apply.
 5. **Routes** are explicit non-default routes only; replacing an existing
    specific route is intentionally refused.
-6. **No real hardware verification yet** for Apple Silicon/Intel traffic,
+6. **No physical-hardware verification yet** for Apple Silicon/Intel traffic,
    capture strategies under DPI, PF/QUIC, DNS, LaunchDaemon or helper flows.
    The Flowseal first-TCP-gap workaround from zapret1 has not been ported to
-   the zapret2 reassembly model; real macOS traffic testing must confirm
-   strategy behavior.
+   the zapret2 reassembly model; real macOS traffic testing on physical hardware
+   must confirm strategy behavior.

@@ -103,8 +103,10 @@ by the `ci-status` job:
   full Python suite. `macos-build.yml` builds `Zapret-Zen.app` (stable) or `Zapret-Zen Beta.app` (beta), verifies the
   Info.plist build channel, Mach-O architecture and dependencies, validates the
   staged bundle and both ZIP and DMG (including extraction validation on
-  macOS), and runs the packaged `--diagnose-window` smoke test with an
-  isolated `HOME`/`TMPDIR` and `QT_QPA_PLATFORM=offscreen`.
+  macOS), runs the packaged `--diagnose-window` smoke test with an isolated
+  `HOME`/`TMPDIR` and `QT_QPA_PLATFORM=offscreen`, and runs
+  `scripts/smoke_macos_capture.py` as root to start `utunws2`, verify `utun50`,
+  the PF `route-to` anchor and watchdog teardown on the hosted macOS runner.
 - **Packaging validation:** `validate_macos_bundle.py --strict-native-tools`
   checks bundle metadata/structure/resources, absence of Linux/Windows payloads,
   every Mach-O file's architecture, external dylib/rpath dependencies, code
@@ -123,7 +125,7 @@ by the `ci-status` job:
 | **Automated tests passed** | All required jobs succeeded on their native runners. | `ci-status` table row `PASSED`; final line `AUTOMATED CI PASSED` (code/tests/builds only) |
 | **Automated tests failed** | Any job failed, timed out or was missing; the report job fails the workflow. | `ci-status` row `FAILED`; workflow exit status 1 |
 | **Tests skipped because of runner limitations** | A matrix job was skipped (e.g. runner unavailable/dependency skipped). Marked `SKIPPED (not validated)` and treated as a gate failure. | `ci-status` table row; job log |
-| **Tests requiring physical hardware** | Physical Apple Silicon/Intel Mac, real DNS/route/PF/autostart behavior, Touch Bar rendering/input. Always `NOT RUN` / `PENDING` in automated CI. | `ci-status` report and macOS job summaries; `docs/macos-beta-testing.md` |
+| **Tests requiring physical hardware** | Physical Apple Silicon/Intel Mac, real traffic/DPI, real DNS/route/PF/autostart behavior, Gatekeeper UX and Touch Bar rendering/input. Automated hosted-runner smoke covers build, `utun50`/PF anchor setup and watchdog teardown, but not physical-hardware validation. Always `NOT RUN` / `PENDING` in automated CI. | `ci-status` report and macOS job summaries; `docs/macos-beta-testing.md` |
 | **Tests awaiting external beta feedback** | Intel MacBook Pro Touch Bar networking/UI/Touch Bar results from the external tester. | `ci-status` report (`AWAITING EXTERNAL BETA FEEDBACK`) and `docs/macos-beta-testing.md` |
 
 A green `AUTOMATED CI PASSED` result does not mark a platform as fully
@@ -160,9 +162,10 @@ the workflow run.
   environment; the first complete macOS build/smoke validation happens in
   GitHub Actions, and real networking (DNS, routes, PF, LaunchAgent), GUI and
   Touch Bar behavior require the external beta hardware run.
-- Intel `macos-15-intel` hosted runner capacity can be slower to allocate than
-  ARM64; the job is blocking and the `ci-status` report fails if it is skipped
-  or cancelled.
+- Hosted macOS runner capacity can vary. During final validation GitHub
+  cancelled ARM64 jobs before runner acquisition due to capacity constraints;
+  both passed on rerun. The job is blocking and the `ci-status` report fails if
+  it is skipped or cancelled.
 - Developer ID signing and Apple notarization require repository secrets; CI
   builds are honestly marked ad-hoc when secrets are absent.
 - Runner availability and included-minute billing depend on repository

@@ -219,9 +219,9 @@ jobs:
           rows = []
           all_jobs = []
           failed_any = False
-          for platform, arch, jobs, hardware in groups:
-              results = [job_result(job) for job in jobs]
-              all_jobs.extend(jobs)
+          for platform, arch, platform_jobs, hardware in groups:
+              results = [job_result(job) for job in platform_jobs]
+              all_jobs.extend(platform_jobs)
               if any(result in failed_states or result == "missing" for result in results):
                   status = "FAILED"
                   failed_any = True
@@ -233,7 +233,7 @@ jobs:
               else:
                   status = "NOT RUN / INCOMPLETE"
                   failed_any = True
-              rows.append((platform, arch, status, hardware, results))
+              rows.append((platform, arch, status, hardware, platform_jobs, results))
 
           # A skipped or failed job anywhere in the matrix also fails the gate.
           for name in all_jobs:
@@ -260,7 +260,7 @@ jobs:
               "| Platform | Arch | Automated CI | Physical hardware |",
               "| --- | --- | --- | --- |",
           ]
-          for platform, arch, status, hardware, _results in rows:
+          for platform, arch, status, hardware, _jobs, _results in rows:
               lines.append(f"| {platform} | {arch} | {status} | {hardware} |")
           lines.extend(
               [
@@ -296,10 +296,10 @@ jobs:
                       "platform": platform,
                       "arch": arch,
                       "automated_ci": status,
-                      "jobs": dict(zip(jobs, results)),
+                      "jobs": dict(zip(platform_jobs, results)),
                       "physical_hardware": hardware,
                   }
-                  for platform, arch, status, hardware, results in rows
+                  for platform, arch, status, hardware, platform_jobs, results in rows
               ],
               "touchbar_automated": touchbar_automated,
               "touchbar_physical": touchbar_physical,
