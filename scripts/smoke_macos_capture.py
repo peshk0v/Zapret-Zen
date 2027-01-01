@@ -118,19 +118,25 @@ def _force_cleanup() -> None:
         pass
 
 
-def _verify_cleanup(engine_pid: int | None) -> list[str]:
+def _cleanup_failures(engine_pid: int | None) -> list[str]:
     failures: list[str] = []
     if engine_pid is not None and _process_alive(engine_pid):
         failures.append(f"engine pid {engine_pid} is still alive")
-    deadline = time.monotonic() + 8.0
-    while time.monotonic() < deadline and _pf_capture_rules_present():
-        time.sleep(0.2)
     if _pf_capture_rules_present():
         failures.append("watchdog did not flush the PF capture anchor")
     if macos_capture.PF_TOKEN_FILE.exists():
         failures.append("watchdog did not remove the PF enable token")
     if macos_capture.KEEPINIT_FILE.exists():
         failures.append("watchdog did not restore/remove keepinit state")
+    return failures
+
+
+def _verify_cleanup(engine_pid: int | None) -> list[str]:
+    deadline = time.monotonic() + 8.0
+    failures = _cleanup_failures(engine_pid)
+    while failures and time.monotonic() < deadline:
+        time.sleep(0.2)
+        failures = _cleanup_failures(engine_pid)
     if failures:
         _force_cleanup()
     return failures

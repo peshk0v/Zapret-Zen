@@ -160,6 +160,40 @@ class SmokeEngineLogTests(unittest.TestCase):
             )
             self.assertEqual(self.smoke._scan_engine_log(log), (False, True))
 
+    def test_verify_cleanup_waits_for_all_watchdog_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            token = root / "token"
+            keepinit = root / "keepinit"
+            token.write_text("12345\n", encoding="utf-8")
+            keepinit.write_text("75\n", encoding="utf-8")
+            polls = {"pf": 0}
+            sleeps = {"count": 0}
+
+            def pf_rules_present() -> bool:
+                polls["pf"] += 1
+                return polls["pf"] == 1
+
+            def fake_sleep(_seconds: float) -> None:
+                sleeps["count"] += 1
+                if sleeps["count"] >= 2:
+                    token.unlink(missing_ok=True)
+                    keepinit.unlink(missing_ok=True)
+
+            with mock.patch.object(
+                self.smoke.macos_capture, "PF_TOKEN_FILE", token
+            ), mock.patch.object(
+                self.smoke.macos_capture, "KEEPINIT_FILE", keepinit
+            ), mock.patch.object(
+                self.smoke, "_pf_capture_rules_present", side_effect=pf_rules_present
+            ), mock.patch.object(
+                self.smoke.time, "sleep", side_effect=fake_sleep
+            ), mock.patch.object(
+                self.smoke, "_force_cleanup"
+            ) as force_cleanup:
+                self.assertEqual(self.smoke._verify_cleanup(None), [])
+            force_cleanup.assert_not_called()
+
 
 class StartCaptureTests(unittest.TestCase):
     def setUp(self) -> None:
